@@ -262,7 +262,11 @@ export type BrowserViewAgentFocusReport =
   | { readonly kind: "guardStarted" }
   | { readonly kind: "guardStopped" }
   | { readonly kind: "bracketHeld"; readonly bracketId: string }
-  | { readonly kind: "bracketOpened"; readonly bracketId: string }
+  | {
+      readonly kind: "bracketOpened";
+      readonly bracketId: string;
+      readonly guestScale?: number;
+    }
   | { readonly kind: "tileTookFocus"; readonly registrationId: string }
   | { readonly kind: "reclaimStarting"; readonly reclaimId: string }
   | {
@@ -305,13 +309,6 @@ export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapabil
 export interface BrowserViewAttachSurface extends BrowserViewNativeTabCapability {
   readonly bindingId: string;
   readonly surface: BrowserViewTileKey;
-}
-
-/** One live task placement. Its binding id is unique to the opening attempt. */
-export interface BrowserViewGuestFrameRequest extends BrowserViewAttachSurface {
-  readonly navigationAttempt: number;
-  /** Chromium timeOrigin + now at placement or its most recent invalidation. */
-  readonly visibleSince: number;
 }
 
 export interface BrowserViewDetachSurface extends BrowserViewNativeTabCapability {
@@ -484,10 +481,8 @@ export interface BrowserViewOpenTileRequest extends BrowserViewTileKey {
    * evidence of a gesture, so a reader must treat it exactly as `false` -
    * test for `=== true` rather than falling back to a default.
    *
-   * Read WITHOUT consuming the gesture (`hadRecentGuestGesture`, not
-   * `consume()`): the native-popup path spends the same budget to decide
-   * whether a real popup may open, and spending it here would deny that
-   * popup.
+   * The tile consumes its local activation once. A native sign-in popup
+   * uses an independent gesture budget.
    */
   readonly openerHadUserGesture: boolean | undefined;
 }
@@ -1176,7 +1171,6 @@ export interface BrowserViewBridge {
     dispose: () => void;
   };
   attachSurface(input: BrowserViewAttachSurface): Promise<void>;
-  waitForGuestFrame(input: BrowserViewGuestFrameRequest): Promise<boolean>;
   detachSurface(input: BrowserViewDetachSurface): Promise<void>;
   controlElectronTab(input: BrowserViewElectronTabControl): Promise<void>;
   startPipCapture(input: PipCaptureStartInput): Promise<void>;

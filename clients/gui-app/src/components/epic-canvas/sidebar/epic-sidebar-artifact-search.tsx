@@ -191,8 +191,11 @@ export function ArtifactPanelSearchShell(props: ArtifactPanelSearchShellProps) {
         onScroll={handleTreeScroll}
         className={cn(
           // `no-scrollbar` keeps the sidebar's hidden-scrollbar presentation
-          // that SidebarContent used to provide for the tree.
-          "no-scrollbar flex min-h-0 flex-1 flex-col overflow-auto",
+          // that SidebarContent used to provide for the tree. A block, not a
+          // flex column: the windowed tree's list is its direct child and
+          // takes its height from its rows, which a flex column would shrink
+          // to fit. The padding is the sidebar group's.
+          "no-scrollbar min-h-0 flex-1 overflow-auto px-2 py-1",
           searchActive && "hidden",
         )}
         data-testid="epic-artifact-tree-region"

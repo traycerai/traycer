@@ -181,7 +181,20 @@ export interface SandboxRateLimit {
 }
 
 export interface SandboxSummary {
-  /** Whole start/resume attempt; absent from older servers. */
+  /**
+   * At rest, a compatible client may opt in on Start or Resume. While
+   * starting or resuming, only the opted-in operation carries this flag.
+   */
+  readonly capacityWaitSupported?: true;
+  /** The active Start or Resume, retained on the row it lands. */
+  readonly wakeOperationId?: string;
+  /** Present only while this operation is queued and can still be cancelled. */
+  readonly capacityWait?: {
+    readonly operationId: string;
+    /** Database time when the wait began, in epoch milliseconds. */
+    readonly since: number;
+  };
+  /** Start/resume budget outside a confirmed wait. Absent from older servers. */
   readonly wakeBudgetMs?: number;
   /** The sandbox id: the path segment of every `/api/sandboxes/:id` verb. */
   readonly id: string;
@@ -208,7 +221,7 @@ export interface SandboxSummary {
    */
   readonly updating: boolean;
   readonly frozen: boolean;
-  /** The vendor's or the lifecycle's code on a `failed` row, else `null`. */
+  /** Vendor or lifecycle failure, including a cancelled wake at rest, else `null`. */
   readonly failureCode: string | null;
   readonly rateLimit?: SandboxRateLimit;
   /** `null` = the default idle period (10 minutes). */
@@ -394,10 +407,29 @@ export const sandboxVerbGestureSchema = lazySchema(() =>
 );
 
 /**
+ * The failure code of a sandbox whose image failed verification. A refused
+ * Start or Resume records it behind its verb: `start:` or `resume:`.
+ */
+export const SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE =
+  "firecracker-node-template-mismatch";
+
+/** Whether a failure code is {@link SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}, bare or behind a verb. */
+export function isSandboxImageVerificationFailure(
+  failureCode: string | null | undefined,
+): boolean {
+  return (
+    failureCode === SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE ||
+    failureCode === `start:${SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}` ||
+    failureCode === `resume:${SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}`
+  );
+}
+
+/**
  * Support references by failure class: what a person reads and quotes for a
  * failure, in place of the provider's raw code.
  */
 const SANDBOX_SUPPORT_REFERENCES: ReadonlyMap<string, string> = new Map([
+  [SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE, "SBX-0512"],
   ["credit-gate", "SBX-0402"],
   ["provider-unavailable", "SBX-0410"],
   ["provider-pending", "SBX-0411"],
@@ -430,6 +462,12 @@ export function sandboxSupportReference(
   failureCode: string | null,
 ): string | null {
   if (failureCode === null) return null;
+  if (isSandboxImageVerificationFailure(failureCode)) {
+    return (
+      SANDBOX_SUPPORT_REFERENCES.get(SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE) ??
+      null
+    );
+  }
   const colon = failureCode.indexOf(":");
   const stage = colon === -1 ? null : failureCode.slice(0, colon);
   const failureClass =
@@ -510,6 +548,12 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
   z.object({
     id: z.string().min(1),
     hostId: z.string().min(1),
+    capacityWaitSupported: z.literal(true).optional().catch(undefined),
+    wakeOperationId: z.uuid().optional().catch(undefined),
+    capacityWait: z
+      .object({ operationId: z.uuid(), since: z.number().int().nonnegative() })
+      .optional()
+      .catch(undefined),
     wakeBudgetMs: z.number().positive().optional(),
     kind: sandboxKindSchema,
     provider: z.string(),
@@ -1231,6 +1275,9 @@ export const SANDBOX_REFUSAL_CODE_TEAM_HOST_EXISTS = "team_host_exists";
  */
 export type SandboxLifecycleVerb = "suspend" | "resume" | "stop" | "start";
 
+/** The body key that asks a lifecycle verb to answer once it is recorded. */
+export const SANDBOX_ANSWER_ONCE_RECORDED_KEY = "answerOnceRecorded";
+
 /**
  * The optional body of `POST /api/sandboxes/:id/<verb>`: the gesture the
  * verb came from, recorded on the operation it starts (History's "Resumed by
@@ -1239,7 +1286,35 @@ export type SandboxLifecycleVerb = "suspend" | "resume" | "stop" | "start";
  */
 export interface SandboxLifecycleVerbRequest {
   readonly gesture: SandboxVerbGesture | null;
+  /** Start and Resume only, when both ends support observation and cancellation. */
+  readonly waitForCapacity?: true;
+  /**
+   * Asks the server to answer once it has recorded the transition, with the
+   * row as it stands, instead of holding the request until the row is at
+   * rest. A server before the field ignores it and answers at rest.
+   */
+  readonly [SANDBOX_ANSWER_ONCE_RECORDED_KEY]?: true;
 }
+
+/** A cancelled wake carries this marker in both `failureCode` and the operation's
+ * `outcomeDetail`, so even readers without operation history see a rollback. */
+export const SANDBOX_CAPACITY_WAIT_CANCELLED = "capacity-wait-cancelled";
+
+/** `POST /api/sandboxes/:id/cancel-wake` always targets one particular wake. */
+export interface SandboxCancelWakeRequest {
+  readonly operationId: string;
+}
+
+export const sandboxCancelWakeRequestSchema: z.ZodType<SandboxCancelWakeRequest> =
+  lazySchema(() => z.object({ operationId: z.uuid() }));
+
+/** An exact replay succeeds too. A claim or a replacement returns a conflict. */
+export interface SandboxCancelWakeResponse {
+  readonly outcome: "cancelled";
+}
+
+export const sandboxCancelWakeResponseSchema: z.ZodType<SandboxCancelWakeResponse> =
+  lazySchema(() => z.object({ outcome: z.literal("cancelled") }));
 
 // -----------------------------------------------------------------------------
 // Cost view

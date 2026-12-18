@@ -93,6 +93,7 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
     suggestion: {
       pluginKey: mentionSuggestionPluginKey,
       char: "@",
+      allow: () => !deps.pickerStore.getState().textOnly,
       allowSpaces: true,
       // Word-boundary trigger only: `@` opens the menu at the start of a
       // block or after a space, never mid-word - typing an email

@@ -1,249 +1,254 @@
-import type { ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react";
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Button } from "@/components/ui/button";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
-import {
-  AVAILABLE_HOST_ROW_SURFACE_STATE,
-  isHostOptionSelectable,
-  type HostRowSurfaceState,
-} from "@/components/settings/host-scope/host-option-model";
+import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
+import { HOST_PICKER_STATUS_LINE } from "@/components/settings/host-scope/host-picker-action-row";
+import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
+import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
 import { useEpicSweepHostWorktreeCount } from "@/hooks/epic/use-epic-sweep-host-worktree-count-query";
 import {
+  sweepHostChoice,
   sweepHostCountLabel,
   type SweepHostPickerRow,
 } from "@/components/epics/sweep-host-model";
-import { cn } from "@/lib/utils";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import type { HostRpcRegistry } from "@/lib/host";
+import {
+  createSweepRowObserver,
+  type ObserveSweepRow,
+} from "./sweep-host-row-visibility";
 
-/**
- * Sweep's host list: WHICH machine's worktrees the open dialog is censusing.
- *
- * It is the body of the chip's popover. Every host in the account is a row,
- * flat, in the shared picker's own order - a machine can hold a Task's
- * worktrees with no agent record naming it, so scoping the list would delete
- * the backstop. What a row SAYS is how many of the selected Task(s)' worktrees
- * it holds, asked of the host itself and only while this list is on screen.
- *
- * `intent="pin"` throughout. Choosing here scopes ONE surface's RPCs for the
- * length of one confirmation; it does not rebind the window, and it writes no
- * pin of its own - the next Sweep opens on the surface's host again, because
- * "which host did I sweep last time" is not a preference worth remembering
- * over a destructive action. The intent also carries reachability for free: a
- * remote host with no route is non-connectable, so its row is
- * inert exactly as it is in the terminal and workspace pickers, and Sweep
- * cannot become a side door to one.
- *
- * Mounted only while the popover is OPEN (Radix drops the content otherwise),
- * which is what keeps both `useHostOptions`'s liveness cadence and the per-row
- * count reads off every surface that can open a Sweep.
- */
-export function SweepHostList(props: {
+interface SweepHostListProps {
   readonly rows: readonly SweepHostPickerRow[];
-  /** The Task(s) whose worktrees each row counts. */
   readonly selectedEpicIds: ReadonlySet<string>;
-  /**
-   * The censused host's count, from the dialog's own proof - it is not asked
-   * again. `null` while there is no settled census to count.
-   */
   readonly currentHostCount: number | null;
+  readonly disabled: boolean;
   readonly isLoading: boolean;
   readonly listsFailed: boolean;
   readonly onRetryLists: () => void;
-  readonly onPick: (hostId: string) => void;
-}): ReactNode {
-  // This list renders liveness (an offline row is the whole reason a dead host
-  // stays listed), so it opts into the registry's liveness cadence the same way
-  // the workspace picker does - and only for as long as it is on screen.
+  readonly onPick: (choice: HostChoice) => void;
+  readonly onDismiss: () => void;
+}
+
+export function SweepHostList(props: SweepHostListProps): ReactNode {
   useRegisteredHostsPollLiveness();
+  const [observe] = useState(createSweepRowObserver);
+  const [refusedIds, setRefusedIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const reportRequester = useCallback((id: string, refused: boolean) => {
+    setRefusedIds((previous) => {
+      if (previous.has(id) === refused) return previous;
+      const next = new Set(previous);
+      if (refused) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const rows = new Map(props.rows.map((row) => [row.host.hostId, row]));
+  const choices = Array.from(rows.values(), (row) => {
+    const choice = sweepHostChoice(row, refusedIds.has(row.host.hostId));
+    return props.disabled ? { ...choice, disabled: true } : choice;
+  });
+  const status = sweepListStatus(props);
+  const footer = props.disabled ? (
+    <>
+      <p role="status" className={HOST_PICKER_STATUS_LINE}>
+        Wait for the refresh to finish.
+      </p>
+      {status}
+    </>
+  ) : (
+    status
+  );
+
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-col gap-2"
+      className="flex min-h-0 min-w-0 flex-col"
       data-testid="sweep-host-options"
     >
-      <SweepHostRows
-        rows={props.rows}
-        selectedEpicIds={props.selectedEpicIds}
-        currentHostCount={props.currentHostCount}
-        isLoading={props.isLoading}
-        listsFailed={props.listsFailed}
-        onRetryLists={props.onRetryLists}
-        onPick={props.onPick}
-      />
-      {props.isLoading && props.rows.length > 0 ? (
-        <p
-          className="shrink-0 text-ui-xs text-muted-foreground"
-          data-testid="sweep-host-loading-more"
-        >
-          Loading more hosts…
-        </p>
-      ) : null}
-      {props.listsFailed && !props.isLoading && props.rows.length > 0 ? (
-        <div
-          className="flex shrink-0 items-center justify-between gap-2"
-          data-testid="sweep-host-partial-failure"
-        >
-          <span className="text-ui-xs text-muted-foreground">
-            Some hosts may be missing
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={props.onRetryLists}
-            data-testid="sweep-host-retry"
-          >
-            Try again
-          </Button>
+      {rows.size > 0 ? (
+        <HostChoiceList
+          choices={choices}
+          selectedId={
+            props.rows.find((row) => row.isDefault)?.host.hostId ?? null
+          }
+          recentIds={[]}
+          heading="Sweep worktrees on"
+          alwaysShowSearch={false}
+          onChoose={(id: string) => {
+            const choice = choices.find((candidate) => candidate.hostId === id);
+            if (choice !== undefined && !choice.disabled) props.onPick(choice);
+          }}
+          refreshControl={<HostPickerRefreshControl />}
+          onDismiss={props.onDismiss}
+          renderRow={(choice: HostChoice) => {
+            const row = rows.get(choice.hostId);
+            if (row === undefined) return null;
+            return (
+              <SweepHostRow
+                row={row}
+                name={choice.name}
+                currentHostCount={props.currentHostCount}
+                selectedEpicIds={props.selectedEpicIds}
+                disabled={choice.disabled}
+                observe={observe}
+                reportRequester={reportRequester}
+              />
+            );
+          }}
+          footer={footer}
+        />
+      ) : (
+        <div className="flex flex-col gap-1 p-1">
+          <div className="flex items-center justify-between gap-2 ps-2 pe-1 pt-0.5">
+            <h3 className="min-w-0 text-ui-sm font-semibold">
+              Sweep worktrees on
+            </h3>
+            <HostPickerRefreshControl />
+          </div>
+          {footer}
         </div>
-      ) : null}
+      )}
     </div>
   );
 }
 
-function SweepHostRows(props: {
-  readonly rows: readonly SweepHostPickerRow[];
-  readonly selectedEpicIds: ReadonlySet<string>;
-  readonly currentHostCount: number | null;
-  readonly isLoading: boolean;
-  readonly listsFailed: boolean;
-  readonly onRetryLists: () => void;
-  readonly onPick: (hostId: string) => void;
-}): ReactNode {
-  if (props.rows.length === 0) {
-    if (props.isLoading) {
-      return (
-        <p className="py-1 text-ui-sm text-muted-foreground">
-          Finding your hosts…
-        </p>
-      );
-    }
+function sweepListStatus(props: SweepHostListProps): ReactNode {
+  const empty = props.rows.length === 0;
+  if (props.isLoading) {
     return (
-      <div className="flex flex-col items-start gap-2 py-1">
-        <p
-          className="text-ui-sm text-muted-foreground"
-          data-testid="sweep-host-empty"
+      <p
+        className={HOST_PICKER_STATUS_LINE}
+        data-testid={empty ? "sweep-host-empty" : "sweep-host-loading-more"}
+      >
+        {empty ? "Finding your hosts…" : "Loading more hosts…"}
+      </p>
+    );
+  }
+  if (props.listsFailed) {
+    return (
+      <div
+        className="flex items-center justify-between gap-2 px-2 py-1"
+        data-testid="sweep-host-partial-failure"
+      >
+        <span className="text-ui-xs text-muted-foreground">
+          {empty ? "Couldn't load your hosts." : "Some hosts may be missing"}
+        </span>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          onClick={props.onRetryLists}
+          data-testid="sweep-host-retry"
         >
-          {props.listsFailed
-            ? "Couldn't load your hosts."
-            : "No hosts to sweep on."}
-        </p>
-        {props.listsFailed ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={props.onRetryLists}
-            data-testid="sweep-host-retry"
-          >
-            Try again
-          </Button>
-        ) : null}
+          Try again
+        </Button>
       </div>
     );
   }
+  return empty ? (
+    <p className={HOST_PICKER_STATUS_LINE} data-testid="sweep-host-empty">
+      No hosts to sweep on.
+    </p>
+  ) : null;
+}
+
+// A requester refusal changes the list, but leaves sibling count queries alone.
+const SweepHostRow = memo(function SweepHostRow(props: {
+  readonly row: SweepHostPickerRow;
+  readonly name: string;
+  readonly currentHostCount: number | null;
+  readonly selectedEpicIds: ReadonlySet<string>;
+  readonly disabled: boolean;
+  readonly observe: ObserveSweepRow;
+  readonly reportRequester: (id: string, refused: boolean) => void;
+}): ReactNode {
+  const [visible, setVisible] = useState(false);
+  const { observe } = props;
+  const rowRef = useCallback(
+    (node: HTMLSpanElement | null) => {
+      if (node !== null) return observe(node, setVisible);
+    },
+    [observe],
+  );
   return (
-    <ul className="flex min-h-0 min-w-0 flex-col gap-1 overflow-y-auto overscroll-contain">
-      {props.rows.map((row) => (
-        <SweepHostOption
-          key={row.host.hostId}
-          row={row}
+    <>
+      <span ref={rowRef} className="flex min-w-0 items-center">
+        <HostOptionRow host={props.row.host} choiceName={props.name} />
+      </span>
+      {props.row.isDefault ? (
+        <SweepCount count={props.currentHostCount} />
+      ) : null}
+      {visible ? (
+        <VisibleSweepHost
+          row={props.row}
+          disabled={props.disabled}
           selectedEpicIds={props.selectedEpicIds}
-          currentHostCount={props.currentHostCount}
-          onPick={props.onPick}
+          reportRequester={props.reportRequester}
         />
-      ))}
-    </ul>
+      ) : null}
+    </>
+  );
+});
+
+function VisibleSweepHost(props: {
+  readonly row: SweepHostPickerRow;
+  readonly selectedEpicIds: ReadonlySet<string>;
+  readonly disabled: boolean;
+  readonly reportRequester: (id: string, refused: boolean) => void;
+}): ReactNode {
+  const { row, reportRequester } = props;
+  const hostId = row.host.hostId;
+  const requester = useHostClientForHostId(hostId);
+  const client = requester?.getActiveHostId() === hostId ? requester : null;
+  const refused = client === null;
+  useLayoutEffect(() => {
+    if (!refused) return;
+    reportRequester(hostId, true);
+    return () => reportRequester(hostId, false);
+  }, [hostId, reportRequester, refused]);
+  // The current census is above. A sleeping sandbox can be switched to, but
+  // asking for its count is never a reason to dial it.
+  if (
+    client === null ||
+    props.disabled ||
+    row.isDefault ||
+    !row.host.connectable ||
+    isSleepingSandboxPick(row.host)
+  )
+    return null;
+  return (
+    <SweepCountQuery client={client} selectedEpicIds={props.selectedEpicIds} />
   );
 }
 
-function SweepHostOption(props: {
-  readonly row: SweepHostPickerRow;
+function SweepCountQuery(props: {
+  readonly client: HostClient<HostRpcRegistry>;
   readonly selectedEpicIds: ReadonlySet<string>;
-  readonly currentHostCount: number | null;
-  readonly onPick: (hostId: string) => void;
 }): ReactNode {
-  const { row } = props;
-  // Whether this host's client can actually be BUILT, asked per row and by the
-  // same seam the flow resolves the pick through.
-  //
-  // `connectable` is a fact about the DIRECTORY - a dialable endpoint - and it
-  // stays true when the client cannot be built for a reason that has nothing to
-  // do with the route: `buildTransientHostClient` also answers `null` with no
-  // request context or no bound user, which is the whole fleet at once, not one
-  // machine. Judging the row on `connectable` alone therefore left an enabled
-  // row whose every click re-entered the same unresolved pick, silently and
-  // without saying why. Asking here means the refusal lands ON the row that
-  // cannot serve, before a click rather than after it.
-  const rowClient = useHostClientForHostId(row.host.hostId);
-  const surfaceState: HostRowSurfaceState =
-    rowClient === null
-      ? { kind: "refused", word: "unavailable" }
-      : AVAILABLE_HOST_ROW_SURFACE_STATE;
-  // The SAME predicate every other picker container asks, so a row that
-  // explains why it cannot be picked is also a row that cannot be picked.
-  const selectable = isHostOptionSelectable(row.host, "pin", surfaceState);
-  // The censused host is not asked again - the dialog's own proof already
-  // counted it. Every other dialable row is asked once, here, while the
-  // popover is open; an inert row is never asked at all.
-  const askedCount = useEpicSweepHostWorktreeCount({
-    client: rowClient,
-    selectedEpicIds: props.selectedEpicIds,
-    enabled: !row.isDefault && selectable,
-  });
-  const countLabel = sweepHostCountLabel(
-    row.isDefault ? props.currentHostCount : askedCount,
-  );
-  return (
-    <li className="min-w-0">
-      <button
-        type="button"
-        disabled={!selectable}
-        aria-current={row.isDefault ? "true" : undefined}
-        onClick={() => {
-          // A pick of a sleeping sandbox wakes it, as in every `pin` picker.
-          wakeSandboxOnPick(row.host, null);
-          props.onPick(row.host.hostId);
-        }}
-        data-testid={`sweep-host-option-${row.host.hostId}`}
-        data-current={row.isDefault ? "true" : "false"}
-        className={cn(
-          "flex w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-ui-sm transition-colors",
-          "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-          selectable
-            ? "hover:bg-accent/40"
-            : "cursor-not-allowed opacity-60 hover:bg-transparent",
-          row.isDefault && "bg-foreground/5",
-        )}
-      >
-        {/* `updateView` is the shared row's opt-IN badge channel, and Sweep is
-            one of the pickers that deliberately opts out: it holds no observed
-            fleet-update view, and the row's contract forbids fabricating one.
-            An update badge here would also answer a question this step does
-            not ask - which machine holds the worktrees, not which needs
-            updating. */}
-        <HostOptionRow
-          host={row.host}
-          picked={row.isDefault}
-          active={row.host.isActive}
-          intent="pin"
-          surfaceState={surfaceState}
-          updateView={null}
-          nameRef={null}
-          environmentLabel={null}
-        />
-        {row.isDefault ? (
-          <span className="sr-only">Currently showing this host</span>
-        ) : null}
-        {countLabel === null ? null : (
-          <span
-            className="shrink-0 rounded-full border border-primary/25 bg-primary/10 px-1.5 text-ui-xs text-primary"
-            data-testid="sweep-host-count"
-          >
-            {countLabel}
-          </span>
-        )}
-      </button>
-    </li>
+  const count = useEpicSweepHostWorktreeCount({ ...props, enabled: true });
+  return <SweepCount count={count} />;
+}
+
+function SweepCount(props: { readonly count: number | null }): ReactNode {
+  const label = sweepHostCountLabel(props.count);
+  return label === null ? null : (
+    <span
+      className="order-last ms-auto shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      data-testid="sweep-host-count"
+    >
+      {label}
+    </span>
   );
 }

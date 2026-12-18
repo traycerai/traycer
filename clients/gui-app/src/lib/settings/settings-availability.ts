@@ -199,8 +199,8 @@ export function isLayoutEditorAvailable(
   return !context.mobileApp;
 }
 
-/** General › Agent roles — the desktop feature-settings bridge. */
-export function isAgentRolesRowAvailable(
+/** General › Agent feedback — the desktop feature-settings bridge. */
+export function isAgentFeedbackRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
   return context.featureSettings !== null;

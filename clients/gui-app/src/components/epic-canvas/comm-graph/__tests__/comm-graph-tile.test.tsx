@@ -78,9 +78,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-a",
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-a",
   useDerivedEffectiveHostId: () => "host-a",
@@ -123,7 +121,6 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import * as Y from "yjs";
 import {
   advanceLegendListTime,
   installLegendListTestClock,
@@ -176,7 +173,14 @@ import type {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicCanvas } from "@/stores/epics/canvas/canvas-selectors";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
-import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { chatRecordSummaryStreamV112Schema } from "@traycer/protocol/host/epic/chat-records";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { openLoadedEpicSessionAtHost } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { TileFindAdapter } from "@/stores/tile-find";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -307,96 +311,68 @@ function adapterFor(hostId: string): CommGraphSubscriptionHandlers {
   };
 }
 
-function seedDoc(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
+const SEED: EpicHarnessSeed = {
+  title: "Epic",
+  artifactRecords: [],
+  chats: [
+    {
+      ...listedChatRecord({
+        chatId: CHAT_ID,
+        title: "Orchestrator",
+        parentChatId: null,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_A,
+        docResident: true,
+      }),
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      ...listedChatRecord({
+        chatId: ARCHIVED_CHAT_ID,
+        title: "Researcher",
+        parentChatId: CHAT_ID,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_A,
+        docResident: true,
+      }),
+      createdAt: 2,
+      updatedAt: 2,
+      archived: true,
+      archivedAt: 999,
+    },
+    {
+      ...listedChatRecord({
+        chatId: LEGACY_CHAT_ID,
+        title: "Legacy",
+        parentChatId: null,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_A,
+        docResident: true,
+      }),
+      createdAt: 4,
+      updatedAt: 4,
+    },
+    {
+      ...listedChatRecord({
+        chatId: TUI_ID,
+        title: "Reviewer",
+        parentChatId: CHAT_ID,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_B,
+        docResident: true,
+      }),
+      createdAt: 3,
+      updatedAt: 3,
+    },
+  ],
+};
 
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ID);
-  chat.set("title", "Orchestrator");
-  chat.set("parentId", null);
-  chat.set("createdAt", 1);
-  chat.set("updatedAt", 1);
-  chat.set("hostId", HOST_A);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(CHAT_ID, chat);
-
-  const archived = new Y.Map<unknown>();
-  archived.set("id", ARCHIVED_CHAT_ID);
-  archived.set("title", "Researcher");
-  archived.set("parentId", CHAT_ID);
-  archived.set("createdAt", 2);
-  archived.set("updatedAt", 2);
-  archived.set("hostId", HOST_A);
-  archived.set("archivedAt", 999);
-  archived.set("messages", new Y.Array<unknown>());
-  chats.set(ARCHIVED_CHAT_ID, archived);
-
-  // Predates `Chat.hostId` - stays unattributed rather than being guessed at
-  // from the app's active host.
-  const legacy = new Y.Map<unknown>();
-  legacy.set("id", LEGACY_CHAT_ID);
-  legacy.set("title", "Legacy");
-  legacy.set("parentId", null);
-  legacy.set("createdAt", 4);
-  legacy.set("updatedAt", 4);
-  legacy.set("messages", new Y.Array<unknown>());
-  chats.set(LEGACY_CHAT_ID, legacy);
-
-  const reviewer = new Y.Map<unknown>();
-  reviewer.set("id", TUI_ID);
-  reviewer.set("title", "Reviewer");
-  reviewer.set("parentId", CHAT_ID);
-  reviewer.set("createdAt", 3);
-  reviewer.set("updatedAt", 3);
-  reviewer.set("hostId", HOST_B);
-  reviewer.set("messages", new Y.Array<unknown>());
-  chats.set(TUI_ID, reviewer);
-
-  epic.set("title", "Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
-
-function seedEmptyDoc(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  epic.set("title", "Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", new Y.Map<unknown>());
-}
-
-/**
- * Every agent predates `Chat.hostId` - a fully legacy epic, never attributed
- * to any host, unlike `seedDoc`'s mix. `useCommGraphAgents` excludes a null
- * `hostId` from `hostIds`, so this fixture drives that set to empty while
- * still populating real, drawable agents.
- */
-function seedAllHostlessDoc(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ID);
-  chat.set("title", "Orchestrator");
-  chat.set("parentId", null);
-  chat.set("createdAt", 1);
-  chat.set("updatedAt", 1);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(CHAT_ID, chat);
-
-  const reviewer = new Y.Map<unknown>();
-  reviewer.set("id", TUI_ID);
-  reviewer.set("title", "Reviewer");
-  reviewer.set("parentId", CHAT_ID);
-  reviewer.set("createdAt", 3);
-  reviewer.set("updatedAt", 3);
-  reviewer.set("messages", new Y.Array<unknown>());
-  chats.set(TUI_ID, reviewer);
-
-  epic.set("title", "Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const EMPTY_SEED: EpicHarnessSeed = {
+  title: "Epic",
+  artifactRecords: [],
+  chats: [],
+};
 
 /**
  * Every case below asserts on React Flow nodes, so the tile is opened in the
@@ -493,17 +469,12 @@ function setOfficeCanvasSize(size: { width: number; height: number }): void {
  * workaday size - and, for the cases that read Auto's answer, the box on which
  * this fixture reaches the Floor.
  *
- * GEOMETRY, RE-MEASURED, AND WITH THE MARGIN NAMED. This was `1040x700`, on
- * which the fixture fit the Floor at **0.717x** against an
- * `OFFICE_LOD_OFFICE_ZOOM` of `0.7`. That is one tile of height in hand across
- * the whole stack - this epic's four agents sit on three floors (`host-a` x2,
- * the unattributed legacy chat, `host-b`), so the Floor's world was 688x976px
- * and the budget was 1000px - and any change to any plan would have spent it.
- * The civic rooms spent it: 704x1264px, **0.554x**, and Auto answered Towers.
- *
- * At `1040x1000` the same fixture fits at **0.791x**, which is 13% of margin
- * rather than 2%. Whoever grows the Floor next is spending that, and should
- * re-measure here rather than discover it as fifteen red cases.
+ * GEOMETRY, WITH THE MARGIN NAMED. This epic's four agents sit on two floors
+ * (`host-a` x3, `host-b`), and the box has to fit them at the Floor's
+ * `OFFICE_LOD_OFFICE_ZOOM` (`0.7`) with room to spare: a box with one tile of
+ * height in hand is spent by the next change to any plan, and then the fifteen
+ * cases that read Auto's answer go red together. Whoever grows the Floor should
+ * re-measure here.
  *
  * Deliberately not fixed by making the fixture single-host, which would be
  * roomier still (704x400, 1.477x): the fifteen cases that read Auto's answer
@@ -640,6 +611,95 @@ async function renderOfficeTile(): Promise<void> {
   });
 }
 
+/**
+ * Hands the mounted session legacy hostless chats (`hostId: null`) carried
+ * provisionally across a session swap. They stand in only until the
+ * successor's first list answer, so a caller holds the record list.
+ */
+async function carryHostlessChats(
+  chats: readonly { readonly chatId: string; readonly title: string }[],
+): Promise<void> {
+  const predecessor = openLoadedEpicSessionAtHost(EPIC_ID, HOST_A);
+  try {
+    predecessor.store.getState().applyChatRecords(
+      chats.map((chat) =>
+        listedChatRecord({
+          chatId: chat.chatId,
+          title: chat.title,
+          parentChatId: null,
+          ownerUserId: PROFILE.userId,
+          originHostId: HOST_A,
+          docResident: true,
+        }),
+      ),
+      null,
+    );
+    await predecessor.flush();
+    await waitFor(() => {
+      expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+    });
+    const successor = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (successor === null) throw new Error("the session did not open");
+    const shown = predecessor.store.getState();
+    const hostlessChats = {
+      ...shown.chats,
+      byId: Object.fromEntries(
+        shown.chats.allIds.map((id) => [
+          id,
+          { ...shown.chats.byId[id], hostId: null },
+        ]),
+      ),
+    };
+    await act(async () => {
+      successor.store
+        .getState()
+        .carryProvisionalRecords(hostlessChats, shown.recordStandIns);
+      await Promise.resolve();
+    });
+  } finally {
+    predecessor.dispose();
+  }
+}
+
+/**
+ * One chat the host pushed on `host.chatRecords.subscribe`, naming `hostId`.
+ * It reaches the mounted session through the delta entry the stream mount
+ * calls, without a list answer, so rows already carried stay.
+ */
+async function pushResolvedChat(
+  chatId: string,
+  title: string,
+  hostId: string,
+): Promise<void> {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("the session did not open");
+  const {
+    docResident: _home,
+    evicted: _evicted,
+    ...streamFields
+  } = listedChatRecord({
+    chatId,
+    title,
+    parentChatId: null,
+    ownerUserId: PROFILE.userId,
+    originHostId: hostId,
+    // A pushed row is a registry row, never the document remainder.
+    docResident: false,
+  });
+  // The session is served by HOST_A: a chat of another computer reaches it
+  // through that inbox as a foreign row.
+  const record = chatRecordSummaryStreamV112Schema.parse({
+    ...streamFields,
+    origin: hostId === HOST_A ? "own" : "foreign",
+  });
+  await act(async () => {
+    handle.store
+      .getState()
+      .applyChatRecordDelta({ kind: "upsert", epicId: EPIC_ID, record });
+    await Promise.resolve();
+  });
+}
+
 beforeEach(() => {
   // Frames publish as they are applied: these cases read the snapshot in the
   // tick they push in.
@@ -654,7 +714,7 @@ beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  harness.install(seedDoc, "owner");
+  harness.install(SEED, "owner");
   __setCommGraphCloudSubscriptionOpenerForTests((request) => {
     openRequests.push(request);
     relayHandlers.current = request.handlers;
@@ -929,7 +989,7 @@ function lastFrameAndBounds(
  * what the original probe does to rule that out.
  */
 function LoadedTileGate(props: { readonly show: boolean }) {
-  const { nodes } = useCommGraphAgents();
+  const { nodes } = useCommGraphAgents(false);
   return (
     <>
       <div data-testid="loaded-agent-count">{nodes.length}</div>
@@ -985,7 +1045,7 @@ async function renderSeededOfficeInLoadedSession(
 describe("CommGraphTile", () => {
   it("registers a ready zero-result Find adapter for an empty graph", async () => {
     harness.teardown();
-    harness.install(seedEmptyDoc, "owner");
+    harness.install(EMPTY_SEED, "owner");
     const registration: { adapter: TileFindAdapter | null } = {
       adapter: null,
     };
@@ -1056,18 +1116,21 @@ describe("CommGraphTile", () => {
   });
 
   it("keeps a legacy chat's host unresolved and captions the node as such", async () => {
+    harness.teardown();
+    harness.install(EMPTY_SEED, "owner");
+    harness.holdRecordList();
     await renderTile();
+    await carryHostlessChats([{ chatId: LEGACY_CHAT_ID, title: "Legacy" }]);
 
     await waitFor(() => {
       expect(
         screen.getByTestId(`comm-graph-node-${LEGACY_CHAT_ID}`),
       ).toBeDefined();
     });
-    // Rendered, marked, and NOT attributed to the app's active host - which
-    // would otherwise move the node (and reset that host's subscription,
-    // events and cursor) every time the user switched hosts elsewhere.
-    // `host-unknown` is a property of the agent's OWN record (a legacy chat
-    // predating `Chat.hostId`), never a subscription status, so it can never
+    // Assigning the serving computer would reset the node's subscription,
+    // events and cursor whenever the app connects to another computer.
+    // `host-unknown` is a property of the agent's OWN record (a chat a swap
+    // carried with no host), never a subscription status, so it can never
     // reach `snapshot.hosts` and the header's feed-health dot has no way to
     // roll it up - the node is the only place this can ever be surfaced, and
     // it stays captioned here even though the transport statuses do not.
@@ -1080,8 +1143,67 @@ describe("CommGraphTile", () => {
       `comm-graph-node-notice-${LEGACY_CHAT_ID}`,
     );
     expect(notice.textContent).toBe("Host unknown");
-    // No third subscription: an unresolved host is not a host to dial.
-    expect(Array.from(openedByHost.keys()).sort()).toEqual([HOST_A, HOST_B]);
+    // No subscription: an unresolved host is not a host to dial. Conclusive
+    // once the render has settled: the snapshot hook's effects hand the host
+    // set to the subscription managers, which call the opener synchronously,
+    // and no timer stands between a host set and its dial.
+    expect(openRequests).toEqual([]);
+  });
+
+  it("keeps a row pushed while the record list is held when the list answers", async () => {
+    harness.teardown();
+    harness.install(SEED, "owner");
+    const release = harness.holdRecordList();
+    await renderTile();
+    await pushResolvedChat(CHAT_ID, "Pushed while held", HOST_B);
+
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+
+    // "Reviewer" is a row only the list carries, so its node shows the list
+    // was applied before the pushed row's survival is read.
+    await waitFor(() => {
+      expect(screen.getByText("Reviewer")).toBeDefined();
+    });
+    expect(screen.getByText("Pushed while held")).toBeDefined();
+    expect(screen.queryByText("Orchestrator")).toBeNull();
+  });
+
+  it("opens the relay for the resolved host while a carried chat stays captioned 'Host unknown'", async () => {
+    harness.teardown();
+    harness.install(EMPTY_SEED, "owner");
+    harness.holdRecordList();
+    await renderTile();
+    await carryHostlessChats([{ chatId: LEGACY_CHAT_ID, title: "Legacy" }]);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`comm-graph-node-${LEGACY_CHAT_ID}`),
+      ).toBeDefined();
+    });
+    expect(openRequests).toEqual([]);
+
+    await pushResolvedChat(CHAT_ID, "Orchestrator", HOST_B);
+
+    await waitFor(() => {
+      expect(openRequests.map((request) => request.hostId)).toEqual([HOST_B]);
+    });
+    expect(openRequests.map((request) => request.epicId)).toEqual([EPIC_ID]);
+    expect(
+      screen
+        .getByTestId(`comm-graph-node-${LEGACY_CHAT_ID}`)
+        .getAttribute("data-host-status"),
+    ).toBe("host-unknown");
+    expect(
+      screen.getByTestId(`comm-graph-node-notice-${LEGACY_CHAT_ID}`)
+        .textContent,
+    ).toBe("Host unknown");
+    expect(
+      screen
+        .getByTestId(`comm-graph-node-${CHAT_ID}`)
+        .getAttribute("data-host-status"),
+    ).not.toBe("host-unknown");
   });
 
   // ONE relay serves every origin host now, so a degraded transport status
@@ -1184,16 +1306,21 @@ describe("CommGraphTile", () => {
     it("resolves a hostless epic the same way - there is no host-emptiness special case left to prove (Finding 38, superseded)", async () => {
       // The old `isFeedSettled` short-circuit that treated an empty host set
       // as pre-settled existed only to unblock Auto's measurement gate on a
-      // fully legacy epic. That gate is gone, so a hostless epic needs no
+      // fully hostless epic. That gate is gone, so a hostless epic needs no
       // special case at all: it resolves and draws exactly like any other.
       harness.teardown();
-      harness.install(seedAllHostlessDoc, "owner");
+      harness.install(EMPTY_SEED, "owner");
+      harness.holdRecordList();
 
       await renderOfficeTile();
+      await carryHostlessChats([
+        { chatId: CHAT_ID, title: "Orchestrator" },
+        { chatId: TUI_ID, title: "Reviewer" },
+      ]);
       await waitFor(() => {
         expect(screen.getByTestId("comm-graph-office-canvas")).toBeDefined();
       });
-      expect(Array.from(openedByHost.keys())).toEqual([]);
+      expect(openRequests).toEqual([]);
 
       setIntersecting(true);
       setOfficeCanvasSize(OFFICE_CANVAS);
@@ -2657,7 +2784,7 @@ describe("CommGraphTile", () => {
       // The whole point of the bench: no epic, no host, no chats - and a floor
       // with a thousand desks on it if you ask for one.
       harness.teardown();
-      harness.install(seedEmptyDoc, "owner");
+      harness.install(EMPTY_SEED, "owner");
       const restore = benchAt("?officeBench=12");
       try {
         await renderOfficeTile();

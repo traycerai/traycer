@@ -104,7 +104,7 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -182,15 +182,6 @@ const HELD_UPDATE: HeldManagedCommandUpdate = {
   heldAtMs: 20,
 };
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 let epicHandle: OpenedStoreForTest;
 
 let chatSession: ManagedCommandChatSessionStub;
@@ -209,6 +200,8 @@ function surfacesProps(): ChatLowerInteractionSurfacesProps {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -252,10 +245,6 @@ function surfacesProps(): ChatLowerInteractionSurfacesProps {
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -264,6 +253,7 @@ function surfacesProps(): ChatLowerInteractionSurfacesProps {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {
@@ -325,15 +315,7 @@ beforeEach(() => {
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,

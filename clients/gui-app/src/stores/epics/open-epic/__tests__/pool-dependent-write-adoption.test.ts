@@ -62,7 +62,6 @@ function swapPoolSession(
       {
         hostStamp: null,
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
         poolRecovery: true,
       },
     ),
@@ -811,7 +810,6 @@ it("refuses the dependent when matching raw rows arrive but its predecessor refu
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
     });
     reply.resolve({
       kind: "rejected",
@@ -945,7 +943,6 @@ it.each(rawPeerDescendantSchedules)(
         commentThreadUpserts: [],
         commentThreadRemovals: [],
         epicMeta: null,
-        roleClaims: null,
       });
       reply.resolve({ hostId: POOL_HOST_ID });
       const [predecessorOutcome, dependentOutcome] = await outcomes;
@@ -1066,7 +1063,6 @@ it.each(retryWitnessScenarios)(
         commentThreadUpserts: [],
         commentThreadRemovals: [],
         epicMeta: null,
-        roleClaims: null,
       });
       successor.handle.store.getState().retryWriteCommand(retryId);
       const settled = await originalOutcome;
@@ -1471,7 +1467,6 @@ it("refuses a delete when an authoritative coalesced delta moves X back under it
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
     });
     reply.resolve({ hostId: POOL_HOST_ID });
     const [predecessorOutcome, dependentOutcome] = await outcomes;

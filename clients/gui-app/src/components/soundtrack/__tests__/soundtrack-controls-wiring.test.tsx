@@ -191,8 +191,8 @@ describe("the controls under a real router's Settings overlay", () => {
             <SystemTabModalSurface
               active={{ kind: "settings", section: null }}
               editingTheme={false}
+              onPromote={null}
               onClose={() => undefined}
-              onPromote={() => undefined}
             />
           </DialogPrimitive.Root>
         ) : null}

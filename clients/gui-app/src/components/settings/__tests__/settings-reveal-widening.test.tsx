@@ -30,10 +30,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import {
-  resetSystemTabModalColdLoadForTests,
-  useSettingsPageBecomesModal,
-} from "@/stores/tabs/use-system-tab-modal";
+import { useSystemPageBecomesModal } from "@/stores/tabs/use-system-tab-modal";
 import {
   DESKTOP_WIDTH,
   PHONE_WIDTH,
@@ -65,7 +62,7 @@ const order: { modalMountsBeforePageUnmounts: boolean } = {
 };
 
 function Shell() {
-  useSettingsPageBecomesModal();
+  useSystemPageBecomesModal();
   const overlay = useRouterState({
     select: (state) => state.location.search.settingsOverlay === true,
   });
@@ -141,7 +138,6 @@ beforeEach(() => {
     handoffPending: false,
   });
   __resetTabNavigationControllerForTesting();
-  resetSystemTabModalColdLoadForTests();
 });
 
 afterEach(() => {

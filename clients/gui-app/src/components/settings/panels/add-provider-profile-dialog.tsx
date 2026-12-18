@@ -59,6 +59,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useProvidersStartLoginForClient } from "@/hooks/providers/use-providers-start-login-mutation";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import { useProvidersDestinationAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
 import { useProvidersCancelLoginForClient } from "@/hooks/providers/use-providers-cancel-login-mutation";
 import { useProvidersEnsurePackForClient } from "@/hooks/providers/use-providers-ensure-pack-mutation";
@@ -68,7 +69,7 @@ import { useRecolorProviderProfileForClient } from "@/hooks/providers/use-recolo
 import { useNameProfileRecordForClient } from "@/hooks/providers/use-name-profile-record-mutation";
 import { useRenameProviderProfileForClient } from "@/hooks/providers/use-rename-provider-profile-mutation";
 import { useOpenLink } from "@/lib/links/open-link";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import type { ProviderLoginStartCopy } from "@/components/providers/provider-login-start";
 import {
   ProviderLoginRefusalAction,
@@ -173,6 +174,14 @@ function linkHeldOff(reasons: {
 }
 
 interface AddProviderProfileDialogProps {
+  readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
+  readonly namedHostId?: string;
+  readonly validatedOutcomes?:
+    | {
+        readonly offersSignIns: boolean;
+        readonly reader: CachedProviderProfilesReader;
+      }
+    | undefined;
   readonly target: ProviderLoginTarget | null;
   readonly targetResult:
     | ((
@@ -211,6 +220,9 @@ export function SwitchAccountSignInDialog(
 }
 
 function ProviderProfileSignInDialog({
+  admitDispatch,
+  namedHostId,
+  validatedOutcomes,
   state,
   client,
   isLocalHost,
@@ -225,7 +237,9 @@ function ProviderProfileSignInDialog({
   readonly switchSourceProfileId: string | null;
 }): ReactNode {
   const openLink = useOpenLink();
-  const signInHostId = client === null ? null : client.getActiveHostId();
+  const getSignInHostId = (): string | null =>
+    namedHostId ?? client?.getActiveHostId() ?? null;
+  const signInHostId = getSignInHostId();
   const redialSignInHost = (): void => {
     if (signInHostId !== null) redialHostForRetry(signInHostId);
   };
@@ -263,11 +277,12 @@ function ProviderProfileSignInDialog({
   // receive the profile snapshot from before naming.
   const [namingCommittedProfile, setNamingCommittedProfile] =
     useState<ProviderProfile | null>(null);
-  const startLogin = useProvidersStartLoginForClient(client);
+  const startLogin = useProvidersStartLoginForClient(client, admitDispatch);
   const awaitLogin = useProvidersDestinationAwaitLoginForClient(
     {
       client,
-      getCacheHostId: () => client?.getActiveHostId() ?? null,
+      getCacheHostId: getSignInHostId,
+      admitDispatch,
     },
     target !== null,
   );
@@ -279,19 +294,21 @@ function ProviderProfileSignInDialog({
     client,
     submittedLoginCode.read,
     submittedLoginCode.clear,
+    admitDispatch,
   );
-  const touchLogin = useProvidersTouchLoginForClient(client);
-  const ensurePack = useProvidersEnsurePackForClient(client);
+  const touchLogin = useProvidersTouchLoginForClient(client, admitDispatch);
+  const ensurePack = useProvidersEnsurePackForClient(client, admitDispatch);
   const recolorProfile = useRecolorProviderProfileForClient(client);
   const supportsLoginOwnership = useProvidersLoginOwnershipForClient(client);
   const hostBlock = providerHostBlock(state, "sign-in-and-enable");
   const macosBlock = hostBlock?.kind === "macos" ? hostBlock : null;
-  const { offersSignIns, profileOutcomes } = useAddProfileOutcomes(
+  const { offersSignIns, profileOutcomes } = useAddProfileOutcomes({
     client,
-    state.providerId,
+    providerId: state.providerId,
     target,
     open,
-  );
+    validatedOutcomes,
+  });
   const flow = useProviderDestinationLoginFlow(
     {
       hostBlock,
@@ -651,16 +668,19 @@ function ProviderProfileSignInDialog({
  * computer that offers sign-ins by itself, by the list `state` came from (read
  * from the cache its caller keeps, never fetched here).
  */
-function useAddProfileOutcomes(
-  client: HostClient<HostRpcRegistry> | null,
-  providerId: ProviderCliState["providerId"],
-  target: ProviderLoginTarget | null,
-  open: boolean,
-): {
+function useAddProfileOutcomes(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly providerId: ProviderCliState["providerId"];
+  readonly target: ProviderLoginTarget | null;
+  readonly open: boolean;
+  readonly validatedOutcomes: AddProviderProfileDialogProps["validatedOutcomes"];
+}): {
   readonly offersSignIns: boolean;
   readonly profileOutcomes: CachedProviderProfilesReader | null;
 } {
-  const source = target === null ? client : null;
+  const { client, providerId, target, open, validatedOutcomes } = input;
+  const source =
+    target === null && validatedOutcomes === undefined ? client : null;
   const liveOffersSignIns = listOffersSignIns(useCachedProvidersList(source));
   const [offersSignInsAtOpen, setOffersSignInsAtOpen] = useState<
     boolean | null
@@ -670,6 +690,14 @@ function useAddProfileOutcomes(
   if (!open && offersSignInsAtOpen !== null) setOffersSignInsAtOpen(null);
   const offersSignIns = offersSignInsAtOpen ?? liveOffersSignIns;
   const reader = useCachedProviderProfilesReader(source, providerId);
+  if (validatedOutcomes !== undefined) {
+    return {
+      offersSignIns: validatedOutcomes.offersSignIns,
+      profileOutcomes: validatedOutcomes.offersSignIns
+        ? validatedOutcomes.reader
+        : null,
+    };
+  }
   return {
     offersSignIns: target !== null || offersSignIns,
     profileOutcomes: target === null && offersSignIns ? reader : null,

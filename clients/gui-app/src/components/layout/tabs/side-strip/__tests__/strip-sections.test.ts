@@ -280,7 +280,6 @@ describe("sectionTaskCount", () => {
       itemId: `tab-${epicId}`,
       stripIndex,
       section,
-      group: null,
       members: [
         {
           tab: epicTab(epicId),
@@ -349,7 +348,7 @@ describe("needsYouRowOf, the kind its chat is named by", () => {
   }
 
   function holdChats(epicId: string, rows: readonly ChatProjection[]): void {
-    const session = newEmptyEpicSession(epicId, "host-a");
+    const session = newEmptyEpicSession(epicId, "host-a").handle;
     session.store.setState({
       chats: {
         allIds: rows.map((row) => row.id),

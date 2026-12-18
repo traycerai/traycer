@@ -247,6 +247,8 @@ async function mountStagingComposer(
     const { submitDraft } = useChatComposerSubmit({
       taskId: epicId,
       draftAddress: { epicId, chatId },
+      draftStored: true,
+      textOnly: false,
       editorRef,
       pickerStore,
       toolbarStore,
@@ -321,6 +323,7 @@ export async function openStagingSend(
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

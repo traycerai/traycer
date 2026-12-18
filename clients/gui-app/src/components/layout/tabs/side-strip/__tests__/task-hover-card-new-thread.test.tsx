@@ -1,24 +1,43 @@
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   forgetChatCreatedHere,
   noteChatCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
+import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
+import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import { TaskPanelScrollerContext } from "@/components/task-bots/task-panel/task-rail-context";
+import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
 import { TaskHoverCard } from "../task-hover-card";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -38,22 +57,37 @@ const OWNER = "owner-1";
 
 const closedTask = vi.hoisted((): { rows: unknown[] } => ({ rows: [] }));
 
-vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
   useCloudChatViewerId: () => "owner-1",
 }));
-vi.mock("@/hooks/host/use-effective-host-id", () => ({
+vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-effective-host-id")
+  >()),
   useEffectiveHostId: () => "test-host",
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
   useHostClientForHostId: () => ({}),
 }));
-vi.mock("@/hooks/host/use-host-query", () => ({
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
   useHostQuery: () => ({
     data: { kind: "snapshot", chats: closedTask.rows },
     isError: false,
     fetchStatus: "idle",
   }),
 }));
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
 vi.mock("../task-card-status", () => ({ TaskCardStatus: () => null }));
 
 const DONE: ChatMigrationResult = {
@@ -62,7 +96,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -78,8 +112,11 @@ function signIn(userId: string | null): void {
 }
 
 beforeEach(() => {
+  taskPanelLayout.reset();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   signIn(null);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   signIn(OWNER);
   recordNegotiatedHostManifest(SESSION_HOST, {
@@ -92,7 +129,13 @@ afterEach(() => {
   coolAllEpics();
   resetNegotiatedManifests();
   signIn(null);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useLeftPanelStore.setState({
+    activePanelIdByTabId: {},
+    mainCollapsedByTabId: {},
+  });
   closedTask.rows = [];
 });
 
@@ -111,6 +154,7 @@ function renderCard(taskId: string): void {
             servingHostId: null,
             tabId: "tab-1",
             factoryBadge: null,
+            environmentName: null,
             close: {
               label: "Close",
               testId: "tab-close-task-1",
@@ -176,7 +220,11 @@ describe("the hover card of an open task", () => {
   it.each([
     [
       "is named unchecked",
-      { uncheckedChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }] },
+      {
+        uncheckedChatIds: [
+          { ownerUserId: OWNER, chatId: "bot-1", reason: "no-evidence" },
+        ],
+      },
     ],
     ["is being updated", { kindlessAreUpdating: true }],
   ] as const)(
@@ -200,32 +248,11 @@ describe("the hover card of an open task, under a bot with no stated kind that a
     forgetChatCreatedHere("bot-1");
   });
 
-  it("offers New thread under a chat the lane names exempt", () => {
-    openTaskWithKindlessBot();
-    renderCard(OPEN_TASK);
-
-    setResult({
-      kindlessAreUpdating: true,
-      exemptChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }],
-    });
-
-    expect(offersNewThread()).toBe(true);
-  });
-
   it("offers New thread under a chat this window made", () => {
     noteChatCreatedHere("bot-1");
     openTaskWithKindlessBot();
 
     renderCard(OPEN_TASK);
-
-    expect(offersNewThread()).toBe(true);
-  });
-
-  it("offers New thread under a team computer's chat, which its host says it never sorts", () => {
-    openTaskWithKindlessBot();
-    renderCard(OPEN_TASK);
-
-    setResult({ sortsChats: false });
 
     expect(offersNewThread()).toBe(true);
   });
@@ -292,7 +319,7 @@ function startedBy(chatId: string, starterUserId: string): void {
     handle.store.setState({
       chatRecordStarters: {
         ...held,
-        [chatRecordKey(OWNER, chatId)]: starterUserId,
+        [chatRecordKey(OWNER, SESSION_HOST, chatId)]: starterUserId,
       },
     });
   });
@@ -331,13 +358,13 @@ describe("the hover card's links to the task's column panels", () => {
     startedBy("thread-1", OWNER);
   }
 
-  function switchOff(...regions: ReadonlyArray<"railBots" | "railThreads">) {
+  function switchOff(...regions: ReadonlyArray<"railBots">) {
     for (const region of regions) {
       useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
     }
   }
 
-  it("offers the full panel, the remaining bots and the Threads link while their panels show", () => {
+  it("offers the full panel, the remaining bots and the Threads link", () => {
     openTaskWithMoreBotsAndAThread();
     renderCard(OPEN_TASK);
 
@@ -346,6 +373,11 @@ describe("the hover card's links to the task's column panels", () => {
     ).not.toBeNull();
     expect(screen.getByText("1 more bot")).not.toBeNull();
     expect(screen.getByText("Threads")).not.toBeNull();
+    expect(
+      screen
+        .getByText("Threads")
+        .parentElement?.querySelector(".lucide-thread-spool"),
+    ).not.toBeNull();
   });
 
   it("keeps every link when a stored layout hides Bots, which the rail always draws", () => {
@@ -359,16 +391,97 @@ describe("the hover card's links to the task's column panels", () => {
     expect(screen.getByText("1 more bot")).not.toBeNull();
   });
 
-  it("keeps the Threads link while Threads is off, as Bots shows the threads then", () => {
-    openTaskWithMoreBotsAndAThread();
-    switchOff("railThreads");
-    renderCard(OPEN_TASK);
+  it.each(["mine", "all"] as const)(
+    "clears Bots search and shows the unread thread when the Threads row is clicked, preserving %s",
+    (filter) => {
+      openTaskWithMoreBotsAndAThread();
+      const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+      if (handle === null) throw new Error("the task is not open");
+      handleHostIds.set(handle, SESSION_HOST);
+      act(() => {
+        handle.store.setState({ snapshotLoaded: true });
+      });
+      const tabId = useEpicCanvasStore
+        .getState()
+        .openEpicTab(OPEN_TASK, "Task");
+      useTaskPanelStore.getState().setThreadFilter(tabId, filter);
+      useLeftPanelStore.setState({
+        activePanelIdByTabId: { [tabId]: "artifacts" },
+        mainCollapsedByTabId: { [tabId]: true },
+      });
 
-    expect(screen.getByText("Threads")).not.toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Open the full panel" }),
-    ).not.toBeNull();
-  });
+      function MountedBots(): ReactNode {
+        const bots = useOpenTaskBots(OPEN_TASK);
+        const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+        return (
+          <div ref={setScroller}>
+            <TaskPanelScrollerContext value={scroller}>
+              <TaskPanelBotsTab
+                epicId={OPEN_TASK}
+                tabId={tabId}
+                sessionHostId={SESSION_HOST}
+                bots={bots}
+                frontBotId={null}
+              />
+            </TaskPanelScrollerContext>
+          </div>
+        );
+      }
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <EpicSessionContext value={handle}>
+              <TaskPanelDrawerContext value={null}>
+                <TaskHoverCard
+                  task={{
+                    id: OPEN_TASK,
+                    title: "A task",
+                    onOpen: () => undefined,
+                    servingHostId: null,
+                    tabId,
+                    factoryBadge: null,
+                    environmentName: null,
+                    close: {
+                      label: "Close",
+                      testId: "tab-close-task-1",
+                      disabled: false,
+                      onClose: () => undefined,
+                    },
+                  }}
+                />
+                <MountedBots />
+              </TaskPanelDrawerContext>
+            </EpicSessionContext>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+
+      const search = screen.getByTestId<HTMLInputElement>(
+        "task-panel-bots-search-input",
+      );
+      fireEvent.change(search, { target: { value: "zzz-no-match" } });
+      expect(search.value).toBe("zzz-no-match");
+      expect(screen.queryByTestId("task-panel-thread-row")).toBeNull();
+
+      fireEvent.click(screen.getByText("Threads"));
+
+      expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+        "bots",
+      );
+      expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
+      expect(search.value).toBe("");
+      expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+        "A thread",
+      );
+      expect(useTaskPanelStore.getState().threadFilterByTabId[tabId]).toBe(
+        filter,
+      );
+    },
+  );
 });
 
 describe("the hover card's unread threads", () => {

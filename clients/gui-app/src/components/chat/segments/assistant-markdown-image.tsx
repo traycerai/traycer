@@ -18,6 +18,10 @@ import {
 } from "./attachment-image";
 import { base64ToBytes, bytesToBase64 } from "@/lib/composer/image-base64";
 import {
+  decodedLocalImageSource,
+  findAssistantImageResolution,
+} from "@/lib/images/assistant-image-resolution";
+import {
   MAX_SVG_SOURCE_LENGTH,
   sanitizeUntrustedSvg,
 } from "@/lib/images/untrusted-svg";
@@ -27,8 +31,6 @@ const RASTER_DATA_URL_PREFIX_PATTERN =
 const NON_BASE64_CHARACTER_PATTERN = /[^a-z\d+/]/i;
 const SVG_DATA_URL_PREFIX_LENGTH = "data:image/svg+xml".length;
 const SVG_DATA_URL_PATTERN = /^data:image\/svg\+xml(?:[;,])/i;
-const URI_SCHEME_PATTERN = /^[a-z][a-z\d+.-]*:/i;
-const WINDOWS_PATH_PATTERN = /^(?:[a-z]:[\\/]|\\\\)/i;
 const MAX_ASSISTANT_IMAGE_PIXELS = 32 * 1024 * 1024;
 
 type AssistantImageSource =
@@ -95,14 +97,8 @@ function classifyAssistantImageSource(src: string): AssistantImageSource {
     }
     return { kind: "data-raster", src: trimmed };
   }
-  const decoded = decodeImageSource(trimmed);
-  if (
-    /^file:/i.test(decoded) ||
-    WINDOWS_PATH_PATTERN.test(decoded) ||
-    !URI_SCHEME_PATTERN.test(decoded)
-  ) {
-    return { kind: "local", src: decoded };
-  }
+  const local = decodedLocalImageSource(trimmed);
+  if (local !== null) return { kind: "local", src: local };
   return { kind: "unsupported", src: trimmed };
 }
 
@@ -165,14 +161,6 @@ function classifySvgDataUrl(src: string): AssistantImageSource {
     };
   } catch {
     return { kind: "invalid-data", src };
-  }
-}
-
-function decodeImageSource(source: string): string {
-  try {
-    return decodeURIComponent(source);
-  } catch {
-    return source;
   }
 }
 
@@ -326,7 +314,11 @@ function AssistantMarkdownImage(props: AssistantMarkdownImageProps): ReactNode {
       />
     );
   }
-  const resolution = findResolution(props.context.resolutions, source.src);
+  const resolution = findAssistantImageResolution(
+    props.context.resolutions,
+    source.src,
+    (resolution) => resolution.entry,
+  );
   if (source.kind === "https") {
     if (resolution !== null) {
       return renderImageResolution(resolution, props.alt);
@@ -429,27 +421,6 @@ function renderImageResolution(
       alt={alt}
       reason={resolutionFailureReason(resolution.entry.state)}
     />
-  );
-}
-
-function findResolution(
-  resolutions: ReadonlyArray<AssistantMarkdownImageResolution>,
-  source: string,
-): AssistantMarkdownImageResolution | null {
-  let decoded = source;
-  try {
-    decoded = decodeURIComponent(source);
-  } catch {
-    // The host preserves malformed percent escapes as-authored.
-  }
-  return (
-    resolutions.find(
-      (resolution) =>
-        resolution.entry.source === source ||
-        resolution.entry.source === decoded ||
-        resolution.entry.canonicalSource === source ||
-        resolution.entry.canonicalSource === decoded,
-    ) ?? null
   );
 }
 

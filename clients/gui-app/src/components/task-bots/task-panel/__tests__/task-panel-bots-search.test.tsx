@@ -40,6 +40,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import { chatRow } from "../../chat-rows";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -257,7 +258,9 @@ describe("TaskPanelBotsTab task search", () => {
     // The second line comes once the host has answered with nothing.
     await screen.findByText("…and no messages match.");
     const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
-    expect(empty.getByText("No bots or chats match your search.")).toBeTruthy();
+    expect(
+      empty.getByText("No bots or threads match your search."),
+    ).toBeTruthy();
     expect(empty.getByText("…and no messages match.")).toBeTruthy();
     expect(empty.getByRole("button", { name: /^All tasks/ })).toBeTruthy();
   });
@@ -448,7 +451,9 @@ describe("TaskPanelBotsTab task search", () => {
     await enterQuery(user, "passage");
     await screen.findByText("…and no messages match.");
     expect(
-      screen.queryByRole("region", { name: "Other chats in this task" }),
+      screen.queryByRole("region", {
+        name: "Other bots and threads in this task",
+      }),
     ).toBeNull();
     expect(screen.queryByTestId("task-panel-bots-search-message")).toBeNull();
   });
@@ -487,7 +492,7 @@ describe("TaskPanelBotsTab task search", () => {
     render(<SearchPanel />);
     await user.type(searchInput(), "shipped");
     const region = await screen.findByRole("region", {
-      name: "Other chats in this task",
+      name: "Other bots and threads in this task",
     });
     await user.click(
       within(region).getByRole("button", { name: /Lone reply thread/ }),
@@ -519,7 +524,7 @@ describe("TaskPanelBotsTab task search", () => {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
             counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
@@ -607,7 +612,9 @@ describe("TaskPanelBotsTab task search", () => {
     await enterQuery(user, "passage");
     await screen.findByText("…and no messages match.");
     const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
-    expect(empty.getByText("No bots or chats match your search.")).toBeTruthy();
+    expect(
+      empty.getByText("No bots or threads match your search."),
+    ).toBeTruthy();
     expect(empty.getByText("…and no messages match.")).toBeTruthy();
   });
 
@@ -689,7 +696,7 @@ describe("TaskPanelBotsTab task search", () => {
     const thread = results.getByRole("button", {
       name: /^Thread of Needle helper:\s*Zeta review$/,
     });
-    expect(thread.querySelector(".lucide-messages-square")).not.toBeNull();
+    expect(thread.querySelector(".lucide-thread-spool")).not.toBeNull();
     expect(thread.querySelector(".lucide-bot-message-square")).toBeNull();
   });
 
@@ -781,7 +788,7 @@ describe("TaskPanelBotsTab task search", () => {
       await user.type(searchInput(), "passage");
       await screen.findAllByTestId("task-panel-bots-search-message");
       return screen.queryByRole("region", {
-        name: "Other chats in this task",
+        name: "Other bots and threads in this task",
       });
     }
 
@@ -836,18 +843,13 @@ describe("TaskPanelBotsTab task search", () => {
     await user.type(searchInput(), "Needle");
     await screen.findByTestId("task-panel-bots-search-result");
     act(() => {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
-      requestPanelChatReveal(tabId, BOT_ID, "threads");
-    });
-    expect(searchInput().value).toBe("Needle");
-    act(() => {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "threads");
-      requestPanelChatReveal(tabId, BOT_ID, "bots");
+      useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
+      requestPanelChatReveal(tabId, BOT_ID);
     });
     expect(searchInput().value).toBe("Needle");
     act(() => {
       useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
-      requestPanelChatReveal(tabId, BOT_ID, "bots");
+      requestPanelChatReveal(tabId, BOT_ID);
     });
     expect(searchInput().value).toBe("");
     expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(
@@ -859,7 +861,6 @@ describe("TaskPanelBotsTab task search", () => {
     panel.teammates = teammateTaskBots(
       [teammateRow(BOT_ID, { chatKind: "bot" })],
       {
-        statesKinds: true,
         artifactIds: [],
       },
     );
@@ -868,7 +869,16 @@ describe("TaskPanelBotsTab task search", () => {
     const teammate = screen.getByTestId("task-panel-teammate-bot-row");
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("the task is not open");
-    act(() => revealChatInTaskPanel(handle, tabId, BOT_ID));
+    act(() => {
+      const chat = chatRow(handle.store.getState().chats.byId, BOT_ID);
+      revealChatInTaskPanel(handle, tabId, {
+        kind: "chat",
+        id: BOT_ID,
+        hostId: chat?.hostId ?? handle.hostId,
+        userId: chat?.userId ?? null,
+        published: false,
+      });
+    });
     expect(own.getAttribute("data-sidebar-reveal-highlighted")).toBe("true");
     expect(teammate.getAttribute("data-sidebar-reveal-highlighted")).toBeNull();
   });
@@ -887,7 +897,6 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
 
   it("marks a teammate's not-updated bot Not updated yet, and says the notice once, with the collaborator's name, as the tooltip on focus", async () => {
     panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
-      statesKinds: true,
       artifactIds: [],
     });
 
@@ -905,7 +914,6 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
 
   it("keeps the notice for a screen reader in the result where tooltips are off", async () => {
     panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
-      statesKinds: true,
       artifactIds: [],
     });
     panel.tooltipsSuppressed = true;
@@ -917,7 +925,6 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
 
   it("shows the whole notice visibly under the mark in the phone drawer", async () => {
     panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
-      statesKinds: true,
       artifactIds: [],
     });
     panel.inDrawer = true;
@@ -932,7 +939,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("keeps a labelled teammate bot's line and gives it no mark", async () => {
     panel.teammates = teammateTaskBots(
       [teammateRow("their-labelled", { chatKind: "bot" })],
-      { statesKinds: true, artifactIds: [] },
+      { artifactIds: [] },
     );
 
     const result = await searchFor("their-labelled");

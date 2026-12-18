@@ -19,7 +19,7 @@ import {
   type SettingsSection,
   type SettingsSectionGroupId,
 } from "@/lib/settings-sections";
-import { useKeybindingStore } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { withSubpageLabels } from "@/lib/commands/sub-page-keywords";
 import type {
   CommandContext,
@@ -31,9 +31,7 @@ import type {
 export const navigationSource: ReactCommandSource = {
   id: "navigation",
   useItems: (ctx: CommandContext) => {
-    const settingsChord = useKeybindingStore(
-      (state) => state.bindings["app.settings.open"] ?? null,
-    );
+    const settingsChord = useShownChord("app.settings.open");
     const sectionItems = SETTINGS_SUBPAGE.useItems(ctx);
     return useMemo<ReadonlyArray<CommandItem>>(() => {
       const items: Array<CommandItem> = [];

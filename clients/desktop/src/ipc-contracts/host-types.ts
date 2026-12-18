@@ -117,6 +117,7 @@ export type {
   SandboxFetchResult,
   SandboxCostsFetchResult,
   SandboxLifecycleVerbFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
   TraycerModelsFetchResult,
@@ -135,9 +136,7 @@ export type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-export type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 export type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,

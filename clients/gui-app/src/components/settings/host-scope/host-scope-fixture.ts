@@ -118,6 +118,7 @@ export function buildAutomationHostScopeOptionFixture(input: {
         updating: input.updating,
       }),
     ],
+    sandboxListFailed: false,
     nowMs: 0,
   }).find((option) => option.hostId === hostId);
   if (host === undefined) throw new Error("The sandbox host was not built");
@@ -141,8 +142,11 @@ export function hostScopeFixture(overrides: Partial<HostScope>): HostScope {
     overrides.host === undefined
       ? hostScopeOptionFixture({ hostId: "host-a" })
       : overrides.host;
+  const hosts = overrides.hosts ?? (host === null ? [] : [host]);
   return {
-    hosts: host === null ? [] : [host],
+    hosts,
+    readHostAtDispatch: (hostId) =>
+      hosts.find((option) => option.hostId === hostId) ?? null,
     host,
     hostId: host?.hostId ?? null,
     hostLabel: host?.name ?? "No host",
@@ -159,13 +163,7 @@ export function hostScopeFixture(overrides: Partial<HostScope>): HostScope {
     // tested against it took branches they never take in the app.
     status: host === null ? "unreachable" : "following",
     client: null,
-    // False by default for the same reason `client` is null: a suite about
-    // the fallback lane must say so explicitly, and every other suite keeps
-    // the plain-RPC branches production takes on a current host.
-    localMaintenanceFallback: false,
     setHostId: () => undefined,
-    makeActive: () => Promise.resolve(false),
-    isActivating: false,
     isLoading: false,
     listsFailed: false,
     retryLists: () => undefined,
@@ -220,7 +218,6 @@ export function hostOptionsFixture(
   return {
     hosts,
     readHosts: () => hosts,
-    activeHostId: hosts[0]?.hostId ?? null,
     isLoading: false,
     directoryResolved: true,
     directoryFailed: false,

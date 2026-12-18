@@ -1,9 +1,3 @@
-import {
-  commitTaskSelection,
-  selectRoute,
-  abandonTaskOpen,
-} from "@/lib/perf/task-open";
-import { telemetryEnabled } from "@/lib/perf/perf-telemetry";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
@@ -35,7 +29,9 @@ import {
   resolveTabIdForPhaseMigration,
   useEpicCanvasStore,
   prepareGuardedEpicTab,
+  type GuardedEpicTabClaim,
 } from "@/stores/epics/canvas/store";
+import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import {
   isOpenLandingDraft,
   landingDraftLeftToMirror,
@@ -62,7 +58,6 @@ import {
   focusLayoutRef,
   focusSplitSide,
   pairLayoutRefs,
-  moveStripItem,
   reorderStripItem,
   removeLayoutRef,
   repairLayout,
@@ -75,7 +70,7 @@ import {
   type PersistedTabStripLayout,
   type CreateEmptySplitArgs,
   type PairLayoutArgs,
-  type MoveItemArgs,
+  type ReorderItemArgs,
   type ResizeSplitArgs,
   type SplitSide,
   type SplitSideName,
@@ -92,7 +87,6 @@ import {
 } from "@/stores/tabs/strip-motion";
 import type { TabRef } from "@/stores/tabs/types";
 import { canMutateTabSplits } from "@/stores/tabs/tab-split-compatibility";
-import { stripItemGroupId } from "@/stores/tabs/tab-groups";
 import {
   isTabCloseLocked,
   isTabStructurallyLocked,
@@ -144,12 +138,6 @@ export interface CreateEpicForSplitCommand extends CreateDraftForSplitCommand {
 export interface CreatePhaseMigrationForSplitCommand extends CreateDraftForSplitCommand {
   readonly phaseId: string;
   readonly name: string | undefined;
-}
-
-export interface CreateSystemForSplitCommand extends CreateDraftForSplitCommand {
-  readonly systemKind: "history" | "settings";
-  readonly name: string;
-  readonly lastPath: string;
 }
 
 /**
@@ -237,6 +225,8 @@ export type CoordinatedTabActivationTarget =
       readonly systemKind: "history" | "settings";
       readonly name: string;
       readonly lastPath: string;
+      /** The person moved the modal into this tab ("Open as a tab"). */
+      readonly openedAsTab?: true;
     }
   /**
    * The fixed Home tab. It owns no strip item, so activating it is purely a
@@ -290,8 +280,6 @@ function authoritativeLayout(): PersistedTabStripLayout {
     activeItemId: state.activeItemId,
     systemTabs: state.systemTabs,
     activationHistory: state.activationHistory,
-    customizations: state.customizations,
-    groups: state.groups,
   };
 }
 
@@ -400,6 +388,26 @@ function primaryFailure(failures: ReadonlyArray<Error>): Error | null {
   return primary;
 }
 
+/**
+ * The record a guarded replacement opens: the draft's reservation as it is,
+ * or a fresh tab and canvas prepared for this call (`prepared`).
+ */
+function guardedEpicSource(
+  command: ReplaceDraftWithEpicCommand,
+  reservedTab: EpicViewTab | null,
+): {
+  readonly tab: EpicViewTab;
+  readonly prepared: GuardedEpicTabClaim | null;
+} {
+  if (reservedTab !== null) return { tab: reservedTab, prepared: null };
+  const prepared = prepareGuardedEpicTab(
+    command.epicTabId,
+    command.epicId,
+    command.epicName,
+  );
+  return { tab: prepared.tab, prepared };
+}
+
 function sourceHasRef(ref: TabRef): boolean {
   if (ref.kind === "epic") {
     const canvas = useEpicCanvasStore.getState();
@@ -478,9 +486,6 @@ function markRestoredStripItems(input: {
       );
       return reopened !== undefined && fresh ? [reopened] : [];
     }),
-    returningGroupIds: Object.keys(restored.groups ?? {}).filter(
-      (groupId) => previous.groups?.[groupId] === undefined,
-    ),
     glowRef: input.glowRef,
   });
 }
@@ -491,25 +496,6 @@ function focusedRef(layout: PersistedTabStripLayout): TabRef | null {
   if (active.kind === "tab") return active.ref;
   const side = active.focusedSide === "left" ? active.left : active.right;
   return side.kind === "tab" ? side.ref : null;
-}
-
-function noteSelectionChange(
-  layout: PersistedTabStripLayout,
-  previous: TabRef | null,
-  started: number | null,
-): void {
-  if (started !== null) {
-    const next = focusedRef(layout);
-    if (
-      next?.kind === "epic" &&
-      (previous?.kind !== "epic" || previous.id !== next.id)
-    ) {
-      const tab = useEpicCanvasStore.getState().tabsById[next.id];
-      if (tab) commitTaskSelection(tab.epicId, next.id, started);
-    } else if (next?.kind !== "epic" && previous?.kind === "epic") {
-      abandonTaskOpen();
-    }
-  }
 }
 
 function coordinatedSelection(
@@ -780,8 +766,8 @@ export class TabCommandCoordinator {
     return true;
   }
 
-  /** A strip drop: the item moves, and takes the group the drop landed in. */
-  moveStripItem(command: MoveItemArgs): boolean {
+  /** A strip drop: the item moves to where it was dropped. */
+  moveStripItem(command: ReorderItemArgs): boolean {
     const layout = currentLayout();
     const item = layout.items.find(
       (candidate) => candidate.id === command.itemId,
@@ -794,7 +780,7 @@ export class TabCommandCoordinator {
     ) {
       return false;
     }
-    const next = moveStripItem(layout, command);
+    const next = reorderStripItem(layout, command);
     if (next === layout) return false;
     this.execute({
       layout: next,
@@ -844,7 +830,7 @@ export class TabCommandCoordinator {
   }
 
   /**
-   * Keeps a fixed entry's tab first in the strip, alone and in no group,
+   * Keeps a fixed entry's tab first in the strip, alone,
    * where its owner draws it beside Home. The one move a structurally locked
    * ref takes: the lock keeps every gesture from moving it, and this puts it
    * back after a restore or a reconciliation appended it. A ref that was
@@ -861,18 +847,8 @@ export class TabCommandCoordinator {
       found.kind === "split" ? separateSplit(layout, found.id) : layout;
     const item = findStripItemForRef(alone, ref);
     if (item?.kind !== "tab") return false;
-    if (
-      alone === layout &&
-      layout.items[0]?.id === item.id &&
-      stripItemGroupId(item, layout.customizations) === null
-    ) {
-      return false;
-    }
-    const next = moveStripItem(alone, {
-      itemId: item.id,
-      targetIndex: 0,
-      groupId: null,
-    });
+    if (alone === layout && layout.items[0]?.id === item.id) return false;
+    const next = reorderStripItem(alone, { itemId: item.id, targetIndex: 0 });
     if (next === layout) return false;
     this.execute({
       layout: next,
@@ -1100,39 +1076,6 @@ export class TabCommandCoordinator {
     return ref;
   }
 
-  createSystemForSplit(command: CreateSystemForSplitCommand): TabRef | null {
-    const ref: TabRef = { kind: command.systemKind, id: command.systemKind };
-    const layout = currentLayoutForFillableSplit(command);
-    if (layout.systemTabs[command.systemKind] !== null) return null;
-    const withSystem = {
-      ...layout,
-      systemTabs: {
-        ...layout.systemTabs,
-        [command.systemKind]: {
-          id: command.systemKind,
-          kind: command.systemKind,
-          name: command.name,
-          lastPath: command.lastPath,
-        },
-      },
-    };
-    const next = replaceFillableSide(
-      withSystem,
-      { ...command, ref },
-      canFillSplitRef,
-    );
-    if (next === withSystem) return null;
-    this.execute({
-      layout: next,
-      reservedAdditions: [ref],
-      pendingRemovals: [],
-      projectSourceCompatibility: true,
-      applySources: () => undefined,
-      applyRemovals: () => undefined,
-    });
-    return ref;
-  }
-
   /**
    * Reservation-first activation boundary for ordinary top-level navigation.
    * Resolution is read-only until `execute` installs the ledger; a ref absent
@@ -1241,6 +1184,11 @@ export class TabCommandCoordinator {
       kind: target.systemKind,
       id: target.systemKind,
     };
+    // A tab the person opened from its modal stays one: activating it again
+    // must not turn it back into the phone's page.
+    const openedAsTab =
+      target.openedAsTab === true ||
+      layout.systemTabs[target.systemKind]?.openedAsTab === true;
     const withSystem = {
       ...layout,
       systemTabs: {
@@ -1250,6 +1198,7 @@ export class TabCommandCoordinator {
           kind: target.systemKind,
           name: target.name,
           lastPath: target.lastPath,
+          ...(openedAsTab ? { openedAsTab: true as const } : {}),
         },
       },
     };
@@ -1508,6 +1457,11 @@ export class TabCommandCoordinator {
   /** Transfer the source before publishing its replacement in the strip. */
   replaceDraftWithEpicGuarded(input: {
     readonly command: ReplaceDraftWithEpicCommand;
+    /**
+     * The record the draft's task surface has drawn from since its Send
+     * (`reserveEpicTab`), opened as it is rather than replaced, or `null`.
+     */
+    readonly reservedTab: EpicViewTab | null;
     readonly current: () => boolean;
     readonly postConsumeCurrent: () => boolean;
     readonly consume: () => "consumed" | "veto" | "uncertain";
@@ -1516,6 +1470,7 @@ export class TabCommandCoordinator {
   }): GuardedDraftEpicResult {
     const {
       command,
+      reservedTab,
       current,
       postConsumeCurrent,
       consume,
@@ -1532,16 +1487,38 @@ export class TabCommandCoordinator {
     const activateOriginal =
       originalSelected !== null &&
       tabRefKey(originalSelected) === tabRefKey(previous);
-    if (
-      findStripItemForRef(original, nextRef) !== null ||
-      useEpicCanvasStore.getState().tabsById[command.epicTabId] !== undefined
-    )
+    /** No record under the tab id but the exact, unopened reservation. */
+    const sourceUnclaimed = (): boolean => {
+      const canvas = useEpicCanvasStore.getState();
+      const record = canvas.tabsById[command.epicTabId];
+      if (reservedTab === null) return record === undefined;
+      return (
+        record === reservedTab &&
+        !canvas.openTabOrder.includes(command.epicTabId)
+      );
+    };
+    if (findStripItemForRef(original, nextRef) !== null || !sourceUnclaimed())
       return { kind: "veto" };
-    const claim = prepareGuardedEpicTab(
-      command.epicTabId,
-      command.epicId,
-      command.epicName,
+    const { tab: sourceTab, prepared } = guardedEpicSource(
+      command,
+      reservedTab,
     );
+    const openSource = (): boolean =>
+      prepared === null
+        ? useEpicCanvasStore.getState().adoptReservedEpicTab(sourceTab)
+        : useEpicCanvasStore.getState().openGuardedEpicTab(prepared);
+    /** A reservation's canvas is the one drawn into it since the Send. */
+    const discardSource = (): boolean => {
+      const canvas =
+        prepared?.canvas ??
+        useEpicCanvasStore.getState().canvasByTabId[command.epicTabId];
+      return (
+        canvas !== undefined &&
+        useEpicCanvasStore
+          .getState()
+          .discardGuardedEpicTab({ tab: sourceTab, canvas })
+      );
+    };
     const result: {
       veto: boolean;
       uncertain: boolean;
@@ -1560,8 +1537,9 @@ export class TabCommandCoordinator {
     const exactSource = (): boolean => {
       const canvas = useEpicCanvasStore.getState();
       return (
-        canvas.tabsById[command.epicTabId] === claim.tab &&
-        canvas.canvasByTabId[command.epicTabId] === claim.canvas &&
+        canvas.tabsById[command.epicTabId] === sourceTab &&
+        (prepared === null ||
+          canvas.canvasByTabId[command.epicTabId] === prepared.canvas) &&
         canvas.openTabOrder.includes(command.epicTabId)
       );
     };
@@ -1592,8 +1570,16 @@ export class TabCommandCoordinator {
         exactSource() &&
         useEpicCanvasStore.getState().activeTabId !== command.epicTabId
       )
-        useEpicCanvasStore.getState().discardGuardedEpicTab(claim);
-      this.ledger = { ...this.ledger, reconciliationDirty: true };
+        discardSource();
+      // The compatibility projection includes outstanding additions. A
+      // vetoed reservation has a canvas record but no place in the strip.
+      const additions = new Map(this.ledger.reservedAdditions);
+      additions.delete(tabRefKey(nextRef));
+      this.ledger = {
+        ...this.ledger,
+        reservedAdditions: additions,
+        reconciliationDirty: true,
+      };
     };
     const transferred = (): boolean =>
       postConsumeCurrent() && noReplacementRow();
@@ -1622,7 +1608,7 @@ export class TabCommandCoordinator {
           return currentLayout();
         }
         if (
-          !useEpicCanvasStore.getState().openGuardedEpicTab(claim) ||
+          !openSource() ||
           !transferred() ||
           !exactSource() ||
           !originalPlacement()
@@ -1662,12 +1648,7 @@ export class TabCommandCoordinator {
       projectSourceCompatibility: true,
       applySources: () => undefined,
       applyRemovals: () => {
-        if (
-          !current() ||
-          !originalPlacement() ||
-          useEpicCanvasStore.getState().tabsById[command.epicTabId] !==
-            undefined
-        ) {
+        if (!current() || !originalPlacement() || !sourceUnclaimed()) {
           result.veto = true;
           discardUnplaced();
           return;
@@ -1749,9 +1730,7 @@ export class TabCommandCoordinator {
           applySources: () => undefined,
           applyRemovals: () => {
             if (isTabCloseLocked(nextRef) || !unchanged()) return;
-            removed.exact = useEpicCanvasStore
-              .getState()
-              .discardGuardedEpicTab(claim);
+            removed.exact = discardSource();
             if (removed.exact)
               this.ledger = { ...this.ledger, reconciliationDirty: true };
           },
@@ -1783,7 +1762,7 @@ export class TabCommandCoordinator {
    * Re-key the strip item of `previousDraftId` onto a successor row that a
    * HOST document supplies (a re-mint, or a fork made on another device,
    * whose `supersedes` names the row open here), keeping the item's strip
-   * position and group. Order inside the transaction: `installNext` runs
+   * position. Order inside the transaction: `installNext` runs
    * FIRST, putting the successor in the store (a `false` aborts before
    * anything moves); the strip item is then re-keyed onto it; the previous
    * row is retired locally last, so the host's following `delete` frame
@@ -2043,7 +2022,6 @@ export class TabCommandCoordinator {
         return {
           ...focusLayoutRef(layout, survivor),
           activationHistory: layout.activationHistory,
-          groups: layout.groups,
         };
       },
       reservedAdditions: refs,
@@ -2278,12 +2256,6 @@ export class TabCommandCoordinator {
    * before the normal transaction finalizer projects compatibility state.
    */
   restoreHydratedLayout(layout: PersistedTabStripLayout): void {
-    const restored = focusedRef(layout);
-    if (restored?.kind === "epic") {
-      const tab = useEpicCanvasStore.getState().tabsById[restored.id];
-      if (tab)
-        selectRoute({ epicId: tab.epicId, tabId: restored.id }, "restore");
-    }
     const sourceKeys = new Set(tabSourceRefs().map(tabRefKey));
     const current = currentLayout();
     const missing = flattenLayoutRefs(layout).filter(
@@ -2393,8 +2365,6 @@ export class TabCommandCoordinator {
     if (this.ledger.suppressionDepth > 0) {
       throw new Error("Tab commands cannot be re-entered during a transaction");
     }
-    const started = telemetryEnabled() ? performance.now() : null;
-    const previous = started === null ? null : focusedRef(currentLayout());
     const failures: Error[] = [];
     transactionDepth += 1;
     try {
@@ -2409,7 +2379,6 @@ export class TabCommandCoordinator {
       if (input.consumeBeforeLayout === true) input.applyRemovals();
       const layout =
         typeof input.layout === "function" ? input.layout() : input.layout;
-      noteSelectionChange(layout, previous, started);
       const layoutFailure =
         input.applyLayout === undefined
           ? this.replaceLayoutForTransaction(layout)
@@ -2665,8 +2634,6 @@ export class TabCommandCoordinator {
         activeItemId: layout.activeItemId,
         systemTabs: layout.systemTabs,
         activationHistory: layout.activationHistory,
-        customizations: layout.customizations,
-        groups: layout.groups,
         stripOrder: flattenLayoutRefs(layout),
       });
       return null;

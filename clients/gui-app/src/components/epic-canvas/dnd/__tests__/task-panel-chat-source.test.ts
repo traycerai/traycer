@@ -2,66 +2,56 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Active, ClientRect, DroppableContainer } from "@dnd-kit/core";
 import {
   COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
-  EPIC_CANVAS_DND_SOURCE_TYPES,
   SIDEBAR_NODE_DND_TYPE,
-  TASK_PANEL_CHAT_DND_TYPE,
   readEpicCanvasDragSourceData,
   type EpicCanvasSidebarNodeDragData,
-  type EpicCanvasTaskPanelChatDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
-  canDropOnHeaderStrip,
-  sourceToTileRef,
-} from "@/components/epic-canvas/dnd/root-dnd-commits";
-import {
-  clearKeptTaskPanelChatDragSource,
+  clearKeptMentionOnlyDragSource,
   epicRootCollisionDetection,
-  keepTaskPanelChatDragSource,
-  keptTaskPanelChatDragSource,
+  keepMentionOnlyDragSource,
   readActiveDragSource,
 } from "@/components/epic-canvas/dnd/root-dnd-collision";
 
-const SOURCE: EpicCanvasTaskPanelChatDragData = {
-  kind: TASK_PANEL_CHAT_DND_TYPE,
+const MENTION_ONLY_ROW: EpicCanvasSidebarNodeDragData = {
+  kind: SIDEBAR_NODE_DND_TYPE,
   epicId: "epic-1",
   viewTabId: "view-1",
-  chatId: "bot-1",
-  ownerUserId: "user-1",
   hostId: "host-1",
-  occurrenceId: "row-1",
-  rowKind: "bot",
-  label: "Builder",
+  nodeId: "bot-1",
+  ownerUserId: "user-1",
+  chatRow: true,
+  mentionOnly: true,
+};
+
+const MOVABLE_ROW: EpicCanvasSidebarNodeDragData = {
+  ...MENTION_ONLY_ROW,
+  ownerUserId: null,
+  chatRow: false,
+  mentionOnly: false,
 };
 
 afterEach(() => {
-  clearKeptTaskPanelChatDragSource();
+  clearKeptMentionOnlyDragSource();
 });
 
-describe("the task-panel chat drag source", () => {
-  it("is decoded by the root decoder, with or without an owner", () => {
-    expect(readEpicCanvasDragSourceData(SOURCE)).toEqual(SOURCE);
-    const ownerless = { ...SOURCE, ownerUserId: null, rowKind: "thread" };
-    expect(readEpicCanvasDragSourceData(ownerless)).toEqual(ownerless);
+describe("a mention-only sidebar node drag source", () => {
+  it("is decoded by the root decoder with mentionOnly: true", () => {
+    expect(readEpicCanvasDragSourceData(MENTION_ONLY_ROW)).toEqual(
+      MENTION_ONLY_ROW,
+    );
+    expect(readEpicCanvasDragSourceData(MOVABLE_ROW)).toEqual(MOVABLE_ROW);
   });
 
   it.each([
-    ["an empty chat id", { chatId: "" }],
-    ["an empty owner", { ownerUserId: "" }],
+    ["an empty node id", { nodeId: "" }],
     ["a missing host", { hostId: undefined }],
-    ["no occurrence", { occurrenceId: "" }],
-    ["an unknown row kind", { rowKind: "agent" }],
-    ["no label", { label: undefined }],
+    ["no epic id", { epicId: "" }],
     ["no view tab", { viewTabId: "" }],
   ])("is refused with %s", (_case, change) => {
-    expect(readEpicCanvasDragSourceData({ ...SOURCE, ...change })).toBeNull();
-  });
-
-  it("opens nothing: no tile, no header strip, not a canvas source", () => {
-    expect(EPIC_CANVAS_DND_SOURCE_TYPES).not.toContain(
-      TASK_PANEL_CHAT_DND_TYPE,
-    );
-    expect(sourceToTileRef(SOURCE)).toBeNull();
-    expect(canDropOnHeaderStrip(SOURCE)).toBe(false);
+    expect(
+      readEpicCanvasDragSourceData({ ...MENTION_ONLY_ROW, ...change }),
+    ).toBeNull();
   });
 });
 
@@ -131,37 +121,9 @@ const CANVAS_AND_SIDEBAR_TARGETS = [
   droppable("rail", { kind: "left-panel-rail-item" }),
 ];
 
-describe("where a task-panel chat drag can land", () => {
-  it("hits a message box and nothing else", () => {
-    expect(
-      collide(active("drag", { ...SOURCE }), [
-        ...CANVAS_AND_SIDEBAR_TARGETS,
-        COMPOSER,
-      ]),
-    ).toEqual(["composer"]);
-    expect(
-      collide(active("drag", { ...SOURCE }), CANVAS_AND_SIDEBAR_TARGETS),
-    ).toEqual([]);
-  });
-
-  it("hits a message box through the kept payload once its row is gone", () => {
-    keepTaskPanelChatDragSource("drag", SOURCE);
-    expect(collide(active("drag", {}), [COMPOSER])).toEqual(["composer"]);
-  });
-});
-
-const TREE_ROW: EpicCanvasSidebarNodeDragData = {
-  kind: SIDEBAR_NODE_DND_TYPE,
-  epicId: "epic-1",
-  viewTabId: "view-1",
-  hostId: "host-1",
-  nodeId: "chat-1",
-  mentionOnly: false,
-};
-
-describe("where a chat-tree row drag can land", () => {
+describe("where a sidebar node row drag can land", () => {
   it("offers a movable row the canvas's targets as well as the message box", () => {
-    const hit = collide(active("drag", { ...TREE_ROW }), [
+    const hit = collide(active("drag", { ...MOVABLE_ROW }), [
       ...CANVAS_AND_SIDEBAR_TARGETS,
       COMPOSER,
     ]);
@@ -169,35 +131,47 @@ describe("where a chat-tree row drag can land", () => {
     expect(hit).toContain("composer");
   });
 
-  it("offers a mention-only row the message box and nothing else", () => {
+  it("offers a mention-only row only composer targets", () => {
     expect(
-      collide(active("drag", { ...TREE_ROW, mentionOnly: true }), [
+      collide(active("drag", { ...MENTION_ONLY_ROW }), [
         ...CANVAS_AND_SIDEBAR_TARGETS,
         COMPOSER,
       ]),
     ).toEqual(["composer"]);
     expect(
       collide(
-        active("drag", { ...TREE_ROW, mentionOnly: true }),
+        active("drag", { ...MENTION_ONLY_ROW }),
         CANVAS_AND_SIDEBAR_TARGETS,
       ),
     ).toEqual([]);
   });
+
+  it("hits a message box through the kept payload once its row is gone", () => {
+    keepMentionOnlyDragSource("drag", MENTION_ONLY_ROW);
+    expect(
+      collide(active("drag", {}), [...CANVAS_AND_SIDEBAR_TARGETS, COMPOSER]),
+    ).toEqual(["composer"]);
+  });
 });
 
-describe("the kept payload", () => {
-  it("decides for its active id over the row's data, gone or changed, and for no other id", () => {
+describe("the kept mention-only payload", () => {
+  it("is returned for its active id over empty or changed data, for no other id, and cleared", () => {
     expect(readActiveDragSource(active("drag", {}))).toBeNull();
-    keepTaskPanelChatDragSource("drag", SOURCE);
-    expect(readActiveDragSource(active("drag", {}))).toEqual(SOURCE);
-    const moved = { ...SOURCE, hostId: "host-2", ownerUserId: "user-2" };
-    expect(readActiveDragSource(active("drag", { ...moved }))).toEqual(SOURCE);
+    keepMentionOnlyDragSource("drag", MENTION_ONLY_ROW);
+    expect(readActiveDragSource(active("drag", {}))).toEqual(MENTION_ONLY_ROW);
+    const moved: EpicCanvasSidebarNodeDragData = {
+      ...MENTION_ONLY_ROW,
+      hostId: "host-2",
+      nodeId: "bot-2",
+    };
+    expect(readActiveDragSource(active("drag", { ...moved }))).toEqual(
+      MENTION_ONLY_ROW,
+    );
     expect(readActiveDragSource(active("other-drag", {}))).toBeNull();
     expect(readActiveDragSource(active("other-drag", { ...moved }))).toEqual(
       moved,
     );
-    clearKeptTaskPanelChatDragSource();
-    expect(keptTaskPanelChatDragSource()).toBeNull();
+    clearKeptMentionOnlyDragSource();
     expect(readActiveDragSource(active("drag", {}))).toBeNull();
   });
 });

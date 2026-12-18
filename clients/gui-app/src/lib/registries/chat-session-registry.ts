@@ -1,7 +1,3 @@
-import {
-  peekChatSessionForTile,
-  useChatTileSession,
-} from "@/components/chat/chat-tile-session-context";
 import { useShallow } from "zustand/react/shallow";
 import {
   useCallback,
@@ -82,7 +78,9 @@ import {
   type ChatSessionState,
   type ChatSessionStoreHandle,
   type ChatStreamClientFactory,
+  type ChatStreamClientHandle,
 } from "@/stores/chats/chat-session-store";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   hydrateSkeletonForResume,
   primeDurableSkeletonsForResume,
@@ -207,7 +205,7 @@ useAuthStore.subscribe((state, previous) => {
  * window is hidden/minimized (rAF is starved there), and chats whose surfaces
  * are all hidden flush at the slow tier instead of every frame.
  */
-export const STREAM_FLUSH_COORDINATOR = createStreamFlushCoordinator(
+const STREAM_FLUSH_COORDINATOR = createStreamFlushCoordinator(
   BROWSER_STREAM_FLUSH_TIMERS,
 );
 const CHAT_SESSION_SCOPE_SEPARATOR = "\u0000";
@@ -222,10 +220,17 @@ const computerExpectationReaders = new WeakMap<
   number
 >();
 
-let streamClientFactoryOverride: ChatStreamClientFactory | null = null;
+type TestChatStreamClientFactory = (
+  epicId: string,
+  chatId: string,
+  callbacks: ChatStreamCallbacks,
+  servingHostId: string,
+) => ChatStreamClientHandle;
+
+let streamClientFactoryOverride: TestChatStreamClientFactory | null = null;
 
 export function __setChatStreamClientFactoryForTests(
-  factory: ChatStreamClientFactory | null,
+  factory: TestChatStreamClientFactory | null,
 ): void {
   streamClientFactoryOverride = factory;
 }
@@ -591,6 +596,22 @@ export function useTileSessionAddress(
   return useSyncExternalStore(
     subscribeTileSessionAddresses,
     () => tileSessionAddresses.get(instanceId)?.address ?? null,
+  );
+}
+
+/**
+ * Whether a tile of the chat is on a canvas now: a session kept warm after
+ * its last tile closed does not count.
+ */
+export function useChatHasOpenTile(epicId: string, chatId: string): boolean {
+  return useSyncExternalStore(subscribeTileSessionAddresses, () =>
+    [...tileSessionAddresses.values()].some(
+      (entry) =>
+        entry.epicId === epicId &&
+        (typeof entry.address === "string"
+          ? entry.address
+          : entry.address.chatId) === chatId,
+    ),
   );
 }
 
@@ -1438,6 +1459,7 @@ function useChatSessionBinding(
           factoryEpicId,
           factoryChatId,
           callbacks,
+          servingHostId,
         );
       }
       // `openOwnedDurableStreamClient` owns the transport for the typed
@@ -1505,6 +1527,7 @@ function useChatSessionBinding(
           result.client.sameTurnSteeringProtocolSupported(),
         draftBlobBridgeSupported: () =>
           result.client.draftBlobBridgeSupported(),
+        heldRecordsLine: () => result.client.heldRecordsLine(),
         requestTranscriptRange: (request) =>
           result.client.requestTranscriptRange(request),
         requestResnapshot: () => result.client.requestResnapshot(),
@@ -1520,10 +1543,14 @@ function useChatSessionBinding(
           result.client.queuePauseReasonProtocolSupported(),
         managedCommandsOpenOnlyProtocolSupported: () =>
           result.client.managedCommandsOpenOnlyProtocolSupported(),
+        historyFactProtocolSupported: () =>
+          result.client.historyFactProtocolSupported(),
         queuedSteerRestartConfirmationSupported: () =>
           result.client.queuedSteerRestartConfirmationSupported(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
+        accessPublicationProtocolSupported: () =>
+          result.client.accessPublicationProtocolSupported(),
       };
     };
 
@@ -1801,18 +1828,14 @@ export function useExistingChatSessionHandle(
   chat: ChatSessionAddress,
   hostId: string | null,
 ): ChatSessionStoreHandle | null {
-  const scope = useChatTileSession();
-  const bound = scope?.boundHandle;
   const subscribe = useCallback(
     (listener: () => void) =>
-      hostId === null || bound !== undefined
-        ? () => undefined
-        : registry.subscribe(listener),
-    [hostId, bound],
+      hostId === null ? () => undefined : registry.subscribe(listener),
+    [hostId],
   );
   const getSnapshot = useCallback(
-    () => peekChatSessionForTile(registry, scope, { epicId, chat, hostId }),
-    [scope, chat, epicId, hostId],
+    () => (hostId === null ? null : registry.peek(epicId, chat, hostId)),
+    [chat, epicId, hostId],
   );
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }

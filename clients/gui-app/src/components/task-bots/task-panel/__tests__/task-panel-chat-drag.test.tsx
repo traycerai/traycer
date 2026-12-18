@@ -21,7 +21,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useDndContext } from "@dnd-kit/core";
+import { useDndContext, type Active } from "@dnd-kit/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -30,6 +30,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ComposerAttachmentDropZone } from "@/components/chat/composer/composer-attachment-drop-zone";
 import {
   ComposerPromptEditor,
@@ -40,12 +41,14 @@ import {
   type ComposerPickerStore,
 } from "@/components/chat/composer/picker/composer-picker-store";
 import {
+  SIDEBAR_NODE_DND_TYPE,
   readComposerAttachmentDropTargetData,
   type ComposerAttachmentDropTargetData,
-  type EpicCanvasTaskPanelChatDragData,
+  type EpicCanvasDragSourceData,
+  type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
-import { keptTaskPanelChatDragSource } from "@/components/epic-canvas/dnd/root-dnd-collision";
+import { readActiveDragSource } from "@/components/epic-canvas/dnd/root-dnd-collision";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import {
   chatProjection,
@@ -104,8 +107,6 @@ afterEach(() => {
 /** What the harness lets a test change while a drag is in flight. */
 interface HarnessControls {
   readonly unmountRow: (chatId: string) => void;
-  /** Gives a mounted row a new record, as a record update does. */
-  readonly updateRow: (chat: TaskChatRow) => void;
 }
 
 interface Harness {
@@ -123,14 +124,24 @@ interface Harness {
 const mounted: {
   editor: ComposerPromptEditorHandle | null;
   target: ComposerAttachmentDropTargetData | null;
+  lastActiveId: string | null;
   unmountRow: (chatId: string) => void;
-  updateRow: (chat: TaskChatRow) => void;
 } = {
   editor: null,
   target: null,
+  lastActiveId: null,
   unmountRow: () => undefined,
-  updateRow: () => undefined,
 };
+
+function keptSourceForLastActive(): EpicCanvasDragSourceData | null {
+  if (mounted.lastActiveId === null) return null;
+  const emptyActive: Active = {
+    id: mounted.lastActiveId,
+    data: { current: {} },
+    rect: { current: { initial: null, translated: null } },
+  };
+  return readActiveDragSource(emptyActive);
+}
 
 /** The host the message box is on: the rows' own unless a case says not. */
 let messageBoxHostId = HOST_ID;
@@ -156,8 +167,8 @@ async function renderHarness(): Promise<Harness> {
   handleHostIds.set(session, HOST_ID);
   mounted.editor = null;
   mounted.target = null;
+  mounted.lastActiveId = null;
   mounted.unmountRow = () => undefined;
-  mounted.updateRow = () => undefined;
   const rootRoute = createRootRoute({ component: () => <Panel /> });
   const router = createRouter({
     routeTree: rootRoute,
@@ -183,9 +194,6 @@ async function renderHarness(): Promise<Harness> {
       unmountRow: (chatId) => {
         mounted.unmountRow(chatId);
       },
-      updateRow: (chat) => {
-        mounted.updateRow(chat);
-      },
     },
   };
 }
@@ -208,9 +216,6 @@ function Panel(): ReactNode {
         return next;
       });
     };
-    mounted.updateRow = (chat) => {
-      setRows((current) => new Map(current).set(chat.id, chat));
-    };
   }, []);
   const bot = rows.get(BOT_ID);
   const thread = rows.get(THREAD_ID);
@@ -232,13 +237,18 @@ function Row(props: {
   readonly chat: TaskChatRow;
   readonly rowKind: "bot" | "thread";
 }): ReactNode {
+  const powers = useChatRowPowers(props.chat.id, props.chat.hostId);
+  const opens =
+    props.rowKind === "bot"
+      ? powers !== "set-aside" && !props.chat.pendingMove
+      : powers !== "set-aside";
   const { setNodeRef: dragRef, onPointerDown } = useTaskPanelChatDrag({
     epicId: EPIC_ID,
     viewTabId: VIEW_TAB_ID,
     sessionHostId: HOST_ID,
     chat: props.chat,
     rowKind: props.rowKind,
-    label: props.chat.title,
+    opens,
   });
   return (
     <button
@@ -252,10 +262,13 @@ function Row(props: {
   );
 }
 
-/** The message box's drop target, as the root context holds it. */
+/** The message box's drop target and active drag id, as the root context holds them. */
 function TargetProbe(): ReactNode {
-  const { droppableContainers } = useDndContext();
+  const { active, droppableContainers } = useDndContext();
   useEffect(() => {
+    if (active !== null) {
+      mounted.lastActiveId = String(active.id);
+    }
     for (const container of droppableContainers.values()) {
       const target = readComposerAttachmentDropTargetData(
         container.data.current,
@@ -371,7 +384,7 @@ describe("a task panel row dragged to a message box", () => {
     outcome: "done",
     reason: null,
     kindlessAreUpdating: false,
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [],
     setAsideChatIds: [],
     counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -382,11 +395,17 @@ describe("a task panel row dragged to a message box", () => {
       "set aside, over its stated kind",
       { setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }] },
       "bot",
+      true,
     ],
-    ["being updated, with no kind", { kindlessAreUpdating: true }, undefined],
+    [
+      "being updated, with no kind",
+      { kindlessAreUpdating: true },
+      undefined,
+      false,
+    ],
   ] as const)(
-    "starts no drag from the row of a chat %s, and mentions nothing",
-    async (_state, result, chatKind) => {
+    "drags and mentions the row of a chat %s (no powers gate)",
+    async (_state, result, chatKind, mentionOnly) => {
       const { editor } = await renderHarness();
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
       if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -411,51 +430,29 @@ describe("a task panel row dragged to a message box", () => {
       startDrag(BOT_ID);
       await moveOverMessageBox();
 
-      expect(screen.queryByTestId("task-panel-chat-drag-overlay")).toBeNull();
-      expect(keptTaskPanelChatDragSource()).toBeNull();
-      release();
-      await act(async () => {
-        await Promise.resolve();
+      expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
+        "Builder",
+      );
+      expect(keptSourceForLastActive()).toMatchObject({
+        kind: SIDEBAR_NODE_DND_TYPE,
+        nodeId: BOT_ID,
+        chatRow: true,
+        mentionOnly,
       });
-      expect(mentionedChatIds(editor)).toEqual([]);
+      release();
+      await waitFor(() => {
+        expect(mentionedChatIds(editor)).toEqual([BOT_ID]);
+      });
     },
   );
-
-  it("adds no mention when the chat is set aside while its drag is out", async () => {
-    const { editor } = await renderHarness();
-    startDrag(BOT_ID);
-    await moveOverMessageBox();
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-
-    act(() => {
-      handle.store.setState({
-        chatMigration: {
-          generation: "generation-1",
-          seq: 1,
-          result: {
-            ...DONE,
-            setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
-          },
-          lastFinished: null,
-        },
-      });
-    });
-    release();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(mentionedChatIds(editor)).toEqual([]);
-  });
 
   it("mentions the row's chat, with the drag overlay up while it moves", async () => {
     const { editor } = await renderHarness();
     startDrag(BOT_ID);
     await moveOverMessageBox();
-    expect(
-      screen.getByTestId("task-panel-chat-drag-overlay").textContent,
-    ).toContain("Builder");
+    expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
+      "Builder",
+    );
     expect(screen.queryByText("Drop to attach")).not.toBeNull();
     release();
     await waitFor(() => {
@@ -466,7 +463,12 @@ describe("a task panel row dragged to a message box", () => {
   it("uses the payload kept from drag start once the row unmounts mid-drag (archived)", async () => {
     const { editor, controls } = await renderHarness();
     startDrag(THREAD_ID);
-    expect(keptTaskPanelChatDragSource()).toMatchObject({ chatId: THREAD_ID });
+    expect(keptSourceForLastActive()).toMatchObject({
+      kind: SIDEBAR_NODE_DND_TYPE,
+      nodeId: THREAD_ID,
+      chatRow: true,
+      mentionOnly: false,
+    });
     act(() => {
       controls.unmountRow(THREAD_ID);
     });
@@ -477,57 +479,53 @@ describe("a task panel row dragged to a message box", () => {
     await waitFor(() => {
       expect(mentionedChatIds(editor)).toEqual([THREAD_ID]);
     });
-    expect(keptTaskPanelChatDragSource()).toBeNull();
+    expect(keptSourceForLastActive()).toBeNull();
   });
 
-  it("judges the drop by the identity captured at drag start, though the mounted row moves to another host mid-drag", async () => {
-    // A message box on the host the chat moves to, which the row named at
-    // drag start would not match.
+  it("mentions a bot dropped on a message box on another host", async () => {
     messageBoxHostId = "host-2";
-    const { editor, controls } = await renderHarness();
+    const { editor } = await renderHarness();
     startDrag(BOT_ID);
-    expect(keptTaskPanelChatDragSource()).toMatchObject({ hostId: HOST_ID });
-
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-    act(() => {
-      handle.store.setState((state) => ({
-        chats: {
-          ...state.chats,
-          byId: {
-            ...state.chats.byId,
-            [BOT_ID]: { ...state.chats.byId[BOT_ID], hostId: "host-2" },
-          },
-        },
-      }));
-      controls.updateRow({ ...BOT_ROW, hostId: "host-2" });
+    expect(keptSourceForLastActive()).toMatchObject({
+      kind: SIDEBAR_NODE_DND_TYPE,
+      hostId: HOST_ID,
+      nodeId: BOT_ID,
+      chatRow: true,
+      mentionOnly: false,
     });
-    // Still the same mounted row, now naming the new host.
-    expect(screen.getByTestId(`row-${BOT_ID}`)).toBeTruthy();
 
     await moveOverMessageBox();
-    expect(screen.queryByText("Drop to attach")).toBeNull();
+    expect(screen.queryByText("Drop to attach")).not.toBeNull();
     release();
-    await act(async () => {
-      await Promise.resolve();
+    await waitFor(() => {
+      expect(mentionedChatIds(editor)).toEqual([BOT_ID]);
     });
-    expect(mentionedChatIds(editor)).toEqual([]);
   });
 
   it("clears the kept payload on cancel, and a second drag carries its own", async () => {
     const { editor, controls } = await renderHarness();
     startDrag(BOT_ID);
-    expect(keptTaskPanelChatDragSource()).toMatchObject({ chatId: BOT_ID });
+    expect(keptSourceForLastActive()).toMatchObject({
+      kind: SIDEBAR_NODE_DND_TYPE,
+      nodeId: BOT_ID,
+      chatRow: true,
+      mentionOnly: false,
+    });
     act(() => {
       fireEvent.keyDown(document, { code: "Escape", key: "Escape" });
     });
-    expect(keptTaskPanelChatDragSource()).toBeNull();
+    expect(keptSourceForLastActive()).toBeNull();
     act(() => {
       fireEvent.pointerUp(document, { pointerId: 1, clientX: 30, clientY: 10 });
     });
 
     startDrag(THREAD_ID);
-    expect(keptTaskPanelChatDragSource()).toMatchObject({ chatId: THREAD_ID });
+    expect(keptSourceForLastActive()).toMatchObject({
+      kind: SIDEBAR_NODE_DND_TYPE,
+      nodeId: THREAD_ID,
+      chatRow: true,
+      mentionOnly: false,
+    });
     act(() => {
       controls.unmountRow(THREAD_ID);
     });
@@ -541,9 +539,14 @@ describe("a task panel row dragged to a message box", () => {
   it("clears the kept payload when the provider unmounts mid-drag", async () => {
     await renderHarness();
     startDrag(BOT_ID);
-    expect(keptTaskPanelChatDragSource()).toMatchObject({ chatId: BOT_ID });
+    expect(keptSourceForLastActive()).toMatchObject({
+      kind: SIDEBAR_NODE_DND_TYPE,
+      nodeId: BOT_ID,
+      chatRow: true,
+      mentionOnly: false,
+    });
     cleanup();
-    expect(keptTaskPanelChatDragSource()).toBeNull();
+    expect(keptSourceForLastActive()).toBeNull();
   });
 });
 
@@ -552,16 +555,15 @@ describe("the message box's drop zone", () => {
     const { editor, target } = await renderHarness();
     const zone = target.current;
     if (zone === null) throw new Error("Expected the message box's target");
-    const fromHere: EpicCanvasTaskPanelChatDragData = {
-      kind: "task-panel-chat",
+    const fromHere: EpicCanvasSidebarNodeDragData = {
+      kind: SIDEBAR_NODE_DND_TYPE,
       epicId: EPIC_ID,
       viewTabId: VIEW_TAB_ID,
-      chatId: BOT_ID,
-      ownerUserId: OWNER_ID,
       hostId: HOST_ID,
-      occurrenceId: "row",
-      rowKind: "bot",
-      label: "Builder",
+      nodeId: BOT_ID,
+      ownerUserId: OWNER_ID,
+      chatRow: true,
+      mentionOnly: true,
     };
     const fromAnotherTab = { ...fromHere, viewTabId: "view-2" };
 

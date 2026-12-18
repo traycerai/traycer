@@ -330,6 +330,7 @@ function createCall(sandbox: ToolCallSandboxCreated | null): ReactNode {
       mcpApp={null}
       feedbackDraft={null}
       sandbox={sandbox}
+      skillChange={null}
       variant="card"
       headerFindUnitId={null}
     />
@@ -1299,7 +1300,7 @@ describe("the sandbox card of a create call", () => {
         expect(auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
           "sbx-rest",
           verb,
-          null,
+          { gesture: null, answerOnceRecorded: true },
           expect.any(Number),
         ),
       );
@@ -1328,6 +1329,7 @@ describe("the sandbox card of a create call", () => {
       expect(auth.destroySandbox).toHaveBeenCalledExactlyOnceWith(
         "sbx-destroy",
         false,
+        true,
       ),
     );
     expect(auth.runSandboxVerb).not.toHaveBeenCalled();
@@ -1342,6 +1344,7 @@ describe("the sandbox card of a create call", () => {
     expect(auth.destroySandbox).toHaveBeenCalledExactlyOnceWith(
       "sbx-making",
       false,
+      true,
     );
     expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });

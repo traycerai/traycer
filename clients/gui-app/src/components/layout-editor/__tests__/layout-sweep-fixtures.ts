@@ -11,7 +11,6 @@ import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -26,11 +25,11 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
-import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
+import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { TabCustomizations } from "@/stores/tabs/tab-groups";
 import type { TabRef } from "@/stores/tabs/types";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The fixed facts the layout sweep composes its windows from: the host boundary's
@@ -270,7 +269,6 @@ export function shippedLayoutSnapshot(): LayoutSnapshot {
 
 // ── Tabs ────────────────────────────────────────────────────────────────────
 
-const SEED_GROUP_ID = "sweep-group";
 export const EPIC_SURFACE_ID = "sweep-epsilon";
 const SAMPLE_WORKSPACE_REF: TabRef = {
   kind: "sample-workspace",
@@ -289,7 +287,7 @@ function loneItem(ref: TabRef): StripItem {
 
 /**
  * Six task tabs written through the product's own stores as a restored window
- * holds them: one split pair, three in one named group, three with a colour.
+ * holds them, one of them a split pair.
  * The sample window also holds the layout session's own tab and has it active;
  * the epic window has `Epsilon cleanup` active.
  */
@@ -317,30 +315,12 @@ export function seedTabs(sessionTab: boolean): void {
     loneItem(zeta),
   ];
   if (sessionTab) items.push(loneItem(SAMPLE_WORKSPACE_REF));
-  const customizations: TabCustomizations = {
-    [tabRefKey(alpha)]: {
-      color: "#81c995",
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    },
-    [tabRefKey(beta)]: { color: null, icon: null, groupId: SEED_GROUP_ID },
-    [tabRefKey(gamma)]: {
-      color: "#c58af9",
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    },
-    [tabRefKey(delta)]: { color: "#fcad70", icon: null, groupId: null },
-  };
   useTabsStore.setState({
     version: 2,
     items,
     activeItemId: tabItemId(sessionTab ? SAMPLE_WORKSPACE_REF : epsilon),
     stripOrder: sessionTab ? [...refs, SAMPLE_WORKSPACE_REF] : refs,
     systemTabs: { history: null, settings: null },
-    groups: {
-      [SEED_GROUP_ID]: { name: "Work", color: "#8ab4f8", collapsed: false },
-    },
-    customizations,
   });
 }
 
@@ -371,15 +351,6 @@ function chatNode(
   };
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /**
  * Epsilon's session: a real open-epic store with its agents in the tree and as
  * chats, registered so the strip names them, with the activity plane saying
@@ -389,10 +360,7 @@ export function openEpicSession(): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: EPIC_SURFACE_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const nodeById: Record<string, TreeNode> = {};

@@ -25,7 +25,12 @@ import {
   type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
 import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
+import {
+  ProfileIdentity,
+  ProfilePlanBadge,
+} from "@/components/settings/panels/provider-profile-scoped-section";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   providerDisplayName,
@@ -45,16 +50,20 @@ import {
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
 import { TeamReadFailed } from "./team-read-failed";
+import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
 
 export function TeamSyncedProviderProfiles(props: {
   readonly providerId: ProviderId;
   readonly fallback: ReactNode;
+  readonly accounts: EnvironmentAccountDropdown;
   readonly signInRequest: {
     readonly providerId: ProviderId;
     readonly profileId: string;
     readonly hostId: string;
   } | null;
   readonly onSignInHandled: () => void;
+  readonly matchedHostProfile: (profileId: string) => ProviderProfile | null;
+  readonly renderProfileLimits: (profileId: string) => ReactNode;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
@@ -156,7 +165,7 @@ export function TeamSyncedProviderProfiles(props: {
     setLogin({ profile, switchSourceProfileId, targetHostId });
   };
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
-    if (put.isPending || profileId === null) return;
+    if (!canEdit || put.isPending || profileId === null) return;
     put.mutate({ environmentId: source.environmentId, profileId, enabled });
   };
   return (
@@ -164,6 +173,7 @@ export function TeamSyncedProviderProfiles(props: {
       <TeamProviderProfileRows
         records={records}
         fallback={props.fallback}
+        accounts={props.accounts}
         providerLabel={providerDisplayName(props.providerId)}
         selected={selected}
         profiles={profiles}
@@ -174,6 +184,8 @@ export function TeamSyncedProviderProfiles(props: {
         onSignIn={() => startLogin(selected, null, null)}
         onManage={() => setEditingId(selected?.profileId ?? null)}
         onAdd={() => startLogin(null, null, null)}
+        matchedHostProfile={props.matchedHostProfile}
+        renderProfileLimits={props.renderProfileLimits}
       />
       {canEdit && edited !== null ? (
         <TeamProfileEditor
@@ -277,6 +289,7 @@ function resolveRequestedTeamLogin({
 function TeamProviderProfileRows(props: {
   readonly records: TeamProviderRecords | null;
   readonly fallback: ReactNode;
+  readonly accounts: EnvironmentAccountDropdown;
   readonly providerLabel: string;
   readonly selected: ProviderProfile | null;
   readonly profiles: readonly ProviderProfile[];
@@ -287,46 +300,71 @@ function TeamProviderProfileRows(props: {
   readonly onSignIn: () => void;
   readonly onManage: () => void;
   readonly onAdd: () => void;
+  readonly matchedHostProfile: (profileId: string) => ProviderProfile | null;
+  readonly renderProfileLimits: (profileId: string) => ReactNode;
 }): ReactNode {
   const records = props.records;
   if (records === null) return props.fallback;
-  if (records.readPending) return <MutedAgentSpinner />;
+  if (records.readPending)
+    return (
+      <>
+        <MutedAgentSpinner />
+        {props.accounts.standaloneLocalSignIns}
+      </>
+    );
   if (records.readFailed)
     return (
-      <TeamReadFailed
-        message={PROVIDER_STATE_UNREADABLE_COPY}
-        onRetry={() => void records.reread()}
-      />
-    );
-  return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-ui-sm font-medium">Profiles</h2>
-      {props.selected === null ? (
-        <p className="text-ui-sm text-muted-foreground">No profiles yet</p>
-      ) : (
-        <TeamSelectedProviderProfile
-          providerLabel={props.providerLabel}
-          profile={props.selected}
-          profiles={props.profiles}
-          canEdit={props.canEdit}
-          pending={props.pending}
-          onSelect={props.onSelect}
-          onSetEnabled={props.onSetEnabled}
-          onSignIn={props.onSignIn}
-          onManage={props.onManage}
+      <>
+        <TeamReadFailed
+          message={PROVIDER_STATE_UNREADABLE_COPY}
+          onRetry={() => void records.reread()}
         />
-      )}
-      {props.canEdit ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="self-start"
-          onClick={props.onAdd}
-        >
-          Add a profile
-        </Button>
-      ) : null}
+        {props.accounts.standaloneLocalSignIns}
+      </>
+    );
+  const addButton = props.canEdit ? (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className="shrink-0"
+      onClick={props.onAdd}
+    >
+      Add a profile
+    </Button>
+  ) : null;
+  if (props.selected === null) {
+    return (
+      <section className="flex min-w-0 flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-ui-sm font-medium text-foreground">Profiles</h2>
+          {addButton}
+        </div>
+        <p className="text-ui-sm text-muted-foreground">No profiles yet</p>
+        {props.accounts.standaloneLocalSignIns}
+      </section>
+    );
+  }
+  return (
+    <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-ui-sm font-medium text-foreground">Profiles</h2>
+        {addButton}
+      </div>
+      <TeamSelectedProviderProfile
+        providerLabel={props.providerLabel}
+        profile={props.selected}
+        liveProfile={props.matchedHostProfile(props.selected.profileId)}
+        accounts={props.accounts}
+        profiles={props.profiles}
+        canEdit={props.canEdit}
+        pending={props.pending}
+        onSelect={props.onSelect}
+        onSetEnabled={props.onSetEnabled}
+        onSignIn={props.onSignIn}
+        onManage={props.onManage}
+        renderProfileLimits={props.renderProfileLimits}
+      />
     </section>
   );
 }
@@ -334,6 +372,8 @@ function TeamProviderProfileRows(props: {
 function TeamSelectedProviderProfile(props: {
   readonly providerLabel: string;
   readonly profile: ProviderProfile;
+  readonly liveProfile: ProviderProfile | null;
+  readonly accounts: EnvironmentAccountDropdown;
   readonly profiles: readonly ProviderProfile[];
   readonly canEdit: boolean;
   readonly pending: boolean;
@@ -341,6 +381,7 @@ function TeamSelectedProviderProfile(props: {
   readonly onSetEnabled: (profileId: string | null, enabled: boolean) => void;
   readonly onSignIn: () => void;
   readonly onManage: () => void;
+  readonly renderProfileLimits: (profileId: string) => ReactNode;
 }): ReactNode {
   return (
     <>
@@ -360,46 +401,108 @@ function TeamSelectedProviderProfile(props: {
         usagePresentation={null}
         eligibilityControls={{
           pending: () => props.pending,
-          disabledReason: () => null,
+          disabledReason: () =>
+            props.canEdit ? null : "You have view-only access.",
           onSetEnabled: props.onSetEnabled,
         }}
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
         offersSignIns={false}
+        accountDetails={props.accounts.accountDetails}
+        localSignIns={props.accounts.localSignIns}
       />
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-          {profileStatusText(props.profile, false) ??
-            (props.profile.apiKey?.configured === true
-              ? "API key set"
-              : profileAuthStatusText(props.profile))}
+      {props.accounts.accountDetails.has(props.profile.profileId) ? (
+        <p className="text-ui-xs text-muted-foreground">
+          {props.accounts.accountDetails.get(props.profile.profileId)}
         </p>
-        {props.canEdit ? (
-          <>
-            {props.profile.apiKey?.configured === true ||
-            profileSignInWithheld(props.profile) ? null : (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={props.onSignIn}
-              >
-                Sign in again
-              </Button>
-            )}
+      ) : null}
+      <TeamSelectedProfileActionsRow
+        profile={props.profile}
+        liveProfile={props.liveProfile}
+        canEdit={props.canEdit}
+        onSignIn={props.onSignIn}
+        onManage={props.onManage}
+      />
+      {props.renderProfileLimits(props.profile.profileId)}
+    </>
+  );
+}
+
+function teamProfileStatusLabel(profile: ProviderProfile): string {
+  const status = profileStatusText(profile, false);
+  if (status !== null) return status;
+  return profile.apiKey?.configured === true
+    ? "API key set"
+    : profileAuthStatusText(profile);
+}
+
+function TeamSelectedProfileSummary(props: {
+  readonly profile: ProviderProfile;
+  readonly liveProfile: ProviderProfile | null;
+}): ReactNode {
+  const liveEmailProfile =
+    props.liveProfile !== null &&
+    props.liveProfile.identity?.email !== null &&
+    props.liveProfile.identity?.email !== undefined
+      ? props.liveProfile
+      : null;
+  const tier = props.liveProfile?.identity?.tier ?? null;
+  return (
+    <div className="flex min-w-0 flex-auto flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
+      {liveEmailProfile === null ? null : (
+        <ProfileIdentity
+          key={liveEmailProfile.profileId}
+          profile={liveEmailProfile}
+        />
+      )}
+      <Badge variant="outline" size="xs" wrap className="shrink-0">
+        {teamProfileStatusLabel(props.profile)}
+      </Badge>
+      <ProfilePlanBadge tier={tier} />
+    </div>
+  );
+}
+
+function TeamSelectedProfileActionsRow(props: {
+  readonly profile: ProviderProfile;
+  readonly liveProfile: ProviderProfile | null;
+  readonly canEdit: boolean;
+  readonly onSignIn: () => void;
+  readonly onManage: () => void;
+}): ReactNode {
+  const showSignInAgain =
+    props.profile.apiKey?.configured !== true &&
+    !profileSignInWithheld(props.profile);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <TeamSelectedProfileSummary
+        profile={props.profile}
+        liveProfile={props.liveProfile}
+      />
+      {props.canEdit ? (
+        <>
+          {showSignInAgain ? (
             <Button
               type="button"
               size="xs"
               variant="outline"
-              onClick={props.onManage}
+              onClick={props.onSignIn}
             >
-              Manage
+              Sign in again
             </Button>
-          </>
-        ) : null}
-      </div>
-    </>
+          ) : null}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={props.onManage}
+          >
+            Manage
+          </Button>
+        </>
+      ) : null}
+    </div>
   );
 }
 

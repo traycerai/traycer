@@ -5,8 +5,8 @@ import {
   fireEvent,
   render,
   screen,
-  within,
 } from "@testing-library/react";
+import { UNKNOWN_FLEET_UPDATE_VIEW } from "@/lib/host/fleet-update/fleet-update-view";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -14,6 +14,7 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { CONFIGURATION_HOSTS_HIDDEN_LINE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   buildHostScopeOptions,
   type HostScopeOption,
@@ -33,7 +34,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => null,
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 function renderSelectedHost(
   host: HostScopeOption,
@@ -44,7 +48,6 @@ function renderSelectedHost(
       <HostSwitcher
         hosts={[host]}
         selected={host}
-        activeHostId={host.hostId}
         onSelect={() => undefined}
         action={null}
         surface={surface}
@@ -66,13 +69,18 @@ function renderSelectedHost(
 }
 
 function stubTextOverflow(name: string): () => void {
-  return stubMeasuredOverflow(name, () => true);
+  return stubMeasuredOverflow(
+    name,
+    () => true,
+    () => undefined,
+  );
 }
 
 /** `overflows` is read on each measurement, so a test can flip truncation. */
 function stubMeasuredOverflow(
   name: string,
   overflows: () => boolean,
+  onMeasure: () => void,
 ): () => void {
   const originalScrollWidth = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
@@ -86,6 +94,7 @@ function stubMeasuredOverflow(
     configurable: true,
     get(this: HTMLElement) {
       if (this.textContent !== name) return 0;
+      onMeasure();
       return overflows() ? 240 : 80;
     },
   });
@@ -93,6 +102,7 @@ function stubMeasuredOverflow(
     configurable: true,
     get(this: HTMLElement) {
       if (this.textContent !== name) return 0;
+      onMeasure();
       return overflows() ? 100 : 80;
     },
   });
@@ -131,7 +141,6 @@ function renderEmpty(props: {
       inertExceptHostId={null}
       hosts={[]}
       selected={null}
-      activeHostId={null}
       onSelect={() => undefined}
       action={{
         kind: "add-host",
@@ -150,6 +159,50 @@ function renderEmpty(props: {
       environmentLabelForHost={null}
     />,
   );
+}
+
+function openRemovedHostPicker(input: {
+  readonly isLoading: boolean;
+  readonly listsFailed: boolean;
+}): { readonly onAddHost: () => void; readonly onRetryLists: () => void } {
+  const onAddHost = vi.fn();
+  const onRetryLists = vi.fn();
+  const removedHost = hostScopeOptionFixture({
+    hostId: "removed-host",
+    name: "Old computer",
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    health: {
+      state: "removed",
+      label: "Removed",
+      detail: "This host was removed from your account.",
+      tone: "idle",
+    },
+  });
+  render(
+    <HostSwitcher
+      hosts={[]}
+      selected={removedHost}
+      onSelect={() => undefined}
+      action={{ kind: "add-host", onSelect: onAddHost }}
+      surface="rail"
+      intent="view"
+      consequence={null}
+      refusalByHostId={NO_HOST_OPTION_REFUSALS}
+      inertExceptHostId={null}
+      disabled={false}
+      isLoading={input.isLoading}
+      listsFailed={input.listsFailed}
+      accountHasHost={false}
+      onRetryLists={onRetryLists}
+      updateViewForHost={null}
+      composer={null}
+      environmentLabelForHost={null}
+    />,
+  );
+  fireEvent.click(screen.getByTestId("settings-host-switcher"));
+  return { onAddHost, onRetryLists };
 }
 
 function offlineComputer(
@@ -191,8 +244,12 @@ function offlineComputer(
   });
 }
 
-describe("<HostSwitcher /> offline computer folds", () => {
-  it("folds offline computers in personal and team groups, then unfolds both while searching", () => {
+vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
+  useRefreshHostDirectoryOnOpen: () => undefined,
+}));
+
+describe("<HostSwitcher /> Browse filters", () => {
+  it("keeps offline computers in a flat list and filters them without reopening groups", () => {
     const selectedOffline = offlineComputer(
       "selected-offline",
       "Offline personal selected",
@@ -217,7 +274,6 @@ describe("<HostSwitcher /> offline computer folds", () => {
       <HostSwitcher
         hosts={[...personalOffline, ...teamOffline, online]}
         selected={selectedOffline}
-        activeHostId={online.hostId}
         onSelect={() => undefined}
         action={{ kind: "add-host", onSelect: () => undefined }}
         surface="rail"
@@ -236,43 +292,24 @@ describe("<HostSwitcher /> offline computer folds", () => {
       />,
     );
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
-
-    const personalFold = screen.getByTestId(
-      "settings-host-switcher-personal-offline",
-    );
-    const teamFold = screen.getByTestId(
-      "settings-host-switcher-team-team-a-offline",
-    );
-    expect(
-      within(personalFold).getByRole("option", {
-        name: "Show 2 offline computers",
-      }),
-    ).not.toBeNull();
-    expect(
-      within(teamFold).getByRole("option", {
-        name: "Show 2 offline computers",
-      }),
-    ).not.toBeNull();
-    expect(
-      screen.getByTestId("settings-host-switcher-option-selected-offline"),
-    ).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Browse all hosts/ }));
     expect(
       screen.getByTestId("settings-host-switcher-option-online-workstation"),
     ).not.toBeNull();
-    expect(
-      screen.queryByTestId("settings-host-switcher-option-personal-offline-a"),
-    ).toBeNull();
-
-    fireEvent.change(screen.getByPlaceholderText("Search computers"), {
-      target: { value: "offline" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Offline" }));
 
     expect(
-      screen.queryByTestId("settings-host-switcher-personal-offline-toggle"),
+      screen.queryByTestId("settings-host-switcher-option-online-workstation"),
     ).toBeNull();
     expect(
-      screen.queryByTestId("settings-host-switcher-team-team-a-offline-toggle"),
+      screen.queryByTestId("settings-host-switcher-personal-offline"),
     ).toBeNull();
+    expect(
+      screen.queryByTestId("settings-host-switcher-team-team-a-offline"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("settings-host-switcher-option-selected-offline"),
+    ).not.toBeNull();
     for (const host of [...personalOffline, ...teamOffline]) {
       expect(
         screen.getByTestId(`settings-host-switcher-option-${host.hostId}`),
@@ -282,6 +319,50 @@ describe("<HostSwitcher /> offline computer folds", () => {
 });
 
 describe("<HostSwitcher /> empty vs failed", () => {
+  it.each([
+    {
+      state: "loading",
+      isLoading: true,
+      listsFailed: false,
+      notice: "Finding your hosts…",
+    },
+    {
+      state: "failed",
+      isLoading: false,
+      listsFailed: true,
+      notice: "Couldn't load your hosts",
+    },
+  ] as const)(
+    "keeps Add host hidden for a removed selection while the empty inventory is $state",
+    ({ isLoading, listsFailed, notice }) => {
+      const { onAddHost, onRetryLists } = openRemovedHostPicker({
+        isLoading,
+        listsFailed,
+      });
+
+      expect(screen.getByTestId("settings-host-switcher")).not.toBeNull();
+      expect(screen.getByTestId("settings-host-switcher-list")).not.toBeNull();
+      expect(screen.getByText(notice)).not.toBeNull();
+      expect(screen.queryByTestId("settings-host-switcher-add")).toBeNull();
+      expect(screen.queryByText("Add host…")).toBeNull();
+      expect(onAddHost).not.toHaveBeenCalled();
+      if (listsFailed) {
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(onRetryLists).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it("offers Add host after the removed selection has a settled empty inventory", () => {
+    const { onAddHost } = openRemovedHostPicker({
+      isLoading: false,
+      listsFailed: false,
+    });
+
+    fireEvent.click(screen.getByTestId("settings-host-switcher-add"));
+    expect(onAddHost).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a failed load with a retry instead of claiming an empty account", () => {
     const onRetryLists = vi.fn();
     const onAddHost = vi.fn();
@@ -354,7 +435,6 @@ describe("<HostSwitcher /> empty vs failed", () => {
         inertExceptHostId={null}
         hosts={[hostScopeOptionFixture({ hostId: "host-a", name: "Host A" })]}
         selected={null}
-        activeHostId={null}
         onSelect={() => undefined}
         action={{ kind: "add-host", onSelect: () => undefined }}
         surface="rail"
@@ -391,7 +471,6 @@ describe("<HostSwitcher /> empty vs failed", () => {
         inertExceptHostId={null}
         hosts={[hostScopeOptionFixture({ hostId: "host-a", name: "Host A" })]}
         selected={null}
-        activeHostId={null}
         onSelect={() => undefined}
         action={{ kind: "add-host", onSelect: () => undefined }}
         surface="rail"
@@ -427,7 +506,6 @@ describe("<HostSwitcher /> empty vs failed", () => {
           inertExceptHostId={null}
           hosts={[hostScopeOptionFixture({ hostId: "host-a", name: "Host A" })]}
           selected={null}
-          activeHostId={null}
           onSelect={() => undefined}
           action={{ kind: "add-host", onSelect: () => undefined }}
           surface="rail"
@@ -477,7 +555,6 @@ describe("<HostSwitcher /> empty vs failed", () => {
           inertExceptHostId={null}
           hosts={SEARCH_HOSTS}
           selected={null}
-          activeHostId={null}
           onSelect={onSelect}
           action={{ kind: "add-host", onSelect: () => undefined }}
           surface="rail"
@@ -500,7 +577,9 @@ describe("<HostSwitcher /> empty vs failed", () => {
     }
 
     function searchBox(): HTMLInputElement {
-      return screen.getByPlaceholderText<HTMLInputElement>("Search computers");
+      return screen.getByPlaceholderText<HTMLInputElement>(
+        "Search computers and sandboxes",
+      );
     }
 
     it("reopens unfiltered after the popover was dismissed with a search that matched nothing", () => {
@@ -510,7 +589,13 @@ describe("<HostSwitcher /> empty vs failed", () => {
       expect(screen.getByText("No hosts match.")).not.toBeNull();
 
       fireEvent.keyDown(searchBox(), { key: "Escape" });
-      expect(screen.queryByPlaceholderText("Search computers")).toBeNull();
+      expect(screen.queryByText("No hosts match.")).toBeNull();
+      fireEvent.keyDown(screen.getByRole("listbox", { name: "Hosts" }), {
+        key: "Escape",
+      });
+      expect(
+        screen.queryByPlaceholderText("Search computers and sandboxes"),
+      ).toBeNull();
       openSwitcher();
 
       expect(searchBox().value).toBe("");
@@ -534,6 +619,8 @@ describe("<HostSwitcher /> empty vs failed", () => {
       openSwitcher();
 
       expect(searchBox().value).toBe("");
+      const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+      if (browse !== null) fireEvent.click(browse);
       expect(
         screen.getByTestId("settings-host-switcher-option-host-a"),
       ).not.toBeNull();
@@ -544,13 +631,6 @@ describe("<HostSwitcher /> empty vs failed", () => {
   });
 
   it("labels a host with no route by its health word 'offline', not 'unreachable'", () => {
-    // The row's word comes from `health.state`, not from `connectable` — that
-    // decides whether the row can be PICKED, which is a route question, while
-    // the word is a status question (ruling D). So the fixture has to
-    // say what the host's health IS, and the route flag stays because pick
-    // legality is still its to decide. `unreachable` is no longer a row word
-    // at all, which makes the second assertion below stronger than it was
-    // rather than weaker.
     render(
       <HostSwitcher
         refusalByHostId={NO_HOST_OPTION_REFUSALS}
@@ -570,7 +650,6 @@ describe("<HostSwitcher /> empty vs failed", () => {
           }),
         ]}
         selected={null}
-        activeHostId={null}
         onSelect={() => undefined}
         action={{ kind: "add-host", onSelect: () => undefined }}
         surface="rail"
@@ -590,8 +669,11 @@ describe("<HostSwitcher /> empty vs failed", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Settings host: none selected" }),
     );
-    expect(screen.getByText("offline")).not.toBeNull();
-    expect(screen.queryByText("unreachable")).toBeNull();
+    const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+    if (browse !== null) fireEvent.click(browse);
+    const row = screen.getByTestId("settings-host-switcher-option-host-down");
+    expect(row.textContent).toContain("offline");
+    expect(row.textContent).not.toContain("unreachable");
   });
 });
 
@@ -608,7 +690,6 @@ describe("<HostSwitcher /> trigger kind", () => {
         <HostSwitcher
           hosts={[host]}
           selected={host}
-          activeHostId={host.hostId}
           onSelect={() => undefined}
           action={null}
           surface={surface}
@@ -695,6 +776,7 @@ describe("<HostSwitcher /> trigger layout", () => {
   it("keeps the same trigger button when truncation toggles", () => {
     const name = "A long host name that does not fit in this trigger";
     let overflows = true;
+    let measurements = 0;
     const observers: RecordingResizeObserver[] = [];
 
     class RecordingResizeObserver implements ResizeObserver {
@@ -721,28 +803,41 @@ describe("<HostSwitcher /> trigger layout", () => {
 
     const previousObserver = globalThis.ResizeObserver;
     globalThis.ResizeObserver = RecordingResizeObserver;
-    const restore = stubMeasuredOverflow(name, () => overflows);
+    const restore = stubMeasuredOverflow(
+      name,
+      () => overflows,
+      () => {
+        measurements += 1;
+      },
+    );
     try {
       const host = hostScopeOptionFixture({ hostId: "host-long", name });
       renderSelectedHost(host, "rail");
       const button = screen.getByTestId("settings-host-switcher");
+      expect(measurements).toBe(0);
       act(() => {
         button.focus();
       });
       expect(document.activeElement).toBe(button);
+      expect(measurements).toBeGreaterThan(0);
+      expect(screen.getByRole("tooltip").textContent).toBe(name);
 
       overflows = false;
+      const whileOpen = measurements;
       act(() => {
         for (const observer of observers) observer.notify();
       });
+      expect(measurements).toBeGreaterThan(whileOpen);
       expect(screen.getByTestId("settings-host-switcher")).toBe(button);
       expect(document.activeElement).toBe(button);
       expect(screen.queryByRole("tooltip")).toBeNull();
 
       overflows = true;
+      const whileClosed = measurements;
       act(() => {
         for (const observer of observers) observer.notify();
       });
+      expect(measurements).toBe(whileClosed);
       expect(screen.getByTestId("settings-host-switcher")).toBe(button);
       expect(document.activeElement).toBe(button);
     } finally {
@@ -761,7 +856,6 @@ describe("<HostSwitcher /> trigger status", () => {
     const common = {
       refusalByHostId: NO_HOST_OPTION_REFUSALS,
       inertExceptHostId: null,
-      activeHostId: "host-a",
       onSelect: () => undefined,
       action: { kind: "manage-hosts" as const, onSelect: () => undefined },
       surface: "inline" as const,
@@ -813,7 +907,11 @@ describe("<HostSwitcher /> trigger status", () => {
       sandbox: {
         state: "awake",
         frozen: false,
-        summary: null,
+        summary: sandboxSummaryFixture({
+          id: "sbx-sandbox-a",
+          hostId: "sandbox-a",
+          state: "awake",
+        }),
         ownerKind: "unknown",
         teamOwned: false,
       },
@@ -952,6 +1050,7 @@ describe("<HostSwitcher /> a host nobody named", () => {
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     const view = render(
@@ -960,7 +1059,6 @@ describe("<HostSwitcher /> a host nobody named", () => {
         inertExceptHostId={null}
         hosts={[option]}
         selected={option}
-        activeHostId={null}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect: () => undefined }}
         surface="inline"
@@ -1009,7 +1107,6 @@ describe("<HostSwitcher /> trailing action", () => {
         inertExceptHostId={null}
         hosts={[hostScopeOptionFixture({ hostId: "host-a", name: "Host A" })]}
         selected={null}
-        activeHostId={null}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect }}
         surface="panel-header"
@@ -1049,7 +1146,6 @@ describe("<HostSwitcher /> trailing action", () => {
         inertExceptHostId={null}
         hosts={[]}
         selected={null}
-        activeHostId={null}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect: () => undefined }}
         surface="panel-header"
@@ -1096,7 +1192,6 @@ describe("<HostSwitcher /> setting-up status word (M5)", () => {
           }),
         ]}
         selected={null}
-        activeHostId={null}
         onSelect={() => undefined}
         action={{ kind: "add-host", onSelect: () => undefined }}
         surface="rail"
@@ -1118,6 +1213,8 @@ describe("<HostSwitcher /> setting-up status word (M5)", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Settings host: none selected" }),
     );
+    const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+    if (browse !== null) fireEvent.click(browse);
 
     const localRow = screen.getByTestId(
       "settings-host-switcher-option-host-local",
@@ -1130,18 +1227,23 @@ describe("<HostSwitcher /> setting-up status word (M5)", () => {
   });
 });
 
-describe("<HostSwitcher /> environment labels (Tracy Bots)", () => {
+describe("<HostSwitcher /> host details", () => {
   function renderWithResolver(
     resolver: ((hostId: string) => string | null) | null,
+    updatingHostId: string | null,
   ): void {
     render(
       <HostSwitcher
         hosts={[
-          hostScopeOptionFixture({ hostId: "host-a", name: "Host A" }),
+          hostScopeOptionFixture({
+            hostId: "host-a",
+            name: "Host A",
+            terminalRunNote:
+              updatingHostId === null ? null : "Started from a terminal.",
+          }),
           hostScopeOptionFixture({ hostId: "host-b", name: "Host B" }),
         ]}
         selected={null}
-        activeHostId={null}
         onSelect={() => undefined}
         action={{ kind: "add-host", onSelect: () => undefined }}
         surface="rail"
@@ -1154,30 +1256,67 @@ describe("<HostSwitcher /> environment labels (Tracy Bots)", () => {
         listsFailed={false}
         accountHasHost={false}
         onRetryLists={() => undefined}
-        updateViewForHost={null}
+        updateViewForHost={
+          updatingHostId === null
+            ? null
+            : (hostId) => ({
+                ...UNKNOWN_FLEET_UPDATE_VIEW,
+                kind: hostId === updatingHostId ? "downloading" : "idle",
+              })
+        }
         composer={null}
         environmentLabelForHost={resolver}
       />,
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Settings host: none selected" }),
-    );
+    const trigger = screen.getByRole("button", {
+      name: "Settings host: none selected",
+    });
+    expect(trigger.querySelector('[data-slot="host-choice-info"]')).toBeNull();
+    expect(trigger.textContent).not.toContain("Local");
+    fireEvent.click(trigger);
+    const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+    if (browse !== null) fireEvent.click(browse);
   }
 
-  it("shows the resolver's label on its own row and nothing on a host it returns null for", () => {
-    renderWithResolver((hostId) => (hostId === "host-a" ? "acme" : null));
-
-    expect(
-      screen.getByTestId("host-option-environment-host-a").textContent,
-    ).toBe("acme");
-    expect(screen.queryByTestId("host-option-environment-host-b")).toBeNull();
+  it("keeps each computer's update status and terminal note on its own selectable row", () => {
+    renderWithResolver(null, "host-b");
+    const a = screen.getByRole("option", {
+      name: /Host A.*Started from a terminal/,
+    });
+    const b = screen.getByRole("option", { name: /Host B.*updating/ });
+    expect(a.textContent).not.toContain("updating");
+    expect(b.textContent).not.toContain("Started from a terminal.");
+    expect(b.getAttribute("aria-disabled")).not.toBe("true");
   });
 
-  it("renders no environment label on any row without a resolver", () => {
-    renderWithResolver(null);
+  it("keeps the resolver label in the matching option's accessible details", () => {
+    renderWithResolver((hostId) => (hostId === "host-a" ? "acme" : null), null);
 
-    expect(screen.queryByTestId("host-option-environment-host-a")).toBeNull();
-    expect(screen.queryByTestId("host-option-environment-host-b")).toBeNull();
+    const hostA = screen.getByRole("option", { name: /Host A.*acme/ });
+    const details = hostA.querySelector(
+      '[data-slot="host-choice-description"]',
+    );
+    expect(details?.textContent).toBe("This computer · acme");
+    const hostB = screen.getByRole("option", { name: /Host B/ });
+    expect(
+      hostB.querySelector('[data-slot="host-choice-description"]')?.textContent,
+    ).toBe("This computer");
+    expect(screen.queryByTestId(/host-option-environment-/)).toBeNull();
+  });
+
+  it("renders no environment label on any open option without a resolver", () => {
+    renderWithResolver(null, null);
+
+    for (const hostId of ["host-a", "host-b"]) {
+      const option = screen.getByTestId(
+        `settings-host-switcher-option-${hostId}`,
+      );
+      expect(
+        option.querySelector('[data-slot="host-choice-description"]')
+          ?.textContent,
+      ).toBe("This computer");
+    }
+    expect(screen.queryByTestId(/host-option-environment-/)).toBeNull();
   });
 });
 
@@ -1196,7 +1335,6 @@ describe("<HostSwitcher /> rail introduction", () => {
       <HostSwitcher
         hosts={[host]}
         selected={host}
-        activeHostId={host.hostId}
         onSelect={() => undefined}
         action={null}
         surface="rail"

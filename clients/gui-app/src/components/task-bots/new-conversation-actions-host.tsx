@@ -1,13 +1,11 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import { tickedEnvironmentIds } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
-import { newTaskSpec, type NewConversationTargets } from "./intro-draft-list";
+import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
+import type { NewConversationTargets } from "./intro-draft-list";
 import {
   registerNewTaskTarget,
   registerTaskListActions,
@@ -41,32 +39,15 @@ export function NewConversationActionsHost(props: {
 }
 
 /**
- * Publishes where this window starts a new task: the task list's first
- * ticked environment, read from the environments and the ticks themselves, so
- * a new task opens the same way from every control, list on screen or not.
- * Mounted once, by the app shell.
- *
- * A new task never waits for the environment directory: before it answers
- * the target says so (`answered`), and a task opened meanwhile takes the
- * answered environment once it does.
+ * Publishes this window's navigation, which every control that starts a new
+ * task opens it with, list on screen or not. Mounted once, by the app shell.
+ * The environment directory is read again whenever the window comes back to
+ * the front, so a team made elsewhere has its place in the list for the next
+ * new task.
  */
 export function NewTaskActionHost(): ReactNode {
   const navigate = useNavigate();
-  const { environments, answered } = useTaskListEnvironmentsRead();
-  const excludedEnvironmentIds = useSideTabStripStore(
-    (state) => state.excludedEnvironmentIds,
-  );
-  const spec = useMemo(
-    () =>
-      newTaskSpec(
-        environments,
-        tickedEnvironmentIds(environments, excludedEnvironmentIds),
-      ),
-    [environments, excludedEnvironmentIds],
-  );
-  useEffect(
-    () => registerNewTaskTarget({ spec, environments, navigate, answered }),
-    [spec, environments, navigate, answered],
-  );
+  useRereadEnvironmentListOnFocus(true);
+  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
   return null;
 }

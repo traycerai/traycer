@@ -52,7 +52,6 @@ const EMPTY_PROJECTION_COUNTS: EpicReplicaProjectionCounts = {
   artifacts: 0,
   chats: 0,
   deletedArtifacts: 0,
-  roleClaims: 0,
   treeNodes: 0,
 };
 
@@ -268,7 +267,6 @@ function narrowProjectionCounts(value: unknown): EpicReplicaProjectionCounts {
     artifacts: readCount(value, "artifacts"),
     chats: readCount(value, "chats"),
     deletedArtifacts: readCount(value, "deletedArtifacts"),
-    roleClaims: readCount(value, "roleClaims"),
     treeNodes: readCount(value, "treeNodes"),
   };
 }

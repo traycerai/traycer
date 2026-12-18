@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -11,7 +12,11 @@ import { flushSync } from "react-dom";
 import { SheetJoinBridge } from "../sheet-join";
 import { useLayoutSurface } from "@/components/layout-editor/use-layout-surface";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
-import { HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
@@ -22,6 +27,11 @@ import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
+import {
+  FixedSystemItemsContext,
+  NO_FIXED_SYSTEM_ITEMS,
+} from "./fixed-system-items";
 import {
   useMobileStripForm,
   useSideStripCollapseOffered,
@@ -46,6 +56,7 @@ import {
   SIDE_STRIP_MAX_WIDTH_CLASS,
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS,
+  SIDE_STRIP_TOP_LABEL_DELAY_MS,
 } from "./side-strip-tokens";
 
 const DRAG_REGION_CLASS = "[-webkit-app-region:drag]";
@@ -79,6 +90,9 @@ export function SideTabStrip(props: {
   const hydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((state) => state.stripOrder.length);
   const mobileForm = useMobileStripForm();
+  // The desktop list's rail and sections leave out the fixed Settings and
+  // History rows' items; the phone's open-tab rows keep every tab.
+  const fixedSystemItems = useFixedSystemItemIds(mobileForm === null);
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
   const widthPx =
@@ -111,9 +125,9 @@ export function SideTabStrip(props: {
   return (
     <ColumnEdgeContext.Provider value={edge}>
       {/* One clock for every row's and tile's card, the home row's included.
-          A task's card opens as soon as the pointer is on its row, and the
-          next one along replaces it. */}
-      <HoverCardGroup openDelayMs={0}>
+          The first waits for the pointer to rest, so one passing over the
+          list on its way elsewhere opens none; the next one along replaces it. */}
+      <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
         <nav
           ref={bindStrip}
           aria-label={mobileForm === null ? "Tasks" : "Tabs"}
@@ -142,39 +156,51 @@ export function SideTabStrip(props: {
           style={{ width: collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx }}
         >
           <StripNeedsYouScope controller={controller}>
-            <SideStripTopBlock
-              edge={edge}
-              variant={variant}
-              ownsTitleBar={ownsTitleBar}
-              dragClass={dragClass}
-              homeTabDrawn={controller.homeTabDrawn}
-              homeIsActive={controller.homeIsActive}
-              onHomeTab={controller.onHomeTab}
-              onNewTab={controller.onNewTab}
-              onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
-              taskCount={controller.tabs.length}
-              openTabRows={mobileForm !== null}
-            />
+            {/* The pointer crosses these controls on its way to the list, so
+                their labels wait longer than the app's, and each waits again
+                after another has shown: a sweep along the row opens none. */}
+            <TooltipProvider
+              delayDuration={SIDE_STRIP_TOP_LABEL_DELAY_MS}
+              skipDelayDuration={0}
+            >
+              <SideStripTopBlock
+                edge={edge}
+                variant={variant}
+                ownsTitleBar={ownsTitleBar}
+                dragClass={dragClass}
+                homeTabDrawn={controller.homeTabDrawn}
+                homeIsActive={controller.homeIsActive}
+                onHomeTab={controller.onHomeTab}
+                onNewTab={controller.onNewTab}
+                tabs={controller.tabs}
+                onCloseTab={controller.onClose}
+                onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
+                taskCount={controller.tabs.length}
+                openTabRows={mobileForm !== null}
+              />
+            </TooltipProvider>
             <TabStripIndicatorScope indicators={controller.indicators}>
-              <StripSectionsScope controller={controller}>
-                {mobileForm !== null && hydrated ? (
-                  // The phone shell switches and starts tasks from its rows,
-                  // so it keeps the open tabs, collapsed or not.
-                  <SideStripRowList
-                    controller={controller}
-                    edge={edge}
-                    variant={variant}
-                  />
-                ) : (
-                  <TaskListBody
-                    controller={controller}
-                    edge={edge}
-                    hydrated={hydrated}
-                    skeletonCount={persistedStripCount}
-                    variant={variant}
-                  />
-                )}
-              </StripSectionsScope>
+              <FixedSystemItemsContext value={fixedSystemItems}>
+                <StripSectionsScope controller={controller}>
+                  {mobileForm !== null && hydrated ? (
+                    // The phone shell switches and starts tasks from its rows,
+                    // so it keeps the open tabs, collapsed or not.
+                    <SideStripRowList
+                      controller={controller}
+                      edge={edge}
+                      variant={variant}
+                    />
+                  ) : (
+                    <TaskListBody
+                      controller={controller}
+                      edge={edge}
+                      hydrated={hydrated}
+                      skeletonCount={persistedStripCount}
+                      variant={variant}
+                    />
+                  )}
+                </StripSectionsScope>
+              </FixedSystemItemsContext>
             </TabStripIndicatorScope>
           </StripNeedsYouScope>
           {/* A direct child of the nav: Electron honours a drag region reliably
@@ -230,6 +256,26 @@ function TaskListBody(props: {
     );
   }
   return <TaskList controller={props.controller} edge={props.edge} />;
+}
+
+/**
+ * The ids of the strip items the desktop list draws as fixed rows
+ * (`FixedSystemItemsContext`); none when `desktop` is false.
+ */
+function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
+  const fixedSettings = useTabsStore((state) =>
+    fixedSystemTabItemId(state, "settings"),
+  );
+  const fixedHistory = useTabsStore((state) =>
+    fixedSystemTabItemId(state, "history"),
+  );
+  return useMemo(() => {
+    if (!desktop || (fixedSettings === null && fixedHistory === null))
+      return NO_FIXED_SYSTEM_ITEMS;
+    return new Set(
+      [fixedSettings, fixedHistory].filter((id): id is string => id !== null),
+    );
+  }, [desktop, fixedHistory, fixedSettings]);
 }
 
 /**

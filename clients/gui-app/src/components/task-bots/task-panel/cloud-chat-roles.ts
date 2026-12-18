@@ -19,15 +19,13 @@ import {
  * rows. A row whose parent is neither among them nor an artifact is a bot:
  * the list is one whole answer, so that parent is deleted or elsewhere.
  *
- * A row with no label has no role from a list that states no kinds
- * (`statesKinds`), where a labelled chat would read as one with none, nor
- * before the task's artifacts are known (`artifactIds` `null`), when a row
- * under an artifact would read as one whose parent is missing. An artifact
- * removed for good is not among them, so a row under it is a bot.
+ * A row with no label has no role before the task's artifacts are known
+ * (`artifactIds` `null`), when a row under an artifact would read as one whose
+ * parent is missing. An artifact removed for good is not among them, so a row
+ * under it is a bot.
  */
 export function cloudChatRoles(input: {
   readonly rows: ReadonlyArray<CloudChatSummaryV13>;
-  readonly statesKinds: boolean;
   /** The task's artifacts, deleted ones included; `null` until known. */
   readonly artifactIds: ReadonlyArray<string> | null;
   /**
@@ -37,7 +35,7 @@ export function cloudChatRoles(input: {
   readonly ownChatIds: ReadonlyArray<string>;
 }): ReadonlyMap<string, TaskChatRole> {
   const { artifactIds } = input;
-  const byPosition = input.statesKinds && artifactIds !== null;
+  const byPosition = artifactIds !== null;
   const idsByOwner = new Map<string, string[]>();
   for (const chat of input.rows) {
     const owner = ownerKeyOf(chat);

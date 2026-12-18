@@ -41,7 +41,10 @@ export interface DesktopOwnershipEntry {
 
 export type DesktopOwnershipClaimResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly currentOwner: string };
+  | { readonly ok: false; readonly currentOwner: string }
+  | { readonly ok: false; readonly unadmitted: true };
+
+export type DesktopOwnershipReleaseResult = { readonly released: boolean };
 
 /**
  * One window's currently VISIBLE Epics. Distinct from
@@ -185,9 +188,6 @@ export interface DesktopPerWindowSnapshot {
   readonly landingDrafts: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId: string | null;
   readonly landingPlacements?: readonly DesktopJsonValue[];
-  readonly organizationLayoutRevision?: number;
-  /** An account-authority notice reconciles just the organization fields. */
-  readonly organizationLayoutOnly?: boolean;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
 }
@@ -201,7 +201,6 @@ export interface DesktopPerWindowStatePatch {
   readonly landingDraftEdits?: readonly LandingDraftProjectionEdit<DesktopPerWindowLandingDraft>[];
   readonly landingDrafts?: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId?: string | null;
-  readonly organizationLayoutRevision?: number;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
 }
@@ -1087,8 +1086,16 @@ export interface DesktopWindowsBridge {
   ): Promise<boolean>;
   ownership: {
     snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
-    claim(tabId: string, epicId: string): Promise<DesktopOwnershipClaimResult>;
-    release(tabId: string): Promise<void>;
+    claim(
+      tabId: string,
+      epicId: string,
+      admission: number | undefined,
+    ): Promise<DesktopOwnershipClaimResult>;
+    /** An older desktop answers nothing: the release counts as done. */
+    release(
+      tabId: string,
+      admission: number | undefined,
+    ): Promise<DesktopOwnershipReleaseResult | void>;
     onChange(handler: (entries: readonly DesktopOwnershipEntry[]) => void): {
       dispose(): void;
     };
@@ -1150,6 +1157,10 @@ export interface DesktopWindowsBridge {
     update(
       patch: DesktopPerWindowStatePatch,
     ): Promise<DesktopPerWindowStateUpdateAcknowledgement | void>;
+    project?(
+      patch: DesktopPerWindowStatePatch,
+    ): Promise<DesktopPerWindowStateUpdateAcknowledgement | void>;
+    requestWrite?(): Promise<void>;
     // Optional + capability-probed: a desktop shell built before the per-window
     // `clear` RPC was added has no `clear`. Keeping it optional lets the wipe
     // site probe `typeof clear === "function"` and degrade gracefully without

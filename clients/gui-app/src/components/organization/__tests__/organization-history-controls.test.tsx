@@ -10,8 +10,9 @@ import {
 } from "@/lib/history-search";
 
 const state = vi.hoisted(() => {
-  let view: OrganizationView = {
+  const view: OrganizationView = {
     catalog: [],
+    // A group an older host still sends: the filters draw none of it.
     groups: {
       version: "0",
       groups: [
@@ -47,9 +48,6 @@ const state = vi.hoisted(() => {
   return {
     organization,
     facets,
-    setView: (next: OrganizationView) => {
-      view = next;
-    },
   };
 });
 
@@ -90,20 +88,6 @@ function renderFilters(
 
 afterEach(() => {
   cleanup();
-  state.setView({
-    ...state.organization.readView(),
-    groups: {
-      ...state.organization.readView().groups,
-      groups: [
-        {
-          groupId: "group-1",
-          name: "Backend",
-          color: "#445566",
-          position: 0,
-        },
-      ],
-    },
-  });
 });
 
 describe("organization history filters", () => {
@@ -111,68 +95,63 @@ describe("organization history filters", () => {
     renderFilters(undefined, undefined);
 
     expect(screen.getByText("Labels")).toBeTruthy();
-    expect(screen.getByText("Groups")).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Imported" })).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Automation" })).toBeTruthy();
     expect(screen.queryByPlaceholderText("Search labels…")).toBeNull();
-    expect(screen.queryByPlaceholderText("Search groups…")).toBeNull();
   });
 
-  it("keeps label match mode and group/no-group patches independent", async () => {
+  it("offers no filter by the groups an older host still sends", () => {
+    renderFilters(undefined, undefined);
+
+    expect(screen.queryByText("Groups")).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Backend" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "No group" })).toBeNull();
+  });
+
+  it("offers names that differ only by accents as one option, checked by the saved filter, and names that differ only by an emoji as two", async () => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn<(patch: HistorySearchPatch) => void>();
+    const facetLabelNames = state.facets.organizationFacets.labelNames;
+    state.facets.organizationFacets.labelNames = ["ìnfra", "🦋", "🐼"];
+    try {
+      renderFilters(
+        { ...DEFAULT_HISTORY_SEARCH, labelNames: ["Infra"] },
+        onSearchChange,
+      );
+
+      const options = screen.getAllByRole("checkbox");
+      expect(options).toHaveLength(3);
+      const checked = options.filter(
+        (option) => option.getAttribute("aria-checked") === "true",
+      );
+      expect(checked).toHaveLength(1);
+      for (const name of ["🦋", "🐼"])
+        expect(
+          screen.getByRole("checkbox", { name }).getAttribute("aria-checked"),
+        ).toBe("false");
+
+      await user.click(screen.getByRole("checkbox", { name: "🦋" }));
+      expect(onSearchChange).toHaveBeenLastCalledWith({
+        labelNames: ["Infra", "🦋"],
+      });
+      await user.click(checked[0]);
+      expect(onSearchChange).toHaveBeenLastCalledWith({ labelNames: [] });
+    } finally {
+      state.facets.organizationFacets.labelNames = facetLabelNames;
+    }
+  });
+
+  it("sends the label match mode as a patch of its own", async () => {
     const user = userEvent.setup();
     const onSearchChange = vi.fn<(patch: HistorySearchPatch) => void>();
     renderFilters(
-      {
-        ...DEFAULT_HISTORY_SEARCH,
-        labelNames: ["Imported", "Review"],
-        groupIds: [],
-        includeUngrouped: false,
-      },
+      { ...DEFAULT_HISTORY_SEARCH, labelNames: ["Imported", "Review"] },
       onSearchChange,
     );
 
     expect(screen.getAllByRole("button", { name: "AND" })).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "AND" }));
+
     expect(onSearchChange.mock.calls[0]?.[0]).toEqual({ labelMode: "all" });
-
-    await user.click(screen.getByRole("checkbox", { name: "No group" }));
-    expect(onSearchChange.mock.calls[1]?.[0]).toEqual({
-      includeUngrouped: true,
-    });
-    await user.click(screen.getByRole("checkbox", { name: "Backend" }));
-    expect(onSearchChange.mock.calls[2]?.[0]).toEqual({
-      groupIds: ["group-1"],
-    });
-  });
-
-  it("keeps a selected group that disappeared from the catalog deselectable", async () => {
-    const user = userEvent.setup();
-    const onSearchChange = vi.fn<(patch: HistorySearchPatch) => void>();
-    renderFilters(
-      {
-        ...DEFAULT_HISTORY_SEARCH,
-        labelNames: ["Imported"],
-        groupIds: ["missing-group"],
-        includeUngrouped: true,
-      },
-      onSearchChange,
-    );
-
-    const unavailable = screen.getByRole("checkbox", {
-      name: "Unavailable group",
-    });
-    expect(unavailable.getAttribute("aria-checked")).toBe("true");
-    await user.click(unavailable);
-    expect(onSearchChange.mock.calls[0]?.[0]).toEqual({ groupIds: [] });
-
-    await user.click(screen.getByRole("checkbox", { name: "No group" }));
-    expect(onSearchChange.mock.calls[1]?.[0]).toEqual({
-      includeUngrouped: false,
-    });
-    expect(
-      screen
-        .getByRole("checkbox", { name: "Imported" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
   });
 });

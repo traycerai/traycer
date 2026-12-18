@@ -25,6 +25,7 @@ import {
   DropdownMenuContent,
 } from "@/components/ui/dropdown-menu";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -50,24 +51,29 @@ import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatHistoryFact,
+  ChatOldHistory,
+} from "@traycer/protocol/host/epic/chat-records";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useTileFindStore } from "@/stores/tile-find";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * AN OLD BOT CHAT'S TILE, in real Chrome.
  *
  * The real `ChatTile` over the real chat session store and a real task store;
  * only the stream and the host's RPCs are fakes. The chat is the viewer's own
- * bot, made long ago, holding a few classic exchanges. `?history=unfolded|
- * folded|none` is what its host states about its old conversation
- * (`oldHistory`; none = absent), `unfolded` by default.
+ * bot, made long ago, holding a few classic exchanges (or a fresh `new` bot).
+ * `?history=new|unfolded|folded|none` is what its host states about its
+ * history (`oldHistory`; none = absent/pending), `unfolded` by default.
  *
  * `?thread=1` makes the tile a thread of that bot, and `?theme=dark` the dark
  * theme.
@@ -85,6 +91,10 @@ interface EyeProbe {
   readonly beginLayoutSession: () => void;
   readonly endLayoutSession: () => void;
   readonly setTileHidden: (hidden: boolean) => void;
+  readonly openFind: () => void;
+  readonly closeFind: () => void;
+  readonly setMinimapSide: (side: "left" | "right") => void;
+  readonly insertLineAbove: () => void;
 }
 
 declare global {
@@ -98,12 +108,14 @@ const BOT_ID = "chat-old-chat-eye";
 const OWNER_ID = "owner-old-chat-eye";
 const HOST_ID = "host-old-chat-eye";
 
-type HistoryParam = "unfolded" | "folded" | "none";
+type HistoryParam = "new" | "unfolded" | "folded" | "none";
 const HISTORY_PARAM = new URLSearchParams(window.location.search).get(
   "history",
 );
 const HISTORY: HistoryParam =
-  HISTORY_PARAM === "folded" || HISTORY_PARAM === "none"
+  HISTORY_PARAM === "new" ||
+  HISTORY_PARAM === "folded" ||
+  HISTORY_PARAM === "none"
     ? HISTORY_PARAM
     : "unfolded";
 
@@ -125,27 +137,40 @@ const TILE_WIDTH = PARAMS.get("w") === null ? null : Number(PARAMS.get("w"));
 const NO_FOLDERS = PARAMS.get("folders") === "0";
 /** `?sampleScene=1`: wraps the tile in the real `SampleSceneProvider`. */
 const SAMPLE_SCENE = PARAMS.get("sampleScene") === "1";
+/** `?find=1`: wraps the tile in the real `TileFindScope` for its instance. */
+const FIND = PARAMS.get("find") === "1";
+/** `?long=1`: repeats exchanges so both views scroll. */
+const LONG = PARAMS.get("long") === "1";
+/** `?subagent=1`: includes a subagent card that can be opened as a chat. */
+const SUBAGENT = PARAMS.get("subagent") === "1";
+const SUBAGENT_BLOCK_ID = "subagent-block-1";
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
 /** When the new message was accepted: after every old exchange. */
 const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
 const NEW_MESSAGE_ID = "message-new";
 
+function oldHistoryValueFor(state: HistoryParam): ChatOldHistory | null {
+  if (state === "none") return null;
+  if (state === "new") return { version: 1, state: "new" };
+  if (state === "unfolded") return { version: 1, state: "unfolded" };
+  return {
+    version: 1,
+    state: "folded",
+    messageId: NEW_MESSAGE_ID,
+    at: NEW_AT,
+  };
+}
+
 function oldHistoryFor(
   state: HistoryParam,
 ): { oldHistory: ChatOldHistory } | Record<string, never> {
-  if (state === "none") return {};
-  if (state === "unfolded") {
-    return { oldHistory: { version: 1, state: "unfolded" } };
-  }
-  return {
-    oldHistory: {
-      version: 1,
-      state: "folded",
-      messageId: NEW_MESSAGE_ID,
-      at: NEW_AT,
-    },
-  };
+  const oldHistory = oldHistoryValueFor(state);
+  return oldHistory === null ? {} : { oldHistory };
+}
+
+function liveHistoryFactFor(state: HistoryParam): ChatHistoryFact {
+  return oldHistoryValueFor(state) ?? { version: 1, state: "pending" };
 }
 
 function userMessage(
@@ -253,18 +278,26 @@ const OLD_EXCHANGES: ReadonlyArray<readonly [string, string]> = [
 ];
 
 function oldMessages(): Chat["messages"] {
-  return OLD_EXCHANGES.flatMap(([question, answer], index) => [
-    userMessage(
-      `message-old-user-${String(index)}`,
-      question,
-      100 + index * 10,
-    ),
-    assistantMessage(
-      `message-old-assistant-${String(index)}`,
-      answer,
-      101 + index * 10,
-    ),
-  ]);
+  const repeats = LONG ? 6 : 1;
+  const result: Chat["messages"] = [];
+  for (let cycle = 0; cycle < repeats; cycle += 1) {
+    for (const [offset, [question, answer]] of OLD_EXCHANGES.entries()) {
+      const index = cycle * OLD_EXCHANGES.length + offset;
+      result.push(
+        userMessage(
+          `message-old-user-${String(index)}`,
+          question,
+          100 + index * 10,
+        ),
+        assistantMessage(
+          `message-old-assistant-${String(index)}`,
+          answer,
+          101 + index * 10,
+        ),
+      );
+    }
+  }
+  return result;
 }
 
 function sendRows(text: string): Chat["messages"] {
@@ -274,11 +307,87 @@ function sendRows(text: string): Chat["messages"] {
   ];
 }
 
+function extraFoldedRows(): Chat["messages"] {
+  if (!LONG) return [];
+  const result: Chat["messages"] = [];
+  for (let i = 1; i <= 8; i += 1) {
+    const at = NEW_AT + i * 10;
+    result.push(
+      userMessage(
+        `message-new-extra-${String(i)}`,
+        `Follow-up step ${String(i)}: verify the tag and branch list.`,
+        at,
+      ),
+      bubbleReply(
+        `message-new-extra-reply-${String(i)}`,
+        `Checked step ${String(i)}: branch and tag are both in place.`,
+        at + 1,
+      ),
+    );
+  }
+  return result;
+}
+
+function subagentMessage(): Chat["messages"][number] {
+  return messageSchema.parse({
+    role: "assistant",
+    messageId: "message-subagent",
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "claude",
+      displayName: "Claude",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "subagent",
+        blockId: SUBAGENT_BLOCK_ID,
+        agentType: null,
+        name: "Mendel",
+        task: "Check the branch history.",
+        progressUpdates: [],
+        result: null,
+        status: "completed",
+        timestamp: NEW_AT + 2,
+        startedAt: NEW_AT + 2,
+        spawnToolCallId: null,
+        stopped: false,
+        workflowMeta: null,
+      },
+      {
+        type: "text",
+        blockId: "subagent-child-text",
+        parentBlockId: SUBAGENT_BLOCK_ID,
+        text: "Branch history checked.",
+        status: "completed",
+        timestamp: NEW_AT + 3,
+        providerNotice: null,
+      },
+    ],
+    startedAt: NEW_AT + 2,
+    timestamp: NEW_AT + 3,
+    turnId: "message-subagent-turn",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  });
+}
+
+let currentHistory: HistoryParam = HISTORY;
+let currentHistoryRevision = 1;
+
 let transcript: Chat["messages"] = EMPTY
   ? []
   : [
-      ...oldMessages(),
-      ...(HISTORY === "folded" ? sendRows("Now add a tag to it") : []),
+      ...(HISTORY === "new" ? [] : oldMessages()),
+      ...(HISTORY === "folded" || HISTORY === "new"
+        ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
+        : []),
+      ...(SUBAGENT ? [subagentMessage()] : []),
     ];
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
@@ -317,9 +426,15 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: THREAD ? "thread" : "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      history: {
+        value: liveHistoryFactFor(currentHistory),
+        revision: currentHistoryRevision,
+      },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       turnInProgress: false,
@@ -375,29 +490,20 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
+    historyFactProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
     close: () => undefined,
   };
-});
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
 });
 
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
@@ -431,6 +537,7 @@ function chatRecord(
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     ...extra,
   };
 }
@@ -439,7 +546,12 @@ function listChat(state: HistoryParam, revision: number): void {
   const history = oldHistoryFor(state);
   const records = THREAD
     ? [
-        { ...chatRecord(BOT_ID, "An old bot", revision, {}), ...BOT_KIND },
+        {
+          ...chatRecord(BOT_ID, "An old bot", revision, {
+            oldHistory: { version: 1, state: "new" },
+          }),
+          ...BOT_KIND,
+        },
         {
           ...chatRecord(CHAT_ID, "A thread", revision, {
             threadOf: BOT_ID,
@@ -579,6 +691,21 @@ function RetainedTileShell(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+const chatTileElement = (
+  <ChatTile
+    node={{
+      id: CHAT_ID,
+      instanceId: TILE_INSTANCE_ID,
+      type: "chat",
+      name: THREAD ? "A thread" : "An old bot",
+      hostId: HOST_ID,
+    }}
+    viewTabId="tab-old-chat-eye"
+    tileId="pane-old-chat-eye"
+    isActive
+  />
+);
+
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({
@@ -601,18 +728,23 @@ const rootRoute = createRootRoute({
                     <TabHostProvider hostId={HOST_ID}>
                       <RetainedTileShell>
                         <MobileHeaderChatContext value={HEADER_CHAT}>
-                          <ChatTile
-                            node={{
-                              id: CHAT_ID,
-                              instanceId: TILE_INSTANCE_ID,
-                              type: "chat",
-                              name: THREAD ? "A thread" : "An old bot",
-                              hostId: HOST_ID,
-                            }}
-                            viewTabId="tab-old-chat-eye"
-                            tileId="pane-old-chat-eye"
-                            isActive
-                          />
+                          {FIND ? (
+                            <TileFindScope
+                              node={{
+                                id: CHAT_ID,
+                                instanceId: TILE_INSTANCE_ID,
+                                type: "chat",
+                              }}
+                              viewTabId="tab-old-chat-eye"
+                              tileId="pane-old-chat-eye"
+                              epicId={EPIC_ID}
+                              isActive
+                            >
+                              {chatTileElement}
+                            </TileFindScope>
+                          ) : (
+                            chatTileElement
+                          )}
                         </MobileHeaderChatContext>
                         {MENU ? (
                           <DropdownMenu open>
@@ -656,7 +788,9 @@ window.__eyeProbe = {
   ready: true,
   hostRecordsSend: (text) => {
     transcript = [...transcript, ...sendRows(text)];
-    listChat("folded", 2);
+    if (currentHistory === "unfolded") currentHistory = "folded";
+    currentHistoryRevision += 1;
+    listChat(currentHistory, currentHistoryRevision);
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks);
   },
   chooseView: (detailed) => {
@@ -675,5 +809,30 @@ window.__eyeProbe = {
   },
   setTileHidden: (hidden) => {
     setTileHiddenState?.(hidden);
+  },
+  openFind: () => {
+    useTileFindStore.getState().openForTile(TILE_INSTANCE_ID);
+  },
+  closeFind: () => {
+    useTileFindStore.getState().close(TILE_INSTANCE_ID);
+  },
+  setMinimapSide: (side) => {
+    const layout = useLayoutStore.getState();
+    layout.setArrangement({ ...layout.arrangement, minimapSide: side });
+  },
+  insertLineAbove: () => {
+    const transcript = document.querySelector("[data-chat-transcript]");
+    const parent = transcript?.parentElement;
+    if (
+      !(transcript instanceof HTMLElement) ||
+      !(parent instanceof HTMLElement)
+    ) {
+      throw new Error("missing transcript container");
+    }
+    const line = document.createElement("div");
+    line.dataset.testid = "line-above-transcript";
+    line.style.height = "40px";
+    line.style.flexShrink = "0";
+    parent.insertBefore(line, transcript);
   },
 };

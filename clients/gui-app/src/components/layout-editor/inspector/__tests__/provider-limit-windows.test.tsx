@@ -263,11 +263,8 @@ describe("ProviderLimitWindowsReader's routing (credit-only bypass, unusable exp
     expect(segments).not.toHaveBeenCalled();
   });
 
-  // An unreachable host with no explicit pick is the FOLLOWED active one:
-  // `hasExplicitPick && !isHostScopeUsable(status)` is false, so the reader
-  // does not gate - a merely-offline active host is routine
-  // (`WatchHostScope.hasExplicitPick`'s own doc), and the passive read's own
-  // `cluster.kind !== "segments"` handling is what answers for it instead.
+  // Without an explicit pick, the passive read handles temporary outages
+  // on the serving computer and the subscription stays mounted.
   it.each([
     { hostId: "host-1", status: "unreachable", hasExplicitPick: false },
     { hostId: "host-1", status: "following", hasExplicitPick: false },

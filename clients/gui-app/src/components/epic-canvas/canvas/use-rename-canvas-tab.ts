@@ -1,12 +1,11 @@
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useCallback } from "react";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
@@ -86,7 +85,7 @@ export function useRenameCanvasTabCommit(
   epicId: string,
   viewTabId: string,
 ): (tab: EpicCanvasTileRef, title: string) => Promise<boolean> {
-  const epicHandle = useOpenEpicHandle();
+  const epicHandle = useMaybeOpenEpicHandle();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
   const renameChat = useEpicRenameChat();
   // `null`, same reason as the mobile twin: the tab this commits for is an
@@ -102,7 +101,7 @@ export function useRenameCanvasTabCommit(
       // ahead of a failed RPC, and resubmitting the visible title is the
       // user's retry path. A duplicate rename RPC is harmless (HEAD behavior);
       // the event only fires on authoritative mutation success.
-      if (trimmed.length === 0) return false;
+      if (epicHandle === null || trimmed.length === 0) return false;
       if (tab.type === "terminal") return false;
       // A row the host has not confirmed yet has nothing to rename.
       if (isProvisionalRecordRow(epicHandle.store.getState(), tab.id)) {
@@ -180,7 +179,6 @@ export function useRenameCanvasTabCommit(
             chatsById: epicHandle.store.getState().chats.byId,
             isChatRow: true,
             nodeId: id,
-            sessionHostId: getEpicSessionHandleHostId(epicHandle),
           }) === "unavailable") ||
         readHostCannotTakeWrite(tab.hostId, readLocalHostIdSnapshot)
       ) {

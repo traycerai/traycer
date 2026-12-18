@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type {
   HostNotificationEntry,
-  HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV110,
+  HostNotificationsCloudFeedRowV111,
+  HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -1237,154 +1237,9 @@ describe("merged notifications feed", () => {
     );
   });
 
-  describe("secrets rows", () => {
-    const grantEntry: HostNotificationEntryV23 = {
-      id: "secret-entry-1",
-      updatedAt: 10,
-      readAt: null,
-      kind: "secret.grant.requested",
-      sourceRef: "request-1",
-      severity: "needs_action",
-      outcome: null,
-      resolvedAt: null,
-      epicId: "epic-1",
-      chatId: "chat-1",
-      payload: {
-        kind: "secret_grant_request",
-        requestId: "request-1",
-        hostId: "host-1",
-        secretName: "DB_PASSWORD",
-        destination: "db.example.com",
-        port: 3306,
-        protocol: "mysql",
-        reason: "Run the migration",
-        sandboxName: "build-box",
-        epicId: "epic-1",
-        chatId: "chat-1",
-      },
-    };
-    const exportEntry: HostNotificationEntryV23 = {
-      id: "secret-entry-2",
-      updatedAt: 20,
-      readAt: null,
-      kind: "secret.export.minted",
-      sourceRef: "export-1",
-      severity: "info",
-      outcome: "completed",
-      epicId: "epic-1",
-      chatId: "chat-1",
-      payload: {
-        kind: "secret_export_minted",
-        secretName: "DEPLOY_KEY",
-        exportKind: "presigned_url",
-        expiresAt: 1_700_000_900_000,
-        hostId: "host-1",
-        epicId: "epic-1",
-        chatId: "chat-1",
-      },
-    };
-
-    it("projects a grant request into the grant-request detail", () => {
-      const row = rowFromHostEntry(grantEntry);
-      expect(row.secrets).toEqual({
-        kind: "grant-request",
-        requestId: "request-1",
-        secretName: "DB_PASSWORD",
-        destination: "db.example.com",
-        port: 3306,
-        protocol: "mysql",
-        reason: "Run the migration",
-        sandboxName: "build-box",
-        environmentId: null,
-        teamName: null,
-        decision: null,
-        decidedBy: null,
-      });
-      expect(row.payload).toEqual({
-        kind: "chat",
-        epicId: "epic-1",
-        chatId: "chat-1",
-      });
-    });
-
-    it("projects a resolved team grant request with its team and who answered", () => {
-      const row = rowFromHostEntry({
-        ...grantEntry,
-        resolvedAt: 30,
-        payload: {
-          kind: "secret_grant_request",
-          requestId: "request-1",
-          hostId: "host-1",
-          secretName: "DB_PASSWORD",
-          destination: "db.example.com",
-          protocol: "mysql",
-          reason: "Run the migration",
-          environmentId: "env-team-1",
-          teamName: "Acme",
-          decision: "approved",
-          decidedBy: "Ana",
-        },
-      });
-      expect(row.secrets).toMatchObject({
-        kind: "grant-request",
-        environmentId: "env-team-1",
-        teamName: "Acme",
-        decision: "approved",
-        decidedBy: "Ana",
-      });
-    });
-
-    it("has no navigation payload when the host named no chat", () => {
-      const row = rowFromHostEntry({
-        ...grantEntry,
-        epicId: null,
-        chatId: null,
-        payload: {
-          kind: "secret_grant_request",
-          requestId: "request-3",
-          hostId: "host-1",
-          secretName: null,
-          destination: "db.example.com",
-          protocol: null,
-          reason: "",
-        },
-      });
-      expect(row.payload).toBeNull();
-      expect(row.secrets).toMatchObject({
-        kind: "grant-request",
-        requestId: "request-3",
-        secretName: null,
-      });
-    });
-
-    it("gives a secrets row whose payload cannot be read no detail", () => {
-      expect(
-        rowFromHostEntry({ ...exportEntry, payload: { kind: "unheard_of" } })
-          .secrets,
-      ).toBeNull();
-    });
-
-    it("leaves secrets null on an ordinary host row", () => {
-      expect(
-        rowFromHostEntry(hostEntry("approval", 10, null)).secrets,
-      ).toBeNull();
-    });
-
-    it("projects the detail from a cloud feed row too", () => {
-      const row = rowFromCloudFeedRow({
-        entryId: "entry-secret",
-        originHostId: "host-a",
-        coalesceKey: "secret.grant.requested:request-1",
-        entry: grantEntry,
-        presentation: { epicTitle: "Deploy", chatTitle: "Release" },
-      });
-      expect(row.secrets).toMatchObject({ kind: "grant-request" });
-    });
-  });
-
   describe("collaboration cloud rows", () => {
     it("projects collab.invited as a collaboration invitation excluded from unread and attention counts", () => {
-      const feedRow: HostNotificationsCloudFeedRowV110 = {
+      const feedRow: HostNotificationsCloudFeedRowV111 = {
         entryId: "collab-invite-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "collab:access:epic-1",
@@ -1420,7 +1275,7 @@ describe("merged notifications feed", () => {
     });
 
     it("projects collab.thread.created as a recent artifact collaboration row counted toward unread", () => {
-      const feedRow: HostNotificationsCloudFeedRowV110 = {
+      const feedRow: HostNotificationsCloudFeedRowV111 = {
         entryId: "collab-thread-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "collab:comment:threadCreated:thread-1",
@@ -1460,6 +1315,247 @@ describe("merged notifications feed", () => {
       expect(
         notificationSummaryContribution(feedRow.entry, EVERY_SEVERITY_COUNTED),
       ).toEqual({ unread: 1, attention: 0 });
+    });
+  });
+  describe("a team's review decision cloud rows", () => {
+    const reviewRow = (
+      payload: Record<string, unknown>,
+    ): HostNotificationsCloudFeedRowV111 => ({
+      entryId: "review-decided-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "a2a-review:review-1",
+      entry: {
+        id: "review-decided-1",
+        updatedAt: 300,
+        readAt: null,
+        kind: "a2a.review.decided",
+        sourceRef: null,
+        severity: "info",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        payload,
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    });
+
+    it("opens the sending agent's chat on the payload's host, with the decision's title", () => {
+      const row = rowFromCloudFeedRow(
+        reviewRow({
+          kind: "a2a_review_decided",
+          reviewId: "review-1",
+          decision: "withheld",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          hostId: "host-sender",
+          surface: "chat",
+        }),
+      );
+
+      expect(row.title).toBe("Approved, but not released: access changed");
+      expect(row.body).toBe("Your agent's message to a team's bot");
+      expect(row.category).toBe("task");
+      expect(row.payload).toEqual({
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-sender",
+        surface: "chat",
+      });
+    });
+
+    it("marks a terminal sender's navigation, so it is resolved when opened and never opened as a chat it may not be", () => {
+      const row = rowFromCloudFeedRow(
+        reviewRow({
+          kind: "a2a_review_decided",
+          reviewId: "review-1",
+          decision: "approved",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          hostId: "host-sender",
+          surface: "terminal",
+        }),
+      );
+
+      expect(row.payload).toEqual({
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-sender",
+        surface: "terminal",
+      });
+    });
+
+    it("still renders the fallback title when the payload does not parse", () => {
+      const row = rowFromCloudFeedRow(
+        reviewRow({ kind: "a2a_review_decided", decision: "approved" }),
+      );
+
+      expect(row.title).toBe("Message reviewed");
+    });
+  });
+
+  describe("a team's waiting review count cloud rows", () => {
+    const pendingRow = (
+      payload: Record<string, unknown>,
+    ): HostNotificationsCloudFeedRowV112 => ({
+      entryId: "review-pending-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "a2a-review-queue:env-1",
+      entry: {
+        id: "review-pending-1",
+        updatedAt: 300,
+        readAt: null,
+        kind: "a2a.review.pending",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: "completed",
+        epicId: null,
+        chatId: null,
+        payload,
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    });
+
+    it("titles the count, names the queue and opens the review queue", () => {
+      const row = rowFromCloudFeedRow(
+        pendingRow({
+          kind: "a2a_review_pending",
+          environmentId: "env-1",
+          pendingCount: 3,
+          revision: 9,
+        }),
+      );
+
+      expect(row.title).toBe("3 messages waiting for your team's review");
+      expect(row.body).toBe("Open the review queue to approve or reject them");
+      expect(row.category).toBe("collaboration");
+      expect(row.severity).toBe("needs_action");
+      expect(row.reviewQueue).toEqual({
+        environmentId: "env-1",
+        pendingCount: 3,
+      });
+      expect(row.payload).toEqual({
+        kind: "a2aReviewQueue",
+        environmentId: "env-1",
+      });
+    });
+
+    it("says only that messages wait, and carries no queue, when the payload does not parse", () => {
+      const row = rowFromCloudFeedRow(
+        pendingRow({ kind: "a2a_review_pending", pendingCount: "many" }),
+      );
+
+      expect(row.title).toBe("Messages waiting for your team's review");
+      expect(row.reviewQueue).toBeNull();
+    });
+  });
+
+  describe("personReply rows", () => {
+    const markdownEntry: HostNotificationEntry = {
+      id: "reply-md-1",
+      updatedAt: 300,
+      readAt: null,
+      kind: "agent.stopped",
+      sourceRef: "agent.stopped:chat-1",
+      severity: "done",
+      outcome: "completed",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        agentName: "build_bot_1",
+        taskTitle: "Give/Take Control",
+        outcome: "completed",
+        personReply: {
+          count: 1,
+          preview:
+            "[#6215](https://github.com/traycerai/traycer/pull/6215) squash-merged as `c41184a3ba`. **Browser checks** are running.",
+        },
+      },
+    };
+
+    it("opens the first unread reply, then the previewed reply on host and cloud", () => {
+      const entry = {
+        ...markdownEntry,
+        payload: {
+          ...markdownEntry.payload,
+          messageId: "first",
+          personReply: {
+            count: 3,
+            preview: "Latest",
+            blockId: "first-block",
+            latest: { messageId: "last", blockId: "last-block" },
+          },
+        },
+      };
+      for (const readAt of [null, 400]) {
+        const current = { ...entry, readAt };
+        const cloud = rowFromCloudFeedRow({
+          entryId: "cloud-reply",
+          originHostId: "host-a",
+          coalesceKey: "agent.stopped:chat-1",
+          entry: current,
+          presentation: { epicTitle: null, chatTitle: null },
+        });
+        for (const row of [rowFromHostEntry(current), cloud]) {
+          expect(row.payload).toMatchObject(
+            readAt === null
+              ? { messageId: "first", personReply: { blockId: "first-block" } }
+              : { messageId: "last", personReply: { blockId: "last-block" } },
+          );
+        }
+      }
+      const legacy = rowFromHostEntry({
+        ...entry,
+        readAt: 400,
+        payload: {
+          ...entry.payload,
+          personReply: { count: 3, preview: "Latest", blockId: "first-block" },
+        },
+      });
+      expect(legacy.payload).toMatchObject({
+        messageId: "first",
+        personReply: { blockId: "first-block" },
+      });
+      const read = rowFromHostEntry({
+        ...entry,
+        readAt: 400,
+        payload: {
+          ...entry.payload,
+          personReply: {
+            ...entry.payload.personReply,
+            latest: { messageId: "last" },
+          },
+        },
+      });
+      expect(read.payload).toMatchObject({
+        messageId: "last",
+        personReply: { blockId: undefined },
+      });
+    });
+
+    it("strips markdown from personReply preview on host rows without altering the agent name", () => {
+      const row = rowFromHostEntry(markdownEntry);
+      expect(row.body).toBe(
+        "build_bot_1 • #6215 squash-merged as c41184a3ba. Browser checks are running.",
+      );
+    });
+
+    it("strips markdown from personReply preview on cloud rows", () => {
+      const feedRow: HostNotificationsCloudFeedRowV112 = {
+        entryId: "cloud-reply-md-1",
+        originHostId: "00000000-0000-0000-0000-000000000000",
+        coalesceKey: "agent.stopped:chat-1",
+        entry: markdownEntry,
+        presentation: { epicTitle: "Give/Take Control", chatTitle: null },
+      };
+      const row = rowFromCloudFeedRow(feedRow);
+      expect(row.body).toBe(
+        "build_bot_1 • #6215 squash-merged as c41184a3ba. Browser checks are running.",
+      );
     });
   });
 });

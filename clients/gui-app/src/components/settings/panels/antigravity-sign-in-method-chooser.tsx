@@ -22,12 +22,6 @@ const ANTIGRAVITY_METHOD_OPTIONS: readonly AntigravityMethodOption[] = [
     description: "Sign in with a personal Google account in your browser.",
   },
   {
-    value: "oauth-business",
-    title: "Gemini Enterprise",
-    description:
-      "Sign in with a Gemini Enterprise organization account in your browser.",
-  },
-  {
     value: "agent-platform",
     title: "Google Cloud",
     description:

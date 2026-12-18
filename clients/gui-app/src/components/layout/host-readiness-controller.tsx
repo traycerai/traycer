@@ -114,19 +114,12 @@ export function HostReadinessControllerProvider(props: {
   const binding = useHostBinding();
   const runnerHost = useRunnerHost();
   const authStatus = useAuthStore((state) => state.status);
-  // Read every render off LIVE in-memory state, never from storage: while the
-  // target is UNRESOLVED this is the only thing that separates a cold local
-  // start from a remote host whose directory row has not arrived. The intent
-  // is the AUTHORITY's derived effective host (redesign P1.2) - the directory
-  // no longer holds one - and it changes the instant Activate re-derives,
-  // which re-renders this controller.
+  // The authority can name a computer before its directory entry arrives.
   const effectiveHostId = useDerivedEffectiveHostId();
   // The authority's own verdicts, for the default-host readiness arm below.
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
-  // The host the authority is trying to serve this window from: the person's
-  // preference, else this machine's host once the authority's fleet knows it.
-  // Distinct from the effective host, which stays null until one is usable.
+  // This machine's host can be known while a different computer serves.
   const authorityTargetHostId = useSelectionAuthorityStore(
     (state) => state.targetHostId,
   );
@@ -598,11 +591,8 @@ function resolveLocalBootIntent(args: {
 }
 
 /**
- * Whether the attached selection authority aims this window at this machine's
- * own host, which the directory knows by id: its target is that host, or it
- * has none yet - no preference, and its fleet has not read the local host's
- * id while the host is down. A target naming another machine, an authority
- * that has not attached, or no known local host (a first install) is not.
+ * The directory can know this computer's host before the authority does.
+ * A different ID can appear briefly during re-enrollment.
  */
 function authorityAimsAtThisMachine(args: {
   readonly attached: boolean;
@@ -1165,12 +1155,7 @@ function fallbackContent(
             pending: false,
             onClick: presentation.reinstall,
           },
-          // The family's escape hatch, on this card too. Removing this
-          // machine's background components does not remove the account's
-          // OTHER hosts, and Settings ▸ Host is where one of those gets
-          // activated - a user who removed local Traycer on purpose may well
-          // be doing so to work from a remote machine. Same rule as every
-          // other card in the launch: never a terminal with no way to Settings.
+          // Other computers remain available to manage after a local removal.
           {
             label: "Open settings",
             testId: "local-host-removed-open-settings",

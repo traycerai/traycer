@@ -150,6 +150,7 @@ export function createFakeComposerPromptEditorHandle(
     removeImageAttachmentById: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   });

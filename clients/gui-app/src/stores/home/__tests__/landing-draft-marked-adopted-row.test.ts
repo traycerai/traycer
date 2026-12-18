@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import {
   setDraftLocalDeleteListener,
@@ -16,11 +18,12 @@ import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   applyLandingHostDocument,
   applyLandingHostDocuments,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 
 const ID = "legacy-marked-adopted";
+const TEST_OWNER = "marked-adopted-test-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
 
 const deletes: string[] = [];
 
@@ -34,6 +37,11 @@ function resetStores(): void {
 
 beforeEach(() => {
   resetStores();
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
+    contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
+  });
   deletes.length = 0;
   setMobileApp(true);
   setDraftLocalEditListener(() => undefined);
@@ -47,6 +55,11 @@ afterEach(() => {
   setDraftLocalFlushListener(null);
   setDraftLocalDeleteListener(null);
   resetStores();
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
 });
 
 /** A reload: the store starts empty and reads what was saved, device-only rows too. */
@@ -79,12 +92,6 @@ it("a row both marked and synced, reloaded, takes a newer remote edit and keeps 
   useLandingDraftStore.getState().setResumeDraft(ID);
   useLandingDraftStore.getState().setDraftIntro(ID, {
     kind: "task",
-    environment: {
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    },
     badgeColor: null,
     openedAt: 1,
     accountId: null,

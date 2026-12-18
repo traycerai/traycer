@@ -50,7 +50,7 @@ import "@/index.css";
  * Typing into the composer and pressing Enter queues a message, the way a send
  * during a running turn does. Todo rides along as the "other" dock member, so
  * the queue is always read next to a surface that DOES fold into a pill in the
- * Compact preset; `__probeDock` adds or removes Files changed and Active agents
+ * Compact preset; `__probeDock` adds or removes Files changed and Workers
  * beside it (staging round 4). `browser-tests/composer-queue-dock.spec.ts`
  * drives it.
  *
@@ -252,24 +252,15 @@ export function ComposerQueueDockFixture(): ReactElement {
               backgroundSessionStopPending={false}
               activeTurnStatus="running"
               canAct
-              queueResumeRequested={false}
-              queueKeepPausedRequested={false}
               readOnly={false}
               editingQueueItemId={null}
               topSpacing="normal"
               scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-              onQueuePause={() => {
-                setQueue((current) => ({ ...current, status: "paused" }));
-                return null;
-              }}
-              onQueueResume={() => {
-                setQueue((current) => ({ ...current, status: "running" }));
-                return null;
-              }}
               onQueueEdit={sampleNoop}
               onQueueCancel={cancel}
               onQueueAbortSteer={sampleNoop}
               onQueueReorder={sampleNoop}
+              onQueueLegacyResume={null}
               onQueueSteerNow={sampleNoop}
               onBackgroundItemClick={sampleNoop}
               onBackgroundItemStop={sampleNoopAction}

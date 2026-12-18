@@ -6,6 +6,8 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
+import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -49,7 +51,7 @@ export function isManagedCommandQueueItem(
 /**
  * Whether an item is still parked in the queue as paused. A prompt carried
  * across the queue-to-turn handoff (`isDrainingQueueItem`) has already left
- * the host's queue even if its last-seen status before Resume was `"paused"`.
+ * the host's queue even if its last-seen status before handoff was `"paused"`.
  */
 function isPausedQueueItem(item: OpenChatQueuedItem): boolean {
   return item.status === "paused" && !isDrainingQueueItem(item);
@@ -60,8 +62,8 @@ function isPausedQueueItem(item: OpenChatQueuedItem): boolean {
  * turn ran, waiting for a safe point or the next turn, being steered,
  * injected before the persisted row arrives, or draining into its turn. In a
  * bot's or a thread's chat it is drawn as a sent message in the transcript,
- * not as a queue row (`splitWaitingPersonSends`). Not one that is paused
- * (Stop, a sign-out or a restart parked it; its queue row keeps Resume).
+ * not as a queue row (`splitWaitingPersonSends`). A paused message keeps
+ * its queue row until the host releases it.
  */
 export function isWaitingPersonSend(
   item: OpenChatQueuedItem,
@@ -122,6 +124,19 @@ export function splitWaitingPersonSends(
 const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
 
 /**
+ * Prefixes the queue row of a message a new task queued behind its first one,
+ * drawn before the chat's own queue holds it. No host knows this id, so
+ * nothing in the panel may act while one is listed.
+ */
+export const OPENING_QUEUE_ITEM_ID_PREFIX = "opening-follow-up:";
+
+export function isOpeningQueueItem(
+  item: Pick<OpenChatQueuedItem, "queueItemId">,
+): boolean {
+  return item.queueItemId.startsWith(OPENING_QUEUE_ITEM_ID_PREFIX);
+}
+
+/**
  * Prompt ids the host still holds in the queue.
  *
  * While one of these ids is queued, that queue row is the prompt's only
@@ -139,6 +154,20 @@ export function queuedPromptMessageIds(
 }
 
 /**
+ * Prompt ids whose local copy of a send is not drawn: every prompt the host's
+ * queue lists, one a pending cancel hides from the panel included, and every
+ * copy of one the host has taken out to start (`drainingQueueItems`), which
+ * is drawn until its stored row replaces it. Without the draining copies, a
+ * send whose queue item drains while this device still holds its copy would
+ * be drawn twice.
+ */
+export function localSendHiddenPromptIds(
+  state: Pick<ChatSessionState, "queue" | "drainingQueueItems">,
+): ReadonlySet<string> {
+  return queuedPromptMessageIds(queueWithDrainingPrompts(state).items);
+}
+
+/**
  * The queue the message panel should draw once a prompt has reached the
  * transcript.
  *
@@ -149,8 +178,8 @@ export function queuedPromptMessageIds(
  *
  * A paused row is not that handoff. A start can persist the user message,
  * fail before the provider turn exists, and put the same id back on a paused
- * queue. That row is Resume and Cancel. Dropping it because the id is already
- * in the transcript hides those controls while the host queue stays paused.
+ * queue. Keep the row visible so the owner can still cancel it even when
+ * the same id appears in the transcript.
  *
  * Display only. Setup, pause, and cancel keep reading the session queue.
  */

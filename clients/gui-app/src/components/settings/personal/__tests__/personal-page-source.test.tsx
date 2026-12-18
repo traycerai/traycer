@@ -4,6 +4,12 @@
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
+const cloudViewerId = vi.hoisted((): { current: string } => ({
+  current: "user-me",
+}));
+const useBoundaryHostBinding = vi.hoisted((): { current: boolean } => ({
+  current: false,
+}));
 const physicalOwnership = vi.hoisted(() => ({
   hostId: null as string | null,
   registry: "missing" as "personal" | "team" | "missing" | "error",
@@ -60,6 +66,11 @@ const windowHost = vi.hoisted(
         body: object,
         expectedUserId: string,
       ) => Promise<SkillsRequestResult>;
+      getRequestContextProvider: () => {
+        onChange: (listener: () => void) => () => void;
+        onBearerRotated: (listener: () => void) => () => void;
+      };
+      botConnectorSettings: () => Promise<BotConnectorSettingsResult>;
     } | null;
     fakeAuthn: FakeEnvironmentAuthn | null;
   } => ({ client: null, auth: null, fakeAuthn: null }),
@@ -72,34 +83,63 @@ vi.mock("@/lib/host", async (importOriginal) => {
       if (windowHost.client === null) throw new Error("no window host");
       return windowHost.client;
     },
-    useHostBinding: () => ({
-      hostClient: windowHost.client,
-      auth: windowHost.auth,
-    }),
+    useHostBinding: () => {
+      const binding = useBoundaryHostBinding.current
+        ? actual.useHostBinding()
+        : null;
+      return (
+        binding ?? { hostClient: windowHost.client, auth: windowHost.auth }
+      );
+    },
   };
 });
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => cloudViewerId.current,
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => windowHost.client,
-}));
-vi.mock("@/hooks/providers/use-cloud-provider-api-key-query", () => ({
-  useCloudProviderKeyScope: () => ({
-    viewerId: "user-me",
-    identityGeneration: 0,
-    environmentId: "env-personal",
-    canEdit: true,
-  }),
-  useCloudProviderApiKeyQuery: () => ({
-    data: { providers: [], removedProfiles: [], accountAliases: [] },
-    isPending: false,
-    fetchStatus: "idle",
-  }),
-}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-client-for-host-id")
+    >();
+  return {
+    ...actual,
+    useHostClientForHostId: (hostId: string) =>
+      useBoundaryHostBinding.current
+        ? (actual.useHostClientForHostId(hostId) ?? windowHost.client)
+        : windowHost.client,
+  };
+});
+vi.mock(
+  "@/hooks/providers/use-cloud-provider-api-key-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/providers/use-cloud-provider-api-key-query")
+      >();
+    return {
+      ...actual,
+      useCloudProviderKeyScope: () => ({
+        viewerId: cloudViewerId.current,
+        identityGeneration: 0,
+        environmentId: "env-personal",
+        canEdit: true,
+      }),
+      useCloudProviderApiKeyQuery: () => ({
+        data: {
+          providers: [],
+          removedProfiles: [],
+          accountAliases: [],
+          providerKeys: [],
+        },
+        isPending: false,
+        fetchStatus: "idle",
+      }),
+    };
+  },
+);
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -115,6 +155,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   SkillsRequestResult,
   SkillsRoute,
@@ -145,6 +186,12 @@ import { PersonalPageFrame } from "@/components/settings/personal/personal-page-
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import {
+  mountPersonalProvidersThroughBoundary,
+  TEAM_TEST_VIEWER,
+  teamLoginStartedAnswer,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { personalClaudeSignInHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
+import {
   profile,
   provider,
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
@@ -153,6 +200,7 @@ import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-set
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
+  buildEnvironmentClient,
   environmentStatusFixture,
   hostEntryFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
@@ -189,6 +237,8 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
+  cloudViewerId.current = "user-me";
+  useBoundaryHostBinding.current = false;
   physicalOwnership.hostId = null;
   physicalOwnership.registry = "missing";
   windowScopeStatus = "ready";
@@ -396,13 +446,27 @@ function mountSection(options: {
     skillsRequest: (route, body, expectedUserId) => {
       skillsRequests.push({ route, body, expectedUserId });
       const answer =
-        route === "list" ? { reviewer: false, skills: [] } : { skills: [] };
+        route === "list"
+          ? { reviewer: false, newSkillsFrozen: false, skills: [] }
+          : { skills: [] };
       return Promise.resolve({
         kind: "answered",
         status: 200,
         text: JSON.stringify(answer),
       });
     },
+    getRequestContextProvider: () => ({
+      onChange: () => () => undefined,
+      onBearerRotated: () => () => undefined,
+    }),
+    botConnectorSettings: () =>
+      Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: { environmentId: "env-personal", installs: [] },
+        },
+      }),
   };
   windowHost.fakeAuthn = fakeAuthn;
   if (options.methods !== null) {
@@ -411,7 +475,9 @@ function mountSection(options: {
       Object.fromEntries(
         options.methods.map((method) => [
           method,
-          { major: 1, minor: method === "environment.status" ? 1 : 0 },
+          method === "providers.list"
+            ? { major: 10, minor: 20 }
+            : { major: 1, minor: method === "environment.status" ? 1 : 0 },
         ]),
       ),
     );
@@ -1060,20 +1126,47 @@ describe("PersonalPageFrame's source, one per pick", () => {
     expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
   });
 
-  it("shows Providers as the window's computer's own page, with Add a profile and Sign in, when it runs Personal", async () => {
-    mountSection({
-      section: "providers",
-      page: <ProvidersSettingsPanel />,
-      pick: { kind: "personal" },
-      methods: [...WINDOW_METHODS, "providers.list"],
-      status: () =>
-        environmentStatusFixture({ principal: { kind: "personal" } }),
+  it("shows Personal environment Providers with Add a profile and Sign in", async () => {
+    const local = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+      },
     });
+    windowHost.client = local.client;
+    useBoundaryHostBinding.current = true;
+    cloudViewerId.current = TEAM_TEST_VIEWER;
+    const harness = mountPersonalProvidersThroughBoundary(
+      personalClaudeSignInHandlers(
+        [{ hostId: "host-b", hostLabel: "Studio" }],
+        {
+          "providers.startLogin": () => teamLoginStartedAnswer(),
+        },
+      ),
+    );
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
 
-    expect(
+    render(
+      <PersonalPageFrame section="providers">
+        <ProvidersSettingsPanel />
+      </PersonalPageFrame>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await userEvent.click(
       await screen.findByRole("button", { name: "Add a profile" }),
+    );
+    // The dialog is replaced once the computer's provider list admits it, so
+    // each attempt reads the dialog that is open now.
+    expect(
+      await waitFor(() =>
+        within(screen.getByRole("dialog", { name: "Add a profile" })).getByRole(
+          "button",
+          { name: "Sign in" },
+        ),
+      ),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
   });
 
   it("shows a spinner and sends neither source's reads until the host's status answers, then mounts the right one", async () => {
@@ -1144,7 +1237,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
     { section: "mcp-servers" as const, page: <EnvironmentMcpServersPage /> },
     {
       section: "skills" as const,
-      page: <SkillsSettingsPage environmentId="env-personal" />,
+      page: <SkillsSettingsPage />,
     },
   ])(
     "reads the $section page from the cloud for Personal even when the window's host runs Personal",

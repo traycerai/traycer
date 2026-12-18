@@ -78,7 +78,13 @@ const buttonVariants = cva(
         // taking the popover case from 1.000 - identical to the surface - up
         // to a visible 1.087. The `dark:*-input/*` fills stay: `--input`
         // never collapses.
-        outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
+        //
+        // Soft-disabled (`aria-disabled`, which keeps it focusable for the
+        // tooltip that says why), it keeps its resting fill under the
+        // pointer, so it reads as off rather than as something to press;
+        // keyboard focus still draws its ring. The attribute outranks the
+        // hover fill, and the `dark:` twin outranks the dark one.
+        outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 aria-disabled:hover:bg-background dark:aria-disabled:hover:bg-input/30 ${ON_STATE}`,
         // `outline`'s border with a translucent fill: a clickable ROW sitting
         // over other rows scrolling underneath it (session import's
         // already-imported task), where `outline`'s opaque `bg-background`
@@ -282,10 +288,13 @@ function Button({
   variant = "default",
   size = "default",
   asChild = false,
+  retainEnabledAppearance = false,
   ...props
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
+    /** Keep a known action's normal tone while its first session is opening. */
+    retainEnabledAppearance?: boolean;
   }) {
   const Comp = asChild ? Slot.Root : "button";
 
@@ -294,7 +303,12 @@ function Button({
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
+      data-retain-enabled-appearance={retainEnabledAppearance || undefined}
+      className={cn(
+        buttonVariants({ variant, size, className }),
+        retainEnabledAppearance &&
+          "disabled:opacity-100 aria-disabled:opacity-100",
+      )}
       {...props}
     />
   );

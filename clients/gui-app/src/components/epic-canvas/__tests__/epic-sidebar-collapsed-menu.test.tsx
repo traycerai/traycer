@@ -23,12 +23,12 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { EpicConnectionStatus } from "@/components/epic-canvas/panels/epic-connection-pill";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const statusMock = vi.hoisted(() => {
   let current: EpicConnectionStatus = {
@@ -113,14 +113,14 @@ vi.mock("@/components/epic-canvas/panels/epic-durability-plane", async () => ({
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
+  TaskDashboardAction: () => null,
+  TaskDashboardMenuDialog: () => null,
   EpicUsageMenuItem: () => null,
-  EpicUsageIconButton: () => null,
   EpicUsageMenuDialog: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
   EpicSweepMenuItem: () => null,
-  EpicSweepIconButton: () => null,
   EpicSweepMenuFlow: () => null,
 }));
 
@@ -130,7 +130,6 @@ vi.mock("@/components/epic-canvas/panels/epic-write-commands-dialog", () => ({
 
 vi.mock("@/components/soundtrack/soundtrack-playback-controls", () => ({
   SoundtrackMenuItems: () => null,
-  SoundtrackMenuButton: () => null,
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
@@ -139,7 +138,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     ...actual,
     useEpicSnapshotLoaded: () => true,
     useEpicSnapshotFetchError: () => null,
-    useEpicWriteCommands: () => [],
     useEpicDurabilityView: () => ({
       kind: "stated" as const,
       status: "protected" as const,
@@ -153,23 +151,11 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
 const EPIC_ID = "collapsed-menu-epic";
 const TAB_ID = "collapsed-menu-tab";
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function buildSessionHandle(): OpenedStoreForTest {
   return openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
 }
@@ -364,20 +350,32 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
     handle.dispose();
   });
 
-  it("renders column header icons only when expanded, never in the collapsed strip", () => {
+  it("shows the grey activity dot and pending-change name on the collapsed strip when records are held while calm", () => {
     const handle = buildSessionHandle();
-    renderColumn(handle);
-
-    expect(screen.getByTestId("task-column-header-icons")).not.toBeNull();
-    expect(screen.getAllByTestId("task-panel-more")).toHaveLength(1);
-    expect(screen.getAllByRole("status")).toHaveLength(1);
-
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+      handle.store.setState({
+        poolReplacementReparentFailures: [
+          {
+            state: "abandoned",
+            commandId: "cmd-reparent-1",
+            intent: {
+              kind: "reparent-artifact",
+              artifactId: "spec-1",
+              parentId: null,
+            },
+          },
+        ],
+      });
     });
-    expect(screen.queryByTestId("task-column-header-icons")).toBeNull();
-    expect(screen.getAllByTestId("task-panel-more")).toHaveLength(1);
-    expect(screen.getAllByRole("status")).toHaveLength(1);
+    renderColumn(handle);
+
+    const wrapper = screen.getByTestId("epic-sidebar-collapsed-menu");
+    const more = within(wrapper).getByTestId("task-panel-more");
+    expect(
+      within(more).getByTestId("task-panel-more-status").className,
+    ).toContain("bg-muted-foreground");
+    expect(more.getAttribute("aria-label")).toBe("More: 1 pending change");
     handle.dispose();
   });
 });

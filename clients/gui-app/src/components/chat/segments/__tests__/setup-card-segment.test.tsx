@@ -1,10 +1,5 @@
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
-  PaneDispatchContext,
-  type PaneDispatch,
-} from "@/components/epic-canvas/opening/selected-pane";
-import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
-import {
   act,
   cleanup,
   fireEvent,
@@ -19,9 +14,6 @@ import {
   type FleetComputerState,
 } from "@/lib/host/test-support/write-gate-fleet";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
-import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
   SetupCardSegment,
   type SetupCardViewModel,
@@ -60,13 +52,6 @@ const terminalSessions = vi.hoisted<{
     | ReadonlyArray<{ sessionId: string; status: string; sessionKind: string }>
     | undefined;
 }>(() => ({ value: undefined }));
-// The tab-scoped client. It stands in for "the tab host resolved", and it
-// carries `getActiveHostId` because the card CALLS it: Retry on a provision
-// failure resumes the queue that failure paused, and it resolves the chat's
-// live session through (epicId, ownerId, hostId). An opaque `{}` sentinel used
-// to be enough and is exactly the shape that hides a newly-read member until
-// run time - so the stub names what the card reads. Set to `null` to model the
-// unresolved-directory window.
 const tabClient = vi.hoisted<{
   value: { readonly getActiveHostId: () => string | null } | null;
 }>(() => ({ value: { getActiveHostId: () => "host-1" } }));
@@ -76,39 +61,15 @@ const retryClientArg = vi.hoisted<{ value: object | null | "unset" }>(() => ({
   value: "unset",
 }));
 
-// The chat session the provision-failure Retry resumes. That arm chains
-// `queue.resume` after a successful `worktree.create`, reaching the queue
-// through the registry. Like `tabClient` above, the stub NAMES the members the
-// card reads (`queue.status`, `resumeQueue`) instead of being a partial cast -
-// the shape that hides a newly-read member until run time. `value: null` models
-// a chat with no live session (the tile was closed).
+// A different message may still be paused when creation succeeds.
 const resumeQueue = vi.hoisted(() => vi.fn());
-const sessionAuthorization = vi.hoisted(() => ({
-  canAct: true,
-  connectionStatus: "open",
-}));
-const peekedSession = vi.hoisted<{
-  value: {
-    readonly store: {
-      readonly getState: () => {
-        readonly queue: { readonly status: string };
-        readonly resumeQueue: () => void;
-        readonly access: { readonly canAct: boolean };
-        readonly connectionStatus: string;
-      };
-    };
-  } | null;
-}>(() => ({ value: null }));
-const peekArgs = vi.hoisted<{ value: readonly unknown[] | null }>(() => ({
-  value: null,
-}));
-
 vi.mock("@/lib/registries/chat-session-registry", () => ({
   getChatSessionRegistry: () => ({
-    peek: (...args: readonly unknown[]) => {
-      peekArgs.value = args;
-      return peekedSession.value;
-    },
+    peek: () => ({
+      store: {
+        getState: () => ({ queue: { status: "paused" }, resumeQueue }),
+      },
+    }),
   }),
 }));
 
@@ -197,20 +158,11 @@ function viewModel(
 }
 
 function renderCard(model: SetupCardViewModel) {
-  return renderCardWithDispatch(model, null);
-}
-
-function renderCardWithDispatch(
-  model: SetupCardViewModel,
-  dispatch: PaneDispatch | null,
-) {
   return render(
     <TabHostProvider hostId="host-1">
-      <PaneDispatchContext value={dispatch}>
-        <TooltipProvider>
-          <SetupCardSegment model={model} viewTabId={VIEW_TAB_ID} />
-        </TooltipProvider>
-      </PaneDispatchContext>
+      <TooltipProvider>
+        <SetupCardSegment model={model} viewTabId={VIEW_TAB_ID} />
+      </TooltipProvider>
     </TabHostProvider>,
   );
 }
@@ -230,21 +182,6 @@ beforeEach(() => {
   tabClient.value = { getActiveHostId: () => "host-1" };
   retryClientArg.value = "unset";
   resumeQueue.mockReset();
-  sessionAuthorization.canAct = true;
-  sessionAuthorization.connectionStatus = "open";
-  peekArgs.value = null;
-  // Paused by default: that is the state a provision failure leaves the queue
-  // in, and it is the case the resume exists for.
-  peekedSession.value = {
-    store: {
-      getState: () => ({
-        queue: { status: "paused" },
-        resumeQueue,
-        access: { canAct: sessionAuthorization.canAct },
-        connectionStatus: sessionAuthorization.connectionStatus,
-      }),
-    },
-  };
 });
 
 afterEach(() => {
@@ -558,42 +495,29 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
     );
   });
 
-  /**
-   * The provision failure PAUSED the queue, so re-provisioning without
-   * resuming leaves the seeded prompt parked behind a failure that no longer
-   * exists - one gesture that only half works. The resume is scoped to this arm
-   * on purpose: a `retrySetup` pause is the user's own, and a queue that is not
-   * paused is never touched.
-   */
   function renderProvisionFailure(): void {
-    renderCard(provisionFailureModel());
-  }
-
-  function renderProvisionFailureWithDispatch(dispatch: PaneDispatch): void {
-    renderCardWithDispatch(provisionFailureModel(), dispatch);
-  }
-
-  function provisionFailureModel(): SetupCardViewModel {
-    return viewModel("failed", [
-      workspace({
-        state: "failed",
-        worktreePath: null,
-        errorMessage: "git worktree add failed",
-        retryFolderIntent: {
-          kind: "worktree" as const,
-          workspacePath: "/repo",
-          repoIdentifier: null,
-          isPrimary: true,
-          branch: {
-            type: "new" as const,
-            name: "traycer/fresh-fox",
-            source: "main",
-            carryUncommittedChanges: false,
+    renderCard(
+      viewModel("failed", [
+        workspace({
+          state: "failed",
+          worktreePath: null,
+          errorMessage: "git worktree add failed",
+          retryFolderIntent: {
+            kind: "worktree" as const,
+            workspacePath: "/repo",
+            repoIdentifier: null,
+            isPrimary: true,
+            branch: {
+              type: "new" as const,
+              name: "traycer/fresh-fox",
+              source: "main",
+              carryUncommittedChanges: false,
+            },
+            scripts: null,
           },
-          scripts: null,
-        },
-      }),
-    ]);
+        }),
+      ]),
+    );
   }
 
   function clickRetryCreation(): void {
@@ -620,106 +544,13 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
     ],
   };
 
-  it("resumes the paused queue once after a successful re-provision, for the chat session it names", () => {
+  it("leaves the paused queue to the host after successful worktree creation", () => {
     renderProvisionFailure();
     clickRetryCreation();
-    // Not before the RPC resolves - a resume on click would restart the turn
-    // against a worktree that still does not exist.
-    expect(resumeQueue).not.toHaveBeenCalled();
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-    expect(resumeQueue).toHaveBeenCalledTimes(1);
-    // Resolved through (epicId, ownerId, tab hostId), not a default host.
-    expect(peekArgs.value).toEqual([EPIC_ID, OWNER_ID, "host-1"]);
-  });
-
-  it("does not resume if the chat handle is no longer registered when Retry completes", () => {
-    renderProvisionFailure();
-    clickRetryCreation();
-    peekedSession.value = null;
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-
-    expect(peekArgs.value).toEqual([EPIC_ID, OWNER_ID, "host-1"]);
-    expect(resumeQueue).not.toHaveBeenCalled();
-  });
-
-  it("does not resume if the chat loses write authorization before Retry completes", () => {
-    renderProvisionFailure();
-    clickRetryCreation();
-    sessionAuthorization.canAct = false;
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-
-    expect(resumeQueue).not.toHaveBeenCalled();
-  });
-
-  it("resumes a successful bound chat without a registry lookup", () => {
-    const handle = createChatSessionStore({
-      environment: CHAT_STORE_TEST_ENVIRONMENT,
-      hostId: "host-1",
-      epicId: EPIC_ID,
-      chatId: OWNER_ID,
-      userId: "user-1",
-      onAuthError: null,
-      onProviderAuthError: null,
-      wakeTransport: null,
-      streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-      streamClientFactory: () => ({
-        sendAction: () => undefined,
-        sameTurnSteeringProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => true,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => undefined,
-        close: () => undefined,
-      }),
-    });
-    handle.store.setState((state) => ({
-      connectionStatus: "open",
-      access: { role: "owner", ownerUserId: "user-1", canAct: true },
-      queue: { ...state.queue, status: "paused" },
-    }));
-    const resume = vi.spyOn(handle.store.getState(), "resumeQueue");
-    const scope = {
-      epicId: EPIC_ID,
-      hostId: "host-1",
-      address: { chatId: OWNER_ID, tileInstanceId: "setup-card-tile" },
-      boundHandle: handle,
-    };
-    render(
-      <ChatTileSessionContext value={scope}>
-        <TabHostProvider hostId="host-1">
-          <PaneDispatchContext value={null}>
-            <TooltipProvider>
-              <SetupCardSegment
-                model={provisionFailureModel()}
-                viewTabId={VIEW_TAB_ID}
-              />
-            </TooltipProvider>
-          </PaneDispatchContext>
-        </TabHostProvider>
-      </ChatTileSessionContext>,
-    );
-
-    clickRetryCreation();
-    act(() => createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE));
-
-    expect(peekArgs.value).toBeNull();
-    expect(resume).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not resume when the pane revokes the retry gesture before completion", () => {
-    const gesture = Symbol("retry gesture");
-    let allowed = true;
-    renderProvisionFailureWithDispatch({
-      begin: () => gesture,
-      allows: (candidate) => allowed && candidate === gesture,
-    });
-    clickRetryCreation();
-    allowed = false;
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-
+    expect(createMutate).toHaveBeenCalledTimes(1);
+    const options = createMutate.mock.calls[0][1];
+    if (!options) throw new Error("Missing worktree creation callback");
+    options.onSuccess(ALL_OK_RESPONSE);
     expect(resumeQueue).not.toHaveBeenCalled();
   });
 
@@ -741,24 +572,6 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
       ],
     });
     expect(errorToast).toHaveBeenCalled();
-    expect(resumeQueue).not.toHaveBeenCalled();
-  });
-
-  it("leaves a queue that is not paused alone", () => {
-    peekedSession.value = {
-      store: {
-        getState: () => ({
-          queue: { status: "idle" },
-          resumeQueue,
-          access: { canAct: true },
-          connectionStatus: "open",
-        }),
-      },
-    };
-    renderProvisionFailure();
-    clickRetryCreation();
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
     expect(resumeQueue).not.toHaveBeenCalled();
   });
 

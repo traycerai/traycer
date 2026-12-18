@@ -1,6 +1,7 @@
 import type { KeyboardEvent, ReactNode, SyntheticEvent } from "react";
 import { House } from "lucide-react";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
+import { NO_TAB_COLORS } from "@/stores/tabs/types";
 import { HomeTabContextMenu } from "../tab-strip-context-menu";
 import {
   SideTabRow,
@@ -8,14 +9,18 @@ import {
   type SideTabRowVariant,
 } from "./side-tab-row";
 import { NO_LIVE_AGENTS } from "./side-tab-live-agents";
+import {
+  SIDE_FIXED_ROW_ICON_CLASS,
+  SIDE_FIXED_ROW_TONE,
+} from "./side-strip-tokens";
 
 const HOME_LABEL = "Home";
 
 /**
  * What the expanded row lines its icon and label up with: the nav rows above
- * the open tabs, or the task list's section headings below it.
+ * the phone's open tabs, or the task rows of the list below it.
  */
-export type SideHomeRowAlign = "nav-rows" | "section-headings";
+export type SideHomeRowAlign = "nav-rows" | "task-rows";
 
 interface SideHomeRowProps {
   readonly variant: SideTabRowVariant;
@@ -28,14 +33,11 @@ interface SideHomeRowProps {
 /**
  * The icon's room on the expanded row, whose own 8px padding comes first.
  * Under the nav rows its label stands where theirs do, after a 16px icon and a
- * 16px space. Over the task list the icon stands in a section heading's icon
- * column and the label where the heading's name starts: the heading's 6px
- * inset, its 20px fold chevron and their 8px gap, less the row's padding, put
- * the icon 26px in, with the heading's 8px gap after it.
+ * 16px space. Over the task list it is a fixed row's (`SIDE_FIXED_ROW_ICON_CLASS`).
  */
 const TITLE_ICON_CLASS: Readonly<Record<SideHomeRowAlign, string>> = {
   "nav-rows": "size-4 me-4",
-  "section-headings": "size-4 ms-6.5 me-2",
+  "task-rows": SIDE_FIXED_ROW_ICON_CLASS,
 };
 
 /**
@@ -81,18 +83,18 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       shape="row"
       active={isActive}
       session={null}
-      tint={null}
-      inBlock={false}
+      colors={NO_TAB_COLORS}
       titleIcon={titleIcon}
       tile={{ kind: "icon", icon }}
       badge={null}
       agents={NO_LIVE_AGENTS}
       status={null}
-      section={null}
+      section={align === "task-rows" ? SIDE_FIXED_ROW_TONE : null}
       disclosure={null}
       title={HOME_LABEL}
       hoverCardBody={HOME_LABEL}
-      hoverCardOnOverflow={false}
+      // The expanded row already reads "Home"; only the rail's bare icon needs it said.
+      hoverCardOnOverflow={variant === "expanded"}
       leaderBadge={null}
       close={null}
       dropIndicator={null}

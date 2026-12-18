@@ -224,18 +224,13 @@ describe("deriveHostScopeStatus", () => {
     expect(isHostScopeUsable("ready")).toBe(true);
   });
 
-  it("reports following when the scoped host is the active one", () => {
+  it("reports following when the scope matches the serving computer", () => {
     expect(derive({ isFollowing: true })).toBe("following");
     expect(isHostScopeUsable("following")).toBe(true);
   });
 
-  it("refuses to follow an active host whose route went unavailable", () => {
-    // The active host keeps its id when its directory entry flips to
-    // `unavailable`, so `isFollowing` stays true. Answering `following` first
-    // let the ACTIVE host alone bypass the availability rule the model applies
-    // to every other row: `connectable` was correctly false and RPC panels
-    // mounted regardless, on the ambient client, against a route the transport
-    // refuses. `following` is a claim about the CLIENT, not about the pick.
+  it("reports the Settings default as unreachable when its route becomes unavailable", () => {
+    // A matching ID can outlive the route. RPC panels still need a usable connection.
     expect(derive({ isFollowing: true, host: UNROUTABLE })).toBe("unreachable");
   });
 

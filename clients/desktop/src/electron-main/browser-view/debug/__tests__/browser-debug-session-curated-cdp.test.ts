@@ -249,7 +249,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       async (send) => {
         entered();
         await gate;
-        return send();
+        return send(1);
       },
       () => null,
     );
@@ -309,7 +309,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       async (send) => {
         entered();
         await gate;
-        return send();
+        return send(1);
       },
       () => refusal,
     );
@@ -349,7 +349,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       async (send) => {
         entered();
         await gate;
-        return send();
+        return send(1);
       },
       () => null,
     );
@@ -2194,7 +2194,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         async (send) => {
           entered();
           await gate;
-          return send();
+          return send(1);
         },
         () => refusal,
       );
@@ -2229,7 +2229,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         async (send) => {
           entered();
           await gate;
-          return send();
+          return send(1);
         },
         () => null,
       );

@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A chat with no stated kind takes no person's typing or send until its own
 // host says it is open. Real input is the claim: trusted keystrokes into the
@@ -31,7 +31,7 @@ declare global {
 
 // Each names the chat by its kind ("This bot …"), as the task panel reads it.
 const NEUTRAL =
-  /^This (bot|thread|agent) is read-only until Traycer has checked it\.$/;
+  /^We couldn't load access details for this (bot|thread|agent)\. It's read-only for now\.$/;
 const UPDATING =
   /^This (bot|thread|agent) is read-only until its update finishes\.$/;
 const OLDER =
@@ -84,7 +84,7 @@ async function typeAndPressSend(page: Page): Promise<void> {
 
 for (const [name, size] of SIZES) {
   test.describe(`at a ${name} width`, () => {
-    test("a chat its host has not answered for is read-only: no message box, and typing and send chords send nothing", async ({
+    test("a chat whose host reports unavailable access is read-only: no message box, and typing and send chords send nothing", async ({
       page,
     }) => {
       await openAt(page, size);
@@ -115,7 +115,7 @@ for (const [name, size] of SIZES) {
       await expect.poll(() => sends(page)).toBe(1);
     });
 
-    test("a chat being updated says so and takes no message; the answer lost gives back the neutral notice, never an open box", async ({
+    test("a chat being updated says so and takes no message; returning to unavailable access keeps the box closed", async ({
       page,
     }) => {
       await openAt(page, size);
@@ -130,23 +130,6 @@ for (const [name, size] of SIZES) {
       await expect(page.getByText(NEUTRAL)).toBeVisible();
       await expect(messageBox(page)).toHaveCount(0);
       expect(await sends(page)).toBe(0);
-    });
-
-    test("a chat this window made is open from the start, and stays open when the host's answer is lost", async ({
-      page,
-    }) => {
-      await openAt(page, size);
-      await page.evaluate(() => window.__unlabelledClosed?.madeHere());
-      await expect(messageBox(page)).toBeVisible();
-      await page.evaluate(() =>
-        window.__unlabelledClosed?.answer({ kindlessAreUpdating: true }),
-      );
-      await page.evaluate(() => window.__unlabelledClosed?.clearAnswer());
-
-      await expect(messageBox(page)).toBeVisible();
-      await typeIntoMessageBox(page, "my own chat");
-      await page.keyboard.press("Enter");
-      await expect.poll(() => sends(page)).toBe(1);
     });
 
     test("a computer known to run an older Traycer closes even a labelled chat, with Update now, until it offers the migration's methods", async ({
@@ -173,3 +156,35 @@ for (const [name, size] of SIZES) {
     });
   });
 }
+
+test("at a phone width the older-computer Update button stays inside the bar without overflowing", async ({
+  page,
+}) => {
+  await openAt(page, { width: 390, height: 844 });
+  await page.evaluate(() => window.__unlabelledClosed?.stateKind("bot"));
+  await expect(messageBox(page)).toBeVisible();
+
+  await page.evaluate(() => window.__unlabelledClosed?.runsOlder());
+
+  const bar = page
+    .getByTestId("chat-tile")
+    .locator("[data-mobile-shell-touch-scope]")
+    .filter({ has: page.getByTestId("chat-older-computer-update") });
+  const update = bar.getByTestId("chat-older-computer-update");
+  await expect(update).toBeVisible();
+  await nextFrames(page, 2);
+
+  const [barBox, updateBox, overflow] = await Promise.all([
+    boxOf(bar),
+    boxOf(update),
+    bar.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    })),
+  ]);
+
+  expect(updateBox.x + updateBox.width).toBeLessThanOrEqual(
+    barBox.x + barBox.width,
+  );
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+});

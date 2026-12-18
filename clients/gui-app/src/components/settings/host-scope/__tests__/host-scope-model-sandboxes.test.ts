@@ -4,12 +4,12 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   buildHostScopeOptions,
+  sandboxStateOfSnapshotAgainstEntry,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   groupHostOptions,
-  hostOptionCanActivate,
   hostOptionKindLabel,
   hostOptionPickerGroup,
   hostOptionStatusWord,
@@ -45,6 +45,7 @@ function item(overrides: Partial<HostListItem>): HostListItem {
 function build(input: {
   readonly registry: readonly HostListItem[];
   readonly sandboxes: readonly SandboxSummary[] | null;
+  readonly listFailed?: boolean;
 }): ReadonlyMap<string, HostScopeOption> {
   const options = buildHostScopeOptions({
     leases: [],
@@ -61,10 +62,28 @@ function build(input: {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: input.sandboxes,
+    sandboxListFailed: input.listFailed === true,
     nowMs: 0,
   });
   return new Map(options.map((option) => [option.hostId, option]));
 }
+
+describe("sandboxStateOfSnapshotAgainstEntry", () => {
+  it("reads a create-time snapshot's creating as the directory entry's later word", () => {
+    const snapshot = sandboxSummaryFixture({ state: "creating" });
+    expect(sandboxStateOfSnapshotAgainstEntry("stopped", snapshot)).toBe(
+      "stopped",
+    );
+    expect(sandboxStateOfSnapshotAgainstEntry(null, snapshot)).toBe("creating");
+  });
+
+  it("keeps the snapshot while it is still on its way to the entry's destination", () => {
+    const snapshot = sandboxSummaryFixture({ state: "stopping" });
+    expect(sandboxStateOfSnapshotAgainstEntry("stopped", snapshot)).toBe(
+      "stopping",
+    );
+  });
+});
 
 describe("buildHostScopeOptions sandbox facts", () => {
   it("leaves a personal host with no sandbox facts", () => {
@@ -73,10 +92,12 @@ describe("buildHostScopeOptions sandbox facts", () => {
     expect(option?.sandbox).toBeNull();
   });
 
-  it("takes a sandbox's lifecycle from the registry row and its summary from the control plane's row for the same host", () => {
+  it("takes a sandbox's state, frozen flag and summary from the control plane's row for the same host", () => {
     const summary = sandboxSummaryFixture({
       id: "sbx_1",
       hostId: "sbx-host",
+      state: "suspended",
+      frozen: false,
       burst: true,
     });
     const options = build({
@@ -95,7 +116,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
     expect(options.get("sbx-host")?.kind).toBe("sandbox");
     expect(options.get("sbx-host")?.sandbox).toEqual({
       state: "suspended",
-      frozen: true,
+      frozen: false,
       summary,
       ownerKind: "unknown",
       teamOwned: false,
@@ -108,9 +129,12 @@ describe("buildHostScopeOptions sandbox facts", () => {
     ["stopping", "stopped"],
     ["suspending", "suspended"],
     ["destroying", "destroyed"],
+    ["suspending", "awake"],
+    ["resuming", "suspended"],
+    ["starting", "stopped"],
   ] as const)(
-    "reads the control plane's %s while the registry already reads its destination %s",
-    (inFlight, destination) => {
+    "reads the control plane's %s while the registry still says %s",
+    (inFlight, registryState) => {
       const summary = sandboxSummaryFixture({
         id: "sbx_1",
         hostId: "sbx-host",
@@ -121,7 +145,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
           item({
             hostId: "sbx-host",
             kind: "sandbox",
-            sandboxState: destination,
+            sandboxState: registryState,
           }),
         ],
         sandboxes: [summary],
@@ -130,20 +154,86 @@ describe("buildHostScopeOptions sandbox facts", () => {
     },
   );
 
-  it("keeps the registry's state when the control plane's row is not on its way there", () => {
-    // A stale summary from before a wake: the registry's newer word stands.
-    const summary = sandboxSummaryFixture({
+  it("lets the registry's state and frozen show when the list's latest read failed, whatever stale row it kept", () => {
+    const stale = sandboxSummaryFixture({
       id: "sbx_1",
       hostId: "sbx-host",
-      state: "stopping",
+      state: "awake",
+      frozen: false,
     });
     const option = build({
       registry: [
-        item({ hostId: "sbx-host", kind: "sandbox", sandboxState: "awake" }),
+        item({
+          hostId: "sbx-host",
+          kind: "sandbox",
+          sandboxState: "suspended",
+          sandboxFrozen: true,
+        }),
       ],
-      sandboxes: [summary],
+      sandboxes: [stale],
+      listFailed: true,
     }).get("sbx-host");
-    expect(option?.sandbox?.state).toBe("awake");
+    expect(option?.sandbox?.state).toBe("suspended");
+    expect(option?.sandbox?.frozen).toBe(true);
+    expect(option?.sandbox?.summary).toBe(stale);
+  });
+
+  it("says Waiting for capacity from the list row only while that row is the lifecycle's source", () => {
+    const waiting = sandboxSummaryFixture({
+      id: "sbx_1",
+      hostId: "sbx-host",
+      state: "resuming",
+      wakeOperationId: "op_1",
+      capacityWait: {
+        operationId: "op_1",
+        since: 1,
+      },
+    });
+    const registry = [
+      item({
+        hostId: "sbx-host",
+        kind: "sandbox",
+        sandboxState: "suspended",
+      }),
+    ];
+    const current = build({ registry, sandboxes: [waiting] }).get("sbx-host");
+    const stale = build({
+      registry,
+      sandboxes: [waiting],
+      listFailed: true,
+    }).get("sbx-host");
+    expect(current?.sandbox ? sandboxStateWord(current.sandbox) : null).toBe(
+      "Waiting for capacity",
+    );
+    expect(stale?.sandbox ? sandboxStateWord(stale.sandbox) : null).toBe(
+      "Suspended",
+    );
+    expect(stale?.sandbox?.summary).toBe(waiting);
+  });
+
+  it("shows a thawed sandbox unfrozen and selectable while the registry still says frozen", () => {
+    const thawed = sandboxSummaryFixture({
+      id: "sbx_1",
+      hostId: "sbx-host",
+      state: "resuming",
+      frozen: false,
+    });
+    const option = build({
+      registry: [
+        item({
+          hostId: "sbx-host",
+          kind: "sandbox",
+          sandboxState: "suspended",
+          sandboxFrozen: true,
+        }),
+      ],
+      sandboxes: [thawed],
+    }).get("sbx-host");
+    expect(option?.sandbox?.state).toBe("resuming");
+    expect(option?.sandbox?.frozen).toBe(false);
+    expect(option?.sandbox ? sandboxStateWord(option.sandbox) : null).not.toBe(
+      "Frozen",
+    );
   });
 
   it("reads a sandbox the registry still has as creating by the list row that is past it", () => {
@@ -258,38 +348,18 @@ describe("sandbox grouping predicates", () => {
   });
 
   it("puts each row in the group the host list and the pickers agree on", () => {
-    expect(hostOptionPickerGroup(personal, false, null)).toBe("personal");
-    expect(hostOptionPickerGroup(normal, false, null)).toBe("sandbox");
-    expect(hostOptionPickerGroup(burst, true, null)).toBe("agent-sandbox");
-    expect(hostOptionPickerGroup(burst, false, null)).toBe("hidden");
-    expect(hostOptionPickerGroup(unanswered, false, null)).toBe("hidden");
-    expect(hostOptionPickerGroup(unanswered, true, null)).toBe("sandbox");
-  });
-
-  it("offers Activate for exactly the rows a picker offers", () => {
-    const pod = hostScopeOptionFixture({
-      hostId: "a",
-      kind: "sandbox",
-      sandbox: {
-        state: "awake",
-        frozen: false,
-        summary: sandboxSummaryFixture({ hostId: "a", kind: "automation" }),
-        ownerKind: "unknown",
-        teamOwned: false,
-      },
-    });
-    expect(hostOptionCanActivate(personal)).toBe(true);
-    expect(hostOptionCanActivate(normal)).toBe(true);
-    expect(hostOptionCanActivate(pod)).toBe(false);
-    expect(hostOptionCanActivate(burst)).toBe(false);
-    expect(hostOptionCanActivate(unanswered)).toBe(false);
+    expect(hostOptionPickerGroup(personal, false)).toBe("personal");
+    expect(hostOptionPickerGroup(normal, false)).toBe("sandbox");
+    expect(hostOptionPickerGroup(burst, true)).toBe("agent-sandbox");
+    expect(hostOptionPickerGroup(burst, false)).toBe("hidden");
+    expect(hostOptionPickerGroup(unanswered, false)).toBe("hidden");
+    expect(hostOptionPickerGroup(unanswered, true)).toBe("sandbox");
   });
 
   it("keeps the list's own order inside each group and never drops the row a surface points at", () => {
     const groups = groupHostOptions(
       [normal, burst, personal, unanswered],
       false,
-      null,
       "b",
     );
     expect(groups.personal.map((h) => h.hostId)).toEqual(["p"]);
@@ -375,12 +445,12 @@ describe("sleeping sandbox picks", () => {
       connectable: true,
       kind: "automation",
     });
-    expect(hostOptionPickerGroup(pod, false, null)).toBe("hidden");
-    expect(hostOptionPickerGroup(pod, true, null)).toBe("hidden");
+    expect(hostOptionPickerGroup(pod, false)).toBe("hidden");
+    expect(hostOptionPickerGroup(pod, true)).toBe("hidden");
     expect(pickableHostOptions([pod], null)).toEqual([]);
   });
 
-  it("hides the Automations pod from every picker and the host list, and never activates it", () => {
+  it("hides the Automations pod from every picker and the host list", () => {
     for (const state of ["awake", "released"] as const) {
       const pod = sandboxOption({
         state,
@@ -388,41 +458,11 @@ describe("sleeping sandbox picks", () => {
         connectable: state === "awake",
         kind: "automation",
       });
-      expect(hostOptionPickerGroup(pod, false, null)).toBe("hidden");
-      expect(hostOptionPickerGroup(pod, false, { userId: "u" })).toBe("hidden");
-      expect(hostOptionPickerGroup(pod, true, null)).toBe("hidden");
-      expect(hostOptionCanActivate(pod)).toBe(false);
-      expect(groupHostOptions([pod], false, null, null).sandboxes).toEqual([]);
-      expect(groupHostOptions([pod], true, null, null).sandboxes).toEqual([]);
+      expect(hostOptionPickerGroup(pod, false)).toBe("hidden");
+      expect(hostOptionPickerGroup(pod, true)).toBe("hidden");
+      expect(groupHostOptions([pod], false, null).sandboxes).toEqual([]);
+      expect(groupHostOptions([pod], true, null).sandboxes).toEqual([]);
     }
-  });
-
-  it("does not let a composer viewer unhide a burst sandbox or an unanswered one", () => {
-    const burstRow = hostScopeOptionFixture({
-      hostId: "b",
-      kind: "sandbox",
-      sandbox: {
-        state: "awake",
-        frozen: false,
-        summary: sandboxSummaryFixture({ hostId: "b", burst: true }),
-        ownerKind: "unknown",
-        teamOwned: false,
-      },
-    });
-    const unansweredRow = hostScopeOptionFixture({
-      hostId: "u",
-      kind: "sandbox",
-      sandbox: {
-        state: "awake",
-        frozen: false,
-        summary: null,
-        ownerKind: "unknown",
-        teamOwned: false,
-      },
-    });
-    const viewer = { userId: "u" };
-    expect(hostOptionPickerGroup(burstRow, false, viewer)).toBe("hidden");
-    expect(hostOptionPickerGroup(unansweredRow, false, viewer)).toBe("hidden");
   });
 
   it("treats a released, not frozen pod as a sleeping pick and a frozen one as not", () => {

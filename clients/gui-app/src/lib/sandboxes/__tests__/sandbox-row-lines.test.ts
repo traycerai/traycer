@@ -15,6 +15,7 @@ import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   SANDBOX_ROW_FILTER_NONE,
   sandboxClockLine,
+  sandboxFailedChatLine,
   sandboxDestroyAllIdleOffered,
   sandboxIdlePolicyLine,
   sandboxReleasedChatLine,
@@ -537,6 +538,33 @@ describe("sandboxClockLine", () => {
       }),
     ).toBe(
       "Couldn't start at 11:01 · The sandbox service couldn't start it. · SBX-0412",
+    );
+  });
+
+  it("reads a create whose image failed verification by that sentence and its reference", () => {
+    const summary = sandboxSummaryFixture({
+      state: "failed",
+      failureCode: "firecracker-node-template-mismatch",
+      lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
+    });
+    expect(
+      sandboxClockLine({
+        summary,
+        configuration: { kind: "personal" },
+        credits: { kind: "personal" },
+        cost: null,
+        wakeString: null,
+        viewerUserId: null,
+        reachability: { unreachable: false, lastContactAt: null },
+        now: NOW,
+      }),
+    ).toBe(
+      "The sandbox image failed verification. It couldn't start. · SBX-0512",
+    );
+    expect(sandboxFailedChatLine(summary)).toBe(
+      "Couldn't start " +
+        summary.displayName +
+        " at 11:01. The sandbox image failed verification. · SBX-0512",
     );
   });
 
@@ -1105,6 +1133,56 @@ describe("a stopped row's clock, by who stopped it", () => {
     expect(
       lead(operation({ cause: "wake", outcomeCause: "failure", actor: null })),
     ).toBe("Stopped after a failed wake");
+  });
+
+  it("leads a stopped row whose start was refused for image verification with that sentence", () => {
+    const line = sandboxClockLine({
+      summary: sandboxSummaryFixture({
+        state: "stopped",
+        restingSince: SINCE,
+        failureCode: "start:firecracker-node-template-mismatch",
+        operation: operation({
+          cause: "wake",
+          outcomeCause: "failure",
+          actor: null,
+        }),
+      }),
+      configuration: { kind: "personal" },
+      credits: { kind: "personal" },
+      cost: null,
+      wakeString: null,
+      viewerUserId: "u-me",
+      reachability: { unreachable: false, lastContactAt: null },
+      now: new Date(2026, 9, 25, 14, 0).getTime(),
+    });
+    expect(
+      line.startsWith(
+        "The sandbox image failed verification. The sandbox was stopped. · Stopped after a failed wake since ",
+      ),
+    ).toBe(true);
+  });
+
+  it("leads a stopped row carrying the bare image-verification code with the stopped sentence", () => {
+    const line = sandboxClockLine({
+      summary: sandboxSummaryFixture({
+        state: "stopped",
+        restingSince: SINCE,
+        failureCode: "firecracker-node-template-mismatch",
+        operation: operation({ actor: null, cause: "idle" }),
+      }),
+      configuration: { kind: "personal" },
+      credits: { kind: "personal" },
+      cost: null,
+      wakeString: null,
+      viewerUserId: "u-me",
+      reachability: { unreachable: false, lastContactAt: null },
+      now: new Date(2026, 9, 25, 14, 0).getTime(),
+    });
+    expect(
+      line.startsWith(
+        "The sandbox image failed verification. The sandbox was stopped. · Stopped since ",
+      ),
+    ).toBe(true);
   });
 
   it("says Stopped for the system's own stop or a row no operation has moved", () => {

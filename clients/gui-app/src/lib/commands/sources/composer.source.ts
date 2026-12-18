@@ -8,7 +8,7 @@
  *     "Select PC") - selecting pushes a cmdk page with the
  *     provider / model / device list. Item dispatch writes to the
  *     registered composer's setter.
- *   - Immediate row ("New agent") - visible only when `activeTabId !== null`.
+ *   - Immediate row ("New bot") - visible only when `activeTabId !== null`.
  *     It opens the shared New Conversation modal; the modal composes the first prompt and creates the result on submit,
  *     which lands wherever the conversation tile-placement setting says.
  *
@@ -65,7 +65,7 @@ import {
 import { openDrafts } from "@/lib/keybindings/dispatch";
 import type { ChordString } from "@/lib/keybindings/chord";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
-import { useKeybindingStore } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useMemo, useSyncExternalStore } from "react";
 
@@ -73,12 +73,8 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
   const kind = ctx.focusedComposerKind;
   // Live binding so rebinding ⌃⌥M / Alt+Shift+M updates the palette's shortcut
   // column immediately.
-  const modelPickerShortcut = useKeybindingStore(
-    (state) => state.bindings["composer.model-picker.toggle"],
-  );
-  const draftsShortcut = useKeybindingStore(
-    (state) => state.bindings["composer.drafts"],
-  );
+  const modelPickerShortcut = useShownChord("composer.model-picker.toggle");
+  const draftsShortcut = useShownChord("composer.drafts");
   // Cmd+S only opens the start-page control. Advertise that chord on the
   // palette row only while a control is registered; otherwise the row still
   // opens the avatar dialog, but showing the shortcut would lie.
@@ -256,9 +252,9 @@ function buildNewChatReplaceItem(args: {
   const { epicId, tabId } = args;
   return {
     id: "composer:new-chat:replace",
-    label: "New agent",
+    label: "New bot",
     description:
-      "Compose a new agent; it lands where the conversation tile-placement setting says.",
+      "Compose a new bot; it lands where the conversation tile-placement setting says.",
     keywords: ["new", "chat", "agent", "replace"],
     group: "suggested",
     scope: "actions",
@@ -372,7 +368,10 @@ function providerSignedOutInPalette(
 ): boolean {
   return (
     isHarnessRowSignedOut(provider) &&
-    !signedOutTerminalBesideSignedInProfile(profiles)
+    !signedOutTerminalBesideSignedInProfile({
+      profiles,
+      ambientSignedOut: true,
+    })
   );
 }
 

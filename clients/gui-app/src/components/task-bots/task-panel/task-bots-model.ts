@@ -1,7 +1,7 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
-import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
+import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import {
   botsForPane,
   censusOf,
@@ -137,11 +137,12 @@ function hasThreadParent(
   thread: TaskChatRow,
   bot: TaskChatRow | undefined,
 ): boolean {
-  if (bot === undefined || thread.threadOf !== bot.id) return false;
-  return !knownChatAuthorityMismatch(thread, bot);
+  return bot !== undefined && threadListedUnderBot(thread, bot);
 }
 
 export interface TaskBotSummary {
+  /** The first message is visible while its bot record is on its way. */
+  readonly opening?: true;
   readonly chat: TaskChatRow;
   readonly state: TaskBotState;
   /** Newest first. */
@@ -150,8 +151,7 @@ export interface TaskBotSummary {
   readonly archivedThreadIds: ReadonlyArray<string>;
   /**
    * The hosts of the bot's own chat, its threads and its workers that show
-   * the failure behind `state.failed`, read over every thread it counts,
-   * before the threads nobody has written in are left out of `threads`. A
+   * the failure behind `state.failed`. A
    * surface bound to one host shows Failed only for a failure under that
    * host.
    */
@@ -184,7 +184,7 @@ export function taskChatRowOf(
     ownedByViewer: chat.ownedByViewer,
     hostId: chat.hostId,
     userId: chat.userId,
-    starterUserId: recordedStarter(starters, chat.userId, chat.id),
+    starterUserId: recordedStarter(starters, chat.userId, chat.hostId, chat.id),
     pendingMove: chat.pendingMove,
   };
 }
@@ -193,10 +193,18 @@ export function taskChatRowOf(
 export function recordedStarter(
   starters: Readonly<Record<string, string>>,
   ownerUserId: string | null,
+  originHostId: string | null,
   chatId: string,
 ): string | null {
-  if (ownerUserId === null || ownerUserId.length === 0) return null;
-  const key = chatRecordKey(ownerUserId, chatId);
+  if (
+    ownerUserId === null ||
+    ownerUserId.length === 0 ||
+    originHostId === null ||
+    originHostId.length === 0
+  ) {
+    return null;
+  }
+  const key = chatRecordKey(ownerUserId, originHostId, chatId);
   return Object.hasOwn(starters, key) ? starters[key] : null;
 }
 
@@ -338,25 +346,6 @@ export function summarizeTaskBots(input: {
     });
   }
   return summaries;
-}
-
-/**
- * `bots` with each bot's threads cut to those someone has written in. A thread
- * is made untitled and its first message titles it, so one with no title that
- * did not branch from a message (`anchoredIds`) has nothing in it yet. Its
- * agents have already counted toward its bot's state.
- */
-export function writtenThreadsOnly(
-  bots: ReadonlyArray<TaskBotSummary>,
-  anchoredIds: ReadonlySet<string>,
-): ReadonlyArray<TaskBotSummary> {
-  return bots.map((bot) => ({
-    ...bot,
-    threads: bot.threads.filter(
-      (thread) =>
-        thread.chat.title.length > 0 || anchoredIds.has(thread.chat.id),
-    ),
-  }));
 }
 
 /** One of a bot's agents, as the Agents tab lists it. */
@@ -567,19 +556,7 @@ export interface ArchivedTaskBot {
   readonly agents: ReadonlyArray<BotGroupMember>;
 }
 
-/**
- * Whether anyone wrote in an archived chat. A bot added to a task or a thread
- * is made untitled and its first message titles it, so one with no title was
- * never used and is not offered for restore.
- */
-function restorable(chat: TaskChatRow): boolean {
-  return chat.title.length > 0;
-}
-
-/**
- * The task's archived bots that were used, or that have an archived thread
- * listed under them, most recently archived first.
- */
+/** The task's archived bots, most recently archived first. */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
@@ -595,7 +572,6 @@ export function archivedTaskBots(input: {
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
     if (chat.archivedAt === null) continue;
-    if (!restorable(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
     // or not; its id stays in the census above, for its children.
     if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;

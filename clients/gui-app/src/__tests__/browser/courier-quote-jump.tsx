@@ -1,13 +1,21 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
+  type ChatScrollRequestOutcome,
 } from "@/components/chat/chat-messages";
+import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
   ChatQuoteJumpContext,
@@ -44,6 +52,7 @@ import {
   setCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -76,9 +85,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * parked request as the tile's effect does, resolving the row with the tile's
  * own resolvers (`messageIdForBlock` for a block, as `scrollToBlock` does,
  * `messageIdForTranscriptTarget` for a message) and handing it to the list as
- * a `scrollRequest`. What the tile adds beyond that (the host locating a row
- * that is not loaded) needs the real `ChatTile` and a host, and is not here:
- * this list holds every row.
+ * a `scrollRequest`. Cold mode starts with a slice and models the tile holding
+ * the parked request until the missing row arrives.
  *
  * `window.__quoteJumpProbe.jumps()` reads the targets the strips jumped to.
  */
@@ -91,6 +99,32 @@ interface QuoteJumpProbe {
   readonly landings: () => ReadonlyArray<string>;
   /** Parks `target` for the tile, as the Bots search does on opening a hit. */
   readonly requestJump: (target: ChatTranscriptJumpTarget) => void;
+  /** Parks a gliding `target` for the tile, as pressing a reply quote does. */
+  readonly requestGlideJump: (target: ChatTranscriptJumpTarget) => void;
+  /** Toggles Settings "Panel animations" (`useThemeLibraryStore.panelAnimations`). */
+  readonly setPanelAnimations: (enabled: boolean) => void;
+  /** Appends a new bot reply at the bottom of the transcript. */
+  readonly appendMessage: (text: string) => void;
+  /** Appends more text to the latest bot reply, as a streaming reply grows. */
+  readonly growLastMessage: (extraText: string) => void;
+  /** Switches between Focus (`true`) and Detailed (`false`) views, keying the list. */
+  readonly switchView: (courier: boolean) => void;
+  /** Requests handed to `ChatMessages`, oldest first. */
+  readonly issuedRequests: () => ReadonlyArray<{
+    readonly requestId: number;
+    readonly messageId: string | null;
+    readonly blockId: string | null;
+    readonly glide: true | undefined;
+  }>;
+  /** Outcomes reported by `ChatMessages.onScrollRequestSettled`, oldest first. */
+  readonly outcomes: () => ReadonlyArray<{
+    readonly requestId: number;
+    readonly outcome: ChatScrollRequestOutcome;
+  }>;
+  /** Toggles `PaneVisibilityContext` and `ChatMessages.visible`. */
+  readonly setPaneVisible: (visible: boolean) => void;
+  /** Jumps the transcript to its end (`kind: "end"`). */
+  readonly jumpToEnd: () => void;
 }
 
 declare global {
@@ -131,6 +165,41 @@ const SPLIT_MODE = PARAMS.get("split");
 const SPLIT = SPLIT_MODE === "1" || SPLIT_MODE === "retry";
 /** `?blockquote=1` appends a person bubble holding a plain markdown blockquote. */
 const WITH_BLOCKQUOTE = PARAMS.get("blockquote") === "1";
+/**
+ * `?glide=1` adds a near reply quote (~1.5 viewports up) and a second near
+ * target for mid-glide retargeting alongside the existing far reply quotes.
+ */
+const GLIDE_MODE = PARAMS.get("glide") === "1";
+/** `?readyQuote=1` adds a quote to the near reply at the tail of the list. */
+const READY_QUOTE_MODE = PARAMS.get("readyQuote") === "1";
+const NEAR_EXCHANGE = 26;
+const RETARGET_EXCHANGE = 23;
+const READY_QUOTE_TARGET_MESSAGE_ID = `message-${String(EXCHANGES * 2 + 2)}`;
+const READY_QUOTE_TARGET_TEXT = "Checking the near question just above.";
+if (PARAMS.get("panelAnimations") === "0") {
+  useThemeLibraryStore.setState({ panelAnimations: false });
+}
+/** `?tallCard=75` repeats `send-2-b`'s text N times so the quoted card is tall. */
+const TALL_CARD_PARAM = Number(PARAMS.get("tallCard") ?? "0");
+const TALL_CARD_REPEAT =
+  Number.isFinite(TALL_CARD_PARAM) && TALL_CARD_PARAM > 1
+    ? Math.floor(TALL_CARD_PARAM)
+    : 1;
+/** `?heightCap=12500` overrides the transcript element height cap via context. */
+const HEIGHT_CAP_PARAM = Number(PARAMS.get("heightCap") ?? "0");
+const HEIGHT_CAP_OVERRIDE =
+  Number.isFinite(HEIGHT_CAP_PARAM) && HEIGHT_CAP_PARAM > 0
+    ? Math.floor(HEIGHT_CAP_PARAM)
+    : null;
+/**
+ * `?cold=46` (or `48`) starts with only rows from that index to the tail loaded;
+ * when a parked jump targets an unloaded row, the full conversation loads 300 ms
+ * later while the parked request stays pending.
+ */
+const COLD_PARAM = PARAMS.get("cold");
+const COLD_START_INDEX =
+  COLD_PARAM !== null && /^\d+$/u.test(COLD_PARAM) ? Number(COLD_PARAM) : null;
+const COLD_HYDRATION_DELAY_MS = 300;
 /**
  * `?markdown=bold|link|code|list` puts markdown in `MIDDLE_SEND_ID`, quotes it
  * raw in the late reply bubble, and arms `CourierReplyBar` for that send.
@@ -215,6 +284,13 @@ function botRow(
   };
 }
 
+function middleSendBody(): string {
+  if (MARKDOWN_SAMPLE !== null) return MARKDOWN_SAMPLE;
+  const base = SEND_TEXT(MULTI_SEND_EXCHANGE, "b");
+  if (TALL_CARD_REPEAT <= 1) return base;
+  return Array.from({ length: TALL_CARD_REPEAT }, () => base).join(" ");
+}
+
 function conversation(): ChatMessage[] {
   const rows: ChatMessage[] = [];
   for (let exchange = 0; exchange < EXCHANGES; exchange += 1) {
@@ -256,8 +332,8 @@ function conversation(): ChatMessage[] {
         ? MULTI_SEND_IDS.map((id) =>
             bubbleSend(
               id,
-              id === MIDDLE_SEND_ID && MARKDOWN_SAMPLE !== null
-                ? MARKDOWN_SAMPLE
+              id === MIDDLE_SEND_ID
+                ? middleSendBody()
                 : SEND_TEXT(exchange, id.slice(-1)),
               undefined,
             ),
@@ -303,6 +379,71 @@ function conversation(): ChatMessage[] {
       ),
     ]),
   );
+  if (GLIDE_MODE) {
+    // A near person reply (~1.5 viewports up, inside `QUOTE_GLIDE_NEAR_VIEWPORTS`).
+    rows.push({
+      ...makeMessageAt(EXCHANGES * 2 + 2, "user", at + 20),
+      content: "Checking the near question just above.",
+      structuredContent: {
+        type: "doc",
+        content: [
+          courierReplyQuoteNode({
+            author: "You",
+            text: QUESTION_TEXT(NEAR_EXCHANGE),
+            quoted: {
+              kind: "message",
+              messageId: `message-${String(NEAR_EXCHANGE * 2)}`,
+            },
+          }),
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Checking the near question just above." },
+            ],
+          },
+        ],
+      },
+    });
+    // A second reply quote for mid-glide retargeting.
+    rows.push(
+      botRow(EXCHANGES * 2 + 3, at + 30, [
+        bubbleSend(
+          "send-late-retarget",
+          "And here is the note for the other question.",
+          {
+            messageId: `message-${String(RETARGET_EXCHANGE * 2)}`,
+            text: QUESTION_TEXT(RETARGET_EXCHANGE),
+            senderUserId: VIEWER_ID,
+          },
+        ),
+      ]),
+    );
+    if (READY_QUOTE_MODE) {
+      rows.push({
+        ...makeMessageAt(EXCHANGES * 2 + 4, "user", at + 40),
+        content: "Checking the question just above.",
+        structuredContent: {
+          type: "doc",
+          content: [
+            courierReplyQuoteNode({
+              author: "You",
+              text: READY_QUOTE_TARGET_TEXT,
+              quoted: {
+                kind: "message",
+                messageId: READY_QUOTE_TARGET_MESSAGE_ID,
+              },
+            }),
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Checking the question just above." },
+              ],
+            },
+          ],
+        },
+      });
+    }
+  }
   if (WITH_BLOCKQUOTE) {
     rows.push({
       ...makeMessageAt(EXCHANGES * 2 + 2, "user", at + 20),
@@ -330,13 +471,8 @@ function conversation(): ChatMessage[] {
   return rows;
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -357,15 +493,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({
@@ -393,14 +527,42 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
+const FULL_CONVERSATION = conversation();
+
 function Conversation(): ReactNode {
-  const [messages] = useState<ChatMessage[]>(conversation);
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    COLD_START_INDEX === null
+      ? FULL_CONVERSATION
+      : FULL_CONVERSATION.slice(COLD_START_INDEX),
+  );
+  const [courierSkin, setCourierSkin] = useState(true);
+  const [paneVisible, setPaneVisible] = useState(true);
   const [scrollRequest, setScrollRequest] =
     useState<ChatMessageScrollRequest | null>(null);
   const [jumps, setJumps] = useState<readonly ChatTranscriptJumpTarget[]>([]);
   const [landings, setLandings] = useState<readonly string[]>([]);
+  const [issuedRequests, setIssuedRequests] = useState<
+    ReadonlyArray<{
+      readonly requestId: number;
+      readonly messageId: string | null;
+      readonly blockId: string | null;
+      readonly glide: true | undefined;
+    }>
+  >([]);
+  const [outcomes, setOutcomes] = useState<
+    readonly {
+      readonly requestId: number;
+      readonly outcome: ChatScrollRequestOutcome;
+    }[]
+  >([]);
+  const coldHydrationScheduledRef = useRef(false);
+  const heldRequestIdRef = useRef<number | null>(null);
+  const endRequestIdRef = useRef(10_000);
   const subagentDrillIn = useSubagentDrillIn(true);
   const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
+  const requestTileGlideJump = useChatTranscriptJumpStore(
+    (s) => s.requestTileGlideJump,
+  );
   const consumeJump = useChatTranscriptJumpStore((s) => s.consumeJump);
   const parked = useChatTranscriptJumpStore((s) =>
     chatTranscriptJumpForTile(
@@ -426,36 +588,140 @@ function Conversation(): ReactNode {
       clearCourierReply({ hostId: HOST_ID, chatId: CHAT_ID });
     };
   }, []);
-  // What `chat-tile.tsx` provides: the jump parks a request for this tile,
-  // and the value reads the rows this tile holds.
-  const jump = useCallback(
+  // What `chat-tile.tsx` provides: a reply quote parks a gliding jump for this
+  // tile, while a non-quote jump (`requestJump`, as Bots search parks) lands in
+  // one frame.
+  const quoteJumpAction = useCallback(
+    (target: ChatTranscriptJumpTarget): void => {
+      setJumps((before) => [...before, target]);
+      requestTileGlideJump(HOST_ID, CHAT_ID, INSTANCE_ID, target);
+    },
+    [requestTileGlideJump],
+  );
+  const requestJumpAction = useCallback(
     (target: ChatTranscriptJumpTarget): void => {
       setJumps((before) => [...before, target]);
       requestTileJump(HOST_ID, CHAT_ID, INSTANCE_ID, target);
     },
     [requestTileJump],
   );
+  const setPanelAnimations = useCallback((enabled: boolean): void => {
+    useThemeLibraryStore.setState({ panelAnimations: enabled });
+  }, []);
+  const appendMessage = useCallback((text: string): void => {
+    setMessages((before) => {
+      const nextIndex = before.length + 100;
+      const at = 10_000 + nextIndex * 10;
+      return [
+        ...before,
+        botRow(nextIndex, at, [
+          bubbleSend(`send-appended-${String(nextIndex)}`, text, undefined),
+        ]),
+      ];
+    });
+  }, []);
+  const growLastMessage = useCallback((extraText: string): void => {
+    setMessages((before) => {
+      const last = before.at(-1);
+      if (last === undefined) return before;
+      const segments = last.segments;
+      const lastSeg = segments.at(-1);
+      if (
+        lastSeg === undefined ||
+        lastSeg.kind !== "tool" ||
+        lastSeg.agentMessageSend === null
+      ) {
+        return before;
+      }
+      const grown: ToolSegment = {
+        ...lastSeg,
+        agentMessageSend: {
+          ...lastSeg.agentMessageSend,
+          message: `${lastSeg.agentMessageSend.message}\n\n${extraText}`,
+        },
+      };
+      return [
+        ...before.slice(0, -1),
+        {
+          ...last,
+          segments: [...segments.slice(0, -1), grown],
+        },
+      ];
+    });
+  }, []);
+  const switchView = useCallback((courier: boolean): void => {
+    setCourierSkin(courier);
+  }, []);
+  const jumpToEnd = useCallback((): void => {
+    endRequestIdRef.current += 1;
+    setIssuedRequests((before) => [
+      ...before,
+      {
+        requestId: endRequestIdRef.current,
+        messageId: null,
+        blockId: null,
+        glide: undefined,
+      },
+    ]);
+    setScrollRequest({
+      kind: "end",
+      requestId: endRequestIdRef.current,
+      animated: false,
+    });
+  }, []);
+  const onSurfaceScrollRequestSettled = useCallback(
+    (requestId: number, outcome: ChatScrollRequestOutcome): void => {
+      setOutcomes((before) => [...before, { requestId, outcome }]);
+      setScrollRequest((current) =>
+        current?.requestId === requestId ? null : current,
+      );
+    },
+    [],
+  );
   useLayoutEffect(() => {
     window.__quoteJumpProbe = {
       ready: true,
       jumps: () => jumps,
       landings: () => landings,
-      requestJump: jump,
+      requestJump: requestJumpAction,
+      requestGlideJump: quoteJumpAction,
+      issuedRequests: () => issuedRequests,
+      setPanelAnimations,
+      appendMessage,
+      growLastMessage,
+      switchView,
+      outcomes: () => outcomes,
+      setPaneVisible,
+      jumpToEnd,
     };
     return () => {
       window.__quoteJumpProbe = undefined;
     };
-  }, [jump, jumps, landings]);
+  }, [
+    appendMessage,
+    growLastMessage,
+    issuedRequests,
+    jumpToEnd,
+    jumps,
+    landings,
+    outcomes,
+    quoteJumpAction,
+    requestJumpAction,
+    setPanelAnimations,
+    switchView,
+  ]);
 
   const quoteJump = useChatQuoteJumpValue({
-    enabled: true,
-    jump,
+    enabled: courierSkin,
+    jump: quoteJumpAction,
     messages,
     transcriptWindow: null,
   });
 
   // The tile's effect on a parked request: resolve the row with the tile's own
-  // resolvers, hand it to the list, and consume the request.
+  // resolvers, hand it to the list, and consume the request. In cold mode, if
+  // the row is not loaded yet, hydrate the full conversation 300 ms later while
+  // keeping the parked request pending.
   useEffect(() => {
     if (parked === undefined) return;
     const target = parked.target;
@@ -468,19 +734,41 @@ function Conversation(): ReactNode {
       const sendId = landingBlockIdForJumpTarget(messages, target);
       rowId = sendId === null ? null : messageIdForBlock(messages, sendId);
     }
-    if (rowId === null) return;
+    if (rowId === null) {
+      heldRequestIdRef.current = parked.requestId;
+      if (COLD_START_INDEX !== null && !coldHydrationScheduledRef.current) {
+        coldHydrationScheduledRef.current = true;
+        window.setTimeout(() => {
+          setMessages(FULL_CONVERSATION);
+        }, COLD_HYDRATION_DELAY_MS);
+      }
+      return;
+    }
     const landing = rowId;
     const blockId = landingBlockIdForJumpTarget(messages, target);
     const { requestId } = parked;
+    const held = heldRequestIdRef.current === requestId;
+    if (held) heldRequestIdRef.current = null;
+    const glide = parked.glide === true && !held;
     // Handed on after the effect, as the tile's own landing is, rather than
     // set while the effect runs.
     queueMicrotask(() => {
       setLandings((before) => [...before, landing]);
+      setIssuedRequests((before) => [
+        ...before,
+        {
+          requestId,
+          messageId: landing,
+          blockId,
+          ...(glide ? { glide: true } : { glide: undefined }),
+        },
+      ]);
       setScrollRequest({
         kind: "message",
         messageId: landing,
         blockId,
         requestId,
+        ...(glide ? { glide: true } : {}),
       });
       consumeJump(HOST_ID, CHAT_ID, requestId);
     });
@@ -488,62 +776,68 @@ function Conversation(): ReactNode {
 
   const noop = useCallback(() => undefined, []);
   return (
-    <CourierSkinContext value>
-      <ChatQuoteJumpContext value={quoteJump}>
-        <div
-          className="flex min-h-0 flex-1 flex-col"
-          data-chat-keyboard-scroll-scope=""
-          data-active="true"
-        >
-          <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-            <CourierConversationScope
-              taskId={EPIC_ID}
-              chatId={CHAT_ID}
-              sessionHostId={HOST_ID}
-              messageInput
-              loaded
-              messages={messages}
-              transcriptWindow={null}
+    <PaneVisibilityContext value={paneVisible}>
+      <ElementHeightCapOverrideContext value={HEIGHT_CAP_OVERRIDE}>
+        <CourierSkinContext value={courierSkin}>
+          <ChatQuoteJumpContext value={quoteJump}>
+            <div
+              className="flex min-h-0 flex-1 flex-col"
+              style={{ display: paneVisible ? undefined : "none" }}
+              data-chat-keyboard-scroll-scope=""
+              data-active="true"
             >
-              <ChatMessages
-                taskTitle={BOT_NAME}
-                taskId={CHAT_ID}
-                epicId={EPIC_ID}
-                hostId={null}
-                payerHostId={null}
-                messages={messages}
-                transcriptWindow={null}
-                onVisibleOrdinalRangeChange={noop}
-                onFindReadOrdinalChange={noop}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={() => null}
-                nextStepActions={null}
-                instanceId={INSTANCE_ID}
-                visible
-                systemOverlayActive={false}
-                scrollRequest={scrollRequest}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={0}
-                subagentDrillIn={subagentDrillIn}
-              />
-              {MARKDOWN_SAMPLE !== null ? (
-                <div
-                  className="border-t border-border bg-background px-4 py-3"
-                  data-chat-composer=""
+              <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+                <CourierConversationScope
+                  taskId={EPIC_ID}
+                  chatId={CHAT_ID}
+                  sessionHostId={HOST_ID}
+                  messageInput
+                  loaded
+                  messages={messages}
+                  transcriptWindow={null}
                 >
-                  <CourierReplyBar hostId={HOST_ID} chatId={CHAT_ID} />
-                </div>
-              ) : null}
-            </CourierConversationScope>
-          </TileMinimapScope>
-        </div>
-      </ChatQuoteJumpContext>
-    </CourierSkinContext>
+                  <ChatMessages
+                    key={courierSkin ? "courier" : "transcript"}
+                    taskTitle={BOT_NAME}
+                    taskId={CHAT_ID}
+                    epicId={EPIC_ID}
+                    hostId={null}
+                    payerHostId={null}
+                    messages={messages}
+                    transcriptWindow={null}
+                    onVisibleOrdinalRangeChange={noop}
+                    onFindReadOrdinalChange={noop}
+                    baselineEpoch={0}
+                    hydrationSequence={0}
+                    coldRewrittenMessageIds={new Set()}
+                    backgroundItems={undefined}
+                    getMessageActions={() => null}
+                    nextStepActions={null}
+                    instanceId={INSTANCE_ID}
+                    visible={paneVisible}
+                    systemOverlayActive={false}
+                    scrollRequest={scrollRequest}
+                    onScrollRequestSettled={onSurfaceScrollRequestSettled}
+                    onReaderMoved={null}
+                    layoutHandleRef={null}
+                    composerOverlayHeight={0}
+                    subagentDrillIn={subagentDrillIn}
+                  />
+                  {MARKDOWN_SAMPLE !== null ? (
+                    <div
+                      className="border-t border-border bg-background px-4 py-3"
+                      data-chat-composer=""
+                    >
+                      <CourierReplyBar hostId={HOST_ID} chatId={CHAT_ID} />
+                    </div>
+                  ) : null}
+                </CourierConversationScope>
+              </TileMinimapScope>
+            </div>
+          </ChatQuoteJumpContext>
+        </CourierSkinContext>
+      </ElementHeightCapOverrideContext>
+    </PaneVisibilityContext>
   );
 }
 

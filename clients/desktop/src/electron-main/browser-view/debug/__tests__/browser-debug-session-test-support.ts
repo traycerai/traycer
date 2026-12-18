@@ -388,6 +388,8 @@ export class FakeWebContents
 
   stop(): void {}
 
+  invalidate(): void {}
+
   findInPage(_text: string, _options: BrowserViewFindInPageOptions): number {
     return 0;
   }

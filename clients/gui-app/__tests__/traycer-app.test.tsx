@@ -2,7 +2,7 @@ import {
   installAuthValidationFetch,
   installMockLocalStorage,
 } from "./test-browser-apis";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -13,7 +13,10 @@ import {
 } from "@testing-library/react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  HostControllerStatus,
+  LocalHostSnapshot,
+} from "@traycer-clients/shared/platform/runner-host";
 import {
   TraycerApp,
   hostRpcRegistry,
@@ -25,6 +28,7 @@ import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
+import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { epicCanvasKey } from "@/lib/persist";
 import {
@@ -40,6 +44,44 @@ import {
   NOTIFICATION_EVENT_TYPES,
   type NotificationEntry,
 } from "@traycer/protocol/notifications/notification-entry";
+
+// A leaf that always mounts inside the root error boundary. Armed, it crashes
+// the runtime subtree so the root error screen is what the window shows.
+const injectedCrash = vi.hoisted(() => ({ armed: false }));
+
+vi.mock("@/providers/support-environment-bridge", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/providers/support-environment-bridge")
+    >();
+  return {
+    ...actual,
+    SupportEnvironmentBridge: () => {
+      if (injectedCrash.armed) throw new Error("injected runtime crash");
+      return <actual.SupportEnvironmentBridge />;
+    },
+  };
+});
+
+function hostControllerStatus(updateReady: boolean): HostControllerStatus {
+  return {
+    localAttempt: null,
+    download: null,
+    mutation: null,
+    installedVersion: "1.7.0",
+    latestVersion: updateReady ? "1.8.0" : "1.7.0",
+    stagedVersion: updateReady ? "1.8.0" : null,
+    installedRuntimeVersion: "1.7.0",
+    runningRuntimeVersion: "1.7.0",
+    updateReady,
+    activation: "activated",
+    reachable: true,
+    removedByUser: false,
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    lastEnsureFailure: null,
+    updateDeferral: null,
+  };
+}
 
 function mockMatchMedia(): void {
   Object.defineProperty(window, "matchMedia", {
@@ -168,6 +210,7 @@ describe("<TraycerApp />", () => {
     __resetNotificationsStoreForTests();
     queryClient.clear();
     useAuthStore.getState().setSignedOut();
+    injectedCrash.armed = false;
     restoreFetch();
   });
 
@@ -547,6 +590,53 @@ describe("<TraycerApp />", () => {
     expect(useEpicCanvasStore.persist.getOptions().name).toBe(
       epicCanvasKey(null),
     );
+  });
+
+  it("keeps a status push sent while the root error screen is up for the primed reader after Return to Home", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const subscription: {
+      listener: ((status: HostControllerStatus) => void) | null;
+    } = { listener: null };
+    const initial = hostControllerStatus(false);
+    const management = {
+      getHostControllerStatus: vi.fn(() => Promise.resolve(initial)),
+      // The provisioning controller above the boundary reads this too.
+      getRemovalState: vi.fn(() => Promise.resolve({ removedByUser: false })),
+    };
+    const host = Object.assign(buildHost(), {
+      hostManagement: management,
+      hostControllerStatus: {
+        onChange: (listener: (status: HostControllerStatus) => void) => {
+          subscription.listener = listener;
+          return { dispose: () => (subscription.listener = null) };
+        },
+      },
+    });
+    const key = runnerQueryKeys.hostControllerStatus(management);
+    injectedCrash.armed = true;
+    render(
+      <TraycerApp
+        runnerHost={host}
+        registry={hostRpcRegistry}
+        remoteFetcher={null}
+      />,
+    );
+    await screen.findByTestId("app-error-screen");
+    // The priming read lives above the boundary: it is done before the push.
+    await waitFor(() => expect(queryClient.getQueryData(key)).toEqual(initial));
+
+    // One broadcast arrives while the runtime subtree is absent.
+    const staged = hostControllerStatus(true);
+    act(() => subscription.listener?.(staged));
+    expect(queryClient.getQueryData(key)).toEqual(staged);
+
+    injectedCrash.armed = false;
+    fireEvent.click(screen.getByRole("button", { name: /return to home/i }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("app-error-screen")).toBeNull(),
+    );
+    expect(queryClient.getQueryData(key)).toEqual(staged);
+    expect(management.getHostControllerStatus).toHaveBeenCalledTimes(1);
   });
 
   // "routes a custom remoteFetcher through the mounted host picker" is

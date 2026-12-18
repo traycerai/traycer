@@ -5,6 +5,7 @@ import {
   currentDesktopClearRevision,
   desktopWriteAdmission,
   installedAccountPreferences,
+  subscribeAccountPreferences,
   type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -67,10 +68,6 @@ import {
   desktopLandingDraftPresentation,
   desktopLandingSends,
 } from "@/lib/persist/landing-sends-port";
-import {
-  parseTabCustomizations,
-  parseTabGroups,
-} from "@/stores/tabs/tab-groups";
 
 const DEBOUNCE_MS = 100;
 
@@ -79,8 +76,8 @@ interface DesktopTabsPersistenceController {
   flush(): Promise<DesktopPerWindowStateUpdateAcknowledgement>;
   canApplySnapshot(snapshot: DesktopPerWindowSnapshot): boolean;
   commitAppliedSnapshot(snapshot: DesktopPerWindowSnapshot): void;
-  applyOrganizationLayout(snapshot: DesktopPerWindowSnapshot): void;
   hasPending(): boolean;
+  offerDeclinedWrite(): void;
   dispose(): void;
 }
 
@@ -114,6 +111,7 @@ let admittedLandingRoute: string | null = null;
 let admittedLandingAdmission: number | null = null;
 let admittedLandingClearRevision = 0;
 let appliedLandingAdmission: number | null = null;
+let accountScopedLanding = false;
 interface AppliedPendingLandingDraft {
   readonly id: string;
   readonly admission: number;
@@ -228,8 +226,11 @@ export function observeDesktopLandingRoute(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
   const applied = snapshot.landingAdmissionId ?? null;
+  if (snapshot.landingRoutePending === true || applied !== null)
+    accountScopedLanding = true;
   let changed = appliedLandingAdmission !== applied;
   appliedLandingAdmission = applied;
+  if (changed) activeController?.offerDeclinedWrite();
   appliedPendingLandingDraft = pendingLandingDraftOf(snapshot);
   if (landingRouteState === "ready" && admittedLandingRoute !== null) {
     if (!admittedLandingRouteHolds(snapshot, admittedLandingRoute)) {
@@ -801,12 +802,6 @@ function isValidNeutralRoute(
   );
 }
 
-export function applyDesktopOrganizationLayout(
-  snapshot: DesktopPerWindowSnapshot,
-): void {
-  activeController?.applyOrganizationLayout(snapshot);
-}
-
 export function installDesktopTabsPersistence(
   bridge: DesktopTabsPersistenceBridge,
   initialRevision: number,
@@ -829,6 +824,7 @@ export function clearDesktopTabsPersistence(): void {
   admittedLandingAdmission = null;
   admittedLandingClearRevision = 0;
   appliedLandingAdmission = null;
+  accountScopedLanding = false;
   appliedPendingLandingDraft = null;
   startupNavigation = false;
   startupNavigationId = 0;
@@ -892,7 +888,6 @@ function createDesktopTabsPersistenceController(
   initialRevision: number,
 ): DesktopTabsPersistenceController {
   let activeRoute: string | null = null;
-  let organizationLayoutRevision = 0;
   let latestSequence = 0;
   let acknowledgedSequence = 0;
   // One floor spans negotiated handshake revisions, durable local write acks,
@@ -903,7 +898,6 @@ function createDesktopTabsPersistenceController(
     readonly sequence: number;
     readonly projection: DesktopJsonValue;
     readonly route: string | null;
-    readonly organizationRevision: number;
     readonly landingAdmission: number | null;
   } | null = null;
   // The layout moved past the queued offer and the route has not caught up.
@@ -927,8 +921,22 @@ function createDesktopTabsPersistenceController(
     clearTimer();
   };
 
+  let declined = false;
   const schedule = (): void => {
     if (disposed || failed) return;
+    const landingAdmission = agreedDesktopLandingAdmission(
+      appliedLandingAdmission,
+    );
+    // A new account can already be installed while the strip still shows the old one.
+    if (
+      (accountScopedLanding || desktopWriteAdmission() !== null) &&
+      (landingAdmission === null ||
+        landingAdmission !== appliedLandingAdmission)
+    ) {
+      declined = true;
+      return;
+    }
+    declined = false;
     if (!isProjectionCoherent(activeRoute, currentLayout())) {
       supersede();
       return;
@@ -954,8 +962,7 @@ function createDesktopTabsPersistenceController(
       sequence: latestSequence,
       projection: desktopLayoutJson(layout),
       route,
-      organizationRevision: organizationLayoutRevision,
-      landingAdmission: agreedDesktopLandingAdmission(appliedLandingAdmission),
+      landingAdmission,
     };
     clearTimer();
     timer = setTimeout(() => {
@@ -990,13 +997,7 @@ function createDesktopTabsPersistenceController(
       });
     }
     pending = null;
-    const {
-      sequence,
-      projection,
-      route,
-      organizationRevision,
-      landingAdmission,
-    } = offer;
+    const { sequence, projection, route, landingAdmission } = offer;
     const write = writeChain
       .catch(() => null)
       .then(async () => {
@@ -1006,9 +1007,6 @@ function createDesktopTabsPersistenceController(
           ...(landingAdmission === null
             ? {}
             : { landingAdmissionId: landingAdmission }),
-          ...(organizationRevision === 0
-            ? {}
-            : { organizationLayoutRevision: organizationRevision }),
         });
         if (!isAcknowledgement(acknowledgement)) {
           throw new Error(
@@ -1034,21 +1032,23 @@ function createDesktopTabsPersistenceController(
         failed = true;
         clearTimer();
         configureDesktopTabsAuthority(false);
-      } else if (pending === null) {
-        // Main refused an older admission: offer the layout again under this one.
-        schedule();
+      } else {
+        acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
+        if (pending === null) schedule();
       }
       throw error;
     });
   };
 
+  const offerDeclinedWrite = (): void => {
+    if (declined) schedule();
+  };
+  const unsubscribeInstall = subscribeAccountPreferences(offerDeclinedWrite);
   const unsubscribe = useTabsStore.subscribe((state, previous) => {
     if (
       state.items !== previous.items ||
       state.activeItemId !== previous.activeItemId ||
       state.activationHistory !== previous.activationHistory ||
-      state.customizations !== previous.customizations ||
-      state.groups !== previous.groups ||
       state.systemTabs !== previous.systemTabs
     ) {
       schedule();
@@ -1064,58 +1064,21 @@ function createDesktopTabsPersistenceController(
     flush,
     canApplySnapshot: (snapshot) =>
       (snapshot.revision ?? 0) > revisionFloor &&
-      (snapshot.organizationLayoutRevision ?? 0) >=
-        organizationLayoutRevision &&
       latestSequence === acknowledgedSequence,
-    applyOrganizationLayout: (snapshot) => {
-      const revision = snapshot.organizationLayoutRevision ?? 0;
-      if (revision <= organizationLayoutRevision) return;
-      organizationLayoutRevision = revision;
-      const layout = snapshot.tabStripLayout;
-      const organizations = isRecord(layout) ? layout : {};
-      useTabsStore.setState((state) => ({
-        groups: reconcileOrganizationRows(
-          state.groups,
-          parseTabGroups(organizations.groups),
-        ),
-        customizations: reconcileOrganizationRows(
-          state.customizations,
-          parseTabCustomizations(organizations.customizations),
-        ),
-      }));
-    },
     commitAppliedSnapshot: (snapshot) => {
       const revision = snapshot.revision ?? 0;
       if (revision <= revisionFloor) return;
       revisionFloor = revision;
-      organizationLayoutRevision = Math.max(
-        organizationLayoutRevision,
-        snapshot.organizationLayoutRevision ?? 0,
-      );
     },
     hasPending: () => pending !== null || superseded,
+    offerDeclinedWrite,
     dispose: () => {
       disposed = true;
       clearTimer();
       unsubscribe();
+      unsubscribeInstall();
     },
   };
-}
-
-function reconcileOrganizationRows<
-  T extends { readonly organizationOwnerId?: string | null },
->(
-  current: Readonly<Record<string, T>> | undefined,
-  saved: Readonly<Record<string, T>>,
-): Readonly<Record<string, T>> {
-  return Object.fromEntries([
-    ...Object.entries(current ?? {}).filter(
-      ([, row]) => typeof row.organizationOwnerId !== "string",
-    ),
-    ...Object.entries(saved).filter(
-      ([, row]) => typeof row.organizationOwnerId === "string",
-    ),
-  ]);
 }
 
 function hasPersistedV2Layout(
@@ -1171,8 +1134,6 @@ function currentLayout(): PersistedTabStripLayout {
     activeItemId: state.activeItemId,
     systemTabs: state.systemTabs,
     activationHistory: state.activationHistory,
-    customizations: state.customizations,
-    groups: state.groups,
   };
 }
 
@@ -1230,15 +1191,6 @@ function neutralDesktopLayout(
       : {
           activationHistory: layout.activationHistory.filter(
             (ref) => ref.kind !== "draft",
-          ),
-        }),
-    ...(layout.customizations === undefined
-      ? {}
-      : {
-          customizations: Object.fromEntries(
-            Object.entries(layout.customizations).filter(
-              ([key]) => !key.startsWith("draft:"),
-            ),
           ),
         }),
   });
@@ -1539,18 +1491,6 @@ function desktopLayoutJson(layout: PersistedTabStripLayout): DesktopJsonValue {
     items: layout.items.map(desktopStripItemJson),
     activeItemId: layout.activeItemId,
     activationHistory: (layout.activationHistory ?? []).map(desktopRefJson),
-    customizations: Object.fromEntries(
-      Object.entries(layout.customizations ?? {}).map(([key, value]) => [
-        key,
-        { ...value },
-      ]),
-    ),
-    groups: Object.fromEntries(
-      Object.entries(layout.groups ?? {}).map(([key, value]) => [
-        key,
-        { ...value },
-      ]),
-    ),
     systemTabs: {
       history: desktopSystemTabJson(layout.systemTabs.history),
       settings: desktopSystemTabJson(layout.systemTabs.settings),
@@ -1589,7 +1529,12 @@ function desktopRefJson(ref: TabRef): DesktopJsonValue {
 }
 
 function desktopSystemTabJson(tab: SystemTab | null): DesktopJsonValue {
-  return tab === null
-    ? null
-    : { id: tab.id, kind: tab.kind, name: tab.name, lastPath: tab.lastPath };
+  if (tab === null) return null;
+  const json = {
+    id: tab.id,
+    kind: tab.kind,
+    name: tab.name,
+    lastPath: tab.lastPath,
+  };
+  return tab.openedAsTab === true ? { ...json, openedAsTab: true } : json;
 }

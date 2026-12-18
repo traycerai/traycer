@@ -13,6 +13,8 @@ import {
   SYSTEM_ACTOR_ID,
   type PersonIdentity,
 } from "@/lib/identity/person-identity";
+import { contentBlocksPreview } from "@/lib/chat/content-block-text";
+import type { RenderedMessagesDisplayContext } from "@/stores/chats/rendered-messages";
 
 export interface SenderDisplayContext {
   readonly profile: AuthProfile | null;
@@ -66,6 +68,32 @@ export function otherPersonSenderId(
   if (sender.type !== "user") return null;
   if (sender.userId === SYSTEM_ACTOR_ID) return null;
   return profile?.userId === sender.userId ? null : sender.userId;
+}
+
+/** How a transcript names and draws its senders (`useRenderedMessages`). */
+export function renderedMessagesDisplayContext(
+  context: SenderDisplayContext,
+  identify: (userId: string) => PersonIdentity | null,
+  resolveProfileLabel: ((profileId: string | null) => string | null) | null,
+): RenderedMessagesDisplayContext {
+  return {
+    ...(resolveProfileLabel === null ? {} : { resolveProfileLabel }),
+    resolveUserSenderLabel: (sender) =>
+      resolvePersonSenderLabel(sender, context, identify),
+    resolveUserSenderAvatarUrl: (sender) => {
+      const userId = otherPersonSenderId(sender, context.profile);
+      return userId === null ? null : (identify(userId)?.avatarUrl ?? null);
+    },
+    resolveUserSenderId: (sender) =>
+      otherPersonSenderId(sender, context.profile),
+    resolveAgentSenderDisplay: (sender) =>
+      resolveAgentSenderDisplay(sender, context),
+    resolveAgentReasoningLabel: (sender, reasoningEffort) =>
+      resolveAgentReasoningLabel(sender, reasoningEffort, context),
+    resolveAgentServiceTierLabel: (sender, serviceTier) =>
+      resolveAgentServiceTierLabel(sender, serviceTier, context),
+    contentBlocksPreview,
+  };
 }
 
 export interface AgentSenderDisplay {

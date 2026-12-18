@@ -37,6 +37,8 @@ import { SnapshotDiffTile } from "./snapshot-diff-tile";
 import { ManagedCommandOutputTile } from "./managed-command-output-tile";
 import { CommGraphTile } from "./comm-graph-tile";
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
+import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
+import { ChatDraftTile } from "./chat-draft-tile";
 import { PublishedChatTile } from "./published-chat-tile";
 import { PrDetailTile } from "./pr-detail-tile";
 import { PrDiffTile } from "./pr-diff-tile";
@@ -44,6 +46,7 @@ import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import { SimulatorTile } from "@/components/simulator-tile/simulator-tile";
 import { HostTeamPeopleProvider } from "@/hooks/identity/use-host-team-people";
 import { TileHostBinding } from "./tile-host-binding";
+import { ReturnToVideoTileProvider } from "./return-to-video-tile-provider";
 
 export interface TileRenderArgs<R extends EpicCanvasTileRef> {
   readonly node: R;
@@ -158,6 +161,19 @@ const TILE_RENDERERS: TileRendererRegistry = {
     <CommGraphTile node={node} viewTabId={viewTabId} />
   ),
   "deleted-artifacts": ({ node }) => <DeletedArtifactsTile node={node} />,
+  // Epic-scoped like the communication graph, whose log it reads: the
+  // surrounding `TabHostProvider` carries the ref's inert placeholder.
+  "chat-draft": ({ node, epicId, isActive }) => (
+    <ChatDraftTile node={node} epicId={epicId} isActive={isActive} />
+  ),
+  "agent-conversation": ({ node, viewTabId, tileId, isActive }) => (
+    <AgentConversationTile
+      node={node}
+      viewTabId={viewTabId}
+      paneId={tileId}
+      isActive={isActive}
+    />
+  ),
   // The ordinary chat surface fed from a published copy - see the tile's own
   // note. Bound, like every tile, to the tab's host: that host SERVES the cloud
   // read, and the chat's owning host is metadata the locked composer names.
@@ -233,6 +249,9 @@ function tileWakeGesture(node: EpicCanvasTileRef): SandboxVerbGesture | null {
  * to the tile host. The boundary stays mounted across canvas host changes;
  * providers with the same coordinator key share one stream.
  *
+ * `<ReturnToVideoTileProvider>` brings the tile back for a video in it that
+ * leaves its floating picture-in-picture window.
+ *
  * `<SandboxTileStateFrame>` carries the bound host's team disclosure. On a
  * sandbox host it greys a non-chat tile's last screen under the sandbox's
  * state while frozen, asleep or waking. Live chat tiles own their lifecycle
@@ -269,7 +288,6 @@ function renderBoundTile(
       >
         <LinkTargetProvider epicId={args.epicId} viewTabId={args.viewTabId}>
           <TileFindScope
-            boundHostId={hostId}
             node={args.node}
             viewTabId={args.viewTabId}
             tileId={args.tileId}
@@ -286,7 +304,14 @@ function renderBoundTile(
                   }
                 >
                   <HostTeamPeopleProvider hostId={hostId}>
-                    {tileRenderer(args.node.type)(args)}
+                    <ReturnToVideoTileProvider
+                      epicId={args.epicId}
+                      viewTabId={args.viewTabId}
+                      paneId={args.tileId}
+                      instanceId={args.node.instanceId}
+                    >
+                      {tileRenderer(args.node.type)(args)}
+                    </ReturnToVideoTileProvider>
                   </HostTeamPeopleProvider>
                 </SandboxTileStateFrame>
               </CanvasTileErrorBoundary>

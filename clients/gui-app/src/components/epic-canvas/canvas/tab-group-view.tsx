@@ -1,6 +1,5 @@
-import { OpeningTargets } from "../opening/selected-pane";
-import { OpeningTarget } from "../opening/opening-target";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
@@ -44,6 +43,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -58,6 +58,7 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { verifiedPublishedCloneSource } from "@/hooks/chats/use-clone-source-listing";
 import {
   ChatDeadTileBannerContainer,
   SubstitutedCatchingUpBanner,
@@ -69,7 +70,7 @@ import {
 } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import {
-  useChatServing,
+  useChatServingReading,
   useChatServingHostId,
 } from "@/lib/chats/chat-serving-witness";
 import {
@@ -102,6 +103,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
 import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
 import { SubstitutedChatOccurrenceContext } from "../renderers/use-chat-tile-load-wait";
+import { PublishedCloneListingContext } from "../renderers/published-clone-listing-context";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
@@ -183,7 +185,7 @@ import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   revealChatInTaskPanel,
-  revealedChatIdOf,
+  revealedPanelRowOf,
 } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -262,7 +264,6 @@ export const TabGroupView = memo(function TabGroupView(
   props: TabGroupViewProps,
 ) {
   const { epicId, tabId, pane } = props;
-  const openingTargets = use(OpeningTargets);
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
@@ -491,10 +492,10 @@ export const TabGroupView = memo(function TabGroupView(
           filePath: tab.filePath,
         });
       }
-      const chatId = tab === undefined ? null : revealedChatIdOf(tab);
-      if (chatId !== null) {
+      const chatRow = tab === undefined ? null : revealedPanelRowOf(tab);
+      if (chatRow !== null) {
         if (epicHandle !== null) {
-          revealChatInTaskPanel(epicHandle, tabId, chatId);
+          revealChatInTaskPanel(epicHandle, tabId, chatRow);
         }
         return;
       }
@@ -625,16 +626,12 @@ export const TabGroupView = memo(function TabGroupView(
             >
               {activeTab === null ? (
                 <div inert={readOnly} className="flex min-h-0 flex-1">
-                  {openingTargets ? (
-                    <OpeningTarget instanceId={`empty:${pane.id}`} />
-                  ) : (
-                    <PaneOpener
-                      epicId={epicId}
-                      tabId={tabId}
-                      groupId={pane.id}
-                      active={globallyActive}
-                    />
-                  )}
+                  <PaneOpener
+                    epicId={epicId}
+                    tabId={tabId}
+                    groupId={pane.id}
+                    active={globallyActive}
+                  />
                 </div>
               ) : null}
               {activeTab !== null
@@ -718,13 +715,8 @@ export interface ActiveTabBodyProps {
 // already refuses to distinguish them.
 const CHAT_SESSION_NOT_VISIBLE_CODE = "CHAT_NOT_VISIBLE";
 
-/**
- * The revoked banner's clone handler. Module-level so it is reference-stable,
- * and a no-op because that banner declares `offersClone: false` and therefore
- * never renders a control that could call it - the prop exists only because
- * `ChatDeadTileBanner` is shared with the three reasons that DO offer it.
- */
-const noopClone = (): void => undefined;
+// A revoked chat has no recovery action.
+const noopBannerAction = (): void => undefined;
 
 /**
  * CONSISTENCY over ref provenance (user ruling, 2026-08-09): a live chat tab
@@ -931,6 +923,7 @@ function useChatTabServing(
 ): {
   /** The pool, not the tab's host, serves the chat now. */
   readonly servedByPool: boolean;
+  readonly restingOnComputer: boolean;
   readonly servingUnreachable: boolean;
   readonly catchingUp: ChatCatchingUpReason | null;
 } {
@@ -941,13 +934,17 @@ function useChatTabServing(
     chatId: activeTab.id,
   };
   const servingHostId = useChatServingHostId(servingKey);
-  const serving = useChatServing(servingKey);
+  const { arm, serving } = useChatServingReading(servingKey);
   const servedByPool = isChat && servingHostId !== activeTab.hostId;
   const reachability = useHostReachability(
     isChat ? servingHostId : UNKNOWN_HOST_PLACEHOLDER,
   );
   return {
     servedByPool,
+    restingOnComputer:
+      (arm === "evicted" || arm === "cross-host") &&
+      serving?.ownerHostId === activeTab.hostId &&
+      serving.state !== "live",
     servingUnreachable: reachability.status === "unreachable",
     catchingUp:
       servedByPool && serving?.state === "catching-up"
@@ -1278,13 +1275,32 @@ interface PoolCopyFallbackOptions {
   readonly epicId: string;
   readonly scoped: ScopedPoolChatFallback;
   readonly witnessedPool: boolean;
+  readonly restingOnComputer: boolean;
   readonly copyOwnerUserId: string | null;
   readonly admission: PoolCopyAdmission;
+}
+
+// An untagged machine chat follows the witness even on a ready computer.
+// After a pool refusal the computer may need a subscription to restore the
+// evicted history before the witness can report it live.
+function canRecoverComputerChat(
+  args: PoolCopyFallbackOptions,
+  prior: PoolFallbackState | null,
+  viewer: string | null,
+): boolean {
+  return (
+    !args.scoped.managed &&
+    args.restingOnComputer &&
+    viewer !== null &&
+    args.copyOwnerUserId === viewer &&
+    (hasPoolCopyEpisode(prior) || prior?.live === "owner")
+  );
 }
 
 function poolRecoveryObservation(
   args: PoolCopyFallbackOptions,
   prior: PoolFallbackState | null,
+  viewer: string | null,
 ) {
   const { activeTab, scoped, witnessedPool, admission } = args;
   const heldEpisode = hasPoolCopyEpisode(prior);
@@ -1292,15 +1308,18 @@ function poolRecoveryObservation(
     admission === "open" ||
     admission === "index-closed" ||
     (admission === "unconfirmed" && heldEpisode);
+  const recoverComputer = canRecoverComputerChat(args, prior, viewer);
   const observesPool =
-    admitted && (scoped.managed || witnessedPool || heldEpisode);
+    admitted &&
+    (scoped.managed || witnessedPool || heldEpisode || recoverComputer);
   const hostId = observesPool ? activeTab.hostId : null;
-  const mayProbeOwner = scoped.managed || !witnessedPool;
+  const mayProbeOwner = scoped.managed || !witnessedPool || recoverComputer;
   return {
     observesPool,
     hostId,
     ownerHostId: mayProbeOwner ? hostId : null,
     mayProbeOwner,
+    recoverComputer,
   };
 }
 
@@ -1319,8 +1338,8 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
   ]);
   const [saved, setSaved] = useState<PoolFallbackState | null>(null);
   const prior = saved?.scope === scope ? saved : null;
-  const { observesPool, hostId, ownerHostId, mayProbeOwner } =
-    poolRecoveryObservation(args, prior);
+  const { observesPool, hostId, ownerHostId, mayProbeOwner, recoverComputer } =
+    poolRecoveryObservation(args, prior, viewer);
   const ownerProven = useCurrentOwnerProof({
     hostId: ownerHostId,
     epicId,
@@ -1336,12 +1355,20 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
       scoped,
       viewer,
     });
+  // The live tile reads the same witness. Let it see the proven owner before
+  // it remounts, even if the server still reports the chat at rest.
+  const chatId = activeTab.id;
+  useEffect(() => {
+    if (recoverComputer && ownerProven && ownerHostId !== null) {
+      return holdChatOnItsHost({ hostId: ownerHostId, epicId, chatId });
+    }
+  }, [recoverComputer, ownerProven, ownerHostId, epicId, chatId]);
   const { ownerWon, readsPool } = selectPoolCopyRoute({
     scoped,
     witnessedPool,
     prior,
     observesPool,
-    ownerProven,
+    ownerProven: ownerProven && (!recoverComputer || !witnessedPool),
     poolHandle,
   });
   const { handshake, context } = useReadyPoolChatHandshake(readsPool, viewer);
@@ -1895,6 +1922,26 @@ type PublishedChatFallbackOptions = {
   >;
 };
 
+function publishedBannerSourceListing(input: {
+  readonly ref: PublishedChatTileRef | null;
+  readonly reason: ChatDeadTileBannerReason | null;
+  readonly cloudAuthorized: boolean;
+  readonly data: { readonly chats: readonly CloudChatSummary[] } | undefined;
+}): CloudChatSummary | null {
+  const { ref, reason, cloudAuthorized, data } = input;
+  if (ref === null || reason === null || !cloudAuthorized) return null;
+  // The cross-host observer is disabled but may already hold the viewer's list.
+  const source = {
+    epicId: ref.taskId,
+    chatId: ref.chatId,
+    sourceHostId: ref.ownerHostId,
+    sourceOwnerUserId: ref.ownerUserId,
+  };
+  return (
+    data?.chats.find((row) => verifiedPublishedCloneSource(source, row)) ?? null
+  );
+}
+
 function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   /**
    * Narrowed to the published-chat shape (the only ref this hook ever
@@ -1904,6 +1951,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
    * fail independently.
    */
   readonly fallbackRef: PublishedChatTileRef | null;
+  readonly sourceListing: CloudChatSummary | null;
   readonly qualifiedCopy: boolean;
   readonly ownerHostLabel: string | null;
   readonly bannerReason: ChatDeadTileBannerReason | null;
@@ -1983,6 +2031,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     epicId,
     scoped,
     witnessedPool: tabServing.servedByPool,
+    restingOnComputer: tabServing.restingOnComputer,
     copyOwnerUserId,
     admission,
   });
@@ -2027,6 +2076,12 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   const poolCopySurface = poolCopySurfaceProps(poolCopy, scoped.ownerUserId);
   return {
     fallbackRef: poolCopy.identityMismatch ? null : fallbackRef,
+    sourceListing: publishedBannerSourceListing({
+      ref: fallbackRef,
+      reason: decision.bannerReason,
+      cloudAuthorized: cloudChatsCloudAuthorized,
+      data: cloudChats.data,
+    }),
     qualifiedCopy: scoped.ownerUserId !== null,
     ownerHostLabel,
     bannerReason: decision.bannerReason,
@@ -2396,8 +2451,50 @@ function poolCopySurfaceProps(
  */
 function useTabRetraction(
   activeTab: EpicCanvasTileRef,
+  epicId: string,
 ): ChatRecordRemovalReason | null {
-  return useEpicChatRetraction(activeTab.type === "chat" ? activeTab.id : null);
+  const isChat = activeTab.type === "chat";
+  const addressEntry = useTabAddressOpen(activeTab, epicId);
+  const admitted = useAdmittedChatOpenMember(
+    { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
+    isChat ? activeTab.instanceId : undefined,
+  );
+  const knownOwner =
+    openedChatOwnerUserId(activeTab) ??
+    addressEntry?.expected.ownerUserId ??
+    admitted?.expected.ownerUserId ??
+    null;
+  return useEpicChatRetraction(
+    isChat ? activeTab.id : null,
+    activeTab.hostId,
+    knownOwner,
+  );
+}
+
+function SubstitutedPublishedChatBanner(props: {
+  readonly banner: ComponentProps<typeof ChatDeadTileBannerContainer> | null;
+  readonly children: ReactNode;
+}) {
+  const [publishedHead, setPublishedHead] = useState<CloudChatSummary | null>(
+    null,
+  );
+  return (
+    <>
+      {props.banner !== null ? (
+        <ChatDeadTileBannerContainer
+          {...props.banner}
+          publishedSourceListing={
+            publishedHead ?? props.banner.publishedSourceListing
+          }
+        />
+      ) : null}
+      <PublishedCloneListingContext
+        value={props.banner === null ? null : setPublishedHead}
+      >
+        {props.children}
+      </PublishedCloneListingContext>
+    </>
+  );
 }
 
 /**
@@ -2408,14 +2505,6 @@ function useTabRetraction(
  * `role && selected && globallyActive` derivation.
  */
 export function ActiveTabBody(props: ActiveTabBodyProps) {
-  if (use(OpeningTargets) !== null)
-    return props.selected ? (
-      <OpeningTarget instanceId={props.activeTab.instanceId} />
-    ) : null;
-  return <InlineTabBody {...props} />;
-}
-
-function InlineTabBody(props: ActiveTabBodyProps) {
   const { activeTab, epicId, groupId, tabId } = props;
   const navigateNested = useEpicNestedFocusNavigation();
   const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
@@ -2441,7 +2530,7 @@ function InlineTabBody(props: ActiveTabBodyProps) {
   // machinery at epic-view altitude, not a chat tab - hence the canvas host,
   // not `useTabHostId()`.
   const activeHostIdForRecordGate = useCanvasHostId();
-  const tabRetraction = useTabRetraction(activeTab);
+  const tabRetraction = useTabRetraction(activeTab, epicId);
   const isRetractedAsRevoked = tabRetraction === "revoked";
   const revokedChatKind = useChatTitleKind(
     isRetractedAsRevoked ? activeTab.id : null,
@@ -2467,6 +2556,7 @@ function InlineTabBody(props: ActiveTabBodyProps) {
   // each surface owns its own lifecycle instead.
   const {
     fallbackRef: copyRef,
+    sourceListing,
     qualifiedCopy,
     ownerHostLabel,
     bannerReason: substitutionBanner,
@@ -2618,7 +2708,7 @@ function InlineTabBody(props: ActiveTabBodyProps) {
   // premise is that there is a readable copy to show under the banner, and a
   // revocation is precisely the loss of permission to read one. Rendering the
   // banner ALONE is the honest end state - no transcript, and (per
-  // `offersClone`) no clone offer that would fail on the first read.
+  // `offersAction`) no clone offer that would fail on the first read.
   if (isRetractedAsRevoked) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col">
@@ -2627,8 +2717,8 @@ function InlineTabBody(props: ActiveTabBodyProps) {
           hostLabel={ownerHostLabel}
           reason="chat-no-longer-shared"
           // All moot for this reason: the revoked copy never varies by owner
-          // and declares `offersClone: false`, so no owner flag can render
-          // anything. Passed as the do-nothing values, like `noopClone`.
+          // and declares `offersAction: false`, so no owner flag can render
+          // anything. Passed as the do-nothing values, like `noopBannerAction`.
           ownedByViewer
           ownerName={null}
           cloneTargetLabel={null}
@@ -2636,8 +2726,8 @@ function InlineTabBody(props: ActiveTabBodyProps) {
           showsPublishedCopy={false}
           continueTargetLabel={null}
           chatKind={revokedChatKind}
-          onClone={noopClone}
-          cloning={false}
+          onAction={noopBannerAction}
+          actionPending={false}
           className={undefined}
           testId={`chat-dead-tile-${activeTab.id}`}
         />
@@ -2662,44 +2752,53 @@ function InlineTabBody(props: ActiveTabBodyProps) {
       <>
         {poolStreamProbe}
         <div className="flex h-full min-h-0 flex-1 flex-col">
-          {substitutionBanner !== null ? (
-            <ChatDeadTileBannerContainer
-              epicId={epicId}
-              tabId={tabId}
-              chatId={activeTab.id}
-              sourceHostId={activeTab.hostId}
-              hostLabel={ownerHostLabel}
-              reason={substitutionBanner}
-              showsPublishedCopy
-              testId={`chat-dead-tile-${activeTab.id}`}
-              // The owner the opening row already resolved (the fallback ref is
-              // only built once one exists) - threading it means the banner's
-              // ownership verdict cannot disagree with the copy rendered under
-              // it, and does not depend on the container's own cloud lookup.
-              sourceOwnerUserId={publishedFallbackRef.ownerUserId}
-            />
-          ) : null}
-          {catchingUp !== null ? (
-            <SubstitutedCatchingUpBanner
-              epicId={epicId}
-              chatId={activeTab.id}
-              ownerHostId={publishedFallbackRef.ownerHostId}
-              reason={catchingUp}
-              testId={`chat-catching-up-${activeTab.id}`}
-            />
-          ) : null}
-          <QualifiedPublishedCopyContext value={qualifiedCopy}>
-            <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
-              <EpicNodeTile
-                key={poolCopyEpisodeId}
-                node={publishedFallbackRef}
-                viewTabId={tabId}
-                tileId={groupId}
+          <SubstitutedPublishedChatBanner
+            key={JSON.stringify([
+              activeTab.instanceId,
+              publishedFallbackRef.id,
+              publishedFallbackRef.ownerHostId,
+              publishedFallbackRef.hostId,
+              poolCopyEpisodeId,
+            ])}
+            banner={
+              substitutionBanner === null
+                ? null
+                : {
+                    epicId,
+                    tabId,
+                    chatId: activeTab.id,
+                    sourceHostId: activeTab.hostId,
+                    hostLabel: ownerHostLabel,
+                    reason: substitutionBanner,
+                    showsPublishedCopy: true,
+                    testId: `chat-dead-tile-${activeTab.id}`,
+                    sourceOwnerUserId: publishedFallbackRef.ownerUserId,
+                    publishedSourceListing: sourceListing,
+                  }
+            }
+          >
+            {catchingUp !== null ? (
+              <SubstitutedCatchingUpBanner
                 epicId={epicId}
-                isActive={isActive}
+                chatId={activeTab.id}
+                ownerHostId={publishedFallbackRef.ownerHostId}
+                reason={catchingUp}
+                testId={`chat-catching-up-${activeTab.id}`}
               />
-            </SubstitutedChatOccurrenceContext>
-          </QualifiedPublishedCopyContext>
+            ) : null}
+            <QualifiedPublishedCopyContext value={qualifiedCopy}>
+              <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
+                <EpicNodeTile
+                  key={poolCopyEpisodeId}
+                  node={publishedFallbackRef}
+                  viewTabId={tabId}
+                  tileId={groupId}
+                  epicId={epicId}
+                  isActive={isActive}
+                />
+              </SubstitutedChatOccurrenceContext>
+            </QualifiedPublishedCopyContext>
+          </SubstitutedPublishedChatBanner>
           <CopyOwnerRecovery
             node={publishedFallbackRef}
             occurrenceId={activeTab.instanceId}

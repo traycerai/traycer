@@ -165,11 +165,27 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   },
   // The Skills store uses Frozen for a skill's approval policy.
   {
-    file: "components/settings/skill-store/skill-dialog.tsx",
-    texts: ["Frozen"],
+    file: "components/settings/skill-store/skill-dialog-words.ts",
+    texts: [
+      "Frozen",
+      "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
+    ],
   },
   {
     file: "components/settings/skill-store/skill-list-tab.tsx",
+    texts: ["Frozen"],
+  },
+  // This single-row badge identifies the physical computer, not an environment scope.
+  {
+    file: "components/settings/host-scope/host-choice-list.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/skill-store/built-in-following-dialog.tsx",
+    texts: ["Frozen"],
+  },
+  {
+    file: "components/settings/skill-store/new-skills-menu-section.tsx",
     texts: ["Frozen"],
   },
 ];
@@ -678,6 +694,26 @@ describe("retired environment vocabulary", () => {
         context: "Inactive for",
       }),
     ).toBe(false);
+  });
+
+  it("allows the physical-computer Local badge only in the host list", () => {
+    const hostList = "components/settings/host-scope/host-choice-list.tsx";
+    const localBadgeAndRetiredLabel =
+      "<><span>Local</span><span>This computer</span></>";
+    const hostListHits = scanSourceText(
+      localBadgeAndRetiredLabel,
+      hostList,
+    ).filter((hit) => !hasExactAllowance(hit));
+
+    expect(hostListHits.map((hit) => hit.copy)).toEqual(["This computer"]);
+    expect(
+      scanSourceText(
+        "<span>Local</span>",
+        "components/settings/host-scope/host-switcher.tsx",
+      )
+        .filter((hit) => !hasExactAllowance(hit))
+        .map((hit) => hit.copy),
+    ).toEqual(["Local"]);
   });
 
   it("finds no retired person-facing copy in host chooser and sandbox surfaces", () => {

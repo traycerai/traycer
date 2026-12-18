@@ -22,32 +22,9 @@ import {
 import { isWritablePermissionRole } from "@traycer-clients/shared/epic/permission-role";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 /**
- * The zustand adapter over the epic replica runtime.
- *
- * Everything that owns state moved into `./runtime`: the root replica and its
- * projector, the artifact-body hot/cold tier, the record tables, the optimistic
- * overlay, the unsynced queue, host coverage, and the `epic.subscribe@1`
- * decoding that used to be thirty-odd callbacks writing UI state directly. What
- * is left here is the consumer side of the seam, and it is deliberately only
- * three things:
- *
- *  1. **A store shape.** `OpenEpicState`'s projected fields are named exactly as
- *     the runtime publishes them, so a delivery is a `setState` with no
- *     translation in between.
- *  2. **The two couplings the runtime may not have.** `bindingVersion` is a
- *     React remount token and stays on this side (the runtime publishes a
- *     monotonic `bindingEpoch` and knows nothing about remounts); the auth store
- *     is read here and handed in as a getter, because a runtime scheduled for a
- *     Web Worker cannot import a React store.
- *  3. **Delivery.** Subscription, equality-based re-render skipping and the
- *     batching that keeps a multi-plane frame at one `setState` are consumer
- *     concerns by contract.
- *
- * `doc` and `awareness` are the one thing on this state that is not a
- * projection: they are live `Y` objects, which cannot cross a sink and will not
- * cross a worker boundary. They are republished here, from the runtime's
- * getters, whenever the replica is REPLACED - which is what
- * `replicaGeneration()` exists to tell us.
+ * The renderer's projection of the task runtime. The bridge publishes state
+ * for Zustand subscribers and forwards writes. Authentication and React
+ * remount tokens remain in the renderer.
  */
 import type { EpicAdapterArm } from "./runtime/epic-adapter-selection";
 import { markRenameInFlight } from "./rename-in-flight";
@@ -76,17 +53,20 @@ import type {
 } from "@traycer/protocol/host/epic/subscribe";
 import type {
   ChatRecordHeadStamp,
-  ChatRecordRemovalReason,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_CHAT_RECORD_HEADS,
   applyChatRecordHeadRows,
-  dropChatRecordEntriesForChat,
+  chatRecordKey,
+  chatRecordWatermarkRank,
+  dropChatRecordEntry,
+  type ChatRecordHeadBearingRow,
 } from "./chat-record-head";
 import {
   EMPTY_CHAT_RECORD_STARTERS,
   applyChatRecordStarterRows,
+  type ChatRecordStarterRow,
 } from "./chat-record-starters";
 import {
   applyChatRecordRefRemoval,
@@ -100,18 +80,21 @@ import {
 import {
   applyChatRecordInitialPermissionModeRows,
   EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
+  type ChatRecordInitialPermissionModeRow,
 } from "./chat-record-initial-permission-modes";
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   EMPTY_EVICTED_CHAT_IDS,
   evictedChatIdsOfSnapshot,
   type ChatRecordEvictionRow,
+  type ChatRecordEvictionWatermarks,
 } from "./chat-record-evictions";
+import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -122,9 +105,9 @@ import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
   hasUnprovenArtifactBody,
-  type AgentRolesSlice,
   type ArtifactsSlice,
   type ArtifactRoomsSlice,
+  type ChatRetractions,
   type ChatsSlice,
   type RecordStandIns,
   type CommentThreadsSlice,
@@ -168,6 +151,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
+import { markTaskGate } from "@/lib/perf/open-timing";
 import { createMainProjectionAccount } from "@/stores/replica-memory/main-projection-account";
 // The read seam's own word for "this client has no body to give you", raised
 // HERE because this is the layer that sees the grant say so. The edge back is
@@ -229,10 +213,7 @@ import {
   type RendererBodyCutRef,
 } from "./runtime/worker/renderer-body-cut";
 import type { EpicRuntimeBodyReturnTarget } from "./runtime/worker/spawn-epic-runtime-worker";
-import {
-  NO_TRANSFER,
-  takeBytesForTransfer,
-} from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
+import { NO_TRANSFER } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
 import type {
   ArtifactPublishedSeqDemand,
   EpicMutation,
@@ -253,7 +234,6 @@ import type {
   EpicRuntimeProjection,
   SnapshotFetchError,
 } from "./runtime/epic-runtime-projection";
-import type { EpicStreamClientFactory } from "./runtime/legacy-epic-stream-adapter";
 import type { ChatMigrationSlice } from "./runtime/chat-migration-slice";
 import {
   isUnconfirmedWriteExpiry,
@@ -272,13 +252,11 @@ import {
   type OccupiedWriteFields,
 } from "./write-field-key";
 
-export type { EpicStreamClientFactory };
 export type {
   EpicMigrationSlice,
   EpicMigrationStatus,
   SnapshotFetchError,
 } from "./runtime/epic-runtime-projection";
-export { LOCAL_ORIGIN } from "./runtime/epic-records-replica";
 
 /**
  * The relocated runtime, as this store reaches it.
@@ -523,12 +501,6 @@ export interface OpenEpicState {
    */
   readonly deletedArtifacts: DeletedArtifactsSlice;
   /**
-   * The Y.Doc's own chat entries. The projector's working state, NOT a
-   * component-facing slice - read {@link OpenEpicState.chats}, which is this
-   * unioned with the host's store-backed records.
-   */
-  readonly docChats: ChatsSlice;
-  /**
    * The host's store-backed chat records (`epic.listChatRecords`), as last
    * served. Empty in doc-only mode: an older host that lacks the method, or
    * before the first response lands.
@@ -536,7 +508,7 @@ export interface OpenEpicState {
   readonly chatRecords: ChatsSlice;
   /**
    * The cloud publication HEAD for each chat this session has heard about,
-   * keyed by `chatRecordKey(ownerUserId, chatId)` (see `./chat-record-head`).
+   * keyed by `chatRecordKey(ownerUserId, originHostId, chatId)` (see `./chat-record-head`).
    * Chats with no publication - and every row from a host that predates
    * `epic.listChatRecords@1.2` / `host.chatRecords.subscribe@1.3` - are
    * absent.
@@ -584,12 +556,13 @@ export interface OpenEpicState {
    */
   readonly evictedChatIds: ReadonlySet<string>;
   /**
-   * Whether `epic.listChatRecords` has produced an answer this session.
-   * Missing rows are not deletion evidence until this is true. Transient
-   * failures leave it false; `E_HOST_UNSUPPORTED` marks it true because an
-   * older host's doc projection is its authoritative record table.
+   * Whether `epic.listChatRecords` has produced an authoritative list this
+   * session. Missing rows count as deletion evidence only after a successful
+   * list. Transient failures and unsupported methods confer no authority.
    */
   readonly chatRecordListAuthoritative: boolean;
+  /** Tabs reading this session's list, including answers awaiting projection. */
+  readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
   readonly chatRecordListFailed: boolean;
   /** Opaque revision observed on this session host's latest record-list answer. */
@@ -633,8 +606,10 @@ export interface OpenEpicState {
    * with you". The record table alone cannot: a row that left for either
    * reason is simply a row that is gone.
    *
-   * ABSORBING for the life of the session: an id in here is filtered out of
-   * every later record answer, poll included, so an in-flight
+   * ABSORBING for the life of the session at and below the removal's
+   * watermark: a chat in here is filtered out of every later record answer,
+   * poll included, unless a later copy of it comes back (a chat moved away and
+   * back), which also takes it out of here. So an in-flight
    * `epic.listChatRecords` that was issued before the retraction cannot
    * resurrect the row seconds after the tab announced it was gone. The cost is
    * the re-share case - a chat unshared and then shared again stays hidden
@@ -644,13 +619,12 @@ export interface OpenEpicState {
    * strictly preferable to a tile that flickers back to life after saying it
    * was revoked.
    */
-  readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
+  readonly chatRetractions: ChatRetractions;
   /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
   readonly holdsPendingChatCreations: boolean;
   /** Projected - see `EpicRecordsProjection.recordStandIns`. */
   readonly recordStandIns: RecordStandIns;
   readonly chats: ChatsSlice;
-  readonly agentRoles: AgentRolesSlice;
   /**
    * Comment threads the RECORDS LANE has served, grouped by artifact. Empty on
    * every legacy connection - that arm's wire carries no comment records - so
@@ -811,8 +785,6 @@ export interface OpenEpicState {
    */
   readonly epicDeleted: EpicDeletedAttribution | null;
   readonly snapshotLoaded: boolean;
-  readonly taskOpeningRevision?: string;
-  readonly taskAttemptId?: string;
   /**
    * Live major-migration state for this epic, mirrored from `epic.subscribe@1.0`
    * `migrationStarted` and `migrationProgress` frames. `idle` is the default
@@ -1156,13 +1128,6 @@ export interface OpenEpicState {
    */
   detachTransport: () => void;
 
-  // ── Actions: artifact + chat mutations (own `doc.transact`) ──────────
-  // Creation is deliberately NOT a local doc write: `epic.createArtifact` /
-  // `epic.createChat` host RPCs own it, because creation needs host-side
-  // setup the renderer cannot fake. The actions below are the optimistic
-  // fast path layered under those same host RPCs.
-  /** Returns true when the title actually changed in the Y.Doc. */
-  renameArtifact: (artifactId: string, nextTitle: string) => Promise<boolean>;
   // ── Optimistic metadata overlay (Phase 1.1) ──────────────────────────
   // Each `begin*` stamps a client request id, patches the published
   // projection, and returns that id; the caller fires the RPC and reports
@@ -1216,35 +1181,6 @@ export interface OpenEpicState {
    * the only acks it refuses are ones a newer stamp genuinely superseded.
    */
   isLatestRenameStamp: (nodeId: string, requestId: string) => Promise<boolean>;
-  /** Returns true when a delete actually happened. Reparents children. */
-  deleteArtifact: (artifactId: string) => Promise<boolean>;
-  /**
-   * Move an artifact or chat to a new parent within its own family.
-   *
-   * Validated against the PROJECTED TREE, not the doc, so a record-backed
-   * parent is a legal target: a doc-only chat can be nested under a
-   * registry-backed chat, which is what the sidebar has always displayed as
-   * possible. REJECTS when the PROJECTION rejects the move - and what a
-   * caller receives is a `BridgeCallError` whose `remoteName` is
-   * `MissingNodeError`, `CrossFamilyParentError` or `ReparentCycleError`, not
-   * an instance of those classes.
-   *
-   * That is the boundary, not a downgrade: an `Error` does not survive a
-   * structured clone, so the endpoint carries the error's own `name` across
-   * and `remoteName` is the discriminator that still tells a cycle from a
-   * missing node. This comment promised the classes themselves until the
-   * replica moved; a caller writing `instanceof` on that promise would have
-   * silently stopped matching.
-   *
-   * Returns `false` without throwing when the node has no doc entry to write:
-   * that node is registry-backed and `epic.reparentChat` owns its pointer.
-   */
-  reparentArtifact: (
-    artifactId: string,
-    newParentId: string | null,
-  ) => Promise<boolean>;
-  /** Returns true when the title actually changed. */
-
   // ── Actions: live-Y escape hatches ───────────────────────────────────
   /**
    * Returns the live `Y.XmlFragment` backing an artifact's body. The
@@ -1590,19 +1526,6 @@ export interface OpenEpicStoreHandle {
    * THIS session at all.
    */
   readonly hostId: string;
-  /**
-   * Transfer this session's root state into another, and take one in.
-   *
-   * The PORT the two merge sites use instead of reaching for `.doc`. It exists
-   * now, in-process, so that the flip changes an implementation rather than a
-   * call site - and `doc` above leaves this interface at the flip, while these
-   * two stay.
-   */
-  readonly encodeRootState: () => Promise<Uint8Array>;
-  readonly applyRootUpdate: (
-    update: Uint8Array,
-    asLocalEdit: boolean,
-  ) => Promise<boolean>;
   /**
    * What the spawner reduces this session's projection stream into.
    *
@@ -2407,10 +2330,9 @@ export function createOpenEpicStore(
 
   const isDisposed = (): boolean => disposed;
 
-  // The handle factory checks and removes the source attempt before delivery.
   type StoreProjection = Omit<
     EpicRuntimeProjection,
-    "bindingEpoch" | "externalFactsEpoch" | "taskSourceAttemptId"
+    "bindingEpoch" | "externalFactsEpoch" | "snapshotAppliedAt"
   >;
 
   function applyAcknowledgedCommentDeletions(
@@ -2498,6 +2420,17 @@ export function createOpenEpicStore(
     }
   }
 
+  // On lanes a missing lead suspends task actions. Revocation is
+  // explicit (accessLost), so pending must not retire a displayed writer.
+  function lostDisplayedRole(
+    current: OpenEpicState,
+    next: OpenEpicState,
+  ): boolean {
+    if (next.permissionRole !== null)
+      return !isWritablePermissionRole(next.permissionRole);
+    return current.installedArm !== "lanes" && current.permissionRole !== null;
+  }
+
   /** Project the displayed editor's authority with the room frame itself. */
   // eslint-disable-next-line complexity -- Each authority loss overrides the move grant.
   function displayedWriterProjection(
@@ -2516,9 +2449,7 @@ export function createOpenEpicStore(
         externalWriterLoss.has(id) ||
         next.accessLost ||
         next.epicDeleted !== null ||
-        (next.permissionRole !== null &&
-          !isWritablePermissionRole(next.permissionRole)) ||
-        (current.permissionRole !== null && patch.permissionRole === null) ||
+        lostDisplayedRole(current, next) ||
         Object.hasOwn(next.deletedArtifacts.byId, id) ||
         (Object.hasOwn(current.artifacts.byId, id) &&
           Object.hasOwn(next.artifacts.byId, id) &&
@@ -2573,10 +2504,7 @@ export function createOpenEpicStore(
         Object.hasOwn(source.store.getState().artifacts.byId, artifactId) &&
         Object.hasOwn(next.artifacts.byId, artifactId) &&
         sourceKind !== nextKind;
-      const roleLost =
-        (next.permissionRole !== null &&
-          !isWritablePermissionRole(next.permissionRole)) ||
-        (current.permissionRole !== null && patch.permissionRole === null);
+      const roleLost = lostDisplayedRole(current, next);
       if (
         next.accessLost ||
         next.epicDeleted !== null ||
@@ -2639,10 +2567,9 @@ export function createOpenEpicStore(
   }
 
   function applyProjection(
-    patch: Partial<EpicRuntimeProjection>,
+    patch: Partial<Omit<EpicRuntimeProjection, "snapshotAppliedAt">>,
     revision: number,
   ): void {
-    if (disposed) return;
     const api = storeApi;
     if (api === null) {
       // UNREACHABLE, and thrown rather than assumed away.
@@ -2720,6 +2647,9 @@ export function createOpenEpicStore(
       projected,
     );
     retireNewTaskBotsListedIn(projected);
+    // Store subscribers run synchronously inside setState. Exclude their work.
+    if (projected.snapshotLoaded)
+      markTaskGate(epicId, store, "snapshotLoadedMs", performance.now());
     api.setState({
       ...projected,
       displayedWriterByArtifactId,
@@ -2780,22 +2710,8 @@ export function createOpenEpicStore(
   /**
    * Keys of one patch whose incoming values are the SAME OBJECT, grouped.
    *
-   * The projector aliases deliberately: `unionChats` returns `docChats` itself
-   * when no record answered (`projection-helpers.ts`, `if
-   * (records.allIds.length === 0) return docChats;`). "Doc-only mode hands the doc slice through
-   * by reference" is a contract a consumer reads with `===`, not a coincidence.
-   *
-   * {@link stabilizeProjectionKey} reconciles each key against ITS OWN previous
-   * value, independently - which is right per key and severs the alias across
-   * keys, because `replaceEqualDeep(current.chats, X)` and
-   * `replaceEqualDeep(current.docChats, X)` each return a value that shares
-   * structure with a DIFFERENT previous object. Two deep-equal results, no
-   * `===`.
-   *
-   * So the alias is captured here, before the pass, and restored after it. Only
-   * object identity is grouped: primitives and `null` are compared by value
-   * downstream, so "two keys hold the same number" is not an alias anyone can
-   * observe, and grouping them would force unrelated keys to move together.
+   * Reconcile each key independently, then restore shared object references
+   * from the incoming projection.
    */
   function aliasGroupsOf(patch: object): readonly (readonly string[])[] {
     const byValue = new Map<object, string[]>();
@@ -3896,9 +3812,7 @@ export function createOpenEpicStore(
               source.getBodyWriteBinding?.() === sourceBinding &&
               !state.accessLost &&
               state.epicDeleted === null &&
-              !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
-              state.permissionRole !== null &&
-              isWritablePermissionRole(state.permissionRole)
+              !Object.hasOwn(state.deletedArtifacts.byId, artifactId)
             );
           }
           function matchingRoom(current: OpenEpicState): boolean {
@@ -3976,9 +3890,7 @@ export function createOpenEpicStore(
       state?.artifactRooms.bodyServedMinorByArtifactId?.[artifactId] ??
       options.readDocumentStreamMinor?.() ??
       null;
-    if (served !== null) return served;
-    // The legacy arm is installed for a host that serves no document stream.
-    return state?.installedArm === "legacy" ? "unsupported" : "unknown";
+    return served ?? "unknown";
   }
 
   /**
@@ -5926,6 +5838,182 @@ export function createOpenEpicStore(
     persist(
       (set, get, api) => {
         storeApi = api;
+        const mainThreadRowWatermarks = new Map<string, number>();
+        const mainThreadRemovalWatermarks = new Map<string, number>();
+        const mainThreadOwnerChatWatermarks = new Map<string, number>();
+        let mainThreadEvictedByKey = new Map<
+          string,
+          {
+            readonly ownerUserId: string;
+            readonly chatId: string;
+            readonly rank: number;
+          }
+        >();
+        const syncAdmittedEvictedChatIds = (): void => {
+          const next =
+            mainThreadEvictedByKey.size === 0
+              ? EMPTY_EVICTED_CHAT_IDS
+              : new Set(
+                  [...mainThreadEvictedByKey.values()].map(
+                    (entry) => entry.chatId,
+                  ),
+                );
+          const held = get().evictedChatIds;
+          if (
+            next.size === held.size &&
+            [...next].every((id) => held.has(id))
+          ) {
+            return;
+          }
+          set({ evictedChatIds: next });
+        };
+        const retireSupersededEvictions = (
+          ownerUserId: string,
+          chatId: string,
+          rank: number,
+        ): void => {
+          let dropped = false;
+          for (const [evictedKey, entry] of mainThreadEvictedByKey) {
+            if (
+              entry.ownerUserId === ownerUserId &&
+              entry.chatId === chatId &&
+              rank > entry.rank
+            ) {
+              mainThreadEvictedByKey.delete(evictedKey);
+              dropped = true;
+            }
+          }
+          if (dropped) syncAdmittedEvictedChatIds();
+        };
+        const noteMainThreadOwnerChatWatermark = (
+          ownerUserId: string,
+          chatId: string,
+          rank: number,
+        ): void => {
+          const ownerChatKey = sessionKeyOf([ownerUserId, chatId]);
+          const current = mainThreadOwnerChatWatermarks.get(ownerChatKey);
+          if (current === undefined || rank > current) {
+            mainThreadOwnerChatWatermarks.set(ownerChatKey, rank);
+          }
+          retireSupersededEvictions(ownerUserId, chatId, rank);
+        };
+        const evictionWatermarks: ChatRecordEvictionWatermarks = {
+          rowRank: (key) => mainThreadRowWatermarks.get(key),
+          removalRank: (key) => mainThreadRemovalWatermarks.get(key),
+          latestChatRank: (ownerUserId, chatId) =>
+            mainThreadOwnerChatWatermarks.get(
+              sessionKeyOf([ownerUserId, chatId]),
+            ),
+          heldEvictedRank: (key) => mainThreadEvictedByKey.get(key)?.rank,
+          noteAdmittedRow: (ownerUserId, originHostId, chatId, rank) => {
+            const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            const current = mainThreadRowWatermarks.get(key);
+            if (current === undefined || rank > current) {
+              mainThreadRowWatermarks.set(key, rank);
+            }
+            noteMainThreadOwnerChatWatermark(ownerUserId, chatId, rank);
+          },
+          recordAdmittedEvictions: (admitted) => {
+            mainThreadEvictedByKey = new Map(admitted);
+          },
+        };
+        const admitMainThreadRecordRow = <
+          TRow extends {
+            readonly ownerUserId: string;
+            readonly originHostId: string;
+            readonly chatId: string;
+            readonly ownerEpoch: CompatibleChatRecordSummary["ownerEpoch"];
+          },
+        >(
+          row: TRow,
+        ): {
+          readonly row: TRow;
+          readonly key: string;
+          readonly replacedCopy: boolean;
+        } | null => {
+          if (row.ownerEpoch === null) return null;
+          const key = chatRecordKey(
+            row.ownerUserId,
+            row.originHostId,
+            row.chatId,
+          );
+          const rank = chatRecordWatermarkRank(row.ownerEpoch);
+          const removedRank = mainThreadRemovalWatermarks.get(key);
+          if (removedRank !== undefined && rank <= removedRank) return null;
+          const heldRank = mainThreadRowWatermarks.get(key);
+          if (heldRank !== undefined && rank < heldRank) return null;
+          mainThreadRowWatermarks.set(key, rank);
+          noteMainThreadOwnerChatWatermark(row.ownerUserId, row.chatId, rank);
+          return {
+            row,
+            key,
+            replacedCopy: heldRank !== undefined && rank > heldRank,
+          };
+        };
+        const admitMainThreadRemoval = (removal: {
+          readonly ownerUserId: string;
+          readonly originHostId: string;
+          readonly chatId: string;
+          readonly ownerEpoch: Exclude<
+            CompatibleChatRecordSummary["ownerEpoch"],
+            null
+          >;
+        }): string | null => {
+          const key = chatRecordKey(
+            removal.ownerUserId,
+            removal.originHostId,
+            removal.chatId,
+          );
+          const rank = chatRecordWatermarkRank(removal.ownerEpoch);
+          const removedRank = mainThreadRemovalWatermarks.get(key);
+          if (removedRank !== undefined && rank < removedRank) return null;
+          const heldRank = mainThreadRowWatermarks.get(key);
+          if (heldRank !== undefined && rank < heldRank) return null;
+          mainThreadRemovalWatermarks.set(key, rank);
+          mainThreadRowWatermarks.delete(key);
+          const droppedEvicted = mainThreadEvictedByKey.delete(key);
+          noteMainThreadOwnerChatWatermark(
+            removal.ownerUserId,
+            removal.chatId,
+            rank,
+          );
+          if (droppedEvicted) syncAdmittedEvictedChatIds();
+          return key;
+        };
+        const applyAdmittedMainThreadRows = (
+          admitted: readonly {
+            readonly row: ChatRecordHeadBearingRow &
+              ChatRecordStarterRow &
+              ChatRecordInitialPermissionModeRow;
+            readonly key: string;
+            readonly replacedCopy: boolean;
+          }[],
+        ): void => {
+          if (admitted.length === 0) return;
+          let heldHeads = get().chatRecordHeads;
+          let heldStarters = get().chatRecordStarters;
+          let heldModes = get().chatRecordInitialPermissionModes;
+          for (const entry of admitted) {
+            if (!entry.replacedCopy) continue;
+            heldHeads = dropChatRecordEntry(heldHeads, entry.key);
+            heldStarters = dropChatRecordEntry(heldStarters, entry.key);
+            heldModes = dropChatRecordEntry(heldModes, entry.key);
+          }
+          const rows = admitted.map((entry) => entry.row);
+          const heads = applyChatRecordHeadRows(heldHeads, rows);
+          if (heads !== get().chatRecordHeads) set({ chatRecordHeads: heads });
+          const starters = applyChatRecordStarterRows(heldStarters, rows);
+          if (starters !== get().chatRecordStarters) {
+            set({ chatRecordStarters: starters });
+          }
+          const modes = applyChatRecordInitialPermissionModeRows(
+            heldModes,
+            rows,
+          );
+          if (modes !== get().chatRecordInitialPermissionModes) {
+            set({ chatRecordInitialPermissionModes: modes });
+          }
+        };
         return {
           epicId,
           // The React remount token starts where the runtime's binding epoch
@@ -5937,13 +6025,8 @@ export function createOpenEpicStore(
           retainedUnsyncedEdits: null,
           writeSessionEnded: false,
           acknowledgeCommentThreadDeletion: (artifactId, threadId, version) => {
-            const { bindingVersion, commentThreads, installedArm } = get();
-            if (
-              disposed ||
-              version !== bindingVersion ||
-              installedArm === "legacy"
-            )
-              return;
+            const { bindingVersion, commentThreads } = get();
+            if (disposed || version !== bindingVersion) return;
             // Records can outlive any observer or unary cache for this artifact.
             const deletedIds =
               acknowledgedCommentDeletions.get(artifactId) ??
@@ -6017,6 +6100,7 @@ export function createOpenEpicStore(
             EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
+          chatRecordListReaders: 0,
           chatRecordListFailed: false,
           chatPublicationRedirectRevision: null,
           chatPublicationRedirectRevisionSupported: null,
@@ -6317,28 +6401,15 @@ export function createOpenEpicStore(
           },
 
           applyChatRecords: (records, issuedAtSeq) => {
-            // The head plane, folded in HERE rather than in the worker - see
+            // The head, starter and initial-permission-mode planes, folded in
+            // HERE rather than in the worker - see
             // `OpenEpicState.chatRecordHeads`. Identity-preserving when the
-            // answer re-serves heads this session already holds, which is the
-            // 20s poll's steady state, so a quiet epic publishes nothing.
-            const heads = applyChatRecordHeadRows(
-              get().chatRecordHeads,
-              records,
-            );
-            if (heads !== get().chatRecordHeads)
-              set({ chatRecordHeads: heads });
-            const starters = applyChatRecordStarterRows(
-              get().chatRecordStarters,
-              records,
-            );
-            if (starters !== get().chatRecordStarters)
-              set({ chatRecordStarters: starters });
-            const modes = applyChatRecordInitialPermissionModeRows(
-              get().chatRecordInitialPermissionModes,
-              records,
-            );
-            if (modes !== get().chatRecordInitialPermissionModes)
-              set({ chatRecordInitialPermissionModes: modes });
+            // answer re-serves facts this session already holds, so a quiet
+            // epic publishes nothing.
+            const admitted = records
+              .map((record) => admitMainThreadRecordRow(record))
+              .filter((entry) => entry !== null);
+            applyAdmittedMainThreadRows(admitted);
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-chat-records",
@@ -6347,7 +6418,11 @@ export function createOpenEpicStore(
           },
           applyChatRecordEvictions: (rows) => {
             const held = get().evictedChatIds;
-            const next = evictedChatIdsOfSnapshot(held, rows);
+            const next = evictedChatIdsOfSnapshot(
+              held,
+              rows,
+              evictionWatermarks,
+            );
             if (next !== held) set({ evictedChatIds: next });
           },
           applyChatRecordRefs: (
@@ -6450,53 +6525,41 @@ export function createOpenEpicStore(
             if (answeredForViewer === null || answeredForViewer !== viewer) {
               return;
             }
-            set({
-              chatRecordRefs:
-                delta.kind === "upsert"
-                  ? applyChatRecordRefUpsert(
-                      get().chatRecordRefs,
-                      delta.record,
-                      Object.hasOwn(delta.record, "publicId"),
-                    )
-                  : applyChatRecordRefRemoval(
-                      get().chatRecordRefs,
-                      delta.chatId,
-                    ),
-            });
+            const heldRefs = get().chatRecordRefs;
+            const nextRefs =
+              delta.kind === "upsert"
+                ? applyChatRecordRefUpsert(
+                    heldRefs,
+                    delta.record,
+                    Object.hasOwn(delta.record, "publicId"),
+                  )
+                : applyChatRecordRefRemoval(heldRefs, delta);
+            if (nextRefs !== heldRefs) set({ chatRecordRefs: nextRefs });
           },
           applyChatRecordDelta: (delta) => {
-            // The head plane's push half. An `upsert` folds its stamp in on
-            // `publishedAt`, INDEPENDENTLY of the record table's revision
-            // guard below - which is the whole point: a turn published with
-            // nothing renamed arrives at an unchanged revision, and that
-            // guard drops the row (correctly, its metadata is not newer)
-            // while the head still has to land.
-            //
-            // A `remove` drops the entry: removal is terminal and absorbing
-            // for the head exactly as it is for the row, and it is the only
-            // thing that ever retracts a stamp.
-            const held = get().chatRecordHeads;
-            const heads =
-              delta.kind === "upsert"
-                ? applyChatRecordHeadRows(held, [delta.record])
-                : dropChatRecordEntriesForChat(held, delta.chatId);
-            if (heads !== held) set({ chatRecordHeads: heads });
-            const heldStarters = get().chatRecordStarters;
-            const starters =
-              delta.kind === "upsert"
-                ? applyChatRecordStarterRows(heldStarters, [delta.record])
-                : dropChatRecordEntriesForChat(heldStarters, delta.chatId);
-            if (starters !== heldStarters)
-              set({ chatRecordStarters: starters });
-            const heldModes = get().chatRecordInitialPermissionModes;
-            const modes =
-              delta.kind === "upsert"
-                ? applyChatRecordInitialPermissionModeRows(heldModes, [
-                    delta.record,
-                  ])
-                : dropChatRecordEntriesForChat(heldModes, delta.chatId);
-            if (modes !== heldModes)
-              set({ chatRecordInitialPermissionModes: modes });
+            // The main-thread caches' push half, scoped by `ChatRef` and
+            // ordered by transfer watermark before each plane's own rule.
+            if (delta.kind === "upsert") {
+              const admitted = admitMainThreadRecordRow(delta.record);
+              if (admitted !== null) applyAdmittedMainThreadRows([admitted]);
+            } else {
+              const removedKey = admitMainThreadRemoval(delta);
+              if (removedKey !== null) {
+                const held = get().chatRecordHeads;
+                const heads = dropChatRecordEntry(held, removedKey);
+                if (heads !== held) set({ chatRecordHeads: heads });
+                const heldStarters = get().chatRecordStarters;
+                const starters = dropChatRecordEntry(heldStarters, removedKey);
+                if (starters !== heldStarters) {
+                  set({ chatRecordStarters: starters });
+                }
+                const heldModes = get().chatRecordInitialPermissionModes;
+                const modes = dropChatRecordEntry(heldModes, removedKey);
+                if (modes !== heldModes) {
+                  set({ chatRecordInitialPermissionModes: modes });
+                }
+              }
+            }
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-chat-record-delta",
@@ -6613,33 +6676,6 @@ export function createOpenEpicStore(
            * render, which was checked call site by call site before this
            * landed.
            */
-          renameArtifact: async (artifactId, nextTitle) => {
-            const result = await applyMutation({
-              kind: "rename-artifact",
-              request: { artifactId, title: nextTitle },
-            });
-            return result.kind === "rename-artifact"
-              ? result.value.changed
-              : false;
-          },
-          deleteArtifact: async (artifactId) => {
-            const result = await applyMutation({
-              kind: "delete-artifact",
-              request: { artifactId },
-            });
-            return result.kind === "delete-artifact"
-              ? result.value.changed
-              : false;
-          },
-          reparentArtifact: async (artifactId, newParentId) => {
-            const result = await applyMutation({
-              kind: "reparent-artifact",
-              request: { artifactId, newParentId },
-            });
-            return result.kind === "reparent-artifact"
-              ? result.value.changed
-              : false;
-          },
           beginRenameMutation: async (nodeId, nextTitle) => {
             // Marked BEFORE the stamp is sent: the worker republishes the
             // optimistic projection before it answers, so a mark taken after
@@ -7299,7 +7335,20 @@ export function createOpenEpicStore(
       // already agreed on.
       accept: (value) => (isProjectionPatch(value) ? value : null),
       apply: (value, revision) => {
-        applyProjection(value, revision);
+        if (disposed) return;
+        if (value.snapshotAppliedAt === undefined) {
+          applyProjection(value, revision);
+          return;
+        }
+        const { snapshotAppliedAt, ...patch } = value;
+        markTaskGate(
+          epicId,
+          store,
+          "workerAppliedMs",
+          snapshotAppliedAt - performance.timeOrigin,
+        );
+        markTaskGate(epicId, store, "projectionReceivedMs", performance.now());
+        applyProjection(patch, revision);
       },
       reject: (reason, revision) => {
         appLogger.warn("[open-epic] dropped a projection publication", {
@@ -7308,35 +7357,6 @@ export function createOpenEpicStore(
           revision,
         });
       },
-    },
-    encodeRootState: async () => {
-      const answer = await callOrNullOnTeardown(() =>
-        runtime.port.call("root/encode", {}, NO_TRANSFER),
-      );
-      // Empty bytes on teardown, which is the SAME answer the worker host
-      // gives with no core - "an empty update applies as nothing rather than
-      // as a document, and the transfer site checks the answer before
-      // retiring the source". A rejection here would break a transfer that
-      // races a dispose.
-      return answer === null ? new Uint8Array() : answer.update;
-    },
-    applyRootUpdate: async (update, asLocalEdit) => {
-      // The bytes are TRANSFERRED, not cloned - this is a whole root replica.
-      const apply = () => {
-        const encoded = takeBytesForTransfer(update);
-        return callOrNullOnTeardown(() =>
-          runtime.port.call(
-            "root/apply",
-            { update: encoded.bytes, asLocalEdit },
-            encoded.transfer,
-          ),
-        );
-      };
-      const answer = await (asLocalEdit ? runEpicWrite(apply) : apply());
-      // `applied` is a data-loss guard and never optimistic, so a torn-down
-      // session answers `false`: nothing was applied, and the caller must not
-      // retire its source on the strength of it.
-      return answer === null ? false : answer.applied;
     },
     store,
     dispose: () => {

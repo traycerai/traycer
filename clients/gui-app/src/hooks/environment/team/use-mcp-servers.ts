@@ -17,7 +17,10 @@ import {
   type RenderedMcpServerFence,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorCatalogueEntry } from "@traycer/protocol/environment/connector-catalogue";
-import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  EnvironmentCloudError,
+  type EnvironmentCloud,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   HostRpcError,
   ResponseOfMethod,
@@ -31,7 +34,10 @@ import type {
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
-import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
+import {
+  ConnectorStartRefusal,
+  listConfigurationConnectors,
+} from "@traycer-clients/shared/environment/configuration-connectors";
 import {
   connectorServicesScopeKey,
   retireUnreplacedConnectorRead,
@@ -39,7 +45,6 @@ import {
 } from "@/hooks/environment/use-connector-services";
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useAddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   onPressedSignIn,
   useCloudSavePress,
@@ -134,6 +139,15 @@ interface ConnectorActionResult {
 
 const CONNECT_REFUSED = "Couldn't connect. Try again.";
 
+function toolsConnectRefusal(error: unknown): string | null {
+  if (!(error instanceof EnvironmentCloudError)) return null;
+  if (error.kind === "unauthorized") return "unauthorized";
+  if (error instanceof ConnectorStartRefusal) return error.code;
+  if (error.kind === "forbidden") return "forbidden";
+  if (error.kind === "not_readable") return "environment_not_found";
+  return null;
+}
+
 interface CreatedToolsServer {
   readonly catalogueId: string;
   readonly serverId: string;
@@ -156,7 +170,8 @@ async function connectCreatedServer(
   let listed;
   try {
     listed = await listConfigurationConnectors(cloud, environmentId);
-  } catch {
+  } catch (error) {
+    if (toolsConnectRefusal(error) !== null) throw error;
     return null;
   }
   if (!current() || !cloud.onOriginSignIn()) return null;
@@ -377,7 +392,9 @@ function useServicesViewerId(): { readonly current: string } {
   return viewerIdRef;
 }
 
-export function useConnectorAction() {
+export function useConnectorAction(
+  onConnectRefusal: (reason: string, origin: EnvironmentCloud) => void,
+) {
   const queries = useQueryClient();
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
@@ -394,11 +411,27 @@ export function useConnectorAction() {
         withHostQueryErrorBoundary(SAVE_METHOD, async () => {
           cloudVerdictPreflight(SAVE_METHOD)();
           if (cloud === null) throw hostClientUnavailableError(SAVE_METHOD);
+          let result: ConnectorActionResult;
           try {
-            return await performConnectorAction(cloud, action, handOver);
+            result = await performConnectorAction(cloud, action, handOver);
           } catch (error) {
-            throw environmentCloudHostError(SAVE_METHOD, error);
+            const reason = toolsConnectRefusal(error);
+            if (action.kind === "disconnect" || reason === null)
+              throw environmentCloudHostError(SAVE_METHOD, error);
+            result = {
+              authorizationUrl: null,
+              reason,
+              serverId: null,
+              sent: true,
+            };
           }
+          if (
+            action.kind !== "disconnect" &&
+            result.sent &&
+            result.reason !== null
+          )
+            onConnectRefusal(result.reason, cloud);
+          return result;
         }),
       ),
     onSuccess: async (result, action) => {
@@ -440,15 +473,17 @@ export function useConnectorAction() {
 
 /**
  * The names of the MCP servers whose credential is the secret `secretId`, in
- * the environment a Secrets page names: a team's or Personal's, never a
- * Local row's, which has no MCP servers page. Empty until known, and while
- * `enabled` is false.
+ * `environment`. Empty until known, and while `enabled` is false.
  */
 export function useSecretMcpServerNames(
+  environment: {
+    readonly environmentId: string | null;
+    readonly resolved: boolean;
+  },
   secretId: string,
   enabled: boolean,
 ): readonly string[] {
-  const { environmentId, resolved } = useAddressedEnvironment();
+  const { environmentId, resolved } = environment;
   const servers = useEnvironmentCloudQuery({
     method: "environment.configuration.mcpServers.list",
     params: { environmentId: environmentId ?? "" },

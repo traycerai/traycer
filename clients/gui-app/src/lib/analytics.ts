@@ -84,6 +84,10 @@ export type AnalyticsBlocker =
    * (a rebind the person performs, versus a re-upload the client performs).
    */
   | "refused:missing-attachment-bytes"
+  | "refused:mismatch"
+  | "refused:task-refused"
+  | "abandoned:epoch-replaced"
+  | "abandoned:create-failed"
   | "unknown";
 
 export type AnalyticsCommand =
@@ -495,7 +499,6 @@ export enum AnalyticsEvent {
   HostSetupStarted = "host_setup_started",
   HostSetupSucceeded = "host_setup_succeeded",
   HostSetupFailed = "host_setup_failed",
-  HostSelected = "host_selected",
   HostFailover = "host_failover_moved",
   HostRecovered = "host_recovered",
   HostUpdateStarted = "host_update_started",
@@ -744,16 +747,11 @@ export interface AnalyticsEventProperties {
     readonly reason: "launch" | "recovery" | "reinstall" | "update";
   };
   readonly [AnalyticsEvent.HostSetupFailed]: BlockedProperties;
-  readonly [AnalyticsEvent.HostSelected]: SourceProperties & {
-    readonly host_kind: "local" | "remote";
-  };
   /**
    * The DERIVATION moved the app, with no gesture behind it - the selection
    * authority's `failover` / `recovery` cause. Property-less
    * on purpose: what happened is the whole event, and a host id here would be
    * an identifier for a machine, attached to a signal nobody segments by.
-   * `HostSelected` stays the INTENT event, fired only by Settings ▸ Activate,
-   * so the two can never be conflated again.
    */
   readonly [AnalyticsEvent.HostFailover]: null;
   readonly [AnalyticsEvent.HostRecovered]: null;
@@ -1437,7 +1435,6 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     model: true,
     mic: true,
     railBots: true,
-    railThreads: true,
     railTerminals: true,
     railBrowsers: true,
     railSimulators: true,
@@ -1788,7 +1785,6 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     [AnalyticsEvent.HostSetupStarted, AnalyticsEvent.HostSetupSucceeded],
     ["reason"],
   ),
-  ...eventKeyEntries([AnalyticsEvent.HostSelected], ["source", "host_kind"]),
   ...eventKeyEntries(
     [
       AnalyticsEvent.SignInFailed,
@@ -2194,7 +2190,6 @@ const EXACT_PROPERTY_VALUES: {
   format: new Set(["markdown", "pdf"]),
   from: ANALYTICS_HARNESSES,
   harness: ANALYTICS_HARNESSES,
-  host_kind: new Set(["local", "remote"]),
   launch_reason: new Set(["normal", "update_restart"]),
   last_step: ANALYTICS_ONBOARDING_STEPS,
   base_preset: new Set(["default", "compact", "detailed"]),

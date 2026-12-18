@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   ChatQueuedItem,
@@ -15,6 +15,7 @@ import {
 import { drainingQueuePrompt } from "@/lib/chat/draining-queue-item";
 import {
   isWaitingPersonSend,
+  localSendHiddenPromptIds,
   queuedPromptMessageIds,
   queuePausedAfterError,
   queueWithoutPersistedPrompts,
@@ -101,6 +102,23 @@ describe("queuedPromptMessageIds", () => {
     ]);
 
     expect([...ids]).toEqual(["message-initial"]);
+  });
+});
+
+describe("localSendHiddenPromptIds", () => {
+  it("includes raw queue items, items a pending cancel would hide, and draining copies", () => {
+    const raw = promptItem("message-raw");
+    const pendingCancel = promptItem("message-canceling");
+    const draining = drainingQueuePrompt(promptWith("message-draining", {}));
+
+    const ids = localSendHiddenPromptIds({
+      queue: { status: "running", items: [raw, pendingCancel, commandItem()] },
+      drainingQueueItems: [draining],
+    });
+
+    expect(ids).toEqual(
+      new Set(["message-raw", "message-canceling", "message-draining"]),
+    );
   });
 });
 

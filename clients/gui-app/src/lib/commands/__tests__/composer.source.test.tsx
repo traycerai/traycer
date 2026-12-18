@@ -671,7 +671,7 @@ describe("composerSource", () => {
     expect(ids).toContain("composer:switch-model");
     expect(ids).not.toContain("composer:select-pc");
     expect(ids).toContain("composer:new-chat:replace");
-    // The split rows are gone - one "New agent" row honours the
+    // The split rows are gone - one "New bot" row honours the
     // configured conversation placement instead of naming an edge.
     expect(ids).not.toContain("composer:new-chat:split:right");
     expect(ids).not.toContain("composer:new-chat:split:bottom");
@@ -690,6 +690,7 @@ describe("composerSource", () => {
     });
     expect(item).not.toBeUndefined();
     if (item === undefined) return;
+    expect(item.label).toBe("New bot");
 
     void item.run(ctx("epic-1", "chat-tile"));
 

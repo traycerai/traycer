@@ -3,12 +3,11 @@ import {
   cleanup,
   fireEvent,
   render,
-  renderHook,
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
@@ -22,10 +21,6 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 
 /**
@@ -156,41 +151,9 @@ afterEach(() => {
   hostDirectory.entries.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   tileNavigation.openTile.mockReset();
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
 
 describe("useCommGraphJump", () => {
-  it.each([
-    { originKind: "gui_block", target: { kind: "block", blockId: "source" } },
-    {
-      originKind: "gui_message",
-      target: { kind: "message", messageId: "source" },
-    },
-  ] as const)(
-    "opens and parks the exact $originKind target",
-    ({ originKind, target }) => {
-      hostDirectory.entries.set("host-a", localHost("dialable"));
-      const event: CommGraphEvent = {
-        ...EVENTS[0],
-        originKind,
-        originChatId: "b",
-        originRefId: "source",
-      };
-      const { result } = renderHook(() =>
-        useCommGraphJump("epic-1", AGENTS, [event]),
-      );
-      act(() => result.current.jump(event));
-      expect(tileNavigation.openTile.mock.calls).toMatchObject([
-        [{ node: { id: "b", hostId: "host-a" } }, "user"],
-      ]);
-      const request =
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey("host-a", "b")
-        ];
-      expect(request?.target).toEqual(target);
-    },
-  );
-
   // The jump callbacks kept their identity when the directory moved, so the
   // compiled surface skipped the panel and the row's endpoints stayed
   // open-agent buttons after the host went offline.
@@ -211,8 +174,12 @@ describe("useCommGraphJump", () => {
     const epicId = "epic-1";
     const chatId = "b";
     hostDirectory.entries.set("host-a", localHost("dialable"));
-    const session = newEmptyEpicSessionForUser(epicId, "host-a", "user-1");
-    const pendingRow: ChatRecordSummaryV17 = {
+    const session = newEmptyEpicSessionForUser(
+      epicId,
+      "host-a",
+      "user-1",
+    ).handle;
+    const pendingRow: CompatibleChatRecordSummary = {
       chatId,
       ownerUserId: "user-1",
       originHostId: "host-a",
@@ -230,6 +197,7 @@ describe("useCommGraphJump", () => {
       docResident: false,
       evicted: false,
       pendingMove: true,
+      ownerEpoch: 0,
     };
     session.store.getState().applyChatRecords([pendingRow], null);
     tileNavigation.openTile.mockImplementation((intent, provenance) =>

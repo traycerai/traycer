@@ -25,6 +25,13 @@ import {
 // - `canvas-title-timers.ts`  title-pending timers + visibility predicates
 // - `canvas-selectors.ts`  the selector/hook layer (re-exported below)
 import { create } from "zustand";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  closeChatDraft,
+  keepClosedDraft,
+  sweepClosedChatDrafts,
+  useChatDrafts,
+} from "@/stores/task-bots/chat-draft-store";
 import {
   createJSONStorage,
   persist,
@@ -78,7 +85,7 @@ import {
 } from "@/stores/chats/subagent-open-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { evictTileFindUi } from "@/stores/tile-find/tile-find-store";
+import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -110,6 +117,7 @@ import {
   type PlacedCanvas,
   type TilePlacement,
   findPaneTabForRef,
+  findPaneTabForRefExcept,
   promotePreview,
   restorePreview,
   renameArtifact,
@@ -269,6 +277,25 @@ function trackClosedCanvasTiles(
   Object.entries(before.tilesByInstanceId).forEach(([instanceId, tile]) => {
     if (tile === undefined) return;
     if (after !== undefined && instanceId in after.tilesByInstanceId) return;
+    if (tile.type === "chat-draft") {
+      const userId = useAuthStore.getState().profile?.userId;
+      const open = Object.values(
+        useEpicCanvasStore.getState().canvasByTabId,
+      ).some(
+        (canvas) =>
+          canvas &&
+          Object.values(canvas.tilesByInstanceId).some(
+            (other) => other?.id === tile.id,
+          ),
+      );
+      if (userId && !open)
+        void closeChatDraft(userId, tile.id).catch(() =>
+          appLogger.warn("[chat-draft] local cleanup failed", {
+            operation: "close",
+          }),
+        );
+      return;
+    }
     const target = analyticsTargetForCanvasTileType(tile.type);
     if (target === null) return;
     Analytics.getInstance().track(AnalyticsEvent.TabClosed, { target });
@@ -444,6 +471,16 @@ export interface EpicCanvasStore {
   /** Coordinator-only source whose insertion can be compensated exactly. */
   openGuardedEpicTab: (claim: GuardedEpicTabClaim) => boolean;
   discardGuardedEpicTab: (claim: GuardedEpicTabClaim) => boolean;
+  /**
+   * The record a task's surface draws from while its create is unanswered:
+   * readable by tab id, but not open, so no session subscribes for it, and
+   * never persisted. `false` when the tab id is already taken.
+   */
+  reserveEpicTab: (claim: GuardedEpicTabClaim) => boolean;
+  /** Opens the exact reserved record, with the layout drawn into it since. */
+  adoptReservedEpicTab: (tab: EpicViewTab) => boolean;
+  /** Drops the exact reserved record unless it was opened. */
+  releaseReservedEpicTab: (tab: EpicViewTab) => boolean;
   /** Coordinator-only stable-id source creation for a Phase migration tab. */
   openPhaseMigrationTabWithId: (
     tabId: string,
@@ -1231,6 +1268,26 @@ function withoutCanvasByTabIds(
   );
 }
 
+/**
+ * Tab ids whose record stands in for a task whose create is unanswered
+ * (`reserveEpicTab`). A reload must not bring back a task that may never
+ * exist, so such a record is written to storage only once it is open.
+ */
+const reservedEpicTabIds = new Set<string>();
+
+function withoutReservedEpicTabs<T>(
+  record: Readonly<Record<string, T | undefined>>,
+  openTabOrder: ReadonlyArray<string>,
+): Readonly<Record<string, T | undefined>> {
+  if (reservedEpicTabIds.size === 0) return record;
+  const unopened = new Set(reservedEpicTabIds);
+  for (const id of openTabOrder) unopened.delete(id);
+  if (unopened.size === 0) return record;
+  return Object.fromEntries(
+    Object.entries(record).filter(([id]) => !unopened.has(id)),
+  );
+}
+
 /** Drop `ids` from `closedTilePayloadsByTabId` (permanent tab deletes). */
 function withoutClosedTilePayloadsByTabIds(
   record: EpicCanvasStore["closedTilePayloadsByTabId"],
@@ -1355,6 +1412,7 @@ function captureClosedTilePayloads(
 ): EpicCanvasStore["closedTilePayloadsByTabId"] {
   const removed = Object.entries(before).flatMap(([instanceId, ref]) =>
     ref !== undefined &&
+    (ref.type !== "chat-draft" || keepClosedDraftTile(ref.id)) &&
     after[instanceId] === undefined &&
     !(ref.type === "browser-session" && ref.pending !== undefined)
       ? [ref]
@@ -2161,6 +2219,74 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           });
           if (result.tabs === null) return false;
           if (get().tabsById === result.tabs) discardRecoveryTab(tab.tabId);
+          return true;
+        },
+
+        reserveEpicTab: (claim) => {
+          const { tab, canvas } = claim;
+          const state = get();
+          if (
+            state.tabsById[tab.tabId] !== undefined ||
+            state.openTabOrder.includes(tab.tabId)
+          )
+            return false;
+          // Before the write, which persists every record not listed here.
+          reservedEpicTabIds.add(tab.tabId);
+          set((current) => ({
+            tabsById: { ...current.tabsById, [tab.tabId]: tab },
+            canvasByTabId: { ...current.canvasByTabId, [tab.tabId]: canvas },
+          }));
+          return true;
+        },
+
+        adoptReservedEpicTab: (tab) => {
+          const state = get();
+          if (
+            !reservedEpicTabIds.has(tab.tabId) ||
+            state.tabsById[tab.tabId] !== tab ||
+            state.openTabOrder.includes(tab.tabId)
+          )
+            return false;
+          reservedEpicTabIds.delete(tab.tabId);
+          set((current) => ({
+            openTabOrder: [...current.openTabOrder, tab.tabId],
+            mostRecentTabIdByEpicId: {
+              ...current.mostRecentTabIdByEpicId,
+              [tab.epicId]: tab.tabId,
+            },
+            artifactTreeByEpicId:
+              tab.epicId in current.artifactTreeByEpicId
+                ? current.artifactTreeByEpicId
+                : { ...current.artifactTreeByEpicId, [tab.epicId]: [] },
+          }));
+          return true;
+        },
+
+        releaseReservedEpicTab: (tab) => {
+          const state = get();
+          if (!reservedEpicTabIds.has(tab.tabId)) return false;
+          if (
+            state.tabsById[tab.tabId] !== tab ||
+            state.openTabOrder.includes(tab.tabId)
+          ) {
+            // Opened by an ordinary placement, or already gone: it is no
+            // longer this reservation's to keep out of storage.
+            reservedEpicTabIds.delete(tab.tabId);
+            return false;
+          }
+          const removed = new Set([tab.tabId]);
+          set((current) => ({
+            tabsById: withoutTabIds(current.tabsById, removed),
+            canvasByTabId: withoutCanvasByTabIds(
+              current.canvasByTabId,
+              removed,
+            ),
+            closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(
+              current.closedTilePayloadsByTabId,
+              removed,
+            ),
+          }));
+          reservedEpicTabIds.delete(tab.tabId);
           return true;
         },
 
@@ -3548,7 +3674,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             pane !== null &&
             pane.tabInstanceIds.length === 1 &&
             pane.tabInstanceIds[0] === publishedInstanceId &&
-            findPaneTabForRef(before, liveRef) !== null
+            findPaneTabForRefExcept(before, liveRef, publishedInstanceId) !==
+              null
           ) {
             flushChatTabViewportHandoff(
               paneRemovalDissolveHandoffTargets(before.root, paneId),
@@ -4161,9 +4288,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       ...basePersistOptions(epicCanvasKey(null)),
       storage: createJSONStorage(() => epicCanvasStorage),
       partialize: (state) => ({
-        tabsById: state.tabsById,
+        tabsById: withoutReservedEpicTabs(state.tabsById, state.openTabOrder),
         canvasByTabId: serializeCanvasByTabIdForLocalPersist(
-          state.canvasByTabId,
+          withoutReservedEpicTabs(state.canvasByTabId, state.openTabOrder),
         ),
         openTabOrder: state.openTabOrder,
         activeTabId: state.activeTabId,
@@ -4469,10 +4596,39 @@ function ruledCanvasWrite(
   };
 }
 
+function keepClosedDraftTile(id: string): boolean {
+  const draft = useChatDrafts.getState().get(id);
+  return draft !== undefined && keepClosedDraft(draft);
+}
+
+function openChatDraftTileIds(): Set<string> {
+  const ids = new Set<string>();
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (!canvas) continue;
+    for (const tile of Object.values(canvas.tilesByInstanceId)) {
+      if (tile?.type === "chat-draft") ids.add(tile.id);
+    }
+  }
+  return ids;
+}
+
+export function reconcileLocalChatDrafts(): void {
+  const userId = useAuthStore.getState().profile?.userId;
+  if (!userId || typeof indexedDB === "undefined") return;
+  void sweepClosedChatDrafts(userId, openChatDraftTileIds).catch(() =>
+    appLogger.warn("[chat-draft] local cleanup failed", {
+      operation: "hydrate",
+    }),
+  );
+}
+
 useEpicCanvasStore.persist.onFinishHydration(() => {
   const owed = hydrationRulingOwed;
   hydrationRulingOwed = null;
   owed?.();
+  reconcileLocalChatDrafts();
 });
 function placementReceipt(
   state: CanvasTiles,
@@ -4703,12 +4859,17 @@ export function applyEpicCanvasDesktopProjection(
   const wasApplyingDesktopProjection = applyingDesktopProjection;
   applyingDesktopProjection = true;
   try {
+    if (snapshot.landingAccountChanged === true) resetFind();
     // The guarded public `setState` wrapper validates this patch itself -
     // no separate guard call needed here, it would just re-check the
     // identical patch a second time.
-    useEpicCanvasStore.setState((state) =>
-      buildDesktopProjectionPatch(state, snapshot),
-    );
+    useEpicCanvasStore.setState((state) => {
+      // Hidden tabs, pending titles and closed tile payloads are personal too.
+      if (snapshot.landingAccountChanged !== true)
+        return buildDesktopProjectionPatch(state, snapshot);
+      const initial = useEpicCanvasStore.getInitialState();
+      return { ...initial, ...buildDesktopProjectionPatch(initial, snapshot) };
+    });
   } finally {
     // Always release the suppression flag, even when the dev/test guard
     // throws mid-`setState` - otherwise every later outbound projection is

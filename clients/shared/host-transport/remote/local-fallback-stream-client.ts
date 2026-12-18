@@ -12,6 +12,7 @@ import type { StreamParamsProvider } from "../i-stream-client";
 import {
   signalsBackoff,
   type IStreamSession,
+  type StreamDialCapture,
   type ServerFrameHandler,
   type StatusChangeHandler,
   type StreamCloseReason,
@@ -61,6 +62,7 @@ class FallbackStreamSession implements IStreamSession {
   private closeReason: StreamCloseReason | null = null;
   private closed = false;
   private sent = false;
+  declare private firstDial?: StreamDialCapture;
   private readonly backoffListeners = new Set<() => void>();
   private detachBackoff: (() => void) | null = null;
 
@@ -81,6 +83,7 @@ class FallbackStreamSession implements IStreamSession {
       return;
     }
     this.current = session;
+    if (this.firstDial) session.captureFirstSubscribeDial?.(this.firstDial);
     this.attach(session);
   }
 
@@ -126,6 +129,7 @@ class FallbackStreamSession implements IStreamSession {
     const previous = this.current;
     if (previous === null) return false;
     this.sent ||= previous.hasSentOpenRequest();
+    if (this.sent && this.firstDial) delete this.firstDial;
     this.detachBackoff?.();
     this.detachBackoff = null;
     // Let a side-effecting consumer stop itself before any new open can go out.
@@ -163,12 +167,22 @@ class FallbackStreamSession implements IStreamSession {
     if (!this.closed) this.current?.requestReconnect();
   }
 
+  captureFirstSubscribeDial(capture: StreamDialCapture): void {
+    if (this.sent) return;
+    this.firstDial = capture;
+    this.current?.captureFirstSubscribeDial?.(capture);
+  }
+
   hasSentOpenRequest(): boolean {
     return this.sent || (this.current?.hasSentOpenRequest() ?? false);
   }
 
   getNegotiatedSchemaVersion(): SchemaVersion | null {
     return this.current?.getNegotiatedSchemaVersion() ?? null;
+  }
+
+  getHandshakeMethodSupport(method: string): boolean | null {
+    return this.current?.getHandshakeMethodSupport?.(method) ?? null;
   }
 
   getPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {

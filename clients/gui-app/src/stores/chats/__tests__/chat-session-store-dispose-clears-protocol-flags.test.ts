@@ -60,8 +60,10 @@ function createHarness(): Harness {
         queuePauseReasonProtocolSupported: () => true,
         queuedWorktreeIntentProtocolSupported: () => true,
         requestsProtocolSupported: () => true,
+        historyFactProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

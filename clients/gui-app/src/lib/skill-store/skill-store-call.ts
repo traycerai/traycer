@@ -9,10 +9,17 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import {
+  skillSeenSchema,
+  newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
   type SkillWritten,
 } from "./skill-store-answers";
+import {
+  skillPlacesAnswerSchema,
+  type SkillPlacesAnswer,
+  type SkillPlacesSearch,
+} from "./skills-pick";
 
 export type SkillStoreAuth = Pick<AuthService, "skillsRequest">;
 
@@ -71,11 +78,12 @@ interface SkillStoreAnswer {
  * included, is returned for the caller to read.
  */
 async function callSkillStore(
-  caller: SkillStoreCaller,
+  auth: SkillStoreAuth,
+  userId: string,
   route: SkillsRoute,
-  fields: object,
+  request: object,
 ): Promise<SkillStoreAnswer> {
-  const result = await sentThroughShell(caller, route, fields);
+  const result = await sentThroughShell(auth, userId, route, request);
   if (result.kind === "no_response") throw new SkillStoreUnreachableError();
   if (result.kind === "unauthorized" || result.status === 401)
     throw new Error("Sign in again.");
@@ -92,19 +100,13 @@ async function callSkillStore(
  * own words.
  */
 async function sentThroughShell(
-  caller: SkillStoreCaller,
+  auth: SkillStoreAuth,
+  userId: string,
   route: SkillsRoute,
-  fields: object,
+  body: object,
 ): Promise<SkillsRequestResult> {
   try {
-    return await caller.auth.skillsRequest(
-      route,
-      {
-        caller: { as: "person", environmentId: caller.environmentId },
-        ...fields,
-      },
-      caller.userId,
-    );
+    return await auth.skillsRequest(route, body, userId);
   } catch (error) {
     // Another account is not a missed delivery. The caller keeps the error
     // so the answer is not stored, or toasted, as this person's.
@@ -122,23 +124,98 @@ function jsonOf(text: string | null): unknown {
   }
 }
 
+/** A request that acts in the caller's environment, as the person signed in. */
+function requestInEnvironment(
+  caller: SkillStoreCaller,
+  fields: object,
+): object {
+  return {
+    caller: { as: "person", environmentId: caller.environmentId },
+    ...fields,
+  };
+}
+
+function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
+  const parsed = answer.status === 200 ? schema.safeParse(answer.body) : null;
+  if (parsed === null || !parsed.success) throw new Error();
+  return parsed.data;
+}
+
 /** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
 export async function readSkillStore<T>(
   caller: SkillStoreCaller,
-  route: Exclude<SkillsRoute, "write">,
+  route: Exclude<SkillsRoute, "write" | "places" | "seen">,
   fields: object,
   schema: z.ZodType<T>,
 ): Promise<T> {
-  const answer = await callSkillStore(caller, route, fields);
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    route,
+    requestInEnvironment(caller, fields),
+  );
   if (
     answer.status !== 200 &&
     NOT_ADMITTED_CODES.has(errorBodyCode(answer.body) ?? "")
   )
     throw new SkillStoreNotAdmittedError();
-  const parsed = answer.status === 200 ? schema.safeParse(answer.body) : null;
-  if (parsed === null || !parsed.success) throw new Error();
-  return parsed.data;
+  return answerAs(answer, schema);
 }
+
+/**
+ * One page of the search for the places skills apply to. It searches the
+ * person's environments rather than acting in one, so it names none as its
+ * caller. `cursor` is null for the first page, else the previous page's
+ * `nextCursor`.
+ */
+export async function readSkillPlaces(
+  auth: SkillStoreAuth,
+  userId: string,
+  search: SkillPlacesSearch,
+  cursor: string | null,
+): Promise<SkillPlacesAnswer> {
+  const answer = await callSkillStore(auth, userId, "places", {
+    ...search,
+    cursor,
+  });
+  return answerAs(answer, skillPlacesAnswerSchema);
+}
+
+/**
+ * Moves the person's seen moment in the caller's environment to `upTo`, an
+ * activity answer's `readAt`. The store never moves it back, so a late or
+ * repeated call changes nothing.
+ */
+export async function writeSkillsSeen(
+  caller: SkillStoreCaller,
+  upTo: number,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "seen",
+    requestInEnvironment(caller, { upTo }),
+  );
+  answerAs(answer, skillSeenSchema);
+}
+
+/** Sets how new skills start in the caller's environment, and answers whether they now start Frozen. Only the environment's reviewer is let. */
+export async function writeNewSkillsSetting(
+  caller: SkillStoreCaller,
+  frozen: boolean,
+): Promise<boolean> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "new-skills",
+    requestInEnvironment(caller, { frozen }),
+  );
+  return answerAs(answer, newSkillsSettingSchema).frozen;
+}
+
+export type SkillStoreWriteAnswer =
+  | { readonly kind: "written"; readonly answer: SkillWritten }
+  | { readonly kind: "stale" };
 
 /**
  * A write's answer: what was written, or `stale` when it came too late (409)
@@ -148,11 +225,13 @@ export async function readSkillStore<T>(
 export async function writeSkillStore(
   caller: SkillStoreCaller,
   operation: object,
-): Promise<
-  | { readonly kind: "written"; readonly answer: SkillWritten }
-  | { readonly kind: "stale" }
-> {
-  const answer = await callSkillStore(caller, "write", { operation });
+): Promise<SkillStoreWriteAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "write",
+    requestInEnvironment(caller, { operation }),
+  );
   if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
     return { kind: "stale" };
   const written =

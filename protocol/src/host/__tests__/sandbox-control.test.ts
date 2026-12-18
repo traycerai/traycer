@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
   SANDBOX_FROZEN_RETENTION_DAYS,
   SANDBOX_NOT_CREATABLE_REASON_PLAN_MEMORY,
   SANDBOX_REFUSAL_CODE_TEAM_PODS_FULL,
@@ -8,7 +9,12 @@ import {
   sandboxCreateAcceptedSchema,
   sandboxListResponseSchema,
   sandboxPodSchema,
+  sandboxCancelWakeRequestSchema,
+  sandboxCancelWakeResponseSchema,
   sandboxRefusalBodySchema,
+  sandboxSummarySchema,
+  type SandboxCancelWakeRequest,
+  type SandboxCancelWakeResponse,
   sandboxSupportReference,
 } from "@traycer/protocol/host/sandbox-control";
 import { SANDBOX_RATE_LIMIT_FIXTURE } from "./sandbox-rate-limit-fixture";
@@ -18,6 +24,8 @@ import { SANDBOX_RATE_LIMIT_FIXTURE } from "./sandbox-rate-limit-fixture";
  * the `/api/sandboxes` route bodies, so a drift between the mirror and the
  * server shows up here first.
  */
+const OPERATION_ID = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+
 const SANDBOX_VIEW = {
   id: "sbx_1",
   hostId: "8f6f2d7e-1f43-4c1e-9d63-1e3a7d2c9b10",
@@ -816,6 +824,9 @@ describe("sandboxSupportReference", () => {
     ["destroy:provider-delete", "SBX-0801"],
     ["wake-timeout:attaching", "SBX-0511"],
     ["envelope-delivery:x", "SBX-0520"],
+    ["firecracker-node-template-mismatch", "SBX-0512"],
+    ["start:firecracker-node-template-mismatch", "SBX-0512"],
+    ["resume:firecracker-node-template-mismatch", "SBX-0512"],
   ])("maps %s to %s by its class", (code, reference) => {
     expect(sandboxSupportReference(code)).toBe(reference);
   });
@@ -825,4 +836,141 @@ describe("sandboxSupportReference", () => {
     expect(sandboxSupportReference("nostage:create")).toBeNull();
     expect(sandboxSupportReference(null)).toBeNull();
   });
+});
+
+describe("capacity wait on the sandbox summary", () => {
+  it("reads a row without the new keys as no wait", () => {
+    const parsed = sandboxSummarySchema.parse(SANDBOX_VIEW);
+    expect(parsed.capacityWait).toBeUndefined();
+    expect(parsed.wakeOperationId).toBeUndefined();
+    expect(parsed.capacityWaitSupported).toBeUndefined();
+  });
+
+  it("keeps a queued wait with its operation id and start time", () => {
+    const parsed = sandboxSummarySchema.parse({
+      ...SANDBOX_VIEW,
+      state: "starting",
+      capacityWait: { operationId: OPERATION_ID, since: 1_791_000_020_000 },
+      wakeOperationId: OPERATION_ID,
+      capacityWaitSupported: true,
+    });
+    expect(parsed.capacityWait).toEqual({
+      operationId: OPERATION_ID,
+      since: 1_791_000_020_000,
+    });
+    expect(parsed.wakeOperationId).toBe(OPERATION_ID);
+    expect(parsed.capacityWaitSupported).toBe(true);
+  });
+
+  it("keeps wakeOperationId alone while a wake is active without a wait", () => {
+    const parsed = sandboxSummarySchema.parse({
+      ...SANDBOX_VIEW,
+      wakeOperationId: OPERATION_ID,
+    });
+    expect(parsed.wakeOperationId).toBe(OPERATION_ID);
+    expect(parsed.capacityWait).toBeUndefined();
+  });
+
+  it.each([
+    { operationId: "not-a-uuid", since: 1 },
+    { operationId: OPERATION_ID, since: "now" },
+    { operationId: OPERATION_ID },
+  ])("drops an unreadable wait %j and keeps the row", (capacityWait) => {
+    const parsed = sandboxSummarySchema.parse({
+      ...SANDBOX_VIEW,
+      capacityWait,
+    });
+    expect(parsed.capacityWait).toBeUndefined();
+    expect(parsed.id).toBe("sbx_1");
+  });
+
+  it("drops a non-UUID wakeOperationId and a capacityWaitSupported other than true", () => {
+    const parsed = sandboxSummarySchema.parse({
+      ...SANDBOX_VIEW,
+      wakeOperationId: "op-1",
+      capacityWaitSupported: false,
+    });
+    expect(parsed.wakeOperationId).toBeUndefined();
+    expect(parsed.capacityWaitSupported).toBeUndefined();
+  });
+
+  it("keeps the new keys per row in a list", () => {
+    const list = sandboxListResponseSchema.parse({
+      sandboxes: [
+        SANDBOX_VIEW,
+        {
+          ...SANDBOX_VIEW,
+          id: "sbx_2",
+          state: "resuming",
+          wakeOperationId: OPERATION_ID,
+          capacityWait: { operationId: OPERATION_ID, since: 5 },
+          capacityWaitSupported: true,
+        },
+      ],
+    });
+    expect(list.sandboxes[0]?.capacityWait).toBeUndefined();
+    expect(list.sandboxes[1]?.capacityWait?.operationId).toBe(OPERATION_ID);
+  });
+});
+
+describe("a cancelled capacity wait as a terminal operation", () => {
+  it.each([true, false])(
+    "keeps the cancellation marker with operation enrichment %s",
+    (enriched) => {
+      const row = sandboxSummarySchema.parse({
+        ...SANDBOX_VIEW,
+        state: "stopped",
+        wakeOperationId: OPERATION_ID,
+        failureCode: "capacity-wait-cancelled",
+        operation: enriched
+          ? {
+              at: 1_791_000_020_000,
+              fromState: "stopped",
+              state: "stopped",
+              cause: "wake",
+              outcomeCause: "failure",
+              outcomeDetail: "capacity-wait-cancelled",
+              actor: null,
+              gesture: null,
+            }
+          : null,
+      });
+      expect(row.failureCode).toBe(SANDBOX_CAPACITY_WAIT_CANCELLED);
+      expect(row.operation?.outcomeDetail).toBe(
+        enriched ? row.failureCode : undefined,
+      );
+    },
+  );
+});
+
+describe("sandbox cancel-wake wire", () => {
+  it("accepts a request naming a UUID operation", () => {
+    const request: SandboxCancelWakeRequest =
+      sandboxCancelWakeRequestSchema.parse({ operationId: OPERATION_ID });
+    expect(request).toEqual({ operationId: OPERATION_ID });
+  });
+
+  it.each([
+    {},
+    { operationId: "" },
+    { operationId: "op-1" },
+    { operationId: 7 },
+  ])("refuses the request %j", (body) => {
+    expect(sandboxCancelWakeRequestSchema.safeParse(body).success).toBe(false);
+  });
+
+  it("reads the cancelled outcome", () => {
+    const response: SandboxCancelWakeResponse =
+      sandboxCancelWakeResponseSchema.parse({ outcome: "cancelled" });
+    expect(response.outcome).toBe("cancelled");
+  });
+
+  it.each([{}, { outcome: "claimed" }, { outcome: "" }])(
+    "refuses the response %j",
+    (body) => {
+      expect(sandboxCancelWakeResponseSchema.safeParse(body).success).toBe(
+        false,
+      );
+    },
+  );
 });

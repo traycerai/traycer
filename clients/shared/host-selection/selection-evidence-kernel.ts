@@ -74,29 +74,17 @@ import {
 import { type TransportEvidenceReporter } from "./transport-evidence";
 
 /**
- * What the window renders from. `selection` is null until the first attach
- * succeeds; `leases` is the authority's aggregate, never this window's own
- * view of its sockets.
+ * Windows render the authority's aggregated leases and selection.
+ * `attached` stays false until the first successful attach.
  */
 export interface SelectionKernelSnapshot {
   readonly departedHostIds?: readonly string[];
   readonly returnWatchHostIds?: readonly string[];
   readonly fleetMembership?: SelectionFleetMembership;
   readonly attached: boolean;
-  readonly preferredHostId: string | null;
   /**
-   * The fleet-wide selection target: preferred, or the local host when preferred
-   * is null (M5), or null when neither exists. Canonical wording lives on
-   * `SelectionChange.targetHostId` in `selection-authority-contract.ts`.
-   *
-   * ⚠ NOT the epic-session `targetHostId`, which is a different concept two
-   * layers away: the host a single epic session is being established on, paired
-   * there with `originalHostId` (`lib/registries/epic-session-registry.ts`,
-   * `providers/epic-session-provider.tsx`). Nine declarations share this
-   * identifier across the two meanings, and two careful readers reached a wrong
-   * shared conclusion from it inside a day - which is why every declaration of
-   * this one now says which it is at the point of declaration, rather than
-   * relying on the reader knowing the layer they are in.
+   * The fleet's local host id, or null. An epic session's `targetHostId`
+   * independently names the host that session is opening on.
    */
   readonly targetHostId: string | null;
   readonly effectiveHostId: string | null;
@@ -117,7 +105,6 @@ export interface SelectionKernelSnapshot {
 
 const DETACHED_SNAPSHOT: SelectionKernelSnapshot = {
   attached: false,
-  preferredHostId: null,
   targetHostId: null,
   effectiveHostId: null,
   servingPeer: null,
@@ -749,11 +736,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
           return result;
         }
         if (!result.ok) {
-          // Every failure arm is terminal for that generation: `superseded`
-          // means a newer load already owns the reporter, and
-          // `version-mismatch` / `malformed-request` mean this bundle can
-          // never attach with the seq it was issued. Recovery is a fresh load
-          // (or the next `reattachRequired`), never a retry loop here.
+          // Refusal ends this generation and drops its listeners. Recovery
+          // requires a fresh load with a new attach sequence and matching
+          // contract version.
           this.options.log.warn("[selection-kernel] attach refused", {
             kind: result.kind,
           });
@@ -827,7 +812,6 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       ...(change.fleetMembership === undefined
         ? {}
         : { fleetMembership: change.fleetMembership }),
-      preferredHostId: change.preferredHostId,
       targetHostId: change.targetHostId,
       effectiveHostId: change.effectiveHostId,
       ...normalizeSelectionServing(
@@ -876,9 +860,6 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       ...(departedHostIds === undefined ? {} : { departedHostIds }),
       ...(returnWatchHostIds === undefined ? {} : { returnWatchHostIds }),
       ...(fleetMembership === undefined ? {} : { fleetMembership }),
-      preferredHostId: selectionIsFresher
-        ? snapshot.preferredHostId
-        : this.current.preferredHostId,
       targetHostId: selectionIsFresher
         ? snapshot.targetHostId
         : this.current.targetHostId,

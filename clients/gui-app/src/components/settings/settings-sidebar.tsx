@@ -22,6 +22,9 @@ import {
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderHint } from "@/components/ui/leader-digit-shortcuts";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useHostChoiceRecents } from "@/components/settings/host-scope/host-choice-recents";
+import { viewPickerHosts } from "@/components/settings/host-scope/view-host-choices";
+import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import {
   useHostScope,
@@ -42,7 +45,11 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { EnvironmentPicker } from "@/components/settings/environment-picker";
 import { useGettingStartedGuideIsComplete } from "@/components/onboarding/getting-started-checklist";
-import { environmentSectionShown } from "@/lib/settings-environment-pages";
+import {
+  environmentPickValue,
+  environmentSectionShown,
+  type EnvironmentPick,
+} from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 
@@ -150,6 +157,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 <SettingsSidebarHostPicker
                   scope={scope}
                   allHosts={globalScope.hosts}
+                  configuration={environmentPick}
                 />
               ) : null}
               <div
@@ -199,8 +207,30 @@ function SettingsSidebarHostPicker(props: {
   // in the same render pass.
   readonly scope: SettingsHostScope;
   readonly allHosts: HostScope["hosts"];
+  readonly configuration: EnvironmentPick;
 }): ReactNode {
-  const { scope } = props;
+  const { scope, configuration } = props;
+  const configurationKey = environmentPickValue(configuration);
+  const hosts = useMemo(
+    () => viewPickerHosts(scope.hosts, scope.hostId, true),
+    [scope.hosts, scope.hostId],
+  );
+  const { recentIds, recordAccepted } = useHostChoiceRecents(
+    configuration.kind === "unresolved" ? null : `settings:${configurationKey}`,
+    hosts,
+  );
+  const teamName = usePickedTeamLabel(
+    configuration.kind === "team" ? configuration.environmentId : "",
+  );
+  let configurationName: string | null = null;
+  if (configuration.kind === "personal") configurationName = "Personal";
+  if (configuration.kind === "local")
+    configurationName = configuration.hostName;
+  if (configuration.kind === "team") configurationName = teamName;
+  const heading =
+    configurationName === null || scope.shownFromRow
+      ? "Choose a host"
+      : `Hosts in ${configurationName}`;
   const openAddHost = useAddHostDialogStore((s) => s.openDialog);
   // THE one surface that badges update state (settled product decision: fleet
   // update state lives in Settings). The resolver reads only hosts that already
@@ -211,9 +241,8 @@ function SettingsSidebarHostPicker(props: {
   // row, no row is read: the rows exist only to show that host and offer a
   // way out, and a new read here would re-read the host whose read failed.
   const hostIds = useMemo(
-    () =>
-      scope.shownFromRow ? NO_HOST_IDS : scope.hosts.map((host) => host.hostId),
-    [scope.shownFromRow, scope.hosts],
+    () => (scope.shownFromRow ? NO_HOST_IDS : hosts.map((host) => host.hostId)),
+    [scope.shownFromRow, hosts],
   );
   const updateViewForHost = useFleetUpdateViews(hostIds);
   // The environment label (Tracy Bots) causes no connection either: every
@@ -223,62 +252,35 @@ function SettingsSidebarHostPicker(props: {
     hostIds,
     scope.shownFromRow ? null : scope.hostId,
   );
-  // `gap-0.5` matches the section rows below, so the picker reads as the first
-  // row of the tier it heads rather than a control docked above it.
   return (
-    <div className="flex flex-col gap-0.5">
-      <HostSwitcher
-        hosts={scope.hosts}
-        selected={scope.host}
-        activeHostId={scope.activeHostId}
-        onSelect={scope.setHostId}
-        refusalByHostId={NO_HOST_OPTION_REFUSALS}
-        inertExceptHostId={null}
-        // Settings is where the add-host dialog lives, so here the list ends in
-        // the verb itself rather than in a link to this very page.
-        action={{
-          kind: "add-host",
-          onSelect: () =>
-            openAddHost(props.allHosts.map((host) => host.hostId)),
-        }}
-        surface="rail"
-        intent="view"
-        // The list holds computers and sandboxes, so the heading uses the
-        // aggregate. Choosing here only changes which host this window shows.
-        consequence={{
-          heading: "Look at another host",
-          hint: "Changes what this window shows. Nothing is created.",
-        }}
-        disabled={false}
-        isLoading={scope.isLoading}
-        listsFailed={scope.listsFailed}
-        accountHasHost={scope.accountHasRegisteredHost}
-        onRetryLists={scope.retryLists}
-        updateViewForHost={updateViewForHost}
-        composer={null}
-        environmentLabelForHost={environmentLabelForHost}
-      />
-      {/* Said at rest, not on discovery: sections describing a host that is
-          NOT the app's active one is the single most confusing state this
-          surface can be in, so it never waits to be noticed.
-
-          "Active host", not "this window runs on": `activeHost` is the
-          computer that serves the app, and after a failover or an explicit
-          pick that can be a machine across the room - a developer on their
-          laptop read "this window runs on <their iMac>" as a claim about the
-          computer in front of them. While Traycer cloud serves there is no
-          active host to set the shown one against, so nothing is said. */}
-      {scope.host === null ||
-      scope.isViewingActive ||
-      scope.activeHost === null ? null : (
-        <p
-          className="px-1 text-[0.6875rem] leading-snug text-muted-foreground/80"
-          data-testid="settings-host-viewing-note"
-        >
-          Viewing — the active host is {scope.activeHost.name}.
-        </p>
-      )}
-    </div>
+    <HostSwitcher
+      key={configurationKey}
+      hosts={hosts}
+      selected={scope.host}
+      readHostAtDispatch={scope.readHostAtDispatch}
+      onSelect={scope.setHostId}
+      onAccepted={recordAccepted}
+      recentIds={recentIds}
+      refusalByHostId={NO_HOST_OPTION_REFUSALS}
+      inertExceptHostId={null}
+      // Settings is where the add-host dialog lives, so here the list ends in
+      // the verb itself rather than in a link to this very page.
+      action={{
+        kind: "add-host",
+        onSelect: () => openAddHost(props.allHosts.map((host) => host.hostId)),
+      }}
+      surface="rail"
+      intent="view"
+      consequence={{ heading, hint: "" }}
+      disabled={false}
+      isLoading={scope.isLoading}
+      listsFailed={scope.listsFailed}
+      accountHasHost={scope.accountHasRegisteredHost}
+      onRetryLists={scope.retryLists}
+      updateViewForHost={updateViewForHost}
+      composer={null}
+      environmentLabelForHost={environmentLabelForHost}
+    />
   );
 }
 

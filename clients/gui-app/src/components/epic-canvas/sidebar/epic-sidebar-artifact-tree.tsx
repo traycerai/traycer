@@ -2,7 +2,7 @@
  * Artifact tree body for the sidebar. Renders specs, tickets, stories, and
  * their child artifacts with full tree navigation and management.
  */
-import { useDraggable } from "@dnd-kit/core";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { v4 as uuidv4 } from "uuid";
 import { useEpicCreateArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import {
@@ -21,7 +21,10 @@ import {
 } from "@/lib/disabled-presentation";
 import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
 import type { TreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
 import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
@@ -31,17 +34,29 @@ import {
   tileIntent,
 } from "@/lib/canvas/tile-open/intent";
 import { cn } from "@/lib/utils";
+import { formatCount } from "@/lib/format-count";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { ArtifactPanelSearchShell } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-search";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
 import { ContextMenuContent } from "@/components/ui/context-menu";
-import { SidebarGroup, SidebarGroupContent } from "@/components/ui/sidebar";
+import {
+  useMenuAnchorHold,
+  useOverlayAnchorHold,
+} from "@/components/ui/overlay-anchor-hold";
 import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
+import {
+  TaskPanelVirtualList,
+  type PanelMountedRow,
+  type PanelVirtualRow,
+} from "@/components/task-bots/task-panel/task-panel-virtual-list";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { LazySidebarTooltipWrapper } from "@/components/epic-canvas/sidebar/lazy-sidebar-hover";
 import {
+  isArtifactFilterActive,
   useAcknowledgedRootCreatePending,
+  useArtifactFilter,
   useArtifactSort,
   useLocalRootCreatePending,
   type RootCreatePanelId,
@@ -49,6 +64,8 @@ import {
 import {
   isDefaultSort,
   makeNodeComparator,
+  SORT_DIRECTION,
+  SORT_FIELD,
   sortNodeIds,
   type NodeComparator,
 } from "@/lib/epic-sort";
@@ -58,7 +75,6 @@ import {
   useIsActiveEpicArtifact,
 } from "@/stores/epics/canvas/store";
 import {
-  clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
   useVisibleSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
@@ -86,12 +102,20 @@ import {
 } from "@/lib/epic-selectors";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { Check, FileText, Plus, type LucideIcon } from "lucide-react";
+import {
+  Check,
+  FileText,
+  Folder,
+  FolderOpen,
+  Plus,
+  type LucideIcon,
+} from "lucide-react";
 import {
   memo,
   startTransition,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -109,14 +133,14 @@ import {
   computeArtifactNodeStatusDot,
   artifactRowClassName,
   nodePadRightClass,
-  revealSidebarNode,
   rowAddControlRevealClass,
   rowControlSize,
   rowSecondControlClass,
 } from "./epic-sidebar-tree-shared";
-import { TreeGroupGuide } from "./epic-sidebar-tree-guide";
+import { TreeRowGuides } from "./epic-sidebar-tree-guide";
 import {
   ArtifactNodeIcon,
+  ArtifactRowChevron,
   ArtifactRowView,
   ArtifactUnreadMarker,
   type ArtifactUnreadMarkerVariant,
@@ -128,14 +152,20 @@ import {
   isFilteredTreeEmpty,
   mergeForcedExpanded,
   SidebarFilterVisibilityContext,
-  SidebarSortContext,
-  useFilteredPanelChildIds,
   useSidebarVisibleIds,
 } from "./epic-sidebar-filter";
+import { useMaybeSidebarBulkSelection } from "./epic-sidebar-selection";
 import {
-  collectVisibleSidebarTreeIds,
-  useMaybeSidebarBulkSelection,
-} from "./epic-sidebar-selection";
+  artifactPendingRowKey,
+  isArtifactPendingRowKey,
+  useArtifactFolderKeysOf,
+  useArtifactRootGrouping,
+  useArtifactTreeRows,
+  useRootArtifactFolderPaths,
+  type ArtifactPendingRootRow,
+  type ArtifactTreeRow,
+  type ArtifactTreeRowsInput,
+} from "./artifact-tree-rows";
 import {
   ARTIFACT_FILTER_EMPTY_DESCRIPTION,
   FILTERED_EMPTY_TITLE,
@@ -143,11 +173,14 @@ import {
 } from "./epic-sidebar-panel-filters";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { arrayShallowEq } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   getSidebarNodeDragId,
+  getSidebarReparentFolderDropId,
   getPaneScopedDndId,
   SIDEBAR_NODE_DND_TYPE,
+  type EpicCanvasDropTargetData,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
@@ -181,12 +214,17 @@ const EMPTY_SELECTED_IDS: ReadonlySet<string> = new Set<string>();
 const noopToggleSelection = (_id: string): void => undefined;
 const noopRowAction = (): void => undefined;
 const EMPTY_DESCENDANT_ENTRIES: ReadonlyArray<ArtifactDescendantEntry> = [];
+const NO_PENDING_CHILDREN: ReadonlyMap<string, string> = new Map();
 
-interface ExpansionController {
-  expandedIds: ReadonlySet<string>;
-  toggleExpanded: (id: string) => void;
-  ensureExpanded: (id: string) => void;
-}
+/**
+ * A row's seed height before it is measured, in rem: `h-7`, and the
+ * `0.125rem` gap above a row that is not its group's first. Every mounted row
+ * is measured, so this only places rows not drawn yet; scaled by the root
+ * font size, it is their drawn height at every UI font size, and a jump into
+ * them lands where they are painted.
+ */
+const ARTIFACT_ROW_HEIGHT_REM = 1.75;
+const ARTIFACT_ROW_GAP_REM = 0.125;
 
 interface ArtifactReadSeedEntry {
   readonly id: string;
@@ -196,6 +234,147 @@ interface ArtifactReadSeedEntry {
 interface ArtifactDescendantEntry {
   readonly id: string;
   readonly updatedAt: number;
+}
+
+interface PanelRootsAnswer {
+  readonly nodeById: TreeSlice["nodeById"];
+  readonly roots: readonly string[];
+}
+
+/**
+ * The latest answer per root id list. The projector keeps the list while the
+ * set of roots is unchanged.
+ */
+const panelRootsByRootIds = new WeakMap<readonly string[], PanelRootsAnswer>();
+
+function isPanelRoot(nodeById: TreeSlice["nodeById"], rootId: string): boolean {
+  return (
+    Object.hasOwn(nodeById, rootId) &&
+    ARTIFACTS_TREE_FILTER(nodeById[rootId].type)
+  );
+}
+
+/** Whether exactly `roots`, in order, are the panel's among `rootIds`. */
+function samePanelRoots(
+  rootIds: readonly string[],
+  nodeById: TreeSlice["nodeById"],
+  roots: readonly string[],
+): boolean {
+  let at = 0;
+  for (const rootId of rootIds) {
+    if (!isPanelRoot(nodeById, rootId)) continue;
+    if (roots[at] !== rootId) return false;
+    at += 1;
+  }
+  return at === roots.length;
+}
+
+/**
+ * The tree's roots the artifacts panel draws, in the projector's order. A
+ * write that changes no root's kind hands back the previous list, so a task
+ * with thousands of roots pays a walk of them per write, not a new list and
+ * an element-by-element compare.
+ */
+function artifactPanelRoots(tree: TreeSlice): readonly string[] {
+  const previous = panelRootsByRootIds.get(tree.rootIds);
+  if (previous !== undefined) {
+    if (previous.nodeById === tree.nodeById) return previous.roots;
+    if (samePanelRoots(tree.rootIds, tree.nodeById, previous.roots)) {
+      panelRootsByRootIds.set(tree.rootIds, {
+        nodeById: tree.nodeById,
+        roots: previous.roots,
+      });
+      return previous.roots;
+    }
+  }
+  const roots = tree.rootIds.filter((rootId) =>
+    isPanelRoot(tree.nodeById, rootId),
+  );
+  panelRootsByRootIds.set(tree.rootIds, { nodeById: tree.nodeById, roots });
+  return roots;
+}
+
+interface SortedPanelRoots {
+  readonly roots: readonly string[];
+  readonly nodeById: TreeSlice["nodeById"];
+  readonly members: ReadonlySet<string>;
+  readonly sorted: readonly string[];
+}
+
+/** Each non-default sort's last answer, keyed by the panel's comparator. */
+const sortedPanelRootsByComparator = new WeakMap<
+  NodeComparator,
+  SortedPanelRoots
+>();
+
+function sameMembers(
+  members: ReadonlySet<string>,
+  roots: readonly string[],
+): boolean {
+  return (
+    members.size === roots.length && roots.every((root) => members.has(root))
+  );
+}
+
+/**
+ * Whether `sorted`, in order under `before`, is still in order under `after`.
+ * Only a pair holding a node the write replaced is compared again.
+ */
+function stillInSortOrder(
+  sorted: readonly string[],
+  before: TreeSlice["nodeById"],
+  after: TreeSlice["nodeById"],
+  comparator: NodeComparator,
+): boolean {
+  for (let index = 1; index < sorted.length; index += 1) {
+    const a = after[sorted[index - 1]];
+    const b = after[sorted[index]];
+    if (a === before[sorted[index - 1]] && b === before[sorted[index]]) {
+      continue;
+    }
+    if (comparator(a, b) > 0) return false;
+  }
+  return true;
+}
+
+/**
+ * The panel's roots in a non-default sort. The previous order is handed back
+ * while it holds the same roots and is still in order (the sort is total, so
+ * it is then the only order), so a store notification costs at most a pass
+ * over the roots, not a copy and a sort. The projector's own order moving
+ * under a stamp does not count: the roots are the same.
+ */
+function sortPanelRoots(
+  roots: readonly string[],
+  nodeById: TreeSlice["nodeById"],
+  comparator: NodeComparator | null,
+): readonly string[] {
+  if (comparator === null) return roots;
+  const previous = sortedPanelRootsByComparator.get(comparator);
+  if (previous !== undefined) {
+    if (previous.roots === roots && previous.nodeById === nodeById) {
+      return previous.sorted;
+    }
+    if (
+      (previous.roots === roots || sameMembers(previous.members, roots)) &&
+      stillInSortOrder(previous.sorted, previous.nodeById, nodeById, comparator)
+    ) {
+      sortedPanelRootsByComparator.set(comparator, {
+        ...previous,
+        roots,
+        nodeById,
+      });
+      return previous.sorted;
+    }
+  }
+  const sorted = sortNodeIds(roots, nodeById, comparator);
+  sortedPanelRootsByComparator.set(comparator, {
+    roots,
+    nodeById,
+    members: new Set(roots),
+    sorted,
+  });
+  return sorted;
 }
 
 function usePanelRootIds(
@@ -224,20 +403,18 @@ function usePanelRootIds(
   // what actually has to change before anything downstream should move, and it
   // does not move when one row's `updatedAt` is stamped. `useRootIds()`'s own
   // subscription is already identity-stable (`stabilizeTree` preserves
-  // `rootIds` when the id set is unchanged, `epic-projector.ts:1449-1451`); the
-  // allocation this removes was this hook's own filter.
+  // `rootIds` when the id set is unchanged); `artifactPanelRoots` and
+  // `sortPanelRoots` keep this hook's list stable the same way.
   return useEpicStore(
-    useShallow((state: OpenEpicState): ReadonlyArray<string> => {
-      const nodeById = state.tree.nodeById;
-      const treeFilter = ARTIFACTS_TREE_FILTER;
-      const roots = state.tree.rootIds.filter(
-        (rootId) =>
-          Object.hasOwn(nodeById, rootId) && treeFilter(nodeById[rootId].type),
-      );
+    useShallow((state: OpenEpicState): ReadonlyArray<string> =>
       // `rootIds` arrive in projector (default) order; re-sort only for a
       // non-default mode (`comparator !== null`).
-      return sortNodeIds(roots, nodeById, comparator);
-    }),
+      sortPanelRoots(
+        artifactPanelRoots(state.tree),
+        state.tree.nodeById,
+        comparator,
+      ),
+    ),
   );
 }
 
@@ -256,13 +433,76 @@ function usePanelRootIds(
 function useArtifactVisibleIds(epicId: string): ReadonlySet<string> | null {
   const matchIds = useArtifactFilterMatchIds(epicId);
   const tree = useEpicTreeIndex();
-  return useMemo(
-    () =>
-      matchIds === null
-        ? null
-        : collectWithAncestors([...matchIds], tree.nodeById),
-    [matchIds, tree],
+  return useStableIdSet(
+    useMemo(
+      () =>
+        matchIds === null
+          ? null
+          : collectWithAncestors([...matchIds], tree.nodeById),
+      [matchIds, tree],
+    ),
   );
+}
+
+function sameIdSet(
+  a: ReadonlySet<string> | null,
+  b: ReadonlySet<string> | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.size !== b.size) return false;
+  for (const id of a) {
+    if (!b.has(id)) return false;
+  }
+  return true;
+}
+
+/**
+ * The pending rows as last returned, while each derivation draws the same
+ * ones. They are filtered against the roots, so every reorder of the roots
+ * derives them again, usually as an empty list.
+ */
+function useStablePendingRoots(
+  next: ReadonlyArray<ArtifactPendingRootRow>,
+): ReadonlyArray<ArtifactPendingRootRow> {
+  const [held, setHeld] = useState(next);
+  if (
+    held === next ||
+    (held.length === next.length &&
+      held.every(
+        (row, index) =>
+          row.key === next[index].key && row.name === next[index].name,
+      ))
+  ) {
+    return held;
+  }
+  setHeld(next);
+  return next;
+}
+
+/**
+ * The list as last returned, while each write produces the same ids in the
+ * same order. A filter drops roots from the panel's list, so a write that
+ * reorders only roots it hides hands back an equal list.
+ */
+function useStableIdList(next: readonly string[]): readonly string[] {
+  const [held, setHeld] = useState(next);
+  if (held === next || arrayShallowEq(held, next)) return held;
+  setHeld(next);
+  return next;
+}
+
+/**
+ * The set as last returned, while each write produces the same ids. The
+ * filter recomputes its matches on every write to the task; its readers (the
+ * panel's grouping, every mounted row's unread answer) compare by identity.
+ */
+function useStableIdSet(
+  next: ReadonlySet<string> | null,
+): ReadonlySet<string> | null {
+  const [held, setHeld] = useState(next);
+  if (held === next || sameIdSet(held, next)) return held;
+  setHeld(next);
+  return next;
 }
 
 /**
@@ -453,6 +693,107 @@ function useArtifactUnreadMarkerVariant(args: {
   return byTree ?? byReadState;
 }
 
+interface FolderUnreadAnswer extends ArtifactReadStateFacts {
+  readonly epicId: string;
+  readonly tree: TreeSlice;
+  readonly visibleIds: ReadonlySet<string> | null;
+  readonly variant: ArtifactUnreadMarkerVariant | null;
+}
+
+/**
+ * Last answer per folder, keyed by the folder's member list, which keeps its
+ * identity while the folder's membership holds. A folder can hold thousands
+ * of artifacts and its marker is asked on every store notification, most of
+ * which (a chat streaming) change neither the tree nor the read state.
+ */
+const folderUnreadAnswers = new WeakMap<
+  readonly string[],
+  FolderUnreadAnswer
+>();
+
+/**
+ * A collapsed folder is marked "descendant" when any artifact in it would be
+ * marked on a collapsed row of its own: unread itself, or holding an unread
+ * artifact. An open folder shows its rows' markers instead, as an expanded
+ * parent artifact does.
+ */
+function computeArtifactFolderUnreadMarkerVariant(args: {
+  readonly epicId: string;
+  readonly memberIds: readonly string[];
+  readonly expanded: boolean;
+  readonly visibleIds: ReadonlySet<string> | null;
+  readonly tree: TreeSlice;
+  readonly readState: ArtifactReadStateFacts;
+}): ArtifactUnreadMarkerVariant | null {
+  const { epicId, memberIds, visibleIds, tree, readState } = args;
+  if (args.expanded) return null;
+  const answer = folderUnreadAnswers.get(memberIds);
+  if (
+    answer?.epicId === epicId &&
+    answer.tree === tree &&
+    answer.visibleIds === visibleIds &&
+    answer.seedAtByEpic === readState.seedAtByEpic &&
+    answer.lastSeenByArtifact === readState.lastSeenByArtifact
+  ) {
+    return answer.variant;
+  }
+  const marked = memberIds.some(
+    (nodeId) =>
+      Object.hasOwn(tree.nodeById, nodeId) &&
+      computeArtifactUnreadMarkerVariant({
+        epicId,
+        nodeId,
+        isArtifactKind: isEpicArtifactKind(tree.nodeById[nodeId].type),
+        expanded: false,
+        visibleIds,
+        tree,
+        readState,
+      }) !== null,
+  );
+  const variant = marked ? "descendant" : null;
+  folderUnreadAnswers.set(memberIds, {
+    epicId,
+    tree,
+    visibleIds,
+    seedAtByEpic: readState.seedAtByEpic,
+    lastSeenByArtifact: readState.lastSeenByArtifact,
+    variant,
+  });
+  return variant;
+}
+
+/** A folder row's marker, subscribed the way an artifact row's is (above). */
+function useArtifactFolderUnreadMarkerVariant(args: {
+  readonly epicId: string;
+  readonly memberIds: readonly string[];
+  readonly expanded: boolean;
+}): ArtifactUnreadMarkerVariant | null {
+  const { epicId, memberIds, expanded } = args;
+  const visibleIds = useSidebarVisibleIds();
+  const epicStoreHandle = useOpenEpicHandle();
+  const byTree = useEpicStore((state: OpenEpicState) =>
+    computeArtifactFolderUnreadMarkerVariant({
+      epicId,
+      memberIds,
+      expanded,
+      visibleIds,
+      tree: state.tree,
+      readState: useArtifactReadStateStore.getState(),
+    }),
+  );
+  const byReadState = useArtifactReadStateStore((state) =>
+    computeArtifactFolderUnreadMarkerVariant({
+      epicId,
+      memberIds,
+      expanded,
+      visibleIds,
+      tree: epicStoreHandle.store.getState().tree,
+      readState: state,
+    }),
+  );
+  return byTree ?? byReadState;
+}
+
 function artifactsForReadSeed(
   artifacts: ArtifactsSlice,
 ): ReadonlyArray<ArtifactReadSeedEntry> {
@@ -507,13 +848,157 @@ export function ArtifactReadLifecycleBridge(props: {
   return null;
 }
 
+/**
+ * Opens the folders above the active artifact when it changes: a folder the
+ * person closed earlier drops that collapse, so it does not hide the artifact
+ * the task shows them now. Mounted once per task view for as long as the view
+ * is kept, not with whatever shows the tree (the desktop sidebar, a phone's
+ * drawer, neither in a phone's landscape layout), so a change made while the
+ * tree is not shown still counts. The store does this once per activation, so
+ * closing the folder again holds until the next change, a remount included.
+ */
+export function ArtifactFolderActivationBridge(props: {
+  readonly tabId: string;
+}) {
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  return sessionReady ? (
+    <ActiveArtifactFolderReset tabId={props.tabId} />
+  ) : null;
+}
+
+function ActiveArtifactFolderReset(props: { readonly tabId: string }) {
+  const { tabId } = props;
+  const activeArtifactId = useActiveEpicArtifactId(tabId);
+  const folderKeysOfActive = useArtifactFolderKeysOf(activeArtifactId);
+  const forgetCollapsed = useEpicSidebarExpansionStore(
+    (s) => s.forgetCollapsed,
+  );
+  useEffect(() => {
+    // Where the artifact sits is part of the occasion: moved, it opens again.
+    const occasion =
+      activeArtifactId === null
+        ? ""
+        : [activeArtifactId, ...folderKeysOfActive].join("\n");
+    forgetCollapsed(tabId, "artifacts", {
+      reason: "active",
+      occasion,
+      nodeIds: folderKeysOfActive,
+    });
+  }, [activeArtifactId, folderKeysOfActive, forgetCollapsed, tabId]);
+  return null;
+}
+
+/** What every row element is drawn with, beside its own row. */
+interface ArtifactTreeRowContext {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly canEdit: boolean;
+  readonly canMutate: boolean;
+  readonly isDisconnected: boolean;
+  readonly selectionMode: boolean;
+  readonly selectedIds: ReadonlySet<string>;
+  readonly onToggleSelection: (id: string) => void;
+  readonly onToggleExpanded: (id: string, expanded: boolean) => void;
+  readonly onEnsureExpanded: (id: string) => void;
+  readonly onPendingChildChange: (
+    parentId: string,
+    name: string | null,
+  ) => void;
+}
+
+function renderArtifactTreeRow(
+  row: ArtifactTreeRow,
+  context: ArtifactTreeRowContext,
+): ReactNode {
+  switch (row.kind) {
+    case "pending":
+      return (
+        <PendingCreateRow
+          depth={row.depth}
+          gapAbove={row.gapAbove}
+          name={row.name}
+        />
+      );
+    case "folder":
+      return (
+        <ArtifactFolderRow
+          epicId={context.epicId}
+          tabId={context.tabId}
+          folderKey={row.key}
+          path={row.path}
+          name={row.name}
+          depth={row.depth}
+          posInSet={row.posInSet}
+          setSize={row.setSize}
+          gapAbove={row.gapAbove}
+          expanded={row.expanded}
+          memberIds={row.memberIds}
+          onToggleExpanded={context.onToggleExpanded}
+        />
+      );
+    case "artifact":
+      return (
+        <ArtifactNode
+          epicId={context.epicId}
+          tabId={context.tabId}
+          nodeId={row.nodeId}
+          depth={row.depth}
+          posInSet={row.posInSet}
+          setSize={row.setSize}
+          gapAbove={row.gapAbove}
+          hasChildren={row.hasChildren}
+          expanded={row.expanded}
+          pendingChildName={row.pendingChildName}
+          canEdit={context.canEdit}
+          canMutate={context.canMutate}
+          isDisconnected={context.isDisconnected}
+          selectionMode={context.selectionMode}
+          isSelected={context.selectedIds.has(row.nodeId)}
+          onToggleSelection={context.onToggleSelection}
+          onToggleExpanded={context.onToggleExpanded}
+          onEnsureExpanded={context.onEnsureExpanded}
+          onPendingChildChange={context.onPendingChildChange}
+        />
+      );
+  }
+}
+
+/** Every row but a create in flight takes focus. */
+function canFocusArtifactTreeRow(key: string): boolean {
+  return !isArtifactPendingRowKey(key);
+}
+
+/**
+ * The mounted rows are siblings, so the tree's nesting is said per row
+ * (`aria-level`, `aria-posinset`, `aria-setsize`) rather than by `role="group"`
+ * containment, as the phone's switcher list does.
+ */
+function arrangeArtifactTree(rows: ReadonlyArray<PanelMountedRow>): ReactNode {
+  return (
+    <div role="tree" aria-label="Task artifacts tree" className="text-ui-sm">
+      {rows.map((row) => row.node)}
+    </div>
+  );
+}
+
+export function EmptyArtifacts() {
+  return (
+    <SidebarPanelEmptyState
+      icon={FileText}
+      title="No artifacts yet."
+      description={null}
+      action={null}
+      testId="epic-artifact-sidebar-empty"
+    />
+  );
+}
+
 // Panel body composes sort/filter/expansion/selection/pending-create hooks in
 // a stable order; child row complexity is isolated below.
 // eslint-disable-next-line complexity
 export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   const { epicId, tabId } = props;
   const panelId: RootCreatePanelId = "artifacts";
-  const treeRegionRef = useRef<HTMLDivElement>(null);
   const sort = useArtifactSort(epicId);
   const comparator = useMemo<NodeComparator | null>(
     () => (isDefaultSort(sort) ? null : makeNodeComparator(sort)),
@@ -522,29 +1007,37 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   const allRootIds = usePanelRootIds(comparator);
   const filteredVisibleIds = useArtifactVisibleIds(epicId);
   const tree = useEpicTreeIndex();
+  const rootFolderPaths = useRootArtifactFolderPaths();
   const revealRequest = useSidebarNodeRevealRequest(tabId);
   const visibleRevealRequest = useVisibleSidebarNodeRevealRequest(tabId);
   const ancestorIdsOfReveal = useAncestorIds(revealRequest?.nodeId ?? null);
-  const visibleIds = useMemo(() => {
-    if (
-      visibleRevealRequest === null ||
-      filteredVisibleIds === null ||
-      !Object.hasOwn(tree.nodeById, visibleRevealRequest.nodeId)
-    ) {
-      return filteredVisibleIds;
-    }
-    return new Set([
-      ...filteredVisibleIds,
-      ...collectWithAncestors([visibleRevealRequest.nodeId], tree.nodeById),
-    ]);
-  }, [filteredVisibleIds, tree, visibleRevealRequest]);
-  const rootIds = useMemo(
-    () => applyVisibleFilter(allRootIds, visibleIds),
-    [allRootIds, visibleIds],
+  const folderKeysOfReveal = useArtifactFolderKeysOf(
+    revealRequest?.nodeId ?? null,
   );
-  // No whole-slice read left in this component: with the three derivations
-  // below subscribed to their own answers, the panel itself no longer
-  // re-renders on a record change either.
+  // Held by its ids: the union with a reveal's chain is built again on every
+  // write to the task while the reveal is up.
+  const visibleIds = useStableIdSet(
+    useMemo(() => {
+      if (
+        visibleRevealRequest === null ||
+        filteredVisibleIds === null ||
+        !Object.hasOwn(tree.nodeById, visibleRevealRequest.nodeId)
+      ) {
+        return filteredVisibleIds;
+      }
+      return new Set([
+        ...filteredVisibleIds,
+        ...collectWithAncestors([visibleRevealRequest.nodeId], tree.nodeById),
+      ]);
+    }, [filteredVisibleIds, tree, visibleRevealRequest]),
+  );
+  const rootIds = useStableIdList(
+    useMemo(
+      () => applyVisibleFilter(allRootIds, visibleIds),
+      [allRootIds, visibleIds],
+    ),
+  );
+  const grouping = useArtifactRootGrouping(rootIds, rootFolderPaths);
   const activeArtifactId = useActiveEpicArtifactId(tabId);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
@@ -568,14 +1061,29 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   );
 
   const ancestorIdsOfActive = useAncestorIds(activeArtifactId);
-  const forcedExpandedIds = useMemo(
-    () =>
-      mergeForcedExpanded(
-        mergeForcedExpanded(ancestorIdsOfActive, ancestorIdsOfReveal),
-        visibleIds,
-      ),
-    [ancestorIdsOfActive, ancestorIdsOfReveal, visibleIds],
-  );
+  const folderKeysOfActive = useArtifactFolderKeysOf(activeArtifactId);
+  const forcedExpandedIds = useMemo(() => {
+    const ancestors = mergeForcedExpanded(
+      mergeForcedExpanded(ancestorIdsOfActive, ancestorIdsOfReveal),
+      visibleIds,
+    );
+    // Folders open for the same reasons artifacts do: above the active
+    // artifact, above a reveal, and above every match while a filter is on.
+    const folderKeys = [
+      ...folderKeysOfActive,
+      ...folderKeysOfReveal,
+      ...(visibleIds === null ? [] : grouping.folderKeys),
+    ];
+    if (folderKeys.length === 0) return ancestors;
+    return new Set([...ancestors, ...folderKeys]);
+  }, [
+    ancestorIdsOfActive,
+    ancestorIdsOfReveal,
+    folderKeysOfActive,
+    folderKeysOfReveal,
+    grouping.folderKeys,
+    visibleIds,
+  ]);
   const expandedIds = useEpicSidebarEffectiveExpanded(
     tabId,
     panelId,
@@ -586,11 +1094,11 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   const closeSearch = usePanelHeaderSearchStore((s) => s.closeSearch);
   const collapseAction = useEpicSidebarExpansionStore((s) => s.collapse);
   const toggleExpanded = useCallback(
-    (id: string) => {
-      if (expandedIds.has(id)) collapseAction(tabId, panelId, id);
+    (id: string, expanded: boolean) => {
+      if (expanded) collapseAction(tabId, panelId, id);
       else expandAction(tabId, panelId, id);
     },
-    [tabId, panelId, expandedIds, expandAction, collapseAction],
+    [tabId, panelId, expandAction, collapseAction],
   );
   const ensureExpanded = useCallback(
     (id: string) => {
@@ -599,60 +1107,150 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     [tabId, panelId, expandAction],
   );
 
+  // Folders start closed, so a folder the person closed earlier must not keep
+  // hiding what a filter shows them: when a filter is set or changed, the
+  // folders above its matches drop that collapse and open as forced. The
+  // store does this once per filter, so closing one again holds until the
+  // next change, a remount of the panel included. The active artifact's
+  // folders are opened the same way by `ArtifactFolderActivationBridge`.
+  const forgetCollapsed = useEpicSidebarExpansionStore(
+    (s) => s.forgetCollapsed,
+  );
+  const artifactFilter = useArtifactFilter(epicId);
+  const forgetFolderCollapsesAboveMatches = useEffectEvent(
+    (occasion: string) => {
+      forgetCollapsed(tabId, panelId, {
+        reason: "filter",
+        occasion,
+        nodeIds: occasion === "" ? [] : grouping.folderKeys,
+      });
+    },
+  );
+  useEffect(() => {
+    forgetFolderCollapsesAboveMatches(
+      isArtifactFilterActive(artifactFilter)
+        ? JSON.stringify(artifactFilter)
+        : "",
+    );
+  }, [artifactFilter]);
+
+  // Opens the way to a revealed row. The list scrolls to it, highlights it
+  // and clears the request once the row is drawn.
   useLayoutEffect(() => {
-    if (revealRequest === null || treeRegionRef.current === null) return;
+    if (revealRequest === null) return;
     closeSearch(tabId, panelId);
     for (const ancestorId of ancestorIdsOfReveal) {
       expandAction(tabId, panelId, ancestorId);
     }
-    if (
-      !revealSidebarNode(
-        treeRegionRef.current,
-        revealRequest.nodeId,
-        revealRequest.nonce,
-      )
-    ) {
-      return;
+    for (const folderKey of folderKeysOfReveal) {
+      expandAction(tabId, panelId, folderKey);
     }
-    clearSidebarNodeRevealRequest(tabId, revealRequest.nonce);
   }, [
     ancestorIdsOfReveal,
     closeSearch,
     expandAction,
-    expandedIds,
+    folderKeysOfReveal,
     panelId,
     revealRequest,
     tabId,
-    tree,
   ]);
 
-  const expansion = useMemo<ExpansionController>(
-    () => ({ expandedIds, toggleExpanded, ensureExpanded }),
-    [expandedIds, toggleExpanded, ensureExpanded],
+  // A child create is drawn under its parent's row, so its name lives here
+  // with the rows rather than in the parent row, which the list may unmount.
+  const [pendingChildNames, setPendingChildNames] =
+    useState<ReadonlyMap<string, string>>(NO_PENDING_CHILDREN);
+  const setPendingChild = useCallback(
+    (parentId: string, name: string | null) => {
+      setPendingChildNames((current) => {
+        if (name === null) {
+          if (!current.has(parentId)) return current;
+          const next = new Map(current);
+          next.delete(parentId);
+          return next;
+        }
+        if (current.get(parentId) === name) return current;
+        return new Map(current).set(parentId, name);
+      });
+    },
+    [],
   );
-  const bulkSelection = useMaybeSidebarBulkSelection();
-  // Hygiene, not part of the memo-churn chain: `tree` is a direct input, so
-  // this recomputed on every record change and handed the effect below a fresh
-  // array each time. That never reached a row - `setSelectableSidebarIds`
-  // equality-guards with `sameStringArray` and returns the same state object,
-  // so the write was already a no-op - but the effect still fired ~4/s for
-  // nothing. Comparing the answer stops that at the source. The walk itself
-  // still runs per notification; `useShallow` bails the subscriber, not the
-  // recompute.
-  const selectableIds = useEpicStore(
-    useShallow((state: OpenEpicState): readonly string[] =>
-      collectVisibleSidebarTreeIds({
+  const pendingRoots = useStablePendingRoots(
+    useMemo(
+      (): ReadonlyArray<ArtifactPendingRootRow> => [
+        ...(localRootPending === null
+          ? []
+          : [
+              {
+                key: artifactPendingRowKey("local"),
+                name: localRootPending.name,
+              },
+            ]),
+        ...(acknowledgedRootPending === null
+          ? []
+          : [
+              {
+                key: artifactPendingRowKey("acknowledged"),
+                name: acknowledgedRootPending.name,
+              },
+            ]),
+        ...preAckRootCreates.map((entry) => ({
+          key: artifactPendingRowKey(`pre-ack:${entry.tempId}`),
+          name: entry.name,
+        })),
+        ...visiblePendingRootCreates.map((entry) => ({
+          key: artifactPendingRowKey(`root:${entry.id}`),
+          name: entry.name,
+        })),
+      ],
+      [
+        acknowledgedRootPending,
+        localRootPending,
+        preAckRootCreates,
+        visiblePendingRootCreates,
+      ],
+    ),
+  );
+  const rows = useArtifactTreeRows(
+    useMemo(
+      (): ArtifactTreeRowsInput => ({
+        pendingRoots,
         rootIds,
+        grouping,
+        nodeById: tree.nodeById,
+        childrenByParent: tree.childrenByParent,
         expandedIds,
-        tree: state.tree,
-        treeFilter: ARTIFACTS_TREE_FILTER,
         visibleIds,
         comparator,
-        // Artifacts carry no replicated stamp, so there is no better clock
-        // than the projection's own.
-        clock: null,
+        sortField: sort.field,
+        // Folders come first in a level, by name in either direction under
+        // a name sort and ascending under any other.
+        folderDirection:
+          sort.field === SORT_FIELD.Name ? sort.direction : SORT_DIRECTION.Asc,
+        treeFilter: ARTIFACTS_TREE_FILTER,
+        pendingChildNames,
       }),
+      [
+        comparator,
+        expandedIds,
+        grouping,
+        pendingChildNames,
+        pendingRoots,
+        rootIds,
+        sort.direction,
+        sort.field,
+        tree.childrenByParent,
+        tree.nodeById,
+        visibleIds,
+      ],
     ),
+  );
+
+  const bulkSelection = useMaybeSidebarBulkSelection();
+  // The artifact rows in the order they are drawn, which is what "select all"
+  // selects: an artifact inside a collapsed row or folder is not drawn.
+  const selectableIds = useMemo(
+    () => rows.flatMap((row) => (row.kind === "artifact" ? [row.nodeId] : [])),
+    [rows],
   );
   const setSelectableIds = bulkSelection?.setSelectableIds ?? null;
   useEffect(() => {
@@ -668,11 +1266,50 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   const selectionMode = bulkSelection?.selectionMode ?? false;
   const selectedIds = bulkSelection?.selectedIds ?? EMPTY_SELECTED_IDS;
   const toggleSelection = bulkSelection?.toggleSelection ?? noopToggleSelection;
-  const hasPendingRootRows =
-    localRootPending !== null ||
-    acknowledgedRootPending !== null ||
-    preAckRootCreates.length > 0 ||
-    visiblePendingRootCreates.length > 0;
+  const rowContext = useMemo(
+    (): ArtifactTreeRowContext => ({
+      epicId,
+      tabId,
+      canEdit,
+      canMutate,
+      isDisconnected,
+      selectionMode,
+      selectedIds,
+      onToggleSelection: toggleSelection,
+      onToggleExpanded: toggleExpanded,
+      onEnsureExpanded: ensureExpanded,
+      onPendingChildChange: setPendingChild,
+    }),
+    [
+      canEdit,
+      canMutate,
+      ensureExpanded,
+      epicId,
+      isDisconnected,
+      selectedIds,
+      selectionMode,
+      setPendingChild,
+      tabId,
+      toggleExpanded,
+      toggleSelection,
+    ],
+  );
+  // The root font size is the UI font size setting: `ThemeProvider` writes it
+  // to `<html>`.
+  const remPx = useSettingsStore((state) => state.uiFontSize);
+  const virtualRows = useMemo(
+    () =>
+      rows.map((row): PanelVirtualRow => ({
+        key: row.key,
+        nodeId: row.kind === "artifact" ? row.nodeId : null,
+        estimate:
+          (ARTIFACT_ROW_HEIGHT_REM +
+            (row.gapAbove ? ARTIFACT_ROW_GAP_REM : 0)) *
+          remPx,
+        content: renderArtifactTreeRow(row, rowContext),
+      })),
+    [remPx, rowContext, rows],
+  );
   const filteredTreeEmpty = isFilteredTreeEmpty({
     visibleIds,
     rootIds,
@@ -682,90 +1319,182 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     visiblePendingRootCreates,
   });
   const showEmptyState =
-    visibleIds === null && allRootIds.length === 0 && !hasPendingRootRows;
+    visibleIds === null && allRootIds.length === 0 && pendingRoots.length === 0;
 
   let panelContent: ReactNode;
   if (showEmptyState) {
     panelContent = (
-      <SidebarPanelEmptyState
-        icon={FileText}
-        title="No artifacts yet."
-        description={null}
-        action={null}
-        testId="epic-artifact-sidebar-empty"
-      />
+      <div className="flex h-full flex-col">
+        <EmptyArtifacts />
+      </div>
     );
   } else if (filteredTreeEmpty) {
     panelContent = (
-      <SidebarPanelEmptyState
-        icon={FileText}
-        title={FILTERED_EMPTY_TITLE}
-        description={ARTIFACT_FILTER_EMPTY_DESCRIPTION}
-        action={null}
-        testId="epic-artifact-sidebar-filter-empty"
-      />
+      <div className="flex h-full flex-col">
+        <SidebarPanelEmptyState
+          icon={FileText}
+          title={FILTERED_EMPTY_TITLE}
+          description={ARTIFACT_FILTER_EMPTY_DESCRIPTION}
+          action={null}
+          testId="epic-artifact-sidebar-filter-empty"
+        />
+      </div>
     );
   } else {
+    // The list is the scroll region's direct child, and windows its rows
+    // against it: only the rows in and near view are mounted, plus the ones
+    // that must stay (focused, being renamed or dragged, with a menu or
+    // dialog open). It reveals rows for this panel's own view tab.
     panelContent = (
-      <ul role="tree" aria-label="Task artifacts tree" className="space-y-0.5">
-        {localRootPending !== null && (
-          <PendingCreateRow depth={0} name={localRootPending.name} />
-        )}
-        {acknowledgedRootPending !== null && (
-          <PendingCreateRow depth={0} name={acknowledgedRootPending.name} />
-        )}
-        {preAckRootCreates.map((e) => (
-          <PendingCreateRow key={e.tempId} depth={0} name={e.name} />
-        ))}
-        {visiblePendingRootCreates.map((e) => (
-          <PendingCreateRow key={e.id} depth={0} name={e.name} />
-        ))}
-        {rootIds.map((nodeId) => (
-          <ArtifactNode
-            key={nodeId}
-            epicId={epicId}
-            tabId={tabId}
-            nodeId={nodeId}
-            depth={0}
-            expansion={expansion}
-            canEdit={canEdit}
-            canMutate={canMutate}
-            isDisconnected={isDisconnected}
-            treeFilter={ARTIFACTS_TREE_FILTER}
-            selectionMode={selectionMode}
-            selectedIds={selectedIds}
-            onToggleSelection={toggleSelection}
-          />
-        ))}
-      </ul>
+      <EpicViewTabContext value={tabId}>
+        <TaskPanelVirtualList
+          rows={virtualRows}
+          testId="epic-artifact-tree-list"
+          canFocusRow={canFocusArtifactTreeRow}
+          revealActive
+          arrange={arrangeArtifactTree}
+        />
+      </EpicViewTabContext>
     );
   }
 
   return (
-    <SidebarSortContext.Provider value={comparator}>
-      <SidebarFilterVisibilityContext.Provider value={visibleIds}>
-        <ArtifactPanelSearchShell epicId={epicId} tabId={tabId}>
-          <SidebarGroup className="min-h-0 flex-1">
-            <SidebarGroupContent
-              ref={treeRegionRef}
-              className="flex min-h-0 flex-1 flex-col"
-            >
-              {panelContent}
-            </SidebarGroupContent>
-          </SidebarGroup>
-        </ArtifactPanelSearchShell>
-      </SidebarFilterVisibilityContext.Provider>
-    </SidebarSortContext.Provider>
+    <SidebarFilterVisibilityContext.Provider value={visibleIds}>
+      <ArtifactPanelSearchShell epicId={epicId} tabId={tabId}>
+        {panelContent}
+      </ArtifactPanelSearchShell>
+    </SidebarFilterVisibilityContext.Provider>
   );
 }
 
-function PendingCreateRow({ depth, name }: { depth: number; name: string }) {
+interface ArtifactFolderRowProps {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly folderKey: string;
+  readonly path: string;
+  readonly name: string;
+  readonly depth: number;
+  readonly posInSet: number;
+  readonly setSize: number;
+  readonly gapAbove: boolean;
+  readonly expanded: boolean;
+  readonly memberIds: readonly string[];
+  readonly onToggleExpanded: (id: string, expanded: boolean) => void;
+}
+
+/**
+ * A plain folder that loose artifacts sit in. It only opens and closes: it is
+ * not an artifact, so it has no tile, menu, rename, delete, drag or selection
+ * checkbox, and a drop on it moves nothing (it opens, so a drag can reach the
+ * rows inside).
+ */
+const ArtifactFolderRow = memo(function ArtifactFolderRow(
+  props: ArtifactFolderRowProps,
+) {
+  const { epicId, tabId, folderKey, expanded, onToggleExpanded, depth } = props;
+  const dropData = useMemo<EpicCanvasDropTargetData>(
+    () => ({
+      kind: "sidebar-reparent-folder",
+      epicId,
+      viewTabId: tabId,
+      folderKey,
+      panelId: "artifacts",
+    }),
+    [epicId, folderKey, tabId],
+  );
+  const { setNodeRef } = useDroppable({
+    id: getPaneScopedDndId(tabId, getSidebarReparentFolderDropId(folderKey)),
+    data: dropData,
+  });
+  const unreadMarkerVariant = useArtifactFolderUnreadMarkerVariant({
+    epicId,
+    memberIds: props.memberIds,
+    expanded,
+  });
+  const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
+  const toggle = useCallback(() => {
+    onToggleExpanded(folderKey, expanded);
+  }, [expanded, folderKey, onToggleExpanded]);
+  const chevronToggle = useCallback(
+    (event: React.MouseEvent<HTMLSpanElement>) => {
+      event.stopPropagation();
+      toggle();
+    },
+    [toggle],
+  );
+  const count = props.memberIds.length;
+  const FolderIcon = expanded ? FolderOpen : Folder;
   return (
-    <li
+    <div
       role="treeitem"
+      aria-level={depth + 1}
+      aria-posinset={props.posInSet}
+      aria-setsize={props.setSize}
+      aria-selected={false}
+      aria-expanded={expanded}
+      className={cn("relative", props.gapAbove && "pt-0.5")}
+    >
+      <TreeRowGuides depth={depth} />
+      <div
+        ref={setNodeRef}
+        className="group/tree-item relative flex items-center gap-1 rounded-md"
+      >
+        <button
+          type="button"
+          data-testid={`epic-sidebar-folder-${props.path}`}
+          className={artifactRowClassName({
+            isDragging: false,
+            padRightClass: "pr-2",
+            selectionMode: false,
+            isActive: false,
+          })}
+          style={{ paddingLeft: `${depth * INDENT_PX + BASE_PAD_LEFT}px` }}
+          onClick={toggle}
+        >
+          <ArtifactRowChevron
+            hasChildren
+            expanded={expanded}
+            onToggle={chevronToggle}
+            finger={revealed}
+          />
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <ArtifactUnreadMarker
+              nodeId={folderKey}
+              variant={unreadMarkerVariant}
+            />
+            <FolderIcon
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground/70"
+            />
+            <span className="min-w-0 flex-1 truncate">{props.name}</span>
+            <span className="shrink-0 text-muted-foreground tabular-nums">
+              {formatCount(count)}
+              <span className="sr-only">
+                {count === 1 ? " item" : " items"}
+              </span>
+            </span>
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+});
+
+function PendingCreateRow(props: {
+  readonly depth: number;
+  readonly gapAbove: boolean;
+  readonly name: string;
+}) {
+  const { depth, name } = props;
+  return (
+    <div
+      role="treeitem"
+      aria-level={depth + 1}
       aria-selected={false}
       data-testid="epic-sidebar-pending-create"
+      className={cn("relative", props.gapAbove && "pt-0.5")}
     >
+      <TreeRowGuides depth={depth} />
       <div
         className="flex h-7 items-center gap-1.5 rounded-md px-2 text-ui-sm text-muted-foreground"
         style={{ paddingLeft: `${depth * INDENT_PX + BASE_PAD_LEFT}px` }}
@@ -779,23 +1508,33 @@ function PendingCreateRow({ depth, name }: { depth: number; name: string }) {
         />
         <span>{name}</span>
       </div>
-    </li>
+    </div>
   );
 }
 
 interface ArtifactNodeProps {
-  epicId: string;
-  tabId: string;
-  nodeId: string;
-  depth: number;
-  expansion: ExpansionController;
-  canEdit: boolean;
-  canMutate: boolean;
-  isDisconnected: boolean;
-  treeFilter: TreeFilterFn;
-  selectionMode: boolean;
-  selectedIds: ReadonlySet<string>;
-  onToggleSelection: (id: string) => void;
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly nodeId: string;
+  readonly depth: number;
+  readonly posInSet: number;
+  readonly setSize: number;
+  readonly gapAbove: boolean;
+  readonly hasChildren: boolean;
+  readonly expanded: boolean;
+  readonly pendingChildName: string | null;
+  readonly canEdit: boolean;
+  readonly canMutate: boolean;
+  readonly isDisconnected: boolean;
+  readonly selectionMode: boolean;
+  readonly isSelected: boolean;
+  readonly onToggleSelection: (id: string) => void;
+  readonly onToggleExpanded: (id: string, expanded: boolean) => void;
+  readonly onEnsureExpanded: (id: string) => void;
+  readonly onPendingChildChange: (
+    parentId: string,
+    name: string | null,
+  ) => void;
 }
 
 // Tree node renders many independent artifact states (kind / selection /
@@ -807,25 +1546,29 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     tabId,
     nodeId,
     depth,
-    expansion,
+    posInSet,
+    setSize,
+    gapAbove,
+    hasChildren,
+    expanded,
+    pendingChildName,
     canEdit,
     canMutate,
     isDisconnected,
-    treeFilter,
     selectionMode,
-    selectedIds,
+    isSelected,
     onToggleSelection,
+    onToggleExpanded,
+    onEnsureExpanded,
+    onPendingChildChange,
   } = props;
-  const { expandedIds, toggleExpanded, ensureExpanded } = expansion;
   const node = useArtifactRowNode(nodeId);
-  const childIds = useFilteredPanelChildIds(nodeId, treeFilter);
   const { openTile } = useEpicTileNavigation();
   const epicHandle = useOpenEpicHandle();
   const surface = useArtifactTreeSurface();
 
   const createArtifact = useEpicCreateArtifact();
 
-  const [pendingChildName, setPendingChildName] = useState<string | null>(null);
   const pendingProjectedOpenCancelRef = useRef<(() => void) | null>(null);
   // Read only what this node needs from the tree projection, NOT the full
   // `useEpicArtifactRecords()` array: that array gets a new identity whenever
@@ -847,17 +1590,17 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     (state) => state.artifacts.byId[nodeId]?.layout === "file",
   );
 
+  // The row is held mounted while its child create is pending, so it leaves
+  // only when it leaves the tree; the create's row goes with it.
   useEffect(() => {
     const pendingProjectedOpenCancel = pendingProjectedOpenCancelRef;
     return () => {
       pendingProjectedOpenCancel.current?.();
       pendingProjectedOpenCancel.current = null;
+      onPendingChildChange(nodeId, null);
     };
-  }, []);
+  }, [nodeId, onPendingChildChange]);
 
-  const expanded = expandedIds.has(nodeId);
-  const hasChildren = childIds.length > 0;
-  const showChildren = hasChildren && expanded;
   const artifactType = node?.type ?? "spec";
   const nodeName = node?.title ?? "";
   const {
@@ -941,28 +1684,28 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
           onOpened: () => {
             pendingProjectedOpenCancelRef.current = null;
             startTransition(() => {
-              setPendingChildName(null);
+              onPendingChildChange(nodeId, null);
             });
           },
           onUnavailable: () => {
             pendingProjectedOpenCancelRef.current = null;
             startTransition(() => {
-              setPendingChildName(null);
+              onPendingChildChange(nodeId, null);
             });
           },
           onCleanup: null,
         });
     },
-    [activeHostId, epicHandle, openTile, tabId],
+    [activeHostId, epicHandle, nodeId, onPendingChildChange, openTile, tabId],
   );
 
   const clearPendingChildCreate = useCallback(() => {
     pendingProjectedOpenCancelRef.current?.();
     pendingProjectedOpenCancelRef.current = null;
     startTransition(() => {
-      setPendingChildName(null);
+      onPendingChildChange(nodeId, null);
     });
-  }, []);
+  }, [nodeId, onPendingChildChange]);
 
   const openRowTile = useCallback(
     (
@@ -1022,9 +1765,9 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   const handleToggle = useCallback(
     (event: React.MouseEvent<HTMLSpanElement>) => {
       event.stopPropagation();
-      toggleExpanded(nodeId);
+      onToggleExpanded(nodeId, expanded);
     },
-    [nodeId, toggleExpanded],
+    [expanded, nodeId, onToggleExpanded],
   );
 
   const performAddChild = useCallback(
@@ -1033,9 +1776,8 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       if (!isCreatableArtifactKind(type)) {
         return;
       }
-      ensureExpanded(nodeId);
-      const childName = DEFAULT_EPIC_NODE_NAMES[type];
-      setPendingChildName(childName);
+      onEnsureExpanded(nodeId);
+      onPendingChildChange(nodeId, DEFAULT_EPIC_NODE_NAMES[type]);
       createArtifact.mutate(
         {
           epicId,
@@ -1062,23 +1804,30 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       isFileLayout,
       clearPendingChildCreate,
       createArtifact,
-      ensureExpanded,
       epicId,
       nodeId,
+      onEnsureExpanded,
+      onPendingChildChange,
       openProjectedChildInTab,
     ],
   );
-
-  if (node === null) return null;
-  if (!treeFilter(node.type)) return null;
-
-  const showStatusDot = computeArtifactNodeStatusDot(artifactType, statusValue);
 
   const addChildIsPending = computeArtifactNodeAddChildPending({
     pendingChildName,
     pendingChildRealId: null,
     createArtifactPending: createArtifact.isPending,
   });
+  // The list unmounts a row scrolled out of view. A rename draft, an open or
+  // running delete and a child create in flight all live in this row, so the
+  // row stays mounted while any of them lasts.
+  useOverlayAnchorHold(
+    isRenaming || confirmDeleteOpen || deletePending || addChildIsPending,
+  );
+
+  if (node === null) return null;
+
+  const showStatusDot = computeArtifactNodeStatusDot(artifactType, statusValue);
+
   const rowClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (selectionMode || event.ctrlKey || event.metaKey) {
       event.preventDefault();
@@ -1097,11 +1846,11 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       nodeName={nodeName}
       artifactType={artifactType}
       depth={depth}
-      expansion={expansion}
-      childIds={childIds}
+      posInSet={posInSet}
+      setSize={setSize}
+      gapAbove={gapAbove}
       hasChildren={hasChildren}
       expanded={expanded}
-      showChildren={showChildren}
       isActive={isActive}
       canEdit={canEdit}
       canMutate={canMutate}
@@ -1121,7 +1870,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       onToggle={handleToggle}
       onClick={rowClick}
       onDoubleClick={rowDoubleClick}
-      treeFilter={treeFilter}
       statusValue={statusValue}
       showStatusDot={showStatusDot}
       unreadMarkerVariant={unreadMarkerVariant}
@@ -1129,7 +1877,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       onAddChild={performAddChild}
       onStartRename={startRename}
       onPerformDelete={performDelete}
-      pendingChildName={pendingChildName}
       confirmDeleteOpen={confirmDeleteOpen}
       renderDeleteDialog={renderDeleteDialog}
       onConfirmDeleteOpenChange={changeConfirmDeleteOpen}
@@ -1137,8 +1884,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       deletePending={deletePending}
       onConfirmDelete={confirmDelete}
       selectionMode={selectionMode}
-      isSelected={selectedIds.has(nodeId)}
-      selectedIds={selectedIds}
+      isSelected={isSelected}
       onToggleSelection={onToggleSelection}
     />
   );
@@ -1151,11 +1897,11 @@ interface ArtifactNodeShellProps {
   readonly nodeName: string;
   readonly artifactType: EpicNodeKind;
   readonly depth: number;
-  readonly expansion: ExpansionController;
-  readonly childIds: readonly string[];
+  readonly posInSet: number;
+  readonly setSize: number;
+  readonly gapAbove: boolean;
   readonly hasChildren: boolean;
   readonly expanded: boolean;
-  readonly showChildren: boolean;
   readonly isActive: boolean;
   readonly canEdit: boolean;
   readonly canMutate: boolean;
@@ -1182,7 +1928,6 @@ interface ArtifactNodeShellProps {
   readonly onAddChild: (type: EpicNodeKind) => void;
   readonly onStartRename: () => void;
   readonly onPerformDelete: () => void;
-  readonly pendingChildName: string | null;
   readonly confirmDeleteOpen: boolean;
   /** First-open latch: see the note beside `deleteDialogEverOpened`. */
   readonly renderDeleteDialog: boolean;
@@ -1190,10 +1935,8 @@ interface ArtifactNodeShellProps {
   readonly deleteDisclosure: TreeDeleteDisclosure;
   readonly deletePending: boolean;
   readonly onConfirmDelete: () => void;
-  readonly treeFilter: TreeFilterFn;
   readonly selectionMode: boolean;
   readonly isSelected: boolean;
-  readonly selectedIds: ReadonlySet<string>;
   readonly onToggleSelection: (id: string) => void;
 }
 
@@ -1205,11 +1948,11 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     nodeName,
     artifactType,
     depth,
-    expansion,
-    childIds,
+    posInSet,
+    setSize,
+    gapAbove,
     hasChildren,
     expanded,
-    showChildren,
     isActive,
     canEdit,
     canMutate,
@@ -1236,17 +1979,14 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     onAddChild,
     onStartRename,
     onPerformDelete,
-    pendingChildName,
     confirmDeleteOpen,
     renderDeleteDialog,
     onConfirmDeleteOpenChange,
     deleteDisclosure,
     deletePending,
     onConfirmDelete,
-    treeFilter,
     selectionMode,
     isSelected,
-    selectedIds,
     onToggleSelection,
   } = props;
   const rowMenuEntries = useArtifactRowMenuEntries({
@@ -1259,11 +1999,16 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
   });
 
   return (
-    <li
+    <div
       role="treeitem"
+      aria-level={depth + 1}
+      aria-posinset={posInSet}
+      aria-setsize={setSize}
       aria-selected={isActive}
       aria-expanded={hasChildren ? expanded : undefined}
+      className={cn("relative", gapAbove && "pt-0.5")}
     >
+      <TreeRowGuides depth={depth} />
       <SidebarReparentRowDropWrapper
         epicId={epicId}
         viewTabId={tabId}
@@ -1339,22 +2084,6 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
           />
         ) : null}
       </SidebarReparentRowDropWrapper>
-      <ArtifactNodeChildren
-        visible={showChildren || addChildIsPending}
-        childIds={childIds}
-        pendingChildName={pendingChildName}
-        epicId={epicId}
-        tabId={tabId}
-        depth={depth}
-        expansion={expansion}
-        canEdit={canEdit}
-        canMutate={canMutate}
-        isDisconnected={isDisconnected}
-        treeFilter={treeFilter}
-        selectionMode={selectionMode}
-        selectedIds={selectedIds}
-        onToggleSelection={onToggleSelection}
-      />
       {renderDeleteDialog ? (
         <LazySidebarConfirmDialog
           blockedReason={null}
@@ -1369,56 +2098,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
           onConfirm={onConfirmDelete}
         />
       ) : null}
-    </li>
-  );
-}
-
-interface ArtifactNodeChildrenProps {
-  visible: boolean;
-  childIds: readonly string[];
-  pendingChildName: string | null;
-  epicId: string;
-  tabId: string;
-  depth: number;
-  expansion: ExpansionController;
-  canEdit: boolean;
-  canMutate: boolean;
-  isDisconnected: boolean;
-  treeFilter: TreeFilterFn;
-  selectionMode: boolean;
-  selectedIds: ReadonlySet<string>;
-  onToggleSelection: (id: string) => void;
-}
-
-function ArtifactNodeChildren(props: ArtifactNodeChildrenProps) {
-  if (!props.visible) return null;
-  return (
-    <ul role="group" className="relative space-y-0.5">
-      <TreeGroupGuide parentDepth={props.depth} />
-      {props.pendingChildName !== null && (
-        <PendingCreateRow
-          depth={props.depth + 1}
-          name={props.pendingChildName}
-        />
-      )}
-      {props.childIds.map((childId) => (
-        <ArtifactNode
-          key={childId}
-          epicId={props.epicId}
-          tabId={props.tabId}
-          nodeId={childId}
-          depth={props.depth + 1}
-          expansion={props.expansion}
-          canEdit={props.canEdit}
-          canMutate={props.canMutate}
-          isDisconnected={props.isDisconnected}
-          treeFilter={props.treeFilter}
-          selectionMode={props.selectionMode}
-          selectedIds={props.selectedIds}
-          onToggleSelection={props.onToggleSelection}
-        />
-      ))}
-    </ul>
+    </div>
   );
 }
 
@@ -1589,6 +2269,8 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
             viewTabId,
             hostId: activeHostId,
             nodeId,
+            ownerUserId: null,
+            chatRow: false,
             mentionOnly: false,
           },
     [activeHostId, epicId, nodeId, viewTabId],
@@ -1610,6 +2292,9 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
       dragData === null,
     data: dragData ?? undefined,
   });
+  // The drag source stays mounted while the list scrolls under the drag: its
+  // pointer listeners are on this button.
+  useOverlayAnchorHold(isDragging);
   const selectionChevronToggle = useCallback(
     (event: React.MouseEvent<HTMLSpanElement>) => {
       event.preventDefault();
@@ -1737,6 +2422,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
     onKeyDown,
     onClick,
   } = useSidebarRowDropdownMount(disabled);
+  const onCloseAutoFocus = useMenuAnchorHold(open);
   const dropdownTriggerProps = disabled
     ? {}
     : {
@@ -1807,6 +2493,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       disabledTypes={undefined}
       disabled={false}
       disabledTooltip={disabledTooltip}
+      onCloseAutoFocus={onCloseAutoFocus}
     >
       {trigger}
     </AddNodeDropdown>

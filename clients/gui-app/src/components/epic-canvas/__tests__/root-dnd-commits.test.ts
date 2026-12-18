@@ -277,8 +277,8 @@ function seedCanvasWithTerminalTile(): void {
 }
 
 /**
- * The full eleven-panel rail with Bots stacked on Artifacts as its only
- * stack (Threads stands alone). The drop cases below are
+ * The full ten-panel rail with Bots stacked on Artifacts as its only
+ * stack. The drop cases below are
  * written against this one stack, so each expectation names the stack it is
  * about.
  */
@@ -286,7 +286,6 @@ const ONE_STACK_RAIL: ReadonlyArray<RailEntry> = [
   { kind: "panel", id: "railBots" },
   { kind: "stack", id: "stack:railBots+railArtifacts" },
   { kind: "panel", id: "railArtifacts" },
-  { kind: "panel", id: "railThreads" },
   { kind: "panel", id: "railTerminals" },
   { kind: "panel", id: "railBrowsers" },
   { kind: "panel", id: "railSimulators" },
@@ -340,6 +339,7 @@ function resetStores(): void {
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
     userCollapsedByScope: {},
+    collapseResetOccasionByScope: {},
   });
 }
 
@@ -366,7 +366,6 @@ describe("root dnd commits - left panel", () => {
       visibleRailPanelIds(currentLayoutArrangement().rail, () => true),
     ).toEqual([
       "bots",
-      "threads",
       "terminals",
       "browsers",
       "simulators",
@@ -425,7 +424,6 @@ describe("root dnd commits - left panel", () => {
     ).toEqual([
       "bots",
       "artifacts",
-      "threads",
       "file-tree",
       "terminals",
       "browsers",
@@ -497,7 +495,6 @@ describe("root dnd commits - left panel", () => {
     ).toEqual([
       "bots",
       "artifacts",
-      "threads",
       "terminals",
       "file-tree",
       "browsers",
@@ -539,7 +536,6 @@ describe("root dnd commits - left panel", () => {
       "stack:railBots+railArtifacts+railTerminals",
       "railArtifacts",
       "railTerminals",
-      "railThreads",
       "railBrowsers",
       "railSimulators",
       "railGitDiff",
@@ -560,7 +556,6 @@ describe("root dnd commits - left panel", () => {
       { kind: "panel" as const, id: "railArtifacts" as const },
       { kind: "panel" as const, id: "railTerminals" as const },
       { kind: "panel" as const, id: "railBrowsers" as const },
-      { kind: "panel" as const, id: "railThreads" as const },
       { kind: "panel" as const, id: "railGitDiff" as const },
       { kind: "panel" as const, id: "railSimulators" as const },
       { kind: "panel" as const, id: "railPullRequests" as const },
@@ -597,7 +592,6 @@ describe("root dnd commits - left panel", () => {
       "railTerminals",
       "railBrowsers",
       "railGitDiff",
-      "railThreads",
       "railSimulators",
       "railPullRequests",
       "railFileTree",
@@ -632,7 +626,6 @@ describe("root dnd commits - left panel", () => {
       { kind: "panel", id: "railBots" },
       { kind: "stack", id: "stack:railBots+railArtifacts" },
       { kind: "panel", id: "railArtifacts" },
-      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railTerminals" },
       { kind: "stack", id: "stack:railTerminals+railBrowsers" },
       { kind: "panel", id: "railBrowsers" },
@@ -666,7 +659,6 @@ describe("root dnd commits - left panel", () => {
       "railArtifacts",
       "railTerminals",
       "railBrowsers",
-      "railThreads",
       "railSimulators",
       "railGitDiff",
       "railPullRequests",
@@ -733,7 +725,6 @@ describe("root dnd commits - left panel drop resolver", () => {
       { kind: "panel", id: "railArtifacts" },
       { kind: "stack", id: "stack:railArtifacts+railBots" },
       { kind: "panel", id: "railBots" },
-      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -767,7 +758,6 @@ describe("root dnd commits - left panel drop resolver", () => {
       ),
     ).toEqual([
       { kind: "panel", id: "railBots" },
-      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -799,7 +789,6 @@ describe("root dnd commits - left panel drop resolver", () => {
         ONE_STACK_ARRANGEMENT,
       ),
     ).toEqual([
-      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -821,7 +810,6 @@ describe("root dnd commits - left panel drop resolver", () => {
       ),
     ).toEqual([
       { kind: "panel", id: "railBots" },
-      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -849,7 +837,6 @@ describe("root dnd commits - left panel drop resolver", () => {
       { kind: "panel", id: "railBots" },
       { kind: "stack", id: "stack:railBots+railArtifacts" },
       { kind: "panel", id: "railArtifacts" },
-      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "stack", id: "stack:railBrowsers+railTerminals" },
       { kind: "panel", id: "railTerminals" },
@@ -873,7 +860,7 @@ describe("root dnd commits - left panel drop resolver", () => {
     expect(after?.filter((entry) => entry.kind === "stack")).toEqual([
       { kind: "stack", id: "stack:railBots+railArtifacts" },
     ]);
-    expect(after?.map((entry) => entry.id).slice(4, 6)).toEqual([
+    expect(after?.map((entry) => entry.id).slice(3, 5)).toEqual([
       "railBrowsers",
       "railTerminals",
     ]);
@@ -891,7 +878,6 @@ describe("root dnd commits - left panel drop resolver", () => {
     );
 
     expect(next?.map((entry) => entry.id)).toEqual([
-      "railThreads",
       "railTerminals",
       "stack:railTerminals+railBots+railArtifacts",
       "railBots",
@@ -918,7 +904,6 @@ describe("root dnd commits - left panel drop resolver", () => {
 
     expect(next?.map((entry) => entry.id)).toEqual([
       "railArtifacts",
-      "railThreads",
       "railTerminals",
       "stack:railTerminals+railBots",
       "railBots",
@@ -951,7 +936,6 @@ describe("root dnd commits - left panel drop resolver", () => {
       { kind: "stack", id: "stack:railBots+railArtifacts+railTerminals" },
       { kind: "panel", id: "railArtifacts" },
       { kind: "panel", id: "railTerminals" },
-      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
       { kind: "panel", id: "railGitDiff" },

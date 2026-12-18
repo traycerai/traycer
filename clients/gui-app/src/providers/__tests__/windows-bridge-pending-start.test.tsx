@@ -1,3 +1,4 @@
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import "fake-indexeddb/auto";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { useEffect } from "react";
@@ -60,7 +61,6 @@ import type { AppRouterContext } from "@/router";
 import { Route as IndexRoute } from "@/routes/index";
 import { DraftNewRoute } from "@/routes/draft-new-route-components";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
-import type { IntroDraftSpec } from "@/components/task-bots/intro-drafts";
 import {
   __resetNewTaskActionsForTesting,
   registerNewTaskTarget,
@@ -83,6 +83,7 @@ import {
   desktopRestoredRouteWaiting,
   desktopStartupNavigationObserved,
   flushDesktopTabsPersistence,
+  hasPendingDesktopTabsWrite,
 } from "@/stores/tabs/desktop-tabs-persistence";
 import { isHomeTabEnabled, useLayoutStore } from "@/stores/layout/layout-store";
 import {
@@ -504,8 +505,6 @@ function expectFreshDraftAfterClear(
     "Empty editor document",
   ).toBe(true);
   expect(fresh.intro?.kind).toBe("task");
-  expect(fresh.intro?.provisional).toBe(true);
-  expect(fresh.intro?.environment.id).toBe("synthetic-unanswered-environment");
   expect(fresh.intro?.accountId === accountId, "Task owner").toBe(true);
   expect(activeDraftId === fresh.id, "New draft selected").toBe(true);
   return `/draft/${fresh.id}`;
@@ -868,20 +867,7 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
     });
     if (options.seedNeutralSettingsBeforeBootstrap === true)
       tabCommandCoordinator.restoreHydratedLayout(neutralSettingsLayout(false));
-    const spec: IntroDraftSpec = {
-      environment: {
-        id: "synthetic-unanswered-environment",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
-    };
-    stopTarget = registerNewTaskTarget({
-      spec,
-      environments: [],
-      navigate: router.navigate,
-      answered: false,
-    });
+    stopTarget = registerNewTaskTarget({ navigate: router.navigate });
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     const historyEntries: Array<{
       readonly action: string;
@@ -1090,10 +1076,9 @@ describe("<WindowsBridgeProvider />", () => {
 
     try {
       pending.main.setLandingSelection({
-        contractVersion: 1,
+        contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         revision: 1,
         effectiveHostId: hostId,
-        preferredHostId: hostId,
         targetHostId: hostId,
         servingPeer: null,
         noPeerPresentation: null,
@@ -1484,7 +1469,8 @@ describe("<WindowsBridgeProvider />", () => {
         });
         // Drain the untagged local write before the distinct main notice.
         // The bootstrap writer is not installed until verification returns.
-        if (phase === "incremental") await flushDesktopTabsPersistence();
+        if (phase === "incremental" && hasPendingDesktopTabsWrite())
+          await flushDesktopTabsPersistence();
         const pendingNeutralProof = captureDesktopPendingBind(
           beforeNeutralNavigationSnapshot,
         );
@@ -1495,9 +1481,10 @@ describe("<WindowsBridgeProvider />", () => {
         const layoutChangesBeforeHydration = hydratedLayoutChanges;
         if (phase === "incremental") hydrationStarted = true;
         const noticeStartIndex = pending.deliveredProjectionNotices.length;
-        // Only the authoritative layout includes History. The first pass
-        // must install the captured local layout before losing its proof.
+        // Only the authoritative layout includes History. It was written under
+        // the account that is then lost, so the window never installs it.
         const neutralLayout = neutralSettingsLayout(true);
+        const localLayout = neutralSettingsLayout(false);
         pending.setHoldProjectionNotices(true);
         const neutralUpdate = await pending.perWindow.update("window-1", {
           activeRoute: "/settings",
@@ -1533,6 +1520,9 @@ describe("<WindowsBridgeProvider />", () => {
           hydrationStarted = true;
           pending.releaseBootstrapVerification();
         }
+        const stripWritesBeforeLoss = pending.updates.filter(
+          (patch) => "tabStripLayout" in patch,
+        ).length;
         pending.setHoldProjectionNotices(false);
         expect(
           pending.deliveredProjectionNotices
@@ -1554,13 +1544,17 @@ describe("<WindowsBridgeProvider />", () => {
         await waitFor(() => {
           expect(accountLossTriggered).toBe(true);
           expect(pending.router.state.location.pathname).toBe("/settings");
-          expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
-            "/settings",
-          );
-          expect(useTabsStore.getState().items).toEqual(neutralLayout.items);
-          expect(useTabsStore.getState().activeItemId).toBe(
-            neutralLayout.activeItemId,
-          );
+          // The lost account's layout never comes back on either path.
+          expect(useTabsStore.getState().systemTabs.history).toBeNull();
+          if (phase === "bootstrap") {
+            expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
+              "/settings",
+            );
+            expect(useTabsStore.getState().items).toEqual(localLayout.items);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              localLayout.activeItemId,
+            );
+          }
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
           expect(desktopPendingLandingStartAdmission()).toBeNull();
           if (phase === "bootstrap")
@@ -1569,6 +1563,10 @@ describe("<WindowsBridgeProvider />", () => {
         expect(hydratedLayoutChanges).toBeGreaterThan(
           layoutChangesBeforeHydration,
         );
+        // The loss leaves only a declined write: no strip write leaves the window.
+        expect(
+          pending.updates.filter((patch) => "tabStripLayout" in patch),
+        ).toHaveLength(stripWritesBeforeLoss);
         expect(transactionDepthAtAccountLoss).toBe(1);
         expect(tabCommandCoordinator.getLedger().suppressionDepth).toBe(0);
         expect(nestedTabStoreNotification).toBe(false);
@@ -2012,6 +2010,45 @@ describe("<WindowsBridgeProvider />", () => {
     },
   );
 
+  it("keeps the History modal open over the draft a held startup placeholder resolves to", async () => {
+    publishModalApi();
+    const pending = await mountVerifiedPendingStart({});
+    try {
+      expect(pending.router.state.location.pathname).toBe("/draft/new");
+      await waitFor(() => expect(modalActions.current).not.toBeNull());
+
+      await act(async () => {
+        modalActions.current?.openHistory();
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(pending.router.state.location.search).toMatchObject({
+          historyOverlay: true,
+        });
+      });
+
+      pending.setIndexReadable(true);
+      await act(async () => {
+        await pending.main.service.recoverLegacy();
+        await pending.main.service.flush();
+        await pending.windowFile.flush();
+      });
+
+      await waitFor(() => {
+        expect(pending.router.state.location.pathname).toBe(
+          `/draft/${pending.legacyDraftId}`,
+        );
+      });
+      expect(pending.router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+    } finally {
+      clearModalApi();
+      modalActions.current = null;
+      await pending.dispose();
+    }
+  });
+
   it.each([
     "explicit New task",
     "accepted Clear before renderer notice",
@@ -2054,10 +2091,6 @@ describe("<WindowsBridgeProvider />", () => {
             .drafts.find(({ id }) => id === draftId);
           expect(draft?.intro).toMatchObject({
             kind: "task",
-            environment: {
-              id: "synthetic-unanswered-environment",
-            },
-            provisional: true,
             accountId: pending.accountId,
           });
           const clickedHistoryCommit = pending.historyEntries

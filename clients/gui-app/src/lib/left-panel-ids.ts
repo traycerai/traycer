@@ -11,7 +11,6 @@
 export const LEFT_PANEL_IDS = [
   "bots",
   "chats",
-  "threads",
   "terminals",
   "browsers",
   "simulators",

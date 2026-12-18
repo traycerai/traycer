@@ -29,7 +29,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
-import type { ProviderId } from "@/components/home/data/landing-options";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HoverCardProps } from "@/components/ui/hover-card";
 import { type ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -173,7 +172,6 @@ interface TestState {
   activityTierById: Map<string, "turn" | "background">;
   /** Subscribers of the tier mock, as the activity store's would be. */
   activityTierListeners: Set<() => void>;
-  chatHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
   permissionRole: "owner" | "editor" | null;
   connectionStatus: "open" | "closed";
   /**
@@ -246,7 +244,6 @@ const testState = vi.hoisted<TestState>(() => ({
   activeAgentIds: new Set<string>(),
   activityTierById: new Map<string, "turn" | "background">(),
   activityTierListeners: new Set<() => void>(),
-  chatHarnessIds: {},
   permissionRole: "owner",
   connectionStatus: "open",
   archiveSupport: true,
@@ -266,6 +263,12 @@ const testState = vi.hoisted<TestState>(() => ({
   activeHostClient: { getActiveHostId: () => "host-1" },
   sessionHandleByChatId: {},
 }));
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
 
 // The panel re-provides its own `StreamRuntimeContext` for the host its pin
 // resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
@@ -686,16 +689,6 @@ vi.mock(
   },
 );
 
-vi.mock(
-  "@/hooks/runner/use-runner-feature-settings-query",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/runner/use-runner-feature-settings-query")
-    >()),
-    useAgentRolesEnabled: () => false,
-  }),
-);
-
 vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/host/use-host-directory-entry")
@@ -890,6 +883,7 @@ const STABLE_EXPANSION_ACTIONS = vi.hoisted(() => ({
   collapse: vi.fn(),
   collapseAll: vi.fn(),
   expand: vi.fn(),
+  forgetCollapsed: vi.fn(),
 }));
 
 vi.mock("@/stores/epics/epic-sidebar-expansion-store", () => ({
@@ -902,6 +896,7 @@ vi.mock("@/stores/epics/epic-sidebar-expansion-store", () => ({
             collapse: vi.fn(),
             collapseAll: vi.fn(),
             expand: vi.fn(),
+            forgetCollapsed: vi.fn(),
           },
     ),
 }));
@@ -967,7 +962,6 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
 vi.mock("@/hooks/epic/use-chat-archive-support", () => ({
   SET_CHAT_ARCHIVED_METHOD: "epic.setChatArchived",
   useChatArchiveSupported: () => testState.archiveSupport === true,
-  useChatArchiveSupportState: () => testState.archiveSupport,
 }));
 
 vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
@@ -1027,7 +1021,6 @@ vi.mock("@/lib/epic-selectors", async () => {
     useChildIds: (parentId: string) =>
       testState.tree.childrenByParent[parentId] ?? [],
     useEpicActiveAgentIds: () => testState.activeAgentIds,
-    useEpicAgentRoleClaims: () => [],
     // Awareness reports a tier per working agent. An agent whose host did not
     // classify it reads as "turn", so tests that only set `activeAgentIds` keep
     // their pre-tier behaviour.
@@ -1066,14 +1059,6 @@ vi.mock("@/lib/epic-selectors", async () => {
       };
     },
     useEpicArchivedNodeIds: () => testState.archivedIds,
-    // The sidebar's archive-hidden and chat-order hooks read the tree and the
-    // archived ids through the PROVIDER-OPTIONAL selectors, so the picker can
-    // also resolve on the Start Page where there is no epic session. A
-    // whole-module mock has to answer those forms too, with the same test state
-    // as their strict twins below - a fake that disagreed would make the panel
-    // and the picker read different trees.
-    useMaybeEpicArchivedNodeIds: () => testState.archivedIds,
-    useMaybeEpicTreeIndex: () => testState.tree,
     useEpicArtifactRecords: () => testState.records,
     // Dedup input for the cloud-chat section. Empty: this suite is about the
     // LOCAL tree, and the section hides itself when the cloud list has nothing
@@ -1090,8 +1075,6 @@ vi.mock("@/lib/epic-selectors", async () => {
     useEpicFileArtifactViewer: () => null,
     useEpicArtifactStatus: (artifactId: string) =>
       testState.tree.nodeById[artifactId]?.status ?? null,
-    useEpicChatHarnessId: (nodeId: string) =>
-      testState.chatHarnessIds[nodeId] ?? null,
     useEpicConnectionStatus: () => testState.connectionStatus,
     useEpicNodeArchived: (nodeId: string) =>
       testState.archivedIds.includes(nodeId),
@@ -1297,6 +1280,7 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
       ticket: undefined,
     },
     tilePlacement: actual.DEFAULT_TILE_PLACEMENT_SETTINGS,
+    uiFontSize: actual.DEFAULT_UI_FONT_SIZE,
   };
   return {
     ...actual,
@@ -1407,7 +1391,6 @@ describe("epic sidebar selection mode", () => {
     testState.indicatorChatsByHost = {};
     testState.activeAgentIds = new Set<string>();
     testState.activityTierById = new Map();
-    testState.chatHarnessIds = {};
     testState.permissionRole = "owner";
     testState.connectionStatus = "open";
     testState.archiveSupport = true;

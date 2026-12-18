@@ -42,15 +42,40 @@ export interface SettingsOpenIntent {
    * happened ({@link settingsOpenIntentHostId}, {@link useSkillReviewAsked}).
    */
   readonly act: number;
-  /** A waiting change the Skills page opens its review on ({@link armSkillReviewOpenIntent}). */
+  /** A skill the Skills page opens: itself, its History at a version, or a waiting change's review ({@link armSkillReviewOpenIntent}). */
   readonly review: SkillReviewAsked | null;
+  /** An environment whose Skills page opens at a place in it ({@link armSkillPageOpenIntent}). */
+  readonly page: SkillPageAsked | null;
 }
 
-/** The bell's Review: which change, as the list of `environmentId` holds it. */
+/**
+ * A bell row about an environment as a whole: its changed-without-approval
+ * line opens the environment's Skills page on Activity, and several skills
+ * waiting there open it on the Needs approval list.
+ */
+export interface SkillPageAsked {
+  readonly environmentId: string;
+  readonly opens: "activity" | "needs approval";
+}
+
+/**
+ * What the Skills page opens on a skill: the skill itself, the review of its
+ * waiting change `version`, or its History with the entry for `version`
+ * chosen, the version itself or the waiting change it accepted.
+ */
+export type SkillOpened =
+  | { readonly kind: "skill" }
+  | { readonly kind: "review"; readonly version: string }
+  | { readonly kind: "history"; readonly version: string };
+
+/**
+ * What the bell's Review or a chat's skill card asks the Skills page of
+ * `environmentId` to open on the skill `skillId`.
+ */
 export interface SkillReviewAsked {
   readonly environmentId: string;
   readonly skillId: string;
-  readonly version: string;
+  readonly opens: SkillOpened;
 }
 
 interface SettingsOpenIntentState {
@@ -86,13 +111,22 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
       ? 0
       : useSettingsEnvironmentPickStore.getState().startFollow();
   useSettingsOpenIntentStore.setState({
-    intent: { id, section, tab, draft, hostId, act, review: null },
+    intent: {
+      id,
+      section,
+      tab,
+      draft,
+      hostId,
+      act,
+      review: null,
+      page: null,
+    },
     lastId: id,
   });
 }
 
 /**
- * Records a review for the Skills page to open, replacing whatever an earlier
+ * Records a skill or a review for the Skills page to open, replacing whatever an earlier
  * open left. Armed after the open that moves Settings to the page, which
  * clears an intent it did not ask for itself. Counted as the person's act, so
  * a later pick or another account drops it before the page opens it.
@@ -109,12 +143,59 @@ export function armSkillReviewOpenIntent(review: SkillReviewAsked): void {
       hostId: null,
       act,
       review,
+      page: null,
     },
     lastId: id,
   });
 }
 
-/** A review the bell asked the Skills page to open, with the act that asked. */
+/**
+ * Records that the Skills page of `page`'s environment opens where `page`
+ * says, replacing whatever an earlier open left. Armed and counted as a
+ * review is ({@link armSkillReviewOpenIntent}).
+ */
+export function armSkillPageOpenIntent(page: SkillPageAsked): void {
+  const id = useSettingsOpenIntentStore.getState().lastId + 1;
+  const act = useSettingsEnvironmentPickStore.getState().startFollow();
+  useSettingsOpenIntentStore.setState({
+    intent: {
+      id,
+      section: "skills",
+      tab: null,
+      draft: null,
+      hostId: null,
+      act,
+      review: null,
+      page,
+    },
+    lastId: id,
+  });
+}
+
+/** An open of the Skills page at a place in it, with the id of the intent that asked. */
+export interface SkillPageOpen {
+  readonly id: number;
+  readonly opens: SkillPageAsked["opens"];
+}
+
+/**
+ * The open asked of the Skills page showing `environmentId`, while it is
+ * still the person's newest act.
+ */
+export function useSkillPageAsked(environmentId: string): SkillPageOpen | null {
+  const intent = useSettingsOpenIntent("skills");
+  const acts = useSettingsEnvironmentPickStore((state) => state.acts);
+  if (
+    intent === null ||
+    intent.page === null ||
+    intent.page.environmentId !== environmentId ||
+    intent.act !== acts
+  )
+    return null;
+  return { id: intent.id, opens: intent.page.opens };
+}
+
+/** A skill or review the bell or a skill card asked the Skills page to open, with the act that asked. */
 export interface SkillReviewIntent {
   readonly id: number;
   readonly act: number;
@@ -122,8 +203,8 @@ export interface SkillReviewIntent {
 }
 
 /**
- * The review asked of the Skills page showing `environmentId`, while that
- * Review is still the person's newest act: a pick or another account since
+ * The skill or review asked of the Skills page showing `environmentId`, while
+ * that ask is still the person's newest act: a pick or another account since
  * then drops it before it moves the page.
  */
 export function useSkillReviewAsked(
@@ -141,18 +222,19 @@ export function useSkillReviewAsked(
   return { id: intent.id, act: intent.act, review: intent.review };
 }
 
-/** Whether no act has happened since the Review that asked for `intent`. */
+/** Whether no act has happened since the ask that recorded `intent`. */
 export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
   return useSettingsEnvironmentPickStore.getState().acts === intent.act;
 }
 
 /**
- * A Review belongs to the Settings visit that went to Skills for it. Moving
- * that visit to another section, or on a phone back to the list of sections
- * (`null`), ends it, before a configuration still being read could hand its
- * Skills page the Review: a later return to Skills opens nothing. Arriving at
- * Skills, the Review's own move, keeps it. Called by each Settings surface,
- * which stays mounted while its section changes.
+ * A skill, a review or a page open asked of the Skills page belongs to
+ * the Settings visit that went to Skills for it. Moving that visit to another
+ * section, or on a phone back to the list of sections (`null`), ends it,
+ * before a configuration still being read could hand its Skills page the ask:
+ * a later return to Skills opens nothing. Arriving at Skills, the ask's own
+ * move, keeps it. Called by each Settings surface, which stays mounted while
+ * its section changes.
  */
 export function useSkillReviewEndsWithSkills(
   section: SettingsSectionId | null,
@@ -161,7 +243,7 @@ export function useSkillReviewEndsWithSkills(
   useEffect(() => {
     if (previous.current === "skills" && section !== "skills") {
       const { intent } = useSettingsOpenIntentStore.getState();
-      if (intent !== null && intent.review !== null)
+      if (intent !== null && (intent.review !== null || intent.page !== null))
         acknowledgeSettingsOpenIntent(intent.id);
     }
     previous.current = section;
@@ -206,4 +288,26 @@ export function useSettingsOpenIntent(
 /** Test-only: drops any pending intent and restarts the id sequence. */
 export function resetSettingsOpenIntentForTests(): void {
   useSettingsOpenIntentStore.setState({ intent: null, lastId: 0 });
+}
+
+/**
+ * A Connect visit belongs to its mounted caller. Opening it on top of the
+ * task keeps even a phone's unsaved fields and the chat's scroll position.
+ * Only that opening can receive its return.
+ */
+export interface ConnectorSettingsIntent {
+  readonly catalogueId: string;
+  readonly returnTo:
+    | {
+        readonly kind: "bot";
+        readonly opening: number;
+        readonly hostId: string;
+      }
+    | {
+        readonly kind: "chat";
+        readonly environmentId: string;
+        readonly taskId: string;
+        readonly chatId: string;
+        readonly hostId: string;
+      };
 }

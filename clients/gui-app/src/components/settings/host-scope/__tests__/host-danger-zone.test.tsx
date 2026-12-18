@@ -579,7 +579,7 @@ describe("HostDangerZone", () => {
     expect(removeFromAccountSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("returns Settings to the active host once the removal succeeds, and not before", () => {
+  it("returns Settings to its default only after removal succeeds", () => {
     // Left pinned to the removed id, the page fell to the `vanished` notice
     // ("<uuid> is no longer registered") the moment the lists refreshed - for a
     // removal the user had just confirmed.

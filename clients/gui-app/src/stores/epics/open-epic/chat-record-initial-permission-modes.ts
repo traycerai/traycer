@@ -8,6 +8,7 @@ import { chatRecordKey } from "./chat-record-head";
 
 export interface ChatRecordInitialPermissionModeRow {
   readonly ownerUserId: string;
+  readonly originHostId: string;
   readonly chatId: string;
   readonly initialPermissionMode?: PermissionMode | null | undefined;
 }
@@ -25,7 +26,7 @@ export function applyChatRecordInitialPermissionModeRows(
   for (const row of rows) {
     const mode = row.initialPermissionMode;
     if (mode === undefined) continue;
-    const key = chatRecordKey(row.ownerUserId, row.chatId);
+    const key = chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
     const current = next ?? held;
     const has = Object.hasOwn(current, key);
     if (mode === null) {

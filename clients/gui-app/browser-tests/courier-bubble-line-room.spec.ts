@@ -18,14 +18,14 @@ import {
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A bubble's actions float on its bottom edge as a pill and cover nothing
-// (fixture `src/__tests__/browser/courier-bubble-line-room.tsx`: the real list
-// under the bubble view's skin, bubbles ending in each kind of content and
-// followed by each kind of item). Off a phone the pill takes no room: no row
-// moves when it shows, and it stays clear of its own bubble's content and of
-// the content of what follows. On a phone a tap shows the actions over the
-// list, in a layer outside the rows, so no row moves for them either. Boxes
-// and real input, so a real browser.
+// A bubble's actions stand as a corner capsule beside the bubble and cover
+// nothing (fixture `src/__tests__/browser/courier-bubble-line-room.tsx`: the
+// real list under the bubble view's skin, bubbles ending in each kind of
+// content and followed by each kind of item). Off a phone the capsule takes
+// no room: no row moves when it shows, and it stays clear of its own bubble's
+// content and of the content of what follows. On a phone a tap shows the
+// actions over the list, in a layer outside the rows, so no row moves for
+// them either. Boxes and real input, so a real browser.
 
 declare global {
   interface Window {
@@ -41,22 +41,16 @@ interface BubbleCase {
   /** What is drawn right after the bubble; `null` for the last thing in the list. */
   readonly next: ((page: Page) => Locator) | null;
   /**
-   * How far the pill may reach into the next item's box. An item of the same
-   * turn sits 8px below, which the pill's 8px hang just reaches; the rest
-   * are a row away.
+   * How far the capsule may reach into the next item's box.
    */
   readonly maxBoxOverlap: number;
-  /** How far the pill hangs below its bubble's bottom edge. */
-  readonly hang: number;
-  /** A "Ran on" footer stands under the bubble, which the pill must clear. */
+  /** A "Ran on" footer stands under the bubble, which the capsule must clear. */
   readonly footer: boolean;
   /** Sent and not yet taken by the bot: its bubble draws the thin bar. */
   readonly onItsWay: boolean;
 }
 
 const IN_TURN_OVERLAP = 0;
-/** The pill hangs 8px under every bubble, running or completed. */
-const PILL_HANG = 8;
 
 /** A bot's bubble or a person's, found as {@link groupOf} finds its group. */
 function bubbleBox(page: Page, text: string): Locator {
@@ -73,7 +67,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Oneline:",
     next: (page) => page.getByTestId("courier-answered-question"),
     maxBoxOverlap: IN_TURN_OVERLAP,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -83,7 +76,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     next: (page) =>
       page.locator('[data-message-id="message-2"] [data-activity-group]'),
     maxBoxOverlap: IN_TURN_OVERLAP,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -92,7 +84,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Pair first:",
     next: nextBubble("Pair second:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -101,7 +92,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Pair second:",
     next: nextBubble("Next bot:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -110,7 +100,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Next bot:",
     next: nextBubble("Code:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -119,7 +108,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Code:",
     next: nextBubble("Table:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -128,7 +116,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Table:",
     next: nextBubble("Image:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -137,7 +124,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Image:",
     next: nextBubble("Quote:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -146,7 +132,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Quote:",
     next: nextBubble("List:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -155,7 +140,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "List:",
     next: nextBubble("Last bot:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -164,7 +148,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Last bot:",
     next: nextBubble("Person short:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -173,7 +156,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Person short:",
     next: nextBubble("Line 0 of a long message"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -182,7 +164,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Line 0 of a long message",
     next: nextBubble("Person wrapped:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -191,7 +172,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Person wrapped:",
     next: nextBubble("End:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -201,7 +181,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     next: (page) =>
       page.locator('[data-message-id="message-16"] > span').first(),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -210,7 +189,6 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Person one:",
     next: nextBubble("Oneline:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -223,7 +201,6 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     next: (page) =>
       page.locator('[data-message-id="message-18"] [data-activity-group]'),
     maxBoxOverlap: IN_TURN_OVERLAP,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -232,7 +209,6 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     text: "Person footer:",
     next: nextBubble("block:running-one"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: true,
     onItsWay: false,
   },
@@ -241,7 +217,6 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     text: "block:short-bot",
     next: nextBubble("row:message-25"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -250,7 +225,6 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     text: "row:message-25",
     next: nextBubble("Link:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -259,7 +233,6 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     text: "Person waiting:",
     next: null,
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: true,
   },
@@ -268,7 +241,6 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     text: "block:running-one",
     next: nextBubble("block:running-two"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -277,7 +249,6 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     text: "block:running-two",
     next: nextBubble("block:running-three"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -286,7 +257,6 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     text: "block:running-three",
     next: nextBubble("Person waiting:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -301,7 +271,6 @@ const GROUP_CASES: ReadonlyArray<BubbleCase> = [
     text: "Teammate one:",
     next: nextBubble("Reply to teammate:"),
     maxBoxOverlap: 0,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -311,7 +280,6 @@ const GROUP_CASES: ReadonlyArray<BubbleCase> = [
     next: (page) =>
       page.locator('[data-message-id="message-23"] [data-activity-group]'),
     maxBoxOverlap: IN_TURN_OVERLAP,
-    hang: PILL_HANG,
     footer: false,
     onItsWay: false,
   },
@@ -563,25 +531,23 @@ interface PillReading {
   readonly nextContentOverlap: number;
   /** How far the pill's bottom reaches into the next item's box. */
   readonly nextBoxOverlap: number;
-  /** How far the pill's bottom is below its row's bottom. */
+  /** How far the capsule's bottom is below its row's bottom. */
   readonly belowRow: number;
-  /** How far the pill's bottom hangs below its bubble's bottom edge. */
-  readonly hang: number;
-  /** The row's face and name elements (mascot, avatar, name line) the pill was checked against. */
+  /** The row's face and name elements (mascot, avatar, name line) the capsule was checked against. */
   readonly authorElements: number;
-  /** How many of them the pill's box intersects. */
+  /** How many of them the capsule's box intersects. */
   readonly authorIntersections: number;
-  /** The pill's left edge and right edge, from the bubble's left edge. */
+  /** The capsule's left edge and right edge, from the bubble's left edge. */
   readonly pillLeftIn: number;
   readonly pillRightIn: number;
   readonly pillHeight: number;
   readonly bubbleWidth: number;
-  /** `beside` (the strip standing off the bubble's side) or `edge` (the float on its bottom edge). */
+  /** `beside`, `fold`, or `above`. */
   readonly placement: string | null;
-  /** Beside: how far the strip's centre is from the bubble's centre, and the gap between them. */
-  readonly centreOffset: number;
+  /** Beside: how far the capsule's top is from the bubble's top, and the gap between them. */
+  readonly topOffset: number;
   readonly sideGap: number;
-  /** How far the pill's bottom is below the top of a "Ran on" footer's text it overlaps sideways (negative: clear). */
+  /** How far the capsule's bottom is below the top of a "Ran on" footer's text it overlaps sideways (negative: clear). */
   readonly footerOverlap: number;
 }
 
@@ -708,7 +674,6 @@ async function readPill(
       nextBoxOverlap: following.boxOverlap,
       belowRow:
         row === null ? 0 : p.bottom - row.getBoundingClientRect().bottom,
-      hang: p.bottom - bubbleRect.bottom,
       footerOverlap: footerOverlapOf(),
       authorElements: authorRects.length,
       authorIntersections: authorRects.filter(
@@ -723,8 +688,7 @@ async function readPill(
       pillHeight: p.height,
       bubbleWidth: bubbleRect.width,
       placement: pill.getAttribute("data-placement"),
-      centreOffset:
-        (p.top + p.bottom) / 2 - (bubbleRect.top + bubbleRect.bottom) / 2,
+      topOffset: p.top - bubbleRect.top,
       sideGap: Math.min(
         Math.abs(p.left - bubbleRect.right),
         Math.abs(bubbleRect.left - p.right),
@@ -754,33 +718,23 @@ async function expectPillClear(
   );
   // A row paints only inside its own box.
   expect(reading.belowRow).toBeLessThanOrEqual(0.5);
-  if (reading.placement === "edge") {
-    // A bubble that fills its column: the float hangs under it, 20px tall.
-    expect(reading.hang).toBeCloseTo(bubbleCase.hang, 0);
-    expect(reading.pillHeight).toBeCloseTo(20, 0);
-  } else {
-    // Otherwise the strip stands 8px off the bubble's side, centred on it.
-    expect(reading.placement).toBe("beside");
-    expect(Math.abs(reading.sideGap - 8)).toBeLessThanOrEqual(1);
-    expect(Math.abs(reading.centreOffset)).toBeLessThanOrEqual(1);
-    expect(reading.pillHeight).toBeCloseTo(28, 0);
-  }
+  // The capsule stands 8px off the bubble's side, level with its top, 36px tall.
+  expect(reading.placement).toBe("beside");
+  expect(Math.abs(reading.sideGap - 8)).toBeLessThanOrEqual(1);
+  expect(Math.abs(reading.topOffset)).toBeLessThanOrEqual(1);
+  expect(reading.pillHeight).toBeCloseTo(36, 0);
   if (bubbleCase.onItsWay) {
-    // The corner reads the time, as any bubble's does, and no waiting label;
-    // the bar is drawn over the bubble.
+    // While held by the host, the corner shows the waiting bar in place of the time
+    // (no "waiting for" text); the bar is drawn over the bubble.
     const stamp = subject.group.locator("[data-courier-bubble-stamp]");
-    await expect(stamp.locator("time")).toHaveCount(1);
+    await expect(stamp.locator("time")).toHaveCount(0);
+    await expect(stamp.getByTestId("courier-waiting-bar")).toBeVisible();
     await expect(stamp).not.toContainText("waiting for");
     await expect(
       subject.group.locator('[data-testid="courier-sending-bar"]'),
     ).toHaveCount(1);
   }
   if (bubbleCase.footer) {
-    // The footer's text is there to be cleared, not absent: the float on the
-    // edge stands over it sideways; the strip beside the bubble does not.
-    if (reading.placement === "edge") {
-      expect(reading.footerOverlap).toBeGreaterThan(Number.NEGATIVE_INFINITY);
-    }
     expect(reading.footerOverlap).toBeLessThanOrEqual(0.5);
   }
   return reading;
@@ -1004,17 +958,8 @@ test.describe("group chat, desktop 1000x900", () => {
       await nextFrames(page, 4);
 
       const reading = await expectPillClear(subject, bubbleCase, testInfo);
-      // By the bubble's left corner, inside its left half, clear of the face
-      // column and the name line that stand beside and above the bubble.
-      if (reading.placement === "edge") {
-        expect(reading.pillLeftIn).toBeGreaterThanOrEqual(0);
-        expect(reading.pillRightIn).toBeLessThanOrEqual(
-          reading.bubbleWidth / 2,
-        );
-      } else {
-        // The strip stands right of the bubble, away from the face column.
-        expect(reading.pillLeftIn).toBeGreaterThanOrEqual(reading.bubbleWidth);
-      }
+      // The capsule stands right of the bubble, away from the face column.
+      expect(reading.pillLeftIn).toBeGreaterThanOrEqual(reading.bubbleWidth);
       expect(reading.authorElements).toBeGreaterThan(0);
       expect(reading.authorIntersections).toBe(0);
       expect(await rowBoxes(page)).toEqual(rowsBefore);
@@ -1027,15 +972,18 @@ async function openLine(page: Page, subject: Subject): Promise<void> {
     await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
   ).toBe(true);
   await subject.bubble.tap({ position: { x: 30, y: 10 } });
-  await expectActionsShown(touchStrip(page));
-  await nextFrames(page, 4);
+  await expect(focusOverlay(page)).toHaveCount(1);
+  await expect(focusMenu(page)).toBeVisible();
+  await nextFrames(page, 12);
 }
 
-/** The strip a tap shows: drawn over the list in the conversation's layer, not in a row. */
-function touchStrip(page: Page): Locator {
-  return page
-    .locator('[data-testid="courier-touch-layer"]')
-    .locator('[data-testid="courier-bubble-line"]');
+/** The focus overlay a tap opens over the list, outside the rows. */
+function focusOverlay(page: Page): Locator {
+  return page.getByRole("dialog", { name: "Message actions" });
+}
+
+function focusMenu(page: Page): Locator {
+  return page.getByTestId("courier-focus-menu");
 }
 
 /** A real touch at a point, which lands on whatever is there. */
@@ -1127,29 +1075,29 @@ test.describe("phone 390x844", () => {
 
       // The actions are drawn over the list, not in the bubble's row, so no
       // row moves for them.
-      await expect(touchStrip(page)).toHaveCount(1);
+      await expect(focusOverlay(page)).toHaveCount(1);
       await expect(
         subject.group.getByTestId("courier-bubble-line"),
       ).toHaveCount(0);
       expect(await rowBoxes(page)).toEqual(rowsBefore);
     });
   }
-  test("a tap on the decided approval under an opened line opens the approval", async ({
+
+  test("closing the overlay restores taps on the decided approval under the message", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, APPROVAL_CASE);
     const trigger = nextOf(subject).getByRole("button").first();
     await openLine(page, subject);
+    await page.keyboard.press("Escape");
+    await expect(focusOverlay(page)).toHaveCount(0);
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
-    // Its top edge: the strip never stands over a control, so a tap there
-    // reaches the control.
     expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
     const events = await touchAt(page, x, box.top + 2, testInfo);
 
-    // The press and the release both land on the approval's own button.
     expect(events).toEqual([
       "pointerdown:BUTTON:Approved 1 request",
       "mousedown:BUTTON:Approved 1 request",
@@ -1157,6 +1105,29 @@ test.describe("phone 390x844", () => {
       "click:BUTTON:Approved 1 request",
     ]);
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect(focusOverlay(page)).toHaveCount(0);
+  });
+
+  test("a dim tap over an answered card dismisses without opening it", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, ANSWERED_CASE);
+    const toggle = nextOf(subject).locator("button[aria-expanded]").first();
+    await openLine(page, subject);
+    const box = await boxOf(toggle);
+    const menu = await boxOf(focusMenu(page));
+    const x = Math.max(box.left + 30, menu.right + 8);
+    const y = box.top + 2;
+    expect(x).toBeLessThan(box.right);
+    expect(await hitIsIn(page.getByTestId("courier-focus-dim"), x, y)).toBe(
+      true,
+    );
+    const events = await touchAt(page, x, y, testInfo);
+
+    expect(events.every((event) => !event.includes(":BUTTON:"))).toBe(true);
+    await expect(focusOverlay(page)).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 });
 
@@ -1167,7 +1138,7 @@ test.describe("phone 390x844, a message with a card right under it", () => {
     isMobile: true,
   });
 
-  test("with the bubble's upper edge clipped, a tap shows the docked strip, and a tap at the approval's top edge fires the approval", async ({
+  test("with the bubble's upper edge clipped, a tap opens the overlay, and closing it leaves the approval's top edge hittable", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
@@ -1185,11 +1156,10 @@ test.describe("phone 390x844, a message with a card right under it", () => {
     const now = await boxOf(subject.bubble);
 
     await page.touchscreen.tap(now.left + 24, list.top + 40);
-    await nextFrames(page, 12);
+    await expect(focusOverlay(page)).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(focusOverlay(page)).toHaveCount(0);
 
-    const strip = touchStrip(page);
-    await expect(strip).toHaveCount(1);
-    await expect(strip).toHaveAttribute("data-placement", "docked");
     const box = await boxOf(trigger);
     const x = box.left + 30;
     expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
@@ -1200,13 +1170,14 @@ test.describe("phone 390x844, a message with a card right under it", () => {
       "mouseup:BUTTON:Approved 1 request",
       "click:BUTTON:Approved 1 request",
     ]);
+    await expect(focusOverlay(page)).toHaveCount(0);
   });
 });
 
 test.describe("tablet 820x1180, touch", () => {
   // Wide enough for the pill, but a finger drives it: Chrome reports a coarse
-  // pointer only while it emulates a mobile device, so the actions are the
-  // line under the bubble, as on a phone, and never the pill.
+  // pointer only while it emulates a mobile device, so the actions open in the
+  // focus overlay, as on a phone, and never the pill.
   test.use({
     viewport: { width: 820, height: 1180 },
     hasTouch: true,
@@ -1218,30 +1189,55 @@ test.describe("tablet 820x1180, touch", () => {
   }) => {
     await openFixture(page);
     const subject = await subjectOf(page, ANSWERED_CASE);
-    await expect(touchStrip(page)).toHaveCount(0);
+    await expect(focusOverlay(page)).toHaveCount(0);
     const rowsBefore = await rowBoxes(page);
 
     await openLine(page, subject);
 
-    await expect(touchStrip(page)).toHaveCSS("position", "absolute");
+    await expect(focusMenu(page)).toHaveCSS("position", "absolute");
     expect(await rowBoxes(page)).toEqual(rowsBefore);
   });
-  test("a tap on the decided approval under an opened line opens the approval, not the details", async ({
+
+  test("a dim tap over an approval dismisses without opening it", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, APPROVAL_CASE);
+    const approval = nextOf(subject).locator("button").first();
+    await approval.evaluate((element) => {
+      element.style.transform = "translateX(260px)";
+    });
+    await openLine(page, subject);
+    const box = await boxOf(approval);
+    const menu = await boxOf(focusMenu(page));
+    const x = Math.max(box.left + 30, menu.right + 8);
+    const y = box.top + 2;
+    expect(x).toBeLessThan(box.right);
+    expect(await hitIsIn(page.getByTestId("courier-focus-dim"), x, y)).toBe(
+      true,
+    );
+    const events = await touchAt(page, x, y, testInfo);
+
+    expect(events.every((event) => !event.includes(":BUTTON:"))).toBe(true);
+    await expect(focusOverlay(page)).toHaveCount(0);
+    await expect(approval).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("after closing the overlay, a tap on the decided approval opens the approval, not the overlay", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, APPROVAL_CASE);
     const trigger = nextOf(subject).getByRole("button").first();
     await openLine(page, subject);
-    await picture(page, testInfo, "pill-review-tablet-open");
+    await page.keyboard.press("Escape");
+    await expect(focusOverlay(page)).toHaveCount(0);
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
     expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
-
     const events = await touchAt(page, x, box.top + 2, testInfo);
 
-    // The press and the release both land on the approval's own button.
     expect(events).toEqual([
       "pointerdown:BUTTON:Approved 1 request",
       "mousedown:BUTTON:Approved 1 request",
@@ -1249,23 +1245,24 @@ test.describe("tablet 820x1180, touch", () => {
       "click:BUTTON:Approved 1 request",
     ]);
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await expect(focusOverlay(page)).toHaveCount(0);
   });
 
-  test("a tap on the answered question's toggle under an opened line opens the card, not the details", async ({
+  test("after closing the overlay, a tap on the answered question's toggle opens the card, not the overlay", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, ANSWERED_CASE);
     const toggle = nextOf(subject).locator("button[aria-expanded]").first();
     await openLine(page, subject);
+    await page.keyboard.press("Escape");
+    await expect(focusOverlay(page)).toHaveCount(0);
 
     const box = await boxOf(toggle);
     const x = box.left + 30;
     expect(await hitIsIn(toggle, x, box.top + 2)).toBe(true);
     const events = await touchAt(page, x, box.top + 2, testInfo);
 
-    // The press and the release both land on the toggle itself.
     expect(
       events.map((event) => event.split(":")[0] + ":" + event.split(":")[1]),
     ).toEqual([
@@ -1275,15 +1272,17 @@ test.describe("tablet 820x1180, touch", () => {
       "click:BUTTON",
     ]);
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await expect(focusOverlay(page)).toHaveCount(0);
   });
 
-  test("a tap on a link in the bubble's last line reaches the link under an opened line", async ({
+  test("a tap on a link in the bubble's last line reaches the link under an opened overlay", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, LINK_CASE);
-    const link = subject.group.getByRole("link", { name: "the release notes" });
+    const link = subject.group
+      .locator("a")
+      .filter({ hasText: "the release notes" });
     await openLine(page, subject);
     await page.evaluate(() => {
       window.__linkTaps = [];
@@ -1304,7 +1303,6 @@ test.describe("tablet 820x1180, touch", () => {
     });
 
     const box = await boxOf(link);
-    // The link's own bottom edge, where the line used to reach over it.
     const x = (box.left + box.right) / 2;
     expect(await hitIsIn(link, x, box.bottom - 2)).toBe(true);
     await touchAt(page, x, box.bottom - 2, testInfo);
@@ -1318,40 +1316,22 @@ test.describe("tablet 820x1180, touch", () => {
     ["answered question", ANSWERED_CASE],
     ["decided approval", APPROVAL_CASE],
   ] as const) {
-    test(`opened, its buttons keep 44px of height and leave what follows its own: ${label}`, async ({
+    test(`opened, its menu rows keep 44px of height: ${label}`, async ({
       page,
     }) => {
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
-      const next = nextOf(subject);
       await openLine(page, subject);
 
-      // Details is the trigger the touch scope once left without a hit area:
-      // it must be there to be measured.
+      const menu = focusMenu(page);
       await expect(
-        touchStrip(page).getByRole("button", { name: "Message details" }),
+        menu.getByRole("menuitem", { name: "Message details" }),
       ).toHaveCount(1);
-      const buttons = touchStrip(page).getByRole("button");
-      const count = await buttons.count();
+      const items = menu.getByRole("menuitem");
+      const count = await items.count();
       expect(count).toBeGreaterThan(0);
       for (let i = 0; i < count; i += 1) {
-        // The hit area is one run of points that reach the button, 44px or more.
-        expect(await hitSpanOf(buttons.nth(i))).toBeGreaterThanOrEqual(44);
-      }
-
-      // What follows keeps its own controls: the strip covers none of them.
-      const controls = next.getByRole("button");
-      const controlCount = await controls.count();
-      for (let i = 0; i < controlCount; i += 1) {
-        const control = controls.nth(i);
-        const at = await boxOf(control);
-        expect(
-          await hitIsIn(
-            control,
-            (at.left + at.right) / 2,
-            (at.top + at.bottom) / 2,
-          ),
-        ).toBe(true);
+        expect(await hitSpanOf(items.nth(i))).toBeGreaterThanOrEqual(44);
       }
     });
   }

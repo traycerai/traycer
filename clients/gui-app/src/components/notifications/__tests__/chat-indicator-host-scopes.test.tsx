@@ -7,7 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import {
+  QueryClientProvider,
+  replaceEqualDeep,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -123,6 +127,14 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
+
+vi.mock("@tanstack/react-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-query")>();
+  return {
+    ...actual,
+    replaceEqualDeep: vi.fn(actual.replaceEqualDeep),
+  };
+});
 
 /** Walks plain objects and arrays only; class instances own their own graph. */
 function reachesAny(root: unknown, targets: ReadonlySet<unknown>): boolean {
@@ -1121,6 +1133,200 @@ describe("ChatIndicatorHostScopes", () => {
     expect(foldRenders.length).toBeGreaterThan(settledFoldRenders);
   });
 
+  it("skips deep comparisons on add and remove but compares same-size host answers and folded surfaces", async () => {
+    const arrivalChatId = "answer-arrival-a";
+    const replacementChatId = "answer-replacement-a";
+    const tabs = [
+      { hostId: HOST_A, chatId: "answer-chat-a" },
+      { hostId: HOST_A, chatId: arrivalChatId },
+      { hostId: HOST_A, chatId: replacementChatId },
+      { hostId: HOST_B, chatId: "answer-chat-b" },
+    ];
+    const harness = createHarness([
+      [HOST_A, { "answer-chat-a": lit({ pendingFork: true }) }],
+      [HOST_B, { "answer-chat-b": lit({ unreadFailure: true }) }],
+    ]);
+    const answerKey = (hostId: string, chatIds: ReadonlyArray<string>) => {
+      const params = indicatorRequests([], chatIds, {}, undefined)[0];
+      return [
+        ...queryKeys.hostMethod(
+          hostId,
+          "host.notifications.indicatorState",
+          params,
+        ),
+        notificationsQueryKeys.indicatorIdentity("user-a"),
+      ];
+    };
+    const hostAKey = answerKey(HOST_A, [
+      "answer-chat-a",
+      arrivalChatId,
+      replacementChatId,
+    ]);
+    const hostBKey = answerKey(HOST_B, ["answer-chat-b"]);
+    const reads: Array<{
+      readonly displayed: SurfaceNotificationIndicators;
+      readonly attested: SurfaceNotificationIndicators;
+    }> = [];
+    // Only spy on the React Query re-export used by the hook. QueryClient
+    // keeps its own structural sharing inside query-core.
+    const comparisons = vi.mocked(replaceEqualDeep);
+    function chatCount(value: unknown, folded: boolean): number | null {
+      if (typeof value !== "object" || value === null) return null;
+      if (folded) {
+        if (
+          !(
+            "indicators" in value &&
+            "attested" in value &&
+            "freshHosts" in value
+          )
+        )
+          return null;
+        return chatCount(value.indicators, false);
+      }
+      if (!("chats" in value && "epics" in value)) return null;
+      const chats = value.chats;
+      return typeof chats === "object" && chats !== null
+        ? Object.keys(chats).length
+        : null;
+    }
+    function expectGuardedComparisons(requireBoth: boolean) {
+      for (const folded of [false, true]) {
+        const counts = comparisons.mock.calls.flatMap(([left, right]) => {
+          const before = chatCount(left, folded);
+          const after = chatCount(right, folded);
+          return before === null || after === null || left === right
+            ? []
+            : [[before, after] as const];
+        });
+        const shape = folded ? "folded surface" : "host answer";
+        if (requireBoth) expect(counts.length, shape).toBeGreaterThan(0);
+        for (const [before, after] of counts) expect(after, shape).toBe(before);
+      }
+    }
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes(tabs)}
+        >
+          {tabs.map((tab) => (
+            <Probe
+              key={`${tab.hostId}:${tab.chatId}`}
+              hostId={tab.hostId}
+              chatId={tab.chatId}
+            />
+          ))}
+          <FoldReferenceProbe reads={reads} />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_A)?.asked).toEqual([
+        [arrivalChatId, "answer-chat-a", replacementChatId],
+      ]);
+      expect(harness.hosts.get(HOST_B)?.asked).toEqual([["answer-chat-b"]]);
+      expect(
+        screen.getByTestId(`probe-${HOST_A}-answer-chat-a`).textContent,
+      ).toBe("fork");
+      expect(
+        screen.getByTestId(`probe-${HOST_B}-answer-chat-b`).textContent,
+      ).toBe("failure");
+    });
+    const latest = () => {
+      const value = reads.at(-1);
+      if (value === undefined) throw new Error("No folded answer was read");
+      return value;
+    };
+    const arrivalKey = `probe-${HOST_A}-${arrivalChatId}`;
+    const replacementKey = `probe-${HOST_A}-${replacementChatId}`;
+    const unchangedHostAnswer = harness.queryClient.getQueryData(hostBKey);
+    if (unchangedHostAnswer === undefined)
+      throw new Error("The second host answer was not cached");
+
+    comparisons.mockClear();
+    act(() => {
+      harness.queryClient.setQueryData(hostAKey, {
+        epics: {},
+        chats: {
+          "answer-chat-a": lit({ pendingFork: true }),
+          [arrivalChatId]: lit({ pendingApproval: true }),
+        },
+        complete: true,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId(arrivalKey).textContent).toBe("approval");
+    });
+    expectGuardedComparisons(false);
+
+    const beforeReplacement = latest().displayed;
+    if (beforeReplacement.byOriginHostId?.[HOST_B] === undefined)
+      throw new Error("The second host answer was not folded");
+    comparisons.mockClear();
+    act(() => {
+      harness.queryClient.setQueryData(hostAKey, {
+        epics: {},
+        chats: {
+          "answer-chat-a": lit({ pendingFork: true }),
+          [replacementChatId]: lit({ pendingApproval: true }),
+        },
+        complete: true,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`probe-${HOST_A}-answer-chat-a`).textContent,
+      ).toBe("fork");
+      expect(screen.getByTestId(arrivalKey).textContent).toBe("");
+      expect(screen.getByTestId(replacementKey).textContent).toBe("approval");
+    });
+    expect(latest().displayed).not.toBe(beforeReplacement);
+    expect(latest().displayed.byOriginHostId?.[HOST_B]).toEqual(
+      beforeReplacement.byOriginHostId[HOST_B],
+    );
+    expect(
+      screen.getByTestId(`probe-${HOST_B}-answer-chat-b`).textContent,
+    ).toBe("failure");
+    expect(harness.queryClient.getQueryData(hostBKey)).toBe(
+      unchangedHostAnswer,
+    );
+    expectGuardedComparisons(true);
+
+    comparisons.mockClear();
+    act(() => {
+      harness.queryClient.setQueryData(hostAKey, {
+        epics: {},
+        chats: {
+          "answer-chat-a": lit({ pendingFork: true }),
+          [replacementChatId]: lit({ unreadFailure: true }),
+        },
+        complete: true,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId(replacementKey).textContent).toBe("failure");
+    });
+    expectGuardedComparisons(true);
+
+    comparisons.mockClear();
+    act(() => {
+      harness.queryClient.setQueryData(hostAKey, {
+        epics: {},
+        chats: { "answer-chat-a": lit({ pendingFork: true }) },
+        complete: true,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId(replacementKey).textContent).toBe("");
+    });
+    expectGuardedComparisons(false);
+    expect(screen.getByTestId(arrivalKey).textContent).toBe("");
+    expect(
+      screen.getByTestId(`probe-${HOST_B}-answer-chat-b`).textContent,
+    ).toBe("failure");
+    comparisons.mockClear();
+  });
+
   it("has no active indicator query for zero scopes and releases the host observer again", async () => {
     const harness = createHarness([
       [HOST_A, { "zero-scope-chat": lit({ pendingFork: true }) }],
@@ -1439,8 +1645,7 @@ describe("ChatIndicatorHostScopes", () => {
       { hostId: HOST_B, chatId: "chat-b" },
     ]);
 
-    // Host B is not the app-wide active host. Before the partition it was
-    // never asked, so `chat-b` could not light whatever its own host knew.
+    // Host B owns chat-b and needs a separate query even when host A serves the app.
     await waitFor(() => {
       expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
         "fork",

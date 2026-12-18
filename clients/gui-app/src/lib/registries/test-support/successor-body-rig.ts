@@ -325,14 +325,6 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
       },
     };
     const factories: EpicRuntimeStreamFactories = {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
       laneSelection: workerLaneSelection,
     };
     const worker = createInProcessEpicRuntimeWorker(factories);
@@ -496,7 +488,6 @@ function stateSnapshot(authorityEpoch: string, artifactId: string) {
       },
     ],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (frame.kind !== "snapshot") throw new Error("expected state snapshot");
@@ -638,6 +629,7 @@ export interface ProofScenario {
   reconnect(server: ProofServer): void;
   /** The server's task status fails for good: its status lane closes with a fatal that is not retryable. */
   fail(server: ProofServer): void;
+  faultWorker(server: ProofServer): void;
   retryAfterWorkerFault(server: ProofServer): void;
   /**
    * A server that lost its connection is back on the same session, maybe at
@@ -695,7 +687,6 @@ export async function openProofScenario(
       teamOwned: false,
       route: "relay" as const,
     })),
-    savedPick: computers.at(0) ?? null,
     readyComputers: first.hostId === POOL_HOST_ID ? [] : [first.hostId],
     authenticatedSessions: true,
   });
@@ -1041,6 +1032,14 @@ export async function openProofScenario(
     return true;
   };
 
+  function faultWorker(server: ProofServer): void {
+    const record = records.find((entry) => entry.server === server);
+    assertTestFixture(record, "expected a server of this scenario");
+    const fault = spy.workerFaults.at(record.sessionIndex);
+    assertTestFixture(fault, "expected the live runtime fault listener");
+    act(() => fault("test runtime worker exited"));
+  }
+
   return {
     artifactId,
     first: firstRecord.server,
@@ -1160,12 +1159,9 @@ export async function openProofScenario(
         for (const lane of session.bodyLanes) lane.setStatus("open");
       });
     },
+    faultWorker,
     retryAfterWorkerFault: (server) => {
-      const record = records.find((entry) => entry.server === server);
-      assertTestFixture(record, "expected a server of this scenario");
-      const fault = spy.workerFaults.at(record.sessionIndex);
-      assertTestFixture(fault, "expected the live runtime fault listener");
-      act(() => fault("test runtime worker exited"));
+      faultWorker(server);
       act(() => getEpicSessionController().retry(epicId));
     },
     fail: (server) => {

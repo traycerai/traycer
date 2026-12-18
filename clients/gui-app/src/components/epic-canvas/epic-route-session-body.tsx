@@ -7,6 +7,8 @@ import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initia
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
+import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
+import { NewTerminalStagedHandoff } from "@/components/epic-canvas/sidebar/new-terminal-staged-handoff";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 
@@ -23,6 +25,7 @@ export interface EpicRouteSessionBodyProps {
 }
 
 export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
+  useInitialChatHandoff(props.epicId, props.tabId);
   // Closing an unavailable/revoked/deleted epic tab (and redirecting an active
   // tab to landing) is owned by the app-level `EpicAccessCoordinator`, which
   // observes every live session - not just the active route.
@@ -32,15 +35,10 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
         epicId={props.epicId}
         tabId={props.tabId}
         active={props.active}
-        focus={{
-          artifact: props.focusArtifactId,
-          instance: props.focusTileInstanceId,
-          agent: props.focusAgentPublicId,
-        }}
       />
       <EpicPlainTerminalTombstoneReconciler epicId={props.epicId} />
+      <EpicPlainTerminalCreateOwner epicId={props.epicId} />
       <EpicSessionGate fallback={null}>
-        <EpicPlainTerminalCreateOwner epicId={props.epicId} />
         <EpicRouteSessionEffects {...props} />
       </EpicSessionGate>
     </>
@@ -48,7 +46,6 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
 }
 
 function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
-  useInitialChatHandoff(props.epicId, props.tabId);
   // The PARKED gate, beside the deliberate placement outside `props.active`
   // below. The two are different questions and both
   // answers are load-bearing:
@@ -74,6 +71,15 @@ function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
       ) : (
         <EpicRecordSyncEffects {...props} />
       )}
+      {/* Outside the `active` gate: a staged sandbox's send started in this
+          tab finishes though the tab goes to the background. The modal host
+          shows the modal only while the tab is active. */}
+      <NewConversationModalHost
+        epicId={props.epicId}
+        tabId={props.tabId}
+        active={props.active}
+      />
+      <NewTerminalStagedHandoff epicId={props.epicId} tabId={props.tabId} />
     </>
   );
 }

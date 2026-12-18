@@ -1,9 +1,10 @@
+import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
 import { useLayoutEffect, useRef } from "react";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
-  hostOptionTeamOwner,
   isHostOptionSelectable,
 } from "@/components/settings/host-scope/host-option-model";
+import { hostChoiceOwner } from "@/components/settings/host-scope/host-choice-consequence";
 import type {
   HostScopeOption,
   HostScopeSandbox,
@@ -11,6 +12,10 @@ import type {
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
+import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { isTaskTerminalSurface } from "@/stores/host/surface-host-selection-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -55,25 +60,59 @@ export function restingTargetFor(
   host: HostScopeOption,
 ): Extract<StagedSandboxTarget, { kind: "existing" }> | null {
   const sandbox = host.sandbox;
-  if (sandbox === null || sandbox.frozen || sandbox.summary === null)
+  if (
+    host.health.state === "removed" ||
+    sandbox === null ||
+    sandbox.frozen ||
+    sandbox.summary === null
+  )
     return null;
   const verb = restingVerb(sandbox.state);
   if (verb === null) return null;
-  const owner = hostOptionTeamOwner(host);
+  const configuration = restingConfiguration(host);
+  if (configuration === null) return null;
   return {
     kind: "existing",
     hostId: host.hostId,
     sandboxId: sandbox.summary.id,
     name: host.name,
-    configuration:
-      owner === null
-        ? { kind: "personal" }
-        : { kind: "team", teamId: owner.teamId, teamName: owner.teamName },
+    configuration,
     verb,
   };
 }
 
-/** A default stages the same first action as picking the row, with no wake on open. */
+/** The stage needs both the billing principal and a name it can disclose. */
+function restingConfiguration(
+  host: HostScopeOption,
+): StageConfiguration | null {
+  const owner = hostChoiceOwner(host);
+  if (owner.kind === "user") return { kind: "personal" };
+  if (owner.kind === "team" && owner.id?.trim() && owner.name !== null) {
+    return { kind: "team", teamId: owner.id, teamName: owner.name };
+  }
+  return null;
+}
+
+/** The resting sandbox `surfaceKey` stages by default: none while a task tab's saved terminal request takes its place. */
+function taskDefaultTarget(
+  surfaceKey: string,
+  host: HostScopeOption | null,
+  userId: string | null,
+): Extract<StagedSandboxTarget, { kind: "existing" }> | null {
+  if (host === null) return null;
+  if (
+    isTaskTerminalSurface(surfaceKey) &&
+    readTerminalRequest(userId, surfaceKey) !== null
+  )
+    return null;
+  return restingTargetFor(host);
+}
+
+/**
+ * A default stages the same first action as picking the row, with no wake on
+ * open. A task tab's saved terminal request takes its place: the picker
+ * stages that request again (`useTaskTerminalRequest`).
+ */
 export function useStageTaskSandboxDefault(
   surfaceKey: string,
   host: HostScopeOption | null,
@@ -82,8 +121,9 @@ export function useStageTaskSandboxDefault(
     StagedSandboxTarget,
     { kind: "existing" }
   > | null>(null);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   useLayoutEffect(() => {
-    const target = host === null ? null : restingTargetFor(host);
+    const target = taskDefaultTarget(surfaceKey, host, userId);
     const previous = applied.current;
     if (
       previous?.sandboxId === target?.sandboxId &&
@@ -94,14 +134,14 @@ export function useStageTaskSandboxDefault(
 
     const stage = readStagedSandbox(surfaceKey);
     const store = useStagedSandboxStore.getState();
-    if (stage?.phase === "staged" && stage.target === previous) {
-      store.clear(surfaceKey);
-    }
+    const ownsStage = stage?.phase === "staged" && stage.target === previous;
     applied.current = target;
-    if (target !== null && readStagedSandbox(surfaceKey) === null) {
+    if (target === null) {
+      if (ownsStage) store.clear(surfaceKey);
+    } else if (stage === null || ownsStage || suggestionIsEditable(stage)) {
       store.stage(surfaceKey, target);
     }
-  }, [host, surfaceKey]);
+  }, [host, surfaceKey, userId]);
   useLayoutEffect(
     () => () => {
       const stage = readStagedSandbox(surfaceKey);

@@ -14,7 +14,7 @@ import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { cn } from "@/lib/utils";
 
 /**
- * Collapsible "Active agents" panel docked above the composer, mirroring
+ * Collapsible "Workers" panel docked above the composer, mirroring
  * the Todo / Diff pinned panels. "Stop all" stops this chat + its whole
  * delegated subtree. While collapsed it sits in the header (like the
  * accumulated-changes "Undo all") for one-click access; expanding moves it down
@@ -36,17 +36,14 @@ export function ActiveAgentsPanel(props: {
   // Attached above the composer because its pill is the open one (L-142).
   const attached = useChatDockSectionAttached("activeAgents");
   const [open, setOpen] = useState(false);
-  // The root agent counts as running too when it is itself active (not just
-  // idling while its sub-agents work).
-  const runningCount =
-    props.descendants.length + (props.self.activity === false ? 0 : 1);
+  // The chat's workers at work, as the compact chip and a bot's Workers
+  // segment count them; the chat itself is not one of its workers.
+  const workingCount = props.descendants.length;
   // The `turn` tier is what lights the header, as it lights the compact chip:
-  // an agent kept alive by background work alone is counted but has nothing
+  // a worker kept alive by background work alone is counted but has nothing
   // running. The tier is the host's: it also covers a prompt queued for
   // dispatch and a native sub-agent still working after the turn.
-  const midTurn =
-    props.self.activity === "turn" ||
-    props.descendants.some((agent) => agent.activity === "turn");
+  const midTurn = props.descendants.some((agent) => agent.activity === "turn");
 
   const list = (
     <AgentStopList
@@ -85,7 +82,7 @@ export function ActiveAgentsPanel(props: {
       <div className="flex items-stretch">
         <ActiveAgentsHeader
           open={open}
-          runningCount={runningCount}
+          workingCount={workingCount}
           midTurn={midTurn}
         />
         {open ? null : (
@@ -99,6 +96,7 @@ export function ActiveAgentsPanel(props: {
               hostId={props.self.hostId}
               label="Stop all"
               iconOnly={false}
+              scope="this chat and its workers"
               testId="agent-stop-all"
             />
           </div>
@@ -122,11 +120,11 @@ export function ActiveAgentsPanel(props: {
 
 export function ActiveAgentsHeader({
   open,
-  runningCount,
+  workingCount,
   midTurn,
 }: {
   open: boolean;
-  runningCount: number;
+  workingCount: number;
   /** An agent in the list is in the `turn` tier. */
   midTurn: boolean;
 }) {
@@ -134,6 +132,8 @@ export function ActiveAgentsHeader({
     <CollapsibleTrigger
       className="group/agents flex min-w-0 flex-1 items-center text-left"
       variant="panel"
+      // One name for the row, rather than the pulse's and the words' together.
+      aria-label={`Workers, ${String(workingCount)} working`}
     >
       <ChevronDown
         aria-hidden
@@ -146,17 +146,17 @@ export function ActiveAgentsHeader({
         size="xs"
         tone="active"
         running={midTurn}
-        ariaLabel="Agents running"
+        ariaLabel="Workers working"
         className={undefined}
       />
       <span className="shrink-0 text-ui-xs font-medium text-foreground/85">
-        Active agents
+        Workers
       </span>
       <span aria-hidden className="shrink-0 text-muted-foreground/40">
         ·
       </span>
       <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
-        {runningCount} running
+        {workingCount} working
       </span>
     </CollapsibleTrigger>
   );

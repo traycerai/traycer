@@ -102,6 +102,9 @@ const CODE_DERIVED_MATCHERS: ReadonlyArray<{
  */
 const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "desktop/src/electron-main/browser-view/annotation/browser-annotation-overlay-guest.ts": 3,
+  // Tab, arrows, Home, End and plain Enter walk and pick rows in the open
+  // target list; named navigation and activation keys, not registered chords.
+  "desktop/src/electron-main/browser-view/annotation/browser-annotation-target-picker.ts": 8,
   // A key the debugger delivers is the person's own when it matches one the
   // tab is sending on their behalf: both `key`s are compared with the rest of
   // the chord. An identity check between two events, not a registered chord.
@@ -110,14 +113,14 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the letter the key types, whatever the layout, as the native menu reads
   // its accelerators. A platform convention, not a registered chord.
   "desktop/src/electron-main/browser-view/manager/browser-view-chords.ts": 4,
-  // Held input ignores a modifier pressed alone. Browser zoom follows the
-  // typed symbol after the physical chord matcher has declined the key.
-  "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts": 2,
   // A key held while focus was in an agent's tab is sent on as the key that
   // was typed: its `key` and the character it types go to Chromium as they
   // came, and macOS's standard key bindings are looked up by that character,
   // as Cocoa does. A replay of the typed key, not a registered chord.
   "desktop/src/electron-main/browser-view/manager/held-key-events.ts": 6,
+  // Plain Up and Down move focus between waiting messages. Modified
+  // arrows are ignored and the handler never matches a registered chord.
+  "gui-app/src/components/a2a-review/a2a-review-desk-list.tsx": 3,
   // These reads drive viewport editing and resize-handle navigation. They do
   // not resolve registered shortcut identity, which remains code-derived.
   "gui-app/src/components/browser-tile/browser-viewport-handles.tsx": 6,
@@ -143,20 +146,30 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/chat/queued-message-surface.tsx": 2,
   "gui-app/src/components/chat/segments/pending-interview/use-interview-card.ts": 5,
   "gui-app/src/components/chat/segments/revert-on-edit-dialog.tsx": 1,
-  "gui-app/src/components/chat/segments/steer-settings-conflict-dialog.tsx": 1,
   // Escape steps the open-as-chat view back one breadcrumb level; a named
   // non-printable key, not a registered shortcut.
   "gui-app/src/components/chat/subagent-chat-view.tsx": 1,
+  // The host guard tracks the row reached by arrows, Home, End, Page Up/Down
+  // or cmdk's Ctrl+N/J/P/K and checks Enter against it. The letters follow
+  // the layout so the guard agrees with cmdk and the pane opener.
+  "gui-app/src/components/command-palette/use-browser-host-command-guard.ts": 4,
   "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 5,
   "gui-app/src/components/comments/comment-composer.tsx": 2,
+  // A tapped message's overlay on a touch screen: Escape closes it, a held
+  // Enter or Space acts once, and inside it the arrows, Home and End move
+  // along the menu or the reactions while Tab moves between the two. Named
+  // keys with no modifier, not registered chords.
+  "gui-app/src/components/courier/courier-focus-overlay.tsx": 5,
+  // The open row of reactions: Tab leaves it and the arrow keys, Home and End
+  // move along it. Named keys, not registered chords.
+  "gui-app/src/components/courier/courier-reaction-marks.tsx": 2,
   // Escape in the composer drops the message a bot reply is quoting. A named
   // key, not a registered chord.
   "gui-app/src/components/courier/courier-reply-bar.tsx": 1,
-  // A phone's message actions are a toolbar a key opens: Enter and Space on a
-  // message show them (a held key's repeats are ignored), and inside the bar
-  // the arrows, Home and End move along the buttons while Escape and Tab take
-  // it away. Named keys with no modifier, not registered chords.
-  "gui-app/src/components/courier/courier-touch-actions.tsx": 10,
+  // Enter and Space on a focused message open or close its actions on a
+  // touch screen (a held key's repeats are ignored). Named keys with no
+  // modifier, not registered chords.
+  "gui-app/src/components/courier/courier-touch-actions.tsx": 2,
   "gui-app/src/components/diff/use-diff-click-to-edit.ts": 1,
   // Arrow, Home, End, Page, Enter, Escape and Space name the same key on every
   // layout; Ctrl+N/J/P/K move the opener's list on the letters' labels, as
@@ -165,9 +178,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
-  // The read-only pane lets named navigation keys and native Copy reach
-  // the browser while ordinary actions are still blocked.
-  "gui-app/src/components/epic-canvas/opening/opening-slot.tsx": 2,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
@@ -203,7 +213,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // label and rail column) opens the group editor through this one anchor: F2,
   // ContextMenu and Shift+F10, plus Enter and Space on a surface that opts in
   // (the Activity label). Named keys, none of them a registered chord.
-  "gui-app/src/components/layout/tabs/group-editor-anchor.tsx": 5,
   // The guided tour's card answers arrows, Enter and Escape by name; none is
   // a registered chord.
   // Arrows, Home and End walking the minimap's own list - named keys inside an
@@ -211,11 +220,25 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/minimap/minimap-list-card.tsx": 2,
   "gui-app/src/components/onboarding/onboarding-coachmark.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-page.tsx": 4,
+  // A task menu's Labels panel walks itself: Up and Down through its rows,
+  // Tab kept inside it, Left and Right through the colours, Enter, Escape
+  // one level back, and a character typed on a row sent to its search
+  // field. Named keys and typed text, not registered chords.
+  "gui-app/src/components/organization/task-labels-panel.tsx": 12,
   "gui-app/src/components/providers/profile-dropdown.tsx": 4,
   "gui-app/src/components/remote-folder-picker-dialog.tsx": 2,
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,
   "gui-app/src/components/settings/controls/chord-capture-core.tsx": 2,
+  // Type-to-search needs the actual character the layout produced. Right
+  // Arrow, Page Up/Down, Escape, Tab and Enter control inspection, dismissal
+  // and selection within the picker. None resolve a registered binding.
+  "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
+  // Escape dismisses the sandbox card after any open select gets first use.
+  "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
+  // Enter repeats are ignored in the open form and Escape dismisses it;
+  // both are named non-printable keys, not registered shortcut identity.
+  "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
@@ -235,10 +258,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // character. A key's release is matched to its press by the character it
   // typed where the browser reports no code (an Android soft keyboard), and
   // the key goes to the page under its own name. A mirrored field lets a typed
-  // character, Backspace, Delete or a multiline Enter edit its local copy, and
-  // leaves an unidentified or input-method key to the keyboard's own text.
-  // Typed text and page input, not a registered chord.
-  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 18,
+  // character, Backspace, Delete or a multiline Enter edit its local copy, lets
+  // Tab leave an untargeted field, notices dropped text keys when unchecked
+  // typing is refused, and leaves an unidentified or input-method key to the
+  // keyboard's own text. Typed text and page input, not a registered chord.
+  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 28,
   // Four for the paste chord and history-key translation, plus
   // screencastKeyCode: a named editing key the browser reports with no code
   // (every key from an Android soft keyboard) is sent under its own name, so
@@ -320,10 +344,6 @@ const PRINTABLE_CHARACTER_MATCHES: Readonly<
   "gui-app/src/components/epic-canvas/tile-select-all-bridge.tsx": {
     chars: ["A", "a"],
     why: "platform mod+A select-all convention",
-  },
-  "gui-app/src/components/epic-canvas/opening/opening-slot.tsx": {
-    chars: ["c"],
-    why: "native Copy follows the C produced by the reader's keyboard layout",
   },
   "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": {
     chars: ["v", "y"],

@@ -194,7 +194,6 @@ function stateSnapshot(
     artifactRecords: [],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Grant follows proof", updatedAt: 1000 },
@@ -449,9 +448,6 @@ function createRig(): Rig {
     epicId: "epic-grant-follows-proof",
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,

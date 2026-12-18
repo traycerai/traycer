@@ -16,6 +16,7 @@ import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 import { SettingsSurface } from "@/components/settings/settings-surface";
+import { useSystemModalPromotion } from "@/stores/tabs/use-system-tab-modal";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -158,7 +159,6 @@ const MODAL_API: SystemTabModalApi = {
   openHistory: () => undefined,
   close: () => undefined,
   setSection: () => undefined,
-  promoteToTab: () => undefined,
   isOverlayActive: (kind) => kind === VARIANT.active.kind,
 };
 setSystemTabModalApi(MODAL_API);
@@ -195,6 +195,7 @@ export function Ready(props: { readonly children: ReactNode }): ReactNode {
 }
 
 export function Fixture(): ReactNode {
+  const promote = useSystemModalPromotion(VARIANT.active);
   if (VARIANT.phone) {
     return (
       <div className="flex h-safe-dvh bg-background text-foreground">
@@ -210,8 +211,8 @@ export function Fixture(): ReactNode {
         <SystemTabModalSurface
           active={VARIANT.active}
           editingTheme={false}
+          onPromote={promote}
           onClose={() => undefined}
-          onPromote={() => undefined}
         />
       </Ready>
     </DialogPrimitive.Root>

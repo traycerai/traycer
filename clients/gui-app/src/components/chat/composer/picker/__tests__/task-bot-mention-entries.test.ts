@@ -3,9 +3,8 @@ import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { epicAgentMentionEntriesFromEpic } from "../use-mention-items";
 import {
-  chatMentionEntry,
+  chatMentionableInBox,
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
   taskChatMentionEntry,
@@ -58,6 +57,20 @@ function threadIds(
   currentChatId: string | null,
 ): string[] {
   return entriesFor(chats, currentChatId).threads.map((entry) => entry.chatId);
+}
+
+function unlistedIds(
+  chats: ReadonlyArray<ChatProjection>,
+  currentChatId: string | null,
+): string[] {
+  return entriesFor(chats, currentChatId).unlisted.map((entry) => entry.chatId);
+}
+
+function workerIds(
+  chats: ReadonlyArray<ChatProjection>,
+  currentChatId: string | null,
+): string[] {
+  return entriesFor(chats, currentChatId).workers.map((entry) => entry.chatId);
 }
 
 const ALPHA = chat("bot-a", "Alpha", {
@@ -148,6 +161,29 @@ describe("taskBotMentionEntries bots", () => {
     );
   });
 
+  // Send to offers only the bots whose message box the person can write in;
+  // the @ menu mentions any bot, so it must not read the same list.
+  it("lists a teammate's bot, and its threads, though the person cannot write in it", () => {
+    const teammates = chat("bot-t", "Teammate's", {
+      chatKind: "bot",
+      createdAt: 9,
+      ownedByViewer: false,
+    });
+    const teammatesThread = chat("thread-t", "Their thread", {
+      chatKind: "thread",
+      threadOf: "bot-t",
+      ownedByViewer: false,
+    });
+
+    expect(botIds([ALPHA, teammates, teammatesThread], null)).toEqual([
+      "bot-a",
+      "bot-t",
+    ]);
+    expect(threadIds([ALPHA, teammates, teammatesThread], null)).toEqual([
+      "thread-t",
+    ]);
+  });
+
   it("does not list a chat whose role rests on a parent the task has not shown", () => {
     const adopted = chat("adopted", "Adopted", { parentId: "not-arrived" });
     expect(botIds([ALPHA, adopted], null)).toEqual(["bot-a"]);
@@ -185,10 +221,12 @@ describe("taskBotMentionEntries own bot", () => {
 });
 
 describe("taskBotMentionEntries threads", () => {
+  // Started after THREAD_OF_BETA, though last written in before it.
   const BETA_NEWER = chat("thread-b2", "Beta newer", {
     chatKind: "thread",
     threadOf: "bot-b",
-    updatedAt: 70,
+    createdAt: 70,
+    updatedAt: 1,
   });
   const ALPHA_THREAD = chat("thread-a", "Alpha thread", {
     chatKind: "thread",
@@ -196,22 +234,43 @@ describe("taskBotMentionEntries threads", () => {
     updatedAt: 5,
   });
 
-  it("groups threads under their bot in the bots order, newest first within a bot", () => {
+  it("groups threads under their bot in the bots order, the newest started first within a bot", () => {
     expect(
       threadIds([BETA, ALPHA, THREAD_OF_BETA, ALPHA_THREAD, BETA_NEWER], null),
     ).toEqual(["thread-a", "thread-b2", "thread-b"]);
   });
 
-  it("breaks an equal update time on the chat id", () => {
+  it("keeps a thread below one started after it when it is written in later", () => {
+    const earlier = chat("thread-earlier", "Earlier", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      createdAt: 10,
+      updatedAt: 900,
+    });
+    const later = chat("thread-later", "Later", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      createdAt: 20,
+      updatedAt: 50,
+    });
+    expect(threadIds([ALPHA, earlier, later], null)).toEqual([
+      "thread-later",
+      "thread-earlier",
+    ]);
+  });
+
+  it("breaks an equal start time on the chat id", () => {
     const first = chat("thread-1", "One", {
       chatKind: "thread",
       threadOf: "bot-a",
-      updatedAt: 9,
+      createdAt: 9,
+      updatedAt: 2,
     });
     const second = chat("thread-2", "Two", {
       chatKind: "thread",
       threadOf: "bot-a",
-      updatedAt: 9,
+      createdAt: 9,
+      updatedAt: 1,
     });
     expect(threadIds([ALPHA, second, first], null)).toEqual([
       "thread-1",
@@ -235,34 +294,32 @@ describe("taskBotMentionEntries threads", () => {
     );
   });
 
-  it("leaves out a thread nobody has written in", () => {
-    const unwritten = chat("thread-u", "", {
+  it("lists an untitled thread as New thread, anchored or not", () => {
+    const fresh = chat("thread-u", "", {
       chatKind: "thread",
       threadOf: "bot-a",
     });
-    expect(threadIds([ALPHA, unwritten, ALPHA_THREAD], null)).toEqual([
-      "thread-a",
-    ]);
-  });
-
-  it("lists an untitled thread that branched from a message under the new thread fallback", () => {
     const anchored = chat("thread-n", "", {
       chatKind: "thread",
       threadOf: "bot-a",
       anchorMessageId: "message-1",
     });
-    const entries = entriesFor([ALPHA, anchored], null).threads;
-    expect(entries.map((entry) => entry.chatId)).toEqual(["thread-n"]);
-    expect(entries[0].label).toBe("New thread");
-  });
-
-  it("treats an empty anchor message id as no anchor", () => {
     const blank = chat("thread-e", "", {
       chatKind: "thread",
       threadOf: "bot-a",
       anchorMessageId: "",
     });
-    expect(threadIds([ALPHA, blank], null)).toEqual([]);
+    const entries = entriesFor([ALPHA, fresh, anchored, blank], null).threads;
+    expect(entries.map((entry) => entry.chatId).toSorted()).toEqual([
+      "thread-e",
+      "thread-n",
+      "thread-u",
+    ]);
+    expect(entries.map((entry) => entry.label)).toEqual([
+      "New thread",
+      "New thread",
+      "New thread",
+    ]);
   });
 
   it("leaves out an archived thread", () => {
@@ -305,34 +362,72 @@ describe("taskBotMentionEntries threads", () => {
   });
 });
 
-describe("taskBotMentionEntries entry shape", () => {
-  it("builds the same chat mention an Agents row builds", () => {
-    const thread = chat("thread-a", "Alpha thread", {
+describe("taskBotMentionEntries unlisted chats and workers", () => {
+  it("names each unlisted chat by the kind the task panel reads for it", () => {
+    const unwritten = chat("thread-u", "", {
       chatKind: "thread",
       threadOf: "bot-a",
-      parentId: null,
-      updatedAt: 33,
-      archivedAt: null,
+      archivedAt: 5,
     });
-    const { bots, threads } = entriesFor([ALPHA, thread], null);
-    expect(bots).toEqual([
-      chatMentionEntry(ALPHA, {
-        epicId: EPIC_ID,
-        epicTitle: EPIC_TITLE,
-        label: "Alpha",
-        description: EPIC_TITLE,
-      }),
-    ]);
-    expect(threads).toEqual([
-      chatMentionEntry(thread, {
-        epicId: EPIC_ID,
-        epicTitle: EPIC_TITLE,
-        label: "Alpha thread",
-        description: "Alpha",
-      }),
+    const archivedUntitledBot = chat("bot-y", "", {
+      chatKind: "bot",
+      archivedAt: 5,
+    });
+    const untitledWorker = chat("agent-u", "", { parentId: "bot-a" });
+    const { unlisted } = entriesFor(
+      [ALPHA, unwritten, archivedUntitledBot, untitledWorker],
+      null,
+    );
+    expect(unlisted.map((entry) => entry.label)).toEqual([
+      "New thread",
+      "New bot",
+      "Untitled worker",
     ]);
   });
 
+  it("describes an unlisted chat with the task title, not its bot", () => {
+    const { unlisted } = entriesFor([ALPHA, AGENT_OF_ALPHA], null);
+    expect(unlisted.map((entry) => entry.description)).toEqual([EPIC_TITLE]);
+  });
+
+  it("splits what no list shows into workers and the bots and threads left out", () => {
+    const archivedThread = chat("thread-x", "Old", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      archivedAt: 100,
+    });
+    const chats = [ALPHA, ARCHIVED_BOT, AGENT_OF_ALPHA, archivedThread];
+    expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-a", "thread-x"]);
+    expect(workerIds(chats, null)).toEqual(["agent-a"]);
+  });
+
+  it("leaves the box's own chat and its own archived bot out of both", () => {
+    const ownWorker = chat("agent-z", "Zeta helper", { parentId: "bot-z" });
+    const chats = [ARCHIVED_BOT, ownWorker, AGENT_OF_ALPHA, ALPHA];
+    expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-z", "agent-a"]);
+    expect(unlistedIds(chats, "agent-z")).toEqual(["agent-a"]);
+    expect(workerIds(chats, "agent-z")).toEqual(["agent-a"]);
+  });
+
+  it("skips a chat id the task holds no row for", () => {
+    const state = stateOf([ALPHA, AGENT_OF_ALPHA]);
+    const { unlisted } = taskBotMentionEntries({
+      state: {
+        ...state,
+        chats: {
+          ...state.chats,
+          allIds: ["missing", ...state.chats.allIds],
+        },
+      },
+      epicId: EPIC_ID,
+      epicTitle: EPIC_TITLE,
+      currentChatId: null,
+    });
+    expect(unlisted.map((entry) => entry.chatId)).toEqual(["agent-a"]);
+  });
+});
+
+describe("taskBotMentionEntries entry shape", () => {
   it("formats the id and token exactly", () => {
     expect(entriesFor([ALPHA], null).bots).toEqual([
       {
@@ -352,23 +447,21 @@ describe("taskBotMentionEntries entry shape", () => {
   });
 
   it("carries the parent id and marks an archived chat", () => {
-    const entry = chatMentionEntry(
-      chat("agent-x", "X", { parentId: "bot-a", updatedAt: 4, archivedAt: 8 }),
-      {
-        epicId: EPIC_ID,
-        epicTitle: EPIC_TITLE,
-        label: "X",
-        description: "d",
-      },
-    );
-    expect(entry.parentId).toBe("bot-a");
-    expect(entry.updatedAt).toBe(4);
-    expect(entry.archived).toBe(true);
+    const archivedWorker = chat("agent-x", "X", {
+      parentId: "bot-a",
+      updatedAt: 4,
+      archivedAt: 8,
+    });
+    const [entry] = entriesFor([ALPHA, archivedWorker], null).unlisted;
+    expect(entry).toMatchObject({
+      parentId: "bot-a",
+      updatedAt: 4,
+      archived: true,
+    });
   });
 
   it("returns the shared empty result for a task with no chats", () => {
     expect(entriesFor([], null)).toBe(NO_TASK_BOT_MENTION_ENTRIES);
-    expect(NO_TASK_BOT_MENTION_ENTRIES).toEqual({ bots: [], threads: [] });
   });
 });
 
@@ -399,12 +492,10 @@ describe("taskChatMentionEntry", () => {
     expect(entryFor("thread-b", null)).toEqual(row);
   });
 
-  it("names a worker as the Agents category does", () => {
-    const row = epicAgentMentionEntriesFromEpic(
-      stateOf(ALL).chats,
-      EPIC_ID,
-      EPIC_TITLE,
-    ).find((entry) => entry.chatId === "agent-a");
+  it("names a worker as the Workers category does", () => {
+    const row = entriesFor(ALL, null).workers.find(
+      (entry) => entry.chatId === "agent-a",
+    );
     expect(row).toBeDefined();
     expect(entryFor("agent-a", null)).toEqual(row);
   });
@@ -429,5 +520,35 @@ describe("taskChatMentionEntry", () => {
 
   it("offers nothing for a chat the task does not hold", () => {
     expect(entryFor("elsewhere", null)).toBeNull();
+  });
+});
+
+describe("chatMentionableInBox", () => {
+  it("allows any chat when the box has no chat yet", () => {
+    const state = stateOf(ALL);
+    expect(chatMentionableInBox(state, "bot-a", null)).toBe(true);
+    expect(chatMentionableInBox(state, "thread-b", null)).toBe(true);
+    expect(chatMentionableInBox(state, "agent-a", null)).toBe(true);
+  });
+
+  it("forbids the box's own chat and its own bot (including from a thread or worker)", () => {
+    const state = stateOf(ALL);
+    expect(chatMentionableInBox(state, "bot-a", "bot-a")).toBe(false);
+    expect(chatMentionableInBox(state, "thread-b", "thread-b")).toBe(false);
+    expect(chatMentionableInBox(state, "agent-a", "agent-a")).toBe(false);
+    expect(chatMentionableInBox(state, "bot-b", "thread-b")).toBe(false);
+    expect(chatMentionableInBox(state, "bot-a", "agent-a")).toBe(false);
+    expect(chatMentionableInBox(state, "bot-a", "agent-a2")).toBe(false);
+    expect(chatMentionableInBox(state, "bot-b", "agent-t")).toBe(false);
+  });
+
+  it("allows other chats, including a thread or worker in its bot's box, and handles an unloaded parent chain", () => {
+    const orphan = chat("orphan", "Orphan", { parentId: "not-arrived" });
+    const state = stateOf([...ALL, orphan]);
+    expect(chatMentionableInBox(state, "thread-b", "bot-b")).toBe(true);
+    expect(chatMentionableInBox(state, "agent-a", "bot-a")).toBe(true);
+    expect(chatMentionableInBox(state, "bot-a", "bot-b")).toBe(true);
+    expect(chatMentionableInBox(state, "bot-a", "orphan")).toBe(true);
+    expect(chatMentionableInBox(state, "orphan", "orphan")).toBe(false);
   });
 });

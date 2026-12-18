@@ -3,7 +3,7 @@ import { resetChatAttachmentHostSupport } from "@/lib/attachments/use-chat-image
 import { clearTranscriptImageBytesFor } from "@/lib/attachments/transcript-image-bytes-store";
 import {
   resetArtifactAttachmentHostSupport,
-  resetEpicImageFetcherArmAbort,
+  resetEpicImageFetcherIdentity,
 } from "@/lib/attachments/use-attachment-blob-src";
 
 /**
@@ -13,7 +13,7 @@ import {
  * | Map | Keyed with account? | Teardown |
  * | --- | --- | --- |
  * | `imageBlobCache` entries / in-flight fetches | no (host/epic/chat\|artifact) | `clear()` aborts and revokes |
- * | Arm-abort leases | no (epic handle) | reset |
+ * | Artifact image reads | one abort signal per viewer generation | reset |
  * | Artifact host-unsupported probe set | no (hostId+version) | reset |
  * | Chat host-unsupported probe set | no (hostId+version) | reset |
  * | Transcript hydrated index + exclusive queue | per-identity generation, singleton maps | `clearTranscriptImageBytesFor` |
@@ -23,7 +23,7 @@ export function clearImagePathForIdentityTeardown(
   outgoingIdentity: string | null,
 ): Promise<void> {
   imageBlobCache.clear();
-  resetEpicImageFetcherArmAbort();
+  resetEpicImageFetcherIdentity();
   resetArtifactAttachmentHostSupport();
   resetChatAttachmentHostSupport();
   return clearTranscriptImageBytesFor(outgoingIdentity);

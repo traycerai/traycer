@@ -1,3 +1,4 @@
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useQueryClient,
   type QueryClient,
@@ -66,7 +67,14 @@ import {
   createOutcomeIsDecidable,
 } from "@/lib/epics/epic-existence-poll";
 import type { LandingSendDeadline } from "@/lib/epics/held-landing-sends";
-import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
+import {
+  isEpicCreatePendingIntentStep,
+  isEpicCreateTerminalPreChatStep,
+  reportEpicCreateIntentPreChatOutcome,
+  reportEpicCreateRefusal,
+  reportOpeningMismatch,
+  type EpicCreateTerminalPreChatStep,
+} from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
   currentDraftBlobOwnerId,
@@ -79,6 +87,7 @@ import {
   armEpicCreateSeedHoldTimer,
   invalidateBindingListingsExceptHeld,
 } from "@/lib/worktree/pending-epic-create-seeds";
+import type { AnalyticsBlocker } from "@/lib/analytics";
 import {
   Analytics,
   AnalyticsEvent,
@@ -114,6 +123,72 @@ function createAborted(): HostRequestAbortedError {
     method: "epic.create",
     mayHaveDispatched: true,
   });
+}
+
+function terminalPreChatBlocker(
+  step: EpicCreateTerminalPreChatStep,
+): AnalyticsBlocker {
+  if (step.kind === "abandoned") {
+    return step.reason === "create-failed"
+      ? "abandoned:create-failed"
+      : "abandoned:epoch-replaced";
+  }
+  if (step.code === "local-store-unavailable") {
+    return "refused:local-store-unavailable";
+  }
+  return "refused:task-refused";
+}
+
+function createdTaskOf(
+  response: ResponseOfMethod<HostRpcRegistry, "epic.create">,
+): TaskLight | null {
+  if (response.task !== undefined) return response.task;
+  const step = response.intent?.step;
+  if (step !== undefined && "task" in step) return step.task;
+  return null;
+}
+
+function handleEpicCreatePreChatOutcome(input: {
+  readonly response: ResponseOfMethod<HostRpcRegistry, "epic.create">;
+  readonly variables: CreateEpicVariables;
+  readonly ctx: CreateEpicMutationContext;
+  readonly activeHostId: string | null;
+}): boolean {
+  const { response, variables, ctx, activeHostId } = input;
+  if (response.refusal !== undefined) {
+    Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
+      source: "direct_ui",
+      mode: "chat",
+      blocker: `refused:${response.refusal.kind}`,
+    });
+    if (response.refusal.kind === "mismatch") {
+      reportOpeningMismatch(
+        response.refusal,
+        variables.chat?.initialMessage,
+        ctx.hostId,
+        activeHostId,
+      );
+    } else if (response.refusal.kind !== "missing-attachment-bytes") {
+      reportEpicCreateRefusal(response.refusal, ctx.hostId);
+    }
+    return true;
+  }
+  const intentStep = response.intent?.step;
+  if (intentStep === undefined) return false;
+  if (isEpicCreatePendingIntentStep(intentStep)) {
+    reportEpicCreateIntentPreChatOutcome(intentStep, ctx.hostId);
+    return true;
+  }
+  if (isEpicCreateTerminalPreChatStep(intentStep)) {
+    Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
+      source: "direct_ui",
+      mode: "chat",
+      blocker: terminalPreChatBlocker(intentStep),
+    });
+    reportEpicCreateIntentPreChatOutcome(intentStep, ctx.hostId);
+    return true;
+  }
+  return false;
 }
 
 function checkCreateDeadline(deadline: LandingSendDeadline | undefined): void {
@@ -233,15 +308,8 @@ export function useEpicCreateForClient(
     },
     requiredHostMethodVersion: (variables) =>
       createFloorFor(variables.owner ?? null),
-    // The epic this request is MINTING, which makes a replay of the frame the
-    // same create rather than a second one. Only stable because hash-only
-    // content keeps the params byte-identical across that replay - an inlined
-    // create re-encodes megabytes of base64 and would fingerprint differently -
-    // so the key and the by-hash submit are one change, not two.
-    //
-    // GUI ONLY, by construction: host-agent sessions advertise
-    // `capabilities: []` and the transport strips the key there, so the
-    // create-ambiguity fix does not reach the host-to-host path.
+    // The task ID stays stable over transport retries. A create carrying an
+    // opening also compares its original content at the destination.
     idempotencyKey: (variables) => variables.epic.id,
     // The `missing-attachment-bytes` retry, and it lives HERE - inside the
     // mutation function, below every refusal arm - for a reason the arms
@@ -254,9 +322,7 @@ export function useEpicCreateForClient(
     // One re-upload and one re-dispatch, and exactly one: `resolveResponse` is
     // not re-entered for the response `redispatch` returns, so a second refusal
     // is what the arms see. The re-dispatch is under the SAME key on purpose -
-    // the host discards this refusal from its idempotency cache, and without
-    // that discard the cached refusal would replay for the whole 10-minute TTL
-    // because the retry's params are byte-identical.
+    // the host compares the opening with its durable receipt on every retry.
     //
     // NOT the `local-store-unavailable` path. That refusal's remedy is a
     // person's (rebind the store) and its Repair button starts a NEW submit
@@ -353,25 +419,17 @@ export function useEpicCreateForClient(
         };
       },
       onSuccess: (response, variables, ctx) => {
-        // A REFUSAL arrives here, not in `onError`: `epic.create@1.1` carries
-        // it as an optional key on the ordinary response, because the method
-        // had shipped and a discriminated union would have cost a new major. So this success path has to ask whether a
-        // success actually happened.
-        //
-        // Refusal is AUTHORITATIVE. The type permits `refusal` beside a
-        // non-null `roomInfo` - the cost of staying additive - and the host
-        // never emits that pair, so reading the refusal first is what keeps a
-        // shape the host cannot produce from being read as a create.
-        if (response.refusal !== undefined) {
-          Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
-            source: "direct_ui",
-            mode: "chat",
-            blocker: `refused:${response.refusal.kind}`,
-          });
-          if (response.refusal.kind !== "missing-attachment-bytes")
-            reportEpicCreateRefusal(response.refusal, ctx.hostId);
+        if (
+          handleEpicCreatePreChatOutcome({
+            response,
+            variables,
+            ctx,
+            activeHostId: client?.getActiveHostId() ?? null,
+          })
+        ) {
           return;
         }
+        if (variables.chat) void refreshConnectorUsage(queryClient);
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
           mode: "chat",
         });
@@ -405,8 +463,8 @@ export function useEpicCreateForClient(
         // shows up in the history list immediately. The cloud query is
         // otherwise manual-refresh-only (`staleTime: Infinity`).
         if (ctx.userId === null) return;
-        const task = response.task;
-        if (task === null || task === undefined) return;
+        const task = createdTaskOf(response);
+        if (task === null) return;
         patchCreatedTaskIntoCloudTaskCaches(queryClient, ctx, task);
       },
       onError: (error, variables, ctx) => {

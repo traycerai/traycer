@@ -93,7 +93,9 @@ export const CURRENT_TEAM_COMPUTER_METHODS = new Set([
 export const CURRENT_ACCOUNT_WIDE_METHODS = [
   "autoPolicy.get",
   "autoPolicy.set",
+  "epic.listPinned",
   "epic.listTasks",
+  "epic.reorderPinned",
   "host.notifications.cloudFeed.clear",
   "host.notifications.cloudFeed.clearAll",
   "host.notifications.cloudFeed.markAllRead",

@@ -28,6 +28,7 @@ beforeEach(() => {
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
+    groupBy: "none",
     foldedSectionKeys: [],
   });
 });
@@ -38,6 +39,7 @@ afterEach(() => {
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
+    groupBy: "none",
     foldedSectionKeys: [],
   });
 });
@@ -75,6 +77,38 @@ describe("writes", () => {
     useSideTabStripStore.getState().setCollapsed(true);
     const stored: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? "");
     expect(stored).toMatchObject({ state: { widthPx: 320, collapsed: true } });
+  });
+});
+
+describe("groupBy", () => {
+  it("starts as one flat list", () => {
+    expect(useSideTabStripStore.getInitialState().groupBy).toBe("none");
+  });
+
+  it("saves the chosen grouping with the device's other preferences", () => {
+    useSideTabStripStore.getState().setGroupBy("ownership");
+
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: { groupBy: "ownership" },
+    });
+  });
+
+  it("restores a saved grouping", async () => {
+    writeRecord({ widthPx: 280, collapsed: false, groupBy: "environment" });
+    await useSideTabStripStore.persist.rehydrate();
+
+    expect(useSideTabStripStore.getState().groupBy).toBe("environment");
+  });
+
+  it.each([
+    { name: "a grouping this build has no name for", groupBy: "team" },
+    { name: "a value that is not a name", groupBy: 3 },
+    { name: "no grouping at all", groupBy: undefined },
+  ])("reads $name as none", async ({ groupBy }) => {
+    useSideTabStripStore.setState({ groupBy: "environment" });
+    writeRecord({ widthPx: 280, collapsed: false, groupBy });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().groupBy).toBe("none");
   });
 });
 

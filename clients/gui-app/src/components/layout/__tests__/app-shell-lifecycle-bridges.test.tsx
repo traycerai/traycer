@@ -167,12 +167,14 @@ vi.mock("@/components/layout/shell/mobile-nav-drawer", () => ({
   MobileNavDrawer: () => <div data-testid="mobile-nav-drawer-stub" />,
 }));
 
-// The phone's task list mounts the real strip controller and list, which this
-// suite does not exercise; what it asks is which drawer a form mounts.
-vi.mock("@/components/layout/shell/mobile-task-list-drawer", () => ({
-  MobileTaskListDrawer: () => (
-    <div data-testid="mobile-task-list-drawer-stub" />
-  ),
+// Router-dependent like TabStrip: `PhoneTabCommands` mounts `useCloseTabFlow`
+// which reads the router. Keep `PhoneNavDrawer` real so its drawer mount is
+// exercised through the real shell; stub only the commands owner.
+vi.mock("@/components/layout/shell/phone-shell", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/layout/shell/phone-shell")
+  >()),
+  PhoneTabCommands: () => <div data-testid="phone-tab-commands-stub" />,
 }));
 
 // Rendered unconditionally so the surface row's clipping contract can be
@@ -328,7 +330,8 @@ describe("<AppShell /> across a form change", () => {
   async function rotateToStrip(): Promise<void> {
     setRootWidth(root, 400);
     queryClient = renderAppShell();
-    await screen.findByTestId("mobile-task-list-drawer-stub");
+    await screen.findByTestId("mobile-nav-drawer-stub");
+    expect(screen.getByTestId("phone-tab-commands-stub")).not.toBeNull();
     act(() => {
       useSignOutConfirmStore.getState().setOpen(true);
     });
@@ -339,6 +342,9 @@ describe("<AppShell /> across a form change", () => {
       for (const notify of rootResizeObservers) notify();
     });
     await screen.findByTestId("side-tab-strip");
+    // The side strip owns the tab commands in strip forms, so portrait's owner
+    // unmounts and there is never more than one.
+    expect(screen.queryByTestId("phone-tab-commands-stub")).toBeNull();
   }
 
   // The installed app mounts a drawer beside the strip so the edge swipe still
@@ -355,7 +361,6 @@ describe("<AppShell /> across a form change", () => {
 
     await rotateToStrip();
 
-    expect(screen.queryByTestId("mobile-task-list-drawer-stub")).toBeNull();
     expect(screen.queryByTestId("mobile-nav-drawer-stub")).toBeNull();
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
   });

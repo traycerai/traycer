@@ -14,6 +14,7 @@
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -28,7 +29,11 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { useTabStripController } from "@/components/layout/tabs/tab-strip-controller";
+import {
+  useTabStripController,
+  type TabStripController,
+} from "@/components/layout/tabs/tab-strip-controller";
+import { toast } from "sonner";
 import { TabStrip } from "@/components/layout/tabs/tab-strip";
 import { TabContextMenuContent } from "@/components/layout/tabs/tab-strip-context-menu";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -63,6 +68,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   recordNegotiatedHostManifest,
@@ -83,7 +89,6 @@ import {
 } from "@/lib/host/test-support/selection-authority-fixture";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   cloudEpicTasksQueryKey,
   LIST_CLOUD_TASKS_REQUEST,
@@ -97,6 +102,7 @@ import {
   taskContextsAt14,
   type TaskContextScenarioAt14,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const pinBinding = vi.hoisted(
   (): {
@@ -272,15 +278,6 @@ function openEpicTab(id: string): void {
   });
 }
 
-const inertTaskStreamFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 class PoolMenuRunnerHost extends MockRunnerHost {
   override readonly poolBaseUrl = poolEntry.websocketUrl ?? "";
 }
@@ -293,10 +290,7 @@ function registerTaskSession(epicId: string, hostId: string): void {
   const handle = openStoreForTest({
     epicId,
     userId: "synthetic-tab-viewer",
-    factories: {
-      streamClientFactory: inertTaskStreamFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handleHostIds.set(handle, hostId);
@@ -306,8 +300,10 @@ function registerTaskSession(epicId: string, hostId: string): void {
 function PoolTaskMenuPresentation(props: {
   readonly epicId: string;
   readonly existingReading?: TaskPinnedState | null;
+  readonly onController?: (controller: TabStripController) => void;
 }): ReactNode {
   const controller = useTabStripController();
+  props.onController?.(controller);
   const tab = controller.tabs.find(
     (candidate): candidate is Extract<HeaderTab, { kind: "epic" }> =>
       candidate.kind === "epic" && candidate.epicId === props.epicId,
@@ -362,7 +358,7 @@ function ComputerContextTaskMenuPresentation(props: {
   );
 }
 
-async function selectPoolMenuPeers(
+function selectPoolMenuPeers(
   windowPeer: "pool" | "personal" | "team",
   taskPeer: "pool" | "personal" | "team" | null,
   includeLocalSelection: boolean,
@@ -402,17 +398,11 @@ async function selectPoolMenuPeers(
     localHostId: selectionLocalHostId,
     readyComputers: [
       ...(windowComputer === null ? [] : [windowComputer.hostId]),
-      ...(includeLocalSelection ? [localEntry.hostId] : []),
     ],
     pool: "ready",
   });
   const windowSelection =
-    windowComputer === null
-      ? selection.openPool()
-      : await selection.activate(windowComputer.hostId).then((result) => {
-          expect(result).toEqual({ ok: true });
-          return selection.snapshot();
-        });
+    windowComputer === null ? selection.openPool() : selection.snapshot();
   expect(windowSelection.servingPeer).toMatchObject(
     windowComputer === null
       ? { kind: "pool" }
@@ -426,23 +416,23 @@ function recordPoolMenuManifests(
   includeLocalSelection: boolean,
 ): void {
   recordNegotiatedHostManifest(POOL_HOST_ID, {
-    "epic.listTasks": { major: 1, minor: 6 },
+    "epic.listTasks": { major: 1, minor: 11 },
     "epic.setPinned": { major: 1, minor: 1 },
   });
   for (const hostId of remoteHostIds) {
     const manifest = {
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "epic.setPinned": { major: 1, minor: 1 },
       ...(hostId === teamSandboxEntry.hostId
         ? {}
-        : { "epic.listTasks": { major: 1, minor: 6 } }),
+        : { "epic.listTasks": { major: 1, minor: 11 } }),
     };
     recordNegotiatedHostManifest(hostId, manifest);
   }
   if (includeLocalSelection) {
     recordNegotiatedHostManifest(localEntry.hostId, {
-      "epic.getTaskContexts": { major: 1, minor: 4 },
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.setPinned": { major: 1, minor: 1 },
     });
   }
@@ -461,6 +451,7 @@ async function mountPoolOnlyTaskMenu(options: {
 }): Promise<{
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly selection: SelectionAuthorityFixture;
+  readonly getController: () => TabStripController;
 }> {
   const {
     epicId,
@@ -475,7 +466,7 @@ async function mountPoolOnlyTaskMenu(options: {
   } = options;
   const userId = "synthetic-tab-viewer";
   const { selection, localProcessEntry, remoteEntries, taskComputer } =
-    await selectPoolMenuPeers(windowPeer, taskPeer, includeLocalSelection);
+    selectPoolMenuPeers(windowPeer, taskPeer, includeLocalSelection);
   const plan = routing.createHostRpcTierPlan(poolEntry);
   vi.spyOn(routing, "readProcessHostRpcTierPlan").mockReturnValue(plan);
   useAuthStore.getState().setSignedIn(
@@ -642,6 +633,10 @@ async function mountPoolOnlyTaskMenu(options: {
   else if (taskComputer !== null)
     registerTaskSession(epicId, taskComputer.hostId);
   else if (livePoolSession) registerPoolTaskSession(epicId);
+  let latestController: TabStripController | null = null;
+  const captureController = (captured: TabStripController): void => {
+    latestController = captured;
+  };
   render(
     <RouterProvider
       router={buildRouter(
@@ -649,12 +644,24 @@ async function mountPoolOnlyTaskMenu(options: {
         windowPeer === "personal" ? (
           <ComputerContextTaskMenuPresentation epicId={epicId} />
         ) : (
-          <PoolTaskMenuPresentation epicId={epicId} />
+          <PoolTaskMenuPresentation
+            epicId={epicId}
+            onController={captureController}
+          />
         ),
       )}
     />,
   );
-  return { messenger, selection };
+  return {
+    messenger,
+    selection,
+    getController: () => {
+      if (latestController === null) {
+        throw new Error("TabStripController was not mounted");
+      }
+      return latestController;
+    },
+  };
 }
 
 async function renderAt(path: string): Promise<HTMLElement> {
@@ -721,7 +728,6 @@ describe("useTabStripController", () => {
         readyComputers: [localEntry.hostId, personalRemoteEntry.hostId],
         pool: configured ? "ready" : "disabled",
       });
-      expect(await selection.activate(localEntry.hostId)).toEqual({ ok: true });
       expect(selection.snapshot().servingPeer).toEqual({
         kind: "computer",
         hostId: localEntry.hostId,
@@ -940,7 +946,7 @@ describe("useTabStripController", () => {
           ),
         ).toBe(true);
       });
-      expect(pin.textContent).toBe("Pin Task in History");
+      expect(pin.textContent).toBe("Pin");
       fireEvent.click(pin);
 
       await waitFor(() => {
@@ -983,7 +989,7 @@ describe("useTabStripController", () => {
         ),
       ).toBe(true);
     });
-    expect(pin.textContent).toBe("Unpin Task in History");
+    expect(pin.textContent).toBe("Unpin");
     fireEvent.click(pin);
 
     await waitFor(() => {
@@ -1021,7 +1027,7 @@ describe("useTabStripController", () => {
         ),
       ).toBe(true);
     });
-    expect(pin.textContent).toBe("Pin Task in History");
+    expect(pin.textContent).toBe("Pin");
     expect(
       messenger.calls.filter((call) => call.method === "epic.listTasks"),
     ).toEqual([]);
@@ -1046,10 +1052,10 @@ describe("useTabStripController", () => {
 
     fireEvent.contextMenu(await screen.findByText("Open task menu"));
     const reopenedPin = await screen.findByTestId(`tab-pin-history-${epicId}`);
-    expect(reopenedPin.textContent).toBe("Unpin Task in History");
+    expect(reopenedPin.textContent).toBe("Unpin");
   });
 
-  it("re-reads the computer context when the window is re-pointed with the task menu open", async () => {
+  it("re-reads the computer context when the local target becomes the serving peer", async () => {
     const epicId = "personal-window-repointed-pool-task";
     const { messenger, selection } = await mountPoolOnlyTaskMenu({
       epicId,
@@ -1072,12 +1078,19 @@ describe("useTabStripController", () => {
         ),
       ).toBe(true);
     });
-    expect(pin.textContent).toBe("Pin Task in History");
+    expect(pin.textContent).toBe("Pin");
     expect(
       messenger.calls.filter((call) => call.method === "epic.listTasks"),
     ).toEqual([]);
 
-    expect(await selection.activate(localEntry.hostId)).toEqual({ ok: true });
+    act(() => {
+      selection.connectComputer(localEntry.hostId);
+      selection.advance(RETURN_TO_TARGET_STABILITY_MS);
+    });
+    expect(selection.snapshot()).toMatchObject({
+      targetHostId: localEntry.hostId,
+      servingPeer: { kind: "computer", hostId: localEntry.hostId },
+    });
     await waitFor(() => {
       expect(
         messenger.calls.some(
@@ -1086,7 +1099,7 @@ describe("useTabStripController", () => {
             call.authority.endpoint.hostId === localEntry.hostId,
         ),
       ).toBe(true);
-      expect(pin.textContent).toBe("Pin Task in History");
+      expect(pin.textContent).toBe("Pin");
     });
 
     fireEvent.click(pin);
@@ -1152,6 +1165,91 @@ describe("useTabStripController", () => {
     }
   });
 
+  it("dispatches Unpin and Undo to the epic.listPinned serving tier for a restored pinned open tab with no live session in a pool build, and drops mismatched or unpinned readings", async () => {
+    const epicId = "pool-restored-pinned-open-tab";
+    const toastSpy = vi.spyOn(toast, "success");
+    const { messenger, getController } = await mountPoolOnlyTaskMenu({
+      epicId,
+      listed: false,
+      livePoolSession: false,
+    });
+    await screen.findByText("Open task menu");
+    expect(sessions.getEpicSessionHostId(epicId)).toBeNull();
+
+    // 1. Serving tier mismatch drops the dispatch.
+    act(() => {
+      getController().onSetTaskPinned(epicId, false, "Restored task", {
+        pinned: true,
+        pinnedKnown: true,
+        home: undefined,
+        hostId: "host-other",
+      });
+    });
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.setPinned"),
+    ).toEqual([]);
+
+    // 2. Unpinned reading drops the dispatch.
+    act(() => {
+      getController().onSetTaskPinned(epicId, true, "Restored task", {
+        pinned: false,
+        pinnedKnown: true,
+        home: undefined,
+        hostId: POOL_HOST_ID,
+      });
+    });
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.setPinned"),
+    ).toEqual([]);
+
+    // 3. Matching pinnedPeerId dispatches Unpin to POOL_HOST_ID and Undo re-pins to POOL_HOST_ID.
+    act(() => {
+      getController().onSetTaskPinned(epicId, false, "Restored task", {
+        pinned: true,
+        pinnedKnown: true,
+        home: undefined,
+        hostId: POOL_HOST_ID,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        messenger.calls.filter((call) => call.method === "epic.setPinned"),
+      ).toHaveLength(1);
+    });
+    expect(
+      messenger.calls.find((call) => call.method === "epic.setPinned"),
+    ).toMatchObject({
+      authority: { endpoint: { hostId: POOL_HOST_ID } },
+      params: { epicId, pinned: false },
+    });
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledTimes(1);
+    });
+    const [message, options] = toastSpy.mock.calls[0] ?? [];
+    expect(message).toBe("Unpinned \u201CRestored task\u201D");
+    const action = options?.action;
+    if (!isToastAction(action)) {
+      throw new Error("expected Undo action on toast.success");
+    }
+    expect(action.label).toBe("Undo");
+    act(() => {
+      action.onClick();
+    });
+
+    await waitFor(() => {
+      expect(
+        messenger.calls.filter((call) => call.method === "epic.setPinned"),
+      ).toHaveLength(2);
+    });
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.setPinned")[1],
+    ).toMatchObject({
+      authority: { endpoint: { hostId: POOL_HOST_ID } },
+      params: { epicId, pinned: true },
+    });
+  });
+
   it("keeps one live registration per id under the real header strip", async () => {
     openEpicTab("e-a");
     render(<RouterProvider router={buildRouter("/elsewhere", <TabStrip />)} />);
@@ -1190,3 +1288,15 @@ describe("useTabStripController", () => {
     expect(list.getAttribute("data-dialogs-returned")).toBe("true");
   });
 });
+
+function isToastAction(
+  value: unknown,
+): value is { readonly label: unknown; readonly onClick: () => void } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "label" in value &&
+    "onClick" in value &&
+    typeof value.onClick === "function"
+  );
+}

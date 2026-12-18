@@ -3,40 +3,33 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
-import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
+import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { TabCustomizations } from "@/stores/tabs/tab-groups";
 import type { TabRef } from "@/stores/tabs/types";
 import {
   FIXTURE_ORGANIZATION_OWNER_ID,
-  organizationCustomization,
-  organizationGroup,
+  seedTaskLabelColors,
 } from "./organization-seed";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The tabs the real-Chrome side-strip fixtures open, written through the
  * product's own stores the way a restored window holds them: six task tabs,
- * one of them a split pair, three of them in one named group, three with a
- * tab colour, and one with an unread failure so a status badge sits on its
- * tile. The canvas fixture adds the layout session's own tab and makes it the
- * active one, which is what a session holds. The group and every appearance
- * are the account's, stamped as the organization projection stamps them
- * (`organization-seed.ts`), because that is the only kind the strip draws.
+ * one of them a split pair, three with a label colour, and one with an unread
+ * failure so a status badge sits on its tile. The canvas fixture adds the
+ * layout session's own tab and makes it the active one, which is what a
+ * session holds. The labels are the account's (`organization-seed.ts`).
  *
- * Nothing here draws a row: every row, tile, badge and group block the drivers
- * measure is the real `SideTabStrip` reading these stores.
+ * Nothing here draws a row: every row, tile and badge the drivers measure is
+ * the real `SideTabStrip` reading these stores.
  */
 
-/** `Alpha` and the `[Beta | Gamma]` pair share the group; the pair is the group's last item. */
-const SEED_GROUP_ID = "fixture-group";
-const SEED_GROUP_COLOR = "#8ab4f8";
 /** The tab whose tile carries the failure badge. */
 const SEED_BADGED_EPIC_ID = "fixture-delta";
 
@@ -83,42 +76,15 @@ export function seedSideStripTabs(sessionTab: boolean): void {
     loneItem(zeta),
   ];
   if (sessionTab) items.push(loneItem(SAMPLE_WORKSPACE_REF));
-  const customizations: TabCustomizations = {
-    [tabRefKey(alpha)]: organizationCustomization({
-      color: "#81c995",
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(beta)]: organizationCustomization({
-      color: null,
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(gamma)]: organizationCustomization({
-      color: "#c58af9",
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(delta)]: organizationCustomization({
-      color: "#fcad70",
-      icon: null,
-      groupId: null,
-    }),
-  };
+  seedTaskLabelColors(alpha, ["#81c995"]);
+  seedTaskLabelColors(gamma, ["#c58af9"]);
+  seedTaskLabelColors(delta, ["#fcad70"]);
   useTabsStore.setState({
     version: 2,
     items,
     activeItemId: tabItemId(sessionTab ? SAMPLE_WORKSPACE_REF : epsilon),
     stripOrder: sessionTab ? [...refs, SAMPLE_WORKSPACE_REF] : refs,
     systemTabs: { history: null, settings: null },
-    groups: {
-      [SEED_GROUP_ID]: organizationGroup({
-        name: "Work",
-        color: SEED_GROUP_COLOR,
-        collapsed: false,
-      }),
-    },
-    customizations,
   });
   seedFailureBadge();
 }
@@ -231,10 +197,8 @@ function feedRow(input: {
 /**
  * The Activity view with every section: two tasks waiting on the person (an
  * approval and a reply), one finished and one failed and unread, three working
- * (the current one, one with two agents, one with one) and three idle. The
- * "Work" group holds Host watcher fix (working) and Layout persist schema and
- * Launch notes (idle), so it is split across Working and Idle; Launch has an
- * icon and a colour of its own, and the group's colour is the one it draws.
+ * (the current one, one with two agents, one with one) and three idle. GUI
+ * sidebar redesign and Launch notes each have a label colour.
  * Written through the product's own stores, as `seedSideStripTabs` is: the
  * strip draws all of it, reading the cloud feed, so the fixture mounts it in
  * the `cloud` feed mode. With `longTitles`, Staging's title and the agent its
@@ -267,42 +231,14 @@ export function seedSideStripSections(longTitles: boolean): void {
     launch,
     react,
   ];
-  const customizations: TabCustomizations = {
-    [tabRefKey(gui)]: organizationCustomization({
-      color: "#f07a6a",
-      icon: null,
-      groupId: null,
-    }),
-    [tabRefKey(hostWatcher)]: organizationCustomization({
-      color: null,
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(layout)]: organizationCustomization({
-      color: null,
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(launch)]: organizationCustomization({
-      color: "#3fb8a8",
-      icon: "🚀",
-      groupId: SEED_GROUP_ID,
-    }),
-  };
+  seedTaskLabelColors(gui, ["#f07a6a"]);
+  seedTaskLabelColors(launch, ["#3fb8a8"]);
   useTabsStore.setState({
     version: 2,
     items: refs.map(loneItem),
     activeItemId: tabItemId(gui),
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
-    groups: {
-      [SEED_GROUP_ID]: organizationGroup({
-        name: "Work",
-        color: SEED_GROUP_COLOR,
-        collapsed: false,
-      }),
-    },
-    customizations,
   });
   __setAgentActivityStateForTests(
     {
@@ -345,52 +281,6 @@ export function seedSideStripSections(longTitles: boolean): void {
       }),
     ],
     summary: { totalCount: 4, unreadCount: 4, attentionCount: 2 },
-    version: 1,
-  });
-}
-
-/**
- * The owner's grouping report: the Activity view with only Idle, holding
- * Cookie sync perf, a group of one (GUI sidebar redesign, the current task),
- * React UI performance and Start page, in that order. No task is working or
- * waiting, so every one is idle.
- */
-export function seedSideStripIdleGroup(): void {
-  const refs = [
-    epicRef("Cookie sync perf"),
-    epicRef("GUI sidebar redesign"),
-    epicRef("React UI performance"),
-    epicRef("Start page"),
-  ];
-  const gui = refs[1];
-  useTabsStore.setState({
-    version: 2,
-    items: refs.map(loneItem),
-    activeItemId: tabItemId(gui),
-    stripOrder: refs,
-    systemTabs: { history: null, settings: null },
-    groups: {
-      [SEED_GROUP_ID]: organizationGroup({
-        name: "group",
-        color: "#ff8bcb",
-        collapsed: false,
-      }),
-    },
-    customizations: Object.fromEntries(
-      refs.map((ref) => [
-        tabRefKey(ref),
-        organizationCustomization({
-          color: null,
-          icon: null,
-          groupId: ref === gui ? SEED_GROUP_ID : null,
-        }),
-      ]),
-    ),
-  });
-  __setAgentActivityStateForTests({}, "local", "connected");
-  useCloudNotificationsStore.getState().applySnapshot({
-    rows: [],
-    summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
     version: 1,
   });
 }
@@ -446,8 +336,6 @@ export function seedSideStripPairs(): void {
       },
       settings: null,
     },
-    groups: {},
-    customizations: {},
   });
   __setAgentActivityStateForTests({}, "local", "connected");
   useCloudNotificationsStore.getState().applySnapshot({
@@ -500,15 +388,6 @@ export function seedSideStripPairOutcomes(): void {
   });
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** A session for `epicId` holding `chats` (id, title), so the strip names its agents. */
 function warmEpic(
   epicId: string,
@@ -517,10 +396,7 @@ function warmEpic(
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const byId: Record<string, ChatProjection> = {};
@@ -557,10 +433,7 @@ function openEditableSession(epicId: string): void {
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handle.store.setState({
@@ -697,8 +570,6 @@ export function seedSideStripLongList(): void {
     activeItemId: tabItemId(refs[4] ?? refs[0]),
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
-    groups: {},
-    customizations: {},
   });
   writeLongList();
 }
@@ -759,8 +630,6 @@ export function seedSideStripMarks(named: boolean): void {
     activeItemId: tabItemId(everything),
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
-    groups: {},
-    customizations: {},
   });
   const agents = (
     prefix: string,

@@ -32,6 +32,7 @@ import {
   providerIdSchemaV80,
   providerIdSchemaV91,
   providerProfileRateLimitStatusSchema,
+  providerLocalSignInStatusSchema,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   degradeProviderRateLimitsToV151,
@@ -83,10 +84,9 @@ export type AgentListProviderProfilesRequest = z.infer<
 /**
  * One selectable row: the harness's provider's ambient login, or one of its
  * managed profiles. Deliberately narrow - a projection of `ProviderProfile`
- * (`provider-schemas.ts`), not a reuse of its wire type - so email, account
- * UUID, tier identity, config paths, environment overrides, CLI candidates,
- * and credential-derived labels never reach an agent. See the A2A
- * profile-awareness ticket's guardrails.
+ * (`provider-schemas.ts`). Agents get managed profile names and may see a
+ * masked email for a local sign-in. The projection omits raw account identity,
+ * config paths, environment overrides and CLI candidates.
  *
  * `selection.kind` (`ambient` | `profile`) is the sole ambient-vs-managed
  * discriminant - there is deliberately no separate `kind` field, so a row
@@ -108,10 +108,15 @@ export type AgentProviderProfileSummary = z.infer<
   typeof agentProviderProfileSummarySchema
 >;
 
-export const agentListProviderProfilesResponseSchema = lazySchema(() =>
+const agentListProviderProfilesResponseSchemaV7 = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
     profiles: z.array(agentProviderProfileSummarySchema),
+  }),
+);
+export const agentListProviderProfilesResponseSchema = lazySchema(() =>
+  agentListProviderProfilesResponseSchemaV7.extend({
+    localSignInStatus: providerLocalSignInStatusSchema.optional(),
   }),
 );
 export type AgentListProviderProfilesResponse = z.infer<
@@ -290,7 +295,24 @@ export const agentListProviderProfilesV70 = defineRpcContract({
   method: "agent.listProviderProfiles",
   schemaVersion: { major: 7, minor: 0 } as const,
   requestSchema: agentListProviderProfilesRequestSchema,
+  responseSchema: agentListProviderProfilesResponseSchemaV7,
+});
+
+export const agentListProviderProfilesV71 = defineRpcContract({
+  method: "agent.listProviderProfiles",
+  schemaVersion: { major: 7, minor: 1 } as const,
+  requestSchema: agentListProviderProfilesRequestSchema,
   responseSchema: agentListProviderProfilesResponseSchema,
+});
+
+export const agentListProviderProfilesUpgradeV70ToV71 = defineUpgradePath<
+  typeof agentListProviderProfilesV70,
+  typeof agentListProviderProfilesV71
+>({
+  from: { major: 7, minor: 0 },
+  to: { major: 7, minor: 1 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const agentListProviderProfilesUpgradeV60ToV70 = defineUpgradePath<
@@ -303,11 +325,11 @@ export const agentListProviderProfilesUpgradeV60ToV70 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const agentListProviderProfilesDowngradeV70ToV60 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV60 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV60
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -330,11 +352,11 @@ export const agentListProviderProfilesDowngradeV70ToV60 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV50 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV50 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV50
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -357,11 +379,11 @@ export const agentListProviderProfilesDowngradeV70ToV50 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV40 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV40 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV40
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -381,11 +403,11 @@ export const agentListProviderProfilesDowngradeV70ToV40 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV30 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV30 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV30
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -405,11 +427,11 @@ export const agentListProviderProfilesDowngradeV70ToV30 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV20 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV20 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV20
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -429,11 +451,11 @@ export const agentListProviderProfilesDowngradeV70ToV20 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV10 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV10 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV10
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {

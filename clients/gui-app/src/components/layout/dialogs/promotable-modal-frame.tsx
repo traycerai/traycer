@@ -61,7 +61,7 @@ const FRAME_CONTENT_CLASS =
 /**
  * Shared floating-modal chrome for the system overlays (Settings, History):
  * dimmed overlay, centered frame, and a title bar with Close and, for a
- * surface that can also be a tab (History), "Open as tab". Callers supply the
+ * surface that can also be a tab (Settings, History), "Open as tab". Callers supply the
  * sizing and body.
  *
  * Render inside a `<DialogPrimitive.Root>` whose open state the caller owns.
@@ -158,8 +158,8 @@ export function PromotableModalFrame(
           </DialogPrimitive.Title>
           <div className="ml-auto flex min-w-0 items-center gap-1">
             {props.headerActions}
-            {/* No promote on phones: the strip-tab surface it opens isn't
-                mobile-ready, and below md the modal is already full-screen. */}
+            {/* No promote on phones: below md the modal is already
+                full-screen. */}
             {props.promote === null ? null : (
               <Button
                 type="button"

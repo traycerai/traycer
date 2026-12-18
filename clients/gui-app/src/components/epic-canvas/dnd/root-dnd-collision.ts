@@ -17,14 +17,13 @@ import {
   COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
-  TASK_PANEL_CHAT_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
   isRecord,
   readComposerAttachmentDropTargetData,
   readEpicCanvasDragSourceData,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropTargetData,
-  type EpicCanvasTaskPanelChatDragData,
+  type EpicCanvasSidebarNodeDragData,
   type PointLike,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
@@ -38,29 +37,26 @@ import {
 import { TOP_LEVEL_FILLABLE_TARGET } from "@/components/layout/tabs/top-level-tab-dnd";
 
 /**
- * The task-panel row payload of the drag in flight, under its active id
- * (which embeds the row's occurrence). Written only by the root provider at
- * drag start, and cleared by it at drag end, at drag cancel and when it
- * unmounts, so a later drag never reads an earlier one's payload.
+ * The payload of a task panel bot or thread row's drag in flight
+ * (`chatRow`), under its active id (which embeds the row's occurrence).
+ * Written only by the root provider at drag start, and cleared by it at drag
+ * end, at drag cancel and when it unmounts, so a later drag never reads an
+ * earlier one's payload.
  */
-let keptTaskPanelChatDrag: {
+let keptMentionOnlyDrag: {
   readonly activeId: string;
-  readonly source: EpicCanvasTaskPanelChatDragData;
+  readonly source: EpicCanvasSidebarNodeDragData;
 } | null = null;
 
-export function keepTaskPanelChatDragSource(
+export function keepMentionOnlyDragSource(
   activeId: string,
-  source: EpicCanvasTaskPanelChatDragData,
+  source: EpicCanvasSidebarNodeDragData,
 ): void {
-  keptTaskPanelChatDrag = { activeId, source };
+  keptMentionOnlyDrag = { activeId, source };
 }
 
-export function keptTaskPanelChatDragSource(): EpicCanvasTaskPanelChatDragData | null {
-  return keptTaskPanelChatDrag?.source ?? null;
-}
-
-export function clearKeptTaskPanelChatDragSource(): void {
-  keptTaskPanelChatDrag = null;
+export function clearKeptMentionOnlyDragSource(): void {
+  keptMentionOnlyDrag = null;
 }
 
 /**
@@ -69,17 +65,14 @@ export function clearKeptTaskPanelChatDragSource(): void {
  * registry (resolved by the sensor at pointer-down); every other source
  * attaches its payload directly.
  *
- * A task-panel row's payload is the one kept at drag start, for the whole
- * gesture: the row can unmount during its own drag (archiving it moves it to
- * another list), when dnd-kit answers with empty default data, or stay
- * mounted while its chat's owner or host changes, when dnd-kit answers with
- * the row's latest payload. The drop resolves the chat again from the kept
- * identity, so neither can stand in for what was dragged.
+ * A task panel chat row's payload is the one kept at drag start, for the whole
+ * gesture: a task panel row can unmount during its own drag (archiving it
+ * moves it to another list), when dnd-kit answers with empty default data.
  */
 export function readActiveDragSource(
   active: Active,
 ): EpicCanvasDragSourceData | null {
-  const kept = keptTaskPanelChatDrag;
+  const kept = keptMentionOnlyDrag;
   if (kept !== null && kept.activeId === String(active.id)) {
     return kept.source;
   }
@@ -127,6 +120,7 @@ const CANVAS_TARGET_KINDS: ReadonlyArray<EpicRootDropTargetKind> = [
 const SIDEBAR_NODE_TARGET_KINDS: ReadonlyArray<EpicRootDropTargetKind> = [
   ...CANVAS_TARGET_KINDS,
   "sidebar-reparent-row",
+  "sidebar-reparent-folder",
   "sidebar-reparent-panel",
 ];
 
@@ -137,6 +131,11 @@ function targetKindsForSource(
   if (sourceKind === null) return [];
   if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly) {
     return [COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
+  }
+  // A task panel chat row opens where an artifact row opens, but has no
+  // parent in the artifact tree to change, so no reparent targets.
+  if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
+    return [...CANVAS_TARGET_KINDS, COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
   }
   if (sourceKind === HEADER_TAB_DND_TYPE) {
     return [HEADER_TAB_SLOT_DND_TYPE, TOP_LEVEL_FILLABLE_TARGET];
@@ -150,10 +149,7 @@ function targetKindsForSource(
   if (EPIC_CANVAS_DND_SOURCE_TYPES.includes(sourceKind)) {
     return [...CANVAS_TARGET_KINDS, COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
   }
-  if (
-    sourceKind === WORKSPACE_FOLDER_DND_TYPE ||
-    sourceKind === TASK_PANEL_CHAT_DND_TYPE
-  ) {
+  if (sourceKind === WORKSPACE_FOLDER_DND_TYPE) {
     return [COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
   }
   return [];
@@ -176,11 +172,13 @@ const TARGET_KIND_PRIORITY = {
   "left-panel-rail-list": 4,
   "left-panel-body": 5,
   "artifact-tab-group-body": 6,
-  // Sidebar reparent targets: the row beats the panel so hovering a row picks
-  // the row and only true empty space picks the panel (root drop). Sidebar and
-  // canvas occupy disjoint regions, so ranking below the canvas chrome is moot
-  // for cross-group overlaps - only row-vs-panel matters.
+  // Sidebar reparent targets: a row (or a folder row, which refuses the
+  // drop) beats the panel, so hovering a row picks the row and only true
+  // empty space picks the panel (root drop). Sidebar and canvas occupy
+  // disjoint regions, so ranking below the canvas chrome is moot for
+  // cross-group overlaps - only row-vs-panel matters.
   "sidebar-reparent-row": 7,
+  "sidebar-reparent-folder": 7,
   "sidebar-reparent-panel": 8,
 } as const satisfies Record<EpicRootDropTargetKind, number>;
 

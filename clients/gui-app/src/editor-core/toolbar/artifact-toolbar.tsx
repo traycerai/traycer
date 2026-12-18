@@ -23,7 +23,6 @@ import {
   ListTodo,
   Link,
   MessageSquarePlus,
-  MessageSquareShare,
   Quote,
   Strikethrough,
 } from "lucide-react";
@@ -80,10 +79,13 @@ export interface ArtifactCommentAction {
   readonly onStart: () => void;
 }
 
-export interface ArtifactQuoteAction {
-  /** Freeze the current selection and open the send-to-chat picker over it.
-   *  The host wires this to its tile-scoped quote snapshot. */
-  readonly onStart: () => void;
+export interface ArtifactSendToAction {
+  /**
+   * The host's Send to button for the selection. Its list opens inside
+   * `menuContainer`, the bar itself, so focus can move into it while the bar
+   * stays open.
+   */
+  readonly render: (menuContainer: HTMLElement | null) => ReactNode;
 }
 
 export interface ArtifactToolbarProps {
@@ -103,14 +105,14 @@ export interface ArtifactToolbarProps {
    */
   readonly commentAction: ArtifactCommentAction | null;
   /**
-   * Pass `null` for tiles whose content cannot be quoted into a chat. When
-   * non-null, the bar shows the Send to agent action beside Comment, under the
-   * same rules.
+   * Pass `null` for tiles whose content cannot be sent to a chat. When
+   * non-null, the bar shows the Send to button beside Comment, under the same
+   * rules.
    */
-  readonly quoteAction: ArtifactQuoteAction | null;
+  readonly sendToAction: ArtifactSendToAction | null;
   /**
    * Hide the selection bubble while a higher-priority selection surface owns
-   * the range, e.g. the comment draft composer or the send-to-chat picker.
+   * the range, e.g. the comment draft composer or the link popover.
    * This keeps the interaction model single-modal: selection menu -> one
    * follow-up surface, never both.
    */
@@ -174,12 +176,11 @@ const TOOLBAR_EDGE_INSET_PX = 16;
  *   They are not rendered at all for a viewer, nor inside a code block where
  *   the schema would reject them - dead, disabled buttons are exactly the
  *   width a narrow tile cannot spare.
- * - ACTIONS (labeled `ToolbarActionButton`s: Comment, Send to agent) apply to
- *   any selection anyone can make, code included. They carry their words on
- *   screen because two speech-bubble icons are not tellable apart otherwise,
- *   and the words are the last thing this bar gives up: when the tile is too
- *   narrow for everything, the formatting groups fold into one "Aa" overflow
- *   menu first.
+ * - ACTIONS (Comment, and the host's Send to button) apply to any selection
+ *   anyone can make, code included. They carry their words on screen because
+ *   two speech-bubble icons are not tellable apart otherwise, and the words
+ *   are the last thing this bar gives up: when the tile is too narrow for
+ *   everything, the formatting groups fold into one "Aa" overflow menu first.
  *
  * Active state is driven by the attachment-scoped selector so the subscription stays
  * selector-scoped; the host editor sets `shouldRerenderOnTransaction: false`
@@ -195,7 +196,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     className,
     scrollTarget,
     commentAction,
-    quoteAction,
+    sendToAction,
     suppressBubbleMenu,
   } = props;
 
@@ -215,7 +216,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     () => editor.isEditable,
     () => false,
   );
-  const hasActions = commentAction !== null || quoteAction !== null;
+  const hasActions = commentAction !== null || sendToAction !== null;
   const showFormatting = editable && state !== null && !state.isCodeBlock;
   const bubbleMenuOptions = useMemo(
     () => createArtifactToolbarOptions(scrollTarget),
@@ -275,7 +276,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     if (canShowToolbar(editor, from, to)) showArtifactToolbar(editor);
   }, [canShowToolbar, editor, suppressBubbleMenu]);
 
-  const { toolbarRef, toolbar, compact } = useCompactToolbar(
+  const { toolbarRef, toolbar, compact, maxWidth } = useCompactToolbar(
     scrollTarget,
     showFormatting,
   );
@@ -308,6 +309,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
           aria-label="Editor formatting"
           data-compact={compact ? "true" : "false"}
           className={className ?? "tc-editor-bubble-menu"}
+          style={maxWidth === null ? undefined : { maxWidth }}
         >
           {showFormatting ? (
             <FormattingControls
@@ -344,22 +346,11 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
                     className="tc-editor-toolbar-action"
                   />
                 ) : null}
-                {quoteAction !== null ? (
-                  <ToolbarActionButton
-                    icon={
-                      <MessageSquareShare
-                        className="size-4"
-                        aria-hidden="true"
-                      />
-                    }
-                    label="Send to agent"
-                    tooltip={null}
-                    aria-haspopup="menu"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => {
-                      readEditorOverlayAnchor(editor, quoteAction.onStart);
-                    }}
-                    className="tc-editor-toolbar-action"
+                {sendToAction !== null ? (
+                  <SendToSlot
+                    editor={editor}
+                    action={sendToAction}
+                    menuContainer={toolbar}
                   />
                 ) : null}
               </div>
@@ -372,13 +363,38 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
 }
 
 /**
- * Decides whether the formatting groups fit beside the actions.
+ * The host's Send to button, there only while the editor has a selection: the
+ * bar stays mounted for the editor's lifetime, and the button reads the task's
+ * chats, which change on every streamed reply.
+ */
+function SendToSlot(props: {
+  readonly editor: Editor;
+  readonly action: ArtifactSendToAction;
+  readonly menuContainer: HTMLElement | null;
+}): ReactNode {
+  const hasSelection = useEditorOverlayState(props.editor, selectHasSelection);
+  return hasSelection === true
+    ? props.action.render(props.menuContainer)
+    : null;
+}
+
+function selectHasSelection({ editor }: { editor: Editor }): boolean {
+  return !editor.state.selection.empty;
+}
+
+/**
+ * Decides whether the formatting groups fit beside the actions, and how wide
+ * the bar may be once they cannot fold any further.
  *
  * The full bar's width is measured whenever it is laid out un-folded, and
  * compared against the tile's scroll container. Folding never re-measures
  * (the folded bar is narrower, and measuring it would keep the bar folded
  * forever), so the remembered full width is the hysteresis: the bar unfolds
  * exactly when the tile is wide enough for what it last measured.
+ *
+ * Once folded, or with no formatting to fold, the bar is held to the tile's
+ * width, and the host's Send to button shortens its recipient's name to fit.
+ * An un-folded bar is never held, so what is measured is its full width.
  */
 function useCompactToolbar(
   scrollTarget: HTMLElement | null,
@@ -387,18 +403,24 @@ function useCompactToolbar(
   readonly toolbarRef: (element: HTMLDivElement | null) => void;
   readonly toolbar: HTMLDivElement | null;
   readonly compact: boolean;
+  /** The width the bar is held to; `null` while it is not held. */
+  readonly maxWidth: number | null;
 } {
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [tooNarrow, setTooNarrow] = useState(false);
+  const [available, setAvailable] = useState<number | null>(null);
   const fullWidthRef = useRef<number | null>(null);
   // Nothing to fold when the formatting groups are not rendered at all.
   const compact = showFormatting && tooNarrow;
 
   useEffect(() => {
-    if (!showFormatting || scrollTarget === null || toolbar === null) return;
+    if (scrollTarget === null || toolbar === null) return;
     // `observe` delivers an initial notification, so the first evaluation
     // happens through the observer rather than as a synchronous state write.
     const evaluate = (): void => {
+      const width = scrollTarget.clientWidth - TOOLBAR_EDGE_INSET_PX * 2;
+      if (compact || !showFormatting) setAvailable(width);
+      if (!showFormatting) return;
       // The bubble plugin detaches the bar while hidden; a zero-width read is
       // "not laid out", never "fits in nothing".
       if (!compact && toolbar.offsetWidth > 0) {
@@ -406,8 +428,7 @@ function useCompactToolbar(
       }
       const fullWidth = fullWidthRef.current;
       if (fullWidth === null) return;
-      const available = scrollTarget.clientWidth - TOOLBAR_EDGE_INSET_PX * 2;
-      setTooNarrow(available < fullWidth);
+      setTooNarrow(width < fullWidth);
     };
     const observer = new ResizeObserver(evaluate);
     observer.observe(scrollTarget);
@@ -415,7 +436,12 @@ function useCompactToolbar(
     return () => observer.disconnect();
   }, [compact, scrollTarget, showFormatting, toolbar]);
 
-  return { toolbarRef: setToolbar, toolbar, compact };
+  return {
+    toolbarRef: setToolbar,
+    toolbar,
+    compact,
+    maxWidth: compact || !showFormatting ? available : null,
+  };
 }
 
 interface FormattingControlsProps {

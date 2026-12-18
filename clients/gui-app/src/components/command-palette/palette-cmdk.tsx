@@ -27,7 +27,6 @@ import {
   GitBranch,
   Globe2,
   MessageSquare,
-  MessagesSquare,
   Plus,
   Search,
   Smartphone,
@@ -35,6 +34,7 @@ import {
   Trash2,
   type LucideIcon,
 } from "lucide-react";
+import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import { Badge } from "@/components/ui/badge";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -91,7 +91,7 @@ import type {
 
 const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
   "open:category:bots": Bot,
-  "open:category:threads": MessagesSquare,
+  "open:category:threads": ThreadGlyph,
   "open:category:agents": BotMessageSquare,
   "open:comm-graph": Building2,
   "open:category:files": FolderTree,
@@ -1188,6 +1188,27 @@ function RowStatusBadge({ children }: { readonly children: string }) {
   );
 }
 
+/** Browser link destinations can wake a paid sandbox. Keep the terms visible at narrow widths. */
+function BrowserHostDetails(props: {
+  readonly item: CommandItemShape;
+  readonly children: ReactNode;
+}) {
+  if (props.item.browserHostGestureKey === undefined) return props.children;
+  return (
+    <span className="flex min-w-0 flex-1 flex-col">
+      {props.children}
+      {props.item.description !== null ? (
+        <span className="wrap-anywhere text-ui-xs text-muted-foreground">
+          {props.item.description}
+        </span>
+      ) : null}
+      <span className="hidden text-ui-xs text-muted-foreground group-data-[selected=true]/command-item:block">
+        Choose with ↑ or ↓, then press Enter.
+      </span>
+    </span>
+  );
+}
+
 function FlatSubpageRows(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
@@ -1195,13 +1216,18 @@ function FlatSubpageRows(props: {
   const openerRows = useOpenerRows();
   return props.items.map((item) => (
     <PaletteItemRow
-      key={item.id}
+      key={item.browserHostGestureKey ?? item.id}
+      data-browser-host-choice={
+        item.browserHostGestureKey === undefined ? undefined : "true"
+      }
       value={rowValue(openerRows, item)}
       keywords={[...item.keywords]}
       disabled={item.disabled === true}
       onSelect={() => props.onSelect(item)}
     >
-      <SubpageItemLabel label={item.label} />
+      <BrowserHostDetails item={item}>
+        <SubpageItemLabel label={item.label} />
+      </BrowserHostDetails>
       {item.hostBadge !== undefined ? (
         <RowStatusBadge>{item.hostBadge}</RowStatusBadge>
       ) : null}
@@ -1657,10 +1683,12 @@ function OpenerDeepRowContent(props: {
   }
   return (
     <>
-      <DeepPathLabel
-        path={path}
-        label={item.pathTreeRow?.displayPath ?? item.label}
-      />
+      <BrowserHostDetails item={item}>
+        <DeepPathLabel
+          path={path}
+          label={item.pathTreeRow?.displayPath ?? item.label}
+        />
+      </BrowserHostDetails>
       {item.statusBadge !== undefined ? (
         <RowStatusBadge>{item.statusBadge}</RowStatusBadge>
       ) : null}
@@ -1677,11 +1705,20 @@ function OpenerDeepResultRow(props: {
   const meta = item.openerChatRow;
   return (
     <PaletteItemRow
+      key={item.browserHostGestureKey}
+      data-browser-host-choice={
+        item.browserHostGestureKey === undefined ? undefined : "true"
+      }
       value={row.key}
       aria-label={
         meta !== undefined
           ? chatRowAccessibleName(item, meta, path, true)
           : deepRowName(path, item.label, item.statusBadge)
+      }
+      aria-description={
+        item.browserHostGestureKey === undefined
+          ? undefined
+          : (item.description ?? undefined)
       }
       disabled={item.disabled === true}
       onSelect={() => onSelect(item)}

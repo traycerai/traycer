@@ -58,8 +58,6 @@ export interface SideStripItemProps {
   readonly isActive: boolean;
   readonly dropIndicator: DropIndicator;
   readonly variant: SideTabRowVariant;
-  /** The item sits in its group's block or column, which carries the group's colour. */
-  readonly inBlock: boolean;
   /**
    * The section this item is drawn in (the Activity view's, or the task
    * list's), which is also the lane it drags in: a drop outside it is never
@@ -75,7 +73,7 @@ export interface SideStripItemProps {
 export interface SideStripTabPlacement {
   readonly tab: HeaderTab;
   readonly index: number;
-  readonly dnd: HeaderTabDndConfig;
+  readonly dnd: HeaderTabDndConfig | null;
   readonly isActive: boolean;
 }
 

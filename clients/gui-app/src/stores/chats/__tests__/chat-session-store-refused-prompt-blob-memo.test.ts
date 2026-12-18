@@ -165,6 +165,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -203,7 +204,6 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
@@ -729,7 +729,6 @@ function reconnectWithQueueItems(
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       // Spread into a fresh array: the parameter is readonly (this helper does

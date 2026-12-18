@@ -59,11 +59,10 @@ import type {
   SandboxLifecycleVerb,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxVerbFetchResult,
   SandboxVerbGesture,
   SandboxVersionPolicyFetchResult,
-  SecretRequestDecideFetchResult,
-  SecretRequestDecision,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
   VoiceAvailabilityFetchResult,
@@ -263,6 +262,7 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -284,7 +284,14 @@ export interface AuthBridgeSurface {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
+  cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult>;
   getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,
@@ -314,12 +321,6 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   beginAuthAttempt(): void;
   onAuthCallback(handler: Listener<void>): Disposable;
 
@@ -580,12 +581,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<SandboxCreateFetchResult>,
 
-    destroySandbox: (bearerToken, sandboxId, onlyIfIdle) =>
+    destroySandbox: (bearerToken, sandboxId, onlyIfIdle, answerOnceRecorded) =>
       invokeRunnerHost(
         RunnerHostInvoke.destroySandbox,
         bearerToken,
         sandboxId,
         onlyIfIdle,
+        ...(answerOnceRecorded === true ? [true] : []),
       ) as Promise<SandboxVerbFetchResult>,
 
     patchSandbox: (bearerToken, sandboxId, request) =>
@@ -611,7 +613,15 @@ export function buildAuthBridge(): AuthBridgeSurface {
         sandboxId,
       ) as Promise<SandboxVerbFetchResult>,
 
-    runSandboxVerb: (bearerToken, sandboxId, verb, gesture, timeoutMs) =>
+    runSandboxVerb: (
+      bearerToken,
+      sandboxId,
+      verb,
+      gesture,
+      timeoutMs,
+      waitForCapacity,
+      answerOnceRecorded,
+    ) =>
       invokeRunnerHost(
         RunnerHostInvoke.runSandboxVerb,
         bearerToken,
@@ -619,7 +629,20 @@ export function buildAuthBridge(): AuthBridgeSurface {
         verb,
         gesture,
         timeoutMs,
+        ...(answerOnceRecorded === true
+          ? [waitForCapacity === true, true]
+          : waitForCapacity === true
+            ? [true]
+            : []),
       ) as Promise<SandboxLifecycleVerbFetchResult>,
+
+    cancelSandboxWake: (bearerToken, sandboxId, operationId) =>
+      invokeRunnerHost<SandboxCancelWakeFetchResult>(
+        RunnerHostInvoke.cancelSandboxWake,
+        bearerToken,
+        sandboxId,
+        operationId,
+      ),
 
     getSandboxAutomation: (bearerToken, environmentId) =>
       invokeRunnerHost(
@@ -663,15 +686,6 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         environmentId,
       ) as Promise<EnvironmentProvidersFetchResult>,
-
-    decideSecretRequest: (bearerToken, environmentId, requestId, decision) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.decideSecretRequest,
-        bearerToken,
-        environmentId,
-        requestId,
-        decision,
-      ) as Promise<SecretRequestDecideFetchResult>,
 
     // Desktop does not dedupe browser-return signals on URL identity, so the
     // attempt-boundary hook is a renderer-local no-op. It still exists to

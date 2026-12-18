@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { ChevronRight, MessagesSquare } from "lucide-react";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useShallow } from "zustand/react/shallow";
-import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
+import { useThreadStart } from "@/components/courier/use-thread-start";
 import {
   hasThreadHeader,
   type TileChatOwner,
@@ -24,7 +24,6 @@ import {
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import { displayTitle } from "@/lib/display-title";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -36,12 +35,10 @@ const BOT_NAME_FALLBACK = "Bot";
 interface ThreadHeaderFacts {
   readonly botChatId: string;
   readonly botName: string;
-  readonly botHostId: string | null;
   readonly botAvailable: boolean;
   readonly botAppearance: ChatAppearance | null;
   readonly title: string;
   readonly isTitleEditedByUser: boolean;
-  readonly anchorMessageId: string | null;
   readonly external: ExternalThreadOrigin | null;
 }
 
@@ -71,12 +68,7 @@ export function CourierThreadHeader(props: {
       threadHeaderFacts(s, { chatId, sessionHostId, owner }, titleOwner),
     ),
   );
-  const anchorText = useThreadAnchorText({
-    taskId,
-    botChatId: facts?.botChatId ?? chatId,
-    botHostId: facts?.botHostId ?? null,
-    anchorMessageId: facts?.anchorMessageId ?? null,
-  });
+  const start = useThreadStart(chatId);
   if (facts === null) return null;
   const vendorUrl = facts.external?.url ?? null;
   return (
@@ -84,7 +76,9 @@ export function CourierThreadHeader(props: {
       data-testid="courier-thread-header"
       // On touch its buttons, 28px tall, get a finger-sized hit area.
       data-mobile-shell-touch-scope=""
-      className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
+      // A container, so the deleted-message notice takes a row of its own
+      // on a narrow tile instead of being squeezed beside a long name.
+      className="@container/thread-header flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
     >
       <Button
         type="button"
@@ -120,21 +114,21 @@ export function CourierThreadHeader(props: {
         className="size-3.5 shrink-0 text-muted-foreground"
         aria-hidden
       />
-      <ThreadTitle
-        facts={facts}
-        anchorText={anchorText}
-        vendorUrl={vendorUrl}
-      />
+      <ThreadTitle facts={facts} vendorUrl={vendorUrl} />
+      {start === "removed" ? (
+        <span className="basis-full text-muted-foreground @md/thread-header:basis-auto @md/thread-header:shrink-0">
+          Started from a deleted message
+        </span>
+      ) : null}
     </div>
   );
 }
 
 function ThreadTitle(props: {
   readonly facts: ThreadHeaderFacts;
-  readonly anchorText: string | null;
   readonly vendorUrl: string | null;
 }): ReactNode {
-  const { facts, anchorText, vendorUrl } = props;
+  const { facts, vendorUrl } = props;
   return (
     <>
       {facts.external === null ? (
@@ -143,11 +137,11 @@ function ThreadTitle(props: {
         <ExternalProviderMark provider={facts.external.provider} />
       )}
       <b className="min-w-16 flex-1 truncate font-semibold text-foreground">
-        {threadDisplayTitle(
+        {displayTitle(
           facts.isTitleEditedByUser
             ? facts.title
             : facts.external?.title.trim() || facts.title,
-          anchorText,
+          "thread",
         )}
       </b>
       {vendorUrl !== null && facts.external !== null ? (
@@ -311,14 +305,11 @@ function threadHeaderFacts(
   const bot = parentMismatch ? null : candidateBot;
   return {
     botChatId,
-    botName:
-      bot === null || bot.title.length === 0 ? BOT_NAME_FALLBACK : bot.title,
-    botHostId: bot?.hostId ?? sessionHostId,
+    botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
     botAvailable: bot !== null,
     botAppearance: bot?.appearance ?? null,
     title: chat.title,
     isTitleEditedByUser: chat.isTitleEditedByUser,
-    anchorMessageId: parentMismatch ? null : (chat.anchorMessageId ?? null),
     external: threadExternalFacts(
       chat,
       owner.hostId ?? sessionHostId,

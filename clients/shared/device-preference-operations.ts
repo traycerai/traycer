@@ -66,12 +66,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("notification-filters-reset") }),
   z.strictObject({
-    kind: z.literal("environment-tick"),
-    id: z.string(),
-    ticked: z.boolean(),
-    visibleIds: z.array(z.string()).readonly(),
-  }),
-  z.strictObject({
     kind: z.literal("artifact-read"),
     epicId: z.string(),
     seedAt: finite.nullable(),
@@ -201,8 +195,6 @@ export function devicePreferenceOperationKey(
       return "traycer-gui-app:artifact-read-state";
     case "artifact-filter":
       return "traycer-gui-app:left-panel";
-    case "environment-tick":
-      return "traycer-gui-app:side-tab-strip";
     case "notification-filters-reset":
       return "traycer-gui-app:notifications-filter";
     case "workspace-folders-add":
@@ -272,10 +264,7 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("landingDismissedAttemptIds"),
   ],
   "traycer-gui-app:settings": [operations("browserDevOrigins")],
-  "traycer-gui-app:side-tab-strip": [
-    operations("excludedEnvironmentIds"),
-    operations("foldedSectionKeys"),
-  ],
+  "traycer-gui-app:side-tab-strip": [operations("foldedSectionKeys")],
   "traycer-gui-app:worktrees-settings-view": [operations("tierFilters")],
   "traycer-gui-app:artifact-read-state": [
     operations("seedAtByEpic"),

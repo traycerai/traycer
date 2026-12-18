@@ -29,6 +29,7 @@ describe("PromotableModalFrame", () => {
   function renderFrame(
     onOpenChange: (open: boolean) => void,
     headerActions: ReactNode,
+    onPromote: () => void,
   ): void {
     render(
       <DialogPrimitive.Root open onOpenChange={onOpenChange}>
@@ -41,7 +42,7 @@ describe("PromotableModalFrame", () => {
           promote={{
             ariaLabel: "Open Settings as a tab",
             testId: "promote",
-            onPromote: () => {},
+            onPromote,
           }}
           closeTestId="close"
           onClose={() => {}}
@@ -54,21 +55,20 @@ describe("PromotableModalFrame", () => {
     );
   }
 
-  it("renders the framed chrome (title + promote/close) around its body", () => {
-    renderFrame(vi.fn(), null);
+  it("renders the framed chrome (title + close) around its body", () => {
+    renderFrame(vi.fn(), null, vi.fn());
     screen.getByText("Settings");
-    screen.getByTestId("promote");
     screen.getByTestId("close");
     screen.getByTestId("modal-body");
   });
 
-  it("draws no Promote button for a surface that has no tab, and keeps Close", () => {
+  it("draws no promotion button when the surface has no tab", () => {
     render(
-      <DialogPrimitive.Root open onOpenChange={vi.fn()}>
+      <DialogPrimitive.Root open>
         <PromotableModalFrame
-          icon={<span data-testid="icon" />}
-          title="Settings"
-          contentClassName="h-[80vh] w-[80vw]"
+          icon={null}
+          title="History"
+          contentClassName="h-1/2 w-1/2"
           dataAttributes={{}}
           headerActions={null}
           promote={null}
@@ -77,16 +77,34 @@ describe("PromotableModalFrame", () => {
           onEscapeKeyDown={() => {}}
           focusOnOpen
         >
-          <div data-testid="modal-body">body</div>
+          <div>history</div>
         </PromotableModalFrame>
       </DialogPrimitive.Root>,
     );
-    expect(screen.queryByTestId("promote")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Open Settings as a tab" }),
+    ).toBeNull();
     screen.getByTestId("close");
   });
 
+  it("opens Settings as a tab from the title bar", () => {
+    const onPromote = vi.fn();
+    renderFrame(vi.fn(), null, onPromote);
+
+    const promote = screen.getByRole("button", {
+      name: "Open Settings as a tab",
+    });
+    expect(promote.getAttribute("data-testid")).toBe("promote");
+    expect(promote.classList.contains("max-md:hidden")).toBe(true);
+    expect(promote.compareDocumentPosition(screen.getByTestId("close"))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    fireEvent.click(promote);
+    expect(onPromote).toHaveBeenCalledOnce();
+  });
+
   it("places its header actions in the title bar before Promote and Close", () => {
-    renderFrame(vi.fn(), <button data-testid="header-action" />);
+    renderFrame(vi.fn(), <button data-testid="header-action" />, vi.fn());
 
     const action = screen.getByTestId("header-action");
     const order = (other: HTMLElement): number =>
@@ -105,7 +123,7 @@ describe("PromotableModalFrame", () => {
   // bottom-left corner (Settings' Host rows) took no clicks.
   it("suppresses the window drag regions for exactly as long as it is up", () => {
     expect(useTitleBarDragStore.getState().suppressors.size).toBe(0);
-    renderFrame(vi.fn(), null);
+    renderFrame(vi.fn(), null, vi.fn());
     expect(useTitleBarDragStore.getState().suppressors.size).toBe(1);
     cleanup();
     expect(useTitleBarDragStore.getState().suppressors.size).toBe(0);
@@ -114,7 +132,7 @@ describe("PromotableModalFrame", () => {
   it("still closes on Escape (Escape is deliberately NOT guarded)", async () => {
     const onOpenChange = vi.fn();
     vi.useFakeTimers();
-    renderFrame(onOpenChange, null);
+    renderFrame(onOpenChange, null, vi.fn());
     await settle();
 
     fireEvent.keyDown(document.body, { key: "Escape" });

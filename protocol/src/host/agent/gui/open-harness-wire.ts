@@ -98,6 +98,9 @@ import {
   toolCallCompletedEventSchema,
   toolCallCompletedEventSchemaPreExternalReply,
   toolCallCompletedEventSchemaPreConnectorProposal,
+  toolCallCompletedEventSchemaPreNextSteps,
+  toolCallCompletedEventSchemaPreSkillChange,
+  toolCallCompletedEventSchemaPreTriggerProposal,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPrePersonReaction,
@@ -148,6 +151,9 @@ export {
   openMessageSchema,
   openMessageSchemaPreExternal,
   openMessageSchemaPreConnectorProposal,
+  openMessageSchemaPreNextSteps,
+  openMessageSchemaPreSkillChange,
+  openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -409,7 +415,10 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreQuotedPerson
     | typeof toolCallCompletedEventSchemaPrePersonReaction
     | typeof toolCallCompletedEventSchemaPreExternalReply
-    | typeof toolCallCompletedEventSchemaPreConnectorProposal,
+    | typeof toolCallCompletedEventSchemaPreConnectorProposal
+    | typeof toolCallCompletedEventSchemaPreNextSteps
+    | typeof toolCallCompletedEventSchemaPreSkillChange
+    | typeof toolCallCompletedEventSchemaPreTriggerProposal,
 >(toolCallCompleted: T) {
   return [
     textDeltaEventSchema,
@@ -509,6 +518,27 @@ export const openRuntimeEventSchemaPreExternalReply = lazySchema(() =>
 export const openRuntimeEventSchemaPreConnectorProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openRuntimeEvents(toolCallCompletedEventSchemaPreConnectorProposal),
+    requestStampedEventSchema,
+  ]),
+);
+/** The open runtime events `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
+export const openRuntimeEventSchemaPreNextSteps = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreNextSteps),
+    requestStampedEventSchema,
+  ]),
+);
+/** The open runtime events `chat.subscribe@1.59` and `@1.60` ship: the next steps, and no skill change. */
+export const openRuntimeEventSchemaPreSkillChange = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreSkillChange),
+    requestStampedEventSchema,
+  ]),
+);
+/** Frozen for chat.subscribe 1.61. */
+export const openRuntimeEventSchemaPreTriggerProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreTriggerProposal),
     requestStampedEventSchema,
   ]),
 );

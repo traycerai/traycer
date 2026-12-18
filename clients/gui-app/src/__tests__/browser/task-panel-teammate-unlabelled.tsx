@@ -1,8 +1,7 @@
 import { type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
@@ -39,9 +38,8 @@ import "@/index.css";
  * The real Bots tab of the task panel, with no bot of the
  * viewer's own, over the rows the task's `epic.listCloudChats` answers: one
  * top-level chat of a teammate whose computer states no kind for it, and 46
- * chats under it, 44 of them archived. The list is answered on a computer
- * that states kinds, and the teammate list is the product's own hook
- * (`useTeammateTaskBots`) over that answer.
+ * chats under it, 44 of them archived. The teammate list is the product's own
+ * hook (`useTeammateTaskBots`) over that answer.
  *
  * `window.__teammateUnlabelledProbe` only says the page is ready.
  */
@@ -107,7 +105,6 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
   ),
 ];
 
-// The computer answers `epic.listCloudChats` at the minor that carries kinds.
 recordNegotiatedHostManifest(
   HOST_ID,
   manifestOf(BRANCH_COMPUTER_METHODS, {
@@ -133,13 +130,8 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -160,15 +152,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 

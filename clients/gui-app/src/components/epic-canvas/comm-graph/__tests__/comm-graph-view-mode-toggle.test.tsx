@@ -87,7 +87,6 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
@@ -106,7 +105,11 @@ import type {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicCanvas } from "@/stores/epics/canvas/canvas-selectors";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
-import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-comm-graph-mode";
 const TAB_ID = "tab-comm-graph-mode";
@@ -118,23 +121,24 @@ const CONTEXT = { userId: "user-1", username: "U" };
 const harness = createEpicSessionTestHarness(EPIC_ID);
 let queryClient: QueryClient;
 
-function seedDoc(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ID);
-  chat.set("title", "Orchestrator");
-  chat.set("parentId", null);
-  chat.set("createdAt", 1);
-  chat.set("updatedAt", 1);
-  chat.set("hostId", HOST_A);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(CHAT_ID, chat);
-
-  epic.set("title", "Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic",
+  artifactRecords: [],
+  chats: [
+    {
+      ...listedChatRecord({
+        chatId: CHAT_ID,
+        title: "Orchestrator",
+        parentChatId: null,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_A,
+        docResident: true,
+      }),
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ],
+};
 
 /**
  * The tile is read back out of the REAL canvas store rather than held in local
@@ -191,7 +195,7 @@ beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  harness.install(seedDoc, "owner");
+  harness.install(SEED, "owner");
   useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
   __setCommGraphCloudSubscriptionOpenerForTests(() => ({
     close: () => undefined,

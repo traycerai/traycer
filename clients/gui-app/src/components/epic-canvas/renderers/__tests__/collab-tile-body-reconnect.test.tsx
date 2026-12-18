@@ -293,9 +293,16 @@ vi.mock("@/hooks/host/use-tab-host-client", async () => {
     await import("@/lib/registries/epic-session-registry");
   return { useTabHostClient: () => use(sessionClient) };
 });
-vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => "host-1",
-}));
+// The selection bar's Send to reads the tab's host context beside this hook.
+vi.mock(
+  "@/components/epic-canvas/hooks/use-tab-host-id",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/hooks/use-tab-host-id")
+    >()),
+    useTabHostId: () => "host-1",
+  }),
+);
 vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
   useArtifactAttachmentScopeValue: () => null,
 }));
@@ -322,18 +329,6 @@ vi.mock("../use-artifact-doc-title-follow", () => ({
 }));
 vi.mock("../use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
-}));
-vi.mock("../artifact-quote/artifact-quote-popover", () => ({
-  ArtifactQuotePopover: () => null,
-}));
-vi.mock("../artifact-quote/use-artifact-quote-surface", () => ({
-  useArtifactQuoteSurface: () => ({
-    isOpen: false,
-    snapshot: null,
-    action: null,
-    actions: { quoteToChat: () => undefined, quoteToNewChat: () => undefined },
-    dismiss: () => undefined,
-  }),
 }));
 const imagePasteHandlers = vi.hoisted(() => ({
   onPaste: vi.fn(),
@@ -482,7 +477,6 @@ function stateSnapshot(): EpicStateSnapshotFrame {
         ]
       : [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (parsed.kind !== "snapshot") {
@@ -624,9 +618,6 @@ function createBodyRig(
     epicId: EPIC_ID,
     userId,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -3863,17 +3854,13 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     const rigB = rigUnderTest();
     await rigA.announceEpoch("editor");
     await rigB.announceEpoch("editor");
-    const reports: Map<string, number>[] = [];
-    const originalSetForArtifact =
-      useAnchorPositionsStore.getState().setForArtifact;
-    useAnchorPositionsStore.setState({
-      setForArtifact: (epicId, artifactId, positions) => {
-        if (epicId === EPIC_ID && artifactId === TWO_PANE_NODE_A.id) {
-          reports.push(new Map(positions.positions));
-        }
-        originalSetForArtifact(epicId, artifactId, positions);
-      },
-    });
+    const anchorKey = `${EPIC_ID}::${TWO_PANE_NODE_A.id}`;
+    // Read the sidebar's value after each change. Tiptap can recreate the
+    // reporter while mounting a view, before the editor is ready.
+    const sharedAnchor = () =>
+      useAnchorPositionsStore
+        .getState()
+        .mapByKey[anchorKey].positions.get("thread-shared");
 
     const paneA = render(
       twoPaneTileElement(rigA.handle, TWO_PANE_NODE_A, "pane-a"),
@@ -3889,9 +3876,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         "thread-shared",
       );
       await screen.findByTestId("editor-content");
-      expect(
-        reports.map((positions) => positions.get("thread-shared")),
-      ).toEqual([1]);
+      expect(sharedAnchor()).toBe(1);
 
       const bodyA = rigA.handle.store
         .getState()
@@ -3904,9 +3889,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         insertParagraphAtStart(bodyA, "shift");
         await settleLeaseAttach(rigA.handle);
       });
-      expect(
-        reports.map((positions) => positions.get("thread-shared")),
-      ).toEqual([1, 8]);
+      expect(sharedAnchor()).toBe(8);
 
       paneB = render(
         twoPaneTileElement(rigB.handle, TWO_PANE_NODE_B, "pane-b"),
@@ -3924,9 +3907,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       const paneEditors = [...renderedEditors];
       expect(paneEditors).toHaveLength(2);
       expect(paneEditors.every((editor) => !editor.isDestroyed)).toBe(true);
-      expect(
-        reports.map((positions) => positions.get("thread-shared")),
-      ).toEqual([1, 8, 1]);
+      expect(sharedAnchor()).toBe(1);
 
       const bodyB = rigB.handle.store
         .getState()
@@ -3939,9 +3920,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         insertParagraphAtStart(bodyA, "more");
         await settleLeaseAttach(rigA.handle);
       });
-      expect(
-        reports.map((positions) => positions.get("thread-shared")),
-      ).toEqual([1, 8, 1, 14]);
+      expect(sharedAnchor()).toBe(14);
 
       const paneAStateVector = Y.encodeStateVector(paneADoc);
       const paneBStateVector = Y.encodeStateVector(paneBDoc);
@@ -3960,7 +3939,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         1,
       );
       const mapByKey = useAnchorPositionsStore.getState().mapByKey;
-      const anchorKey = `${EPIC_ID}::${TWO_PANE_NODE_A.id}`;
       expect(Object.hasOwn(mapByKey, anchorKey)).toBe(true);
       expect(mapByKey[anchorKey].positions).toEqual(
         new Map([["thread-shared", 1]]),
@@ -3970,9 +3948,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     } finally {
       paneA.unmount();
       paneB?.unmount();
-      useAnchorPositionsStore.setState({
-        setForArtifact: originalSetForArtifact,
-      });
     }
   });
 
@@ -4151,7 +4126,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(rig.outboundWrites).toHaveLength(0);
   });
 
-  it("does not change a retained outgoing queue when a repointed handle accepts a marked same-guid seed", async () => {
+  it("preserves pending outgoing body edits when a repointed handle accepts a marked same-guid seed", async () => {
     const sharedSeeds = new Map<string, HostBodySeed>();
     const outgoing = createBodyRig(sharedSeeds, null);
     const incoming = createBodyRig(sharedSeeds, null);
@@ -4173,26 +4148,23 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     outgoingBody.insert(outgoingBody.length, [retainedParagraph]);
     await settleLeaseAttach(outgoing.handle);
     expect(outgoing.outboundWrites.length).toBeGreaterThan(0);
+    expect(outgoing.handle.mountedBodyOwesUnacknowledgedWork?.(NODE_A.id)).toBe(
+      true,
+    );
 
     await outgoing.holdTransport();
-    outgoing.handle.doc
-      .getMap("epic")
-      .set("title", "Retained root edit while disconnected");
-    await settleLeaseAttach(outgoing.handle);
-    const retainedQueueSize =
-      outgoing.handle.store.getState().unsyncedQueueSize;
-    expect(retainedQueueSize).toBe(1);
+    expect(outgoing.handle.store.getState().isDirty).toBe(true);
     registry.acquireMounted(EPIC_ID, () => outgoing.handle);
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
     expect(
       registry.replaceMounted(EPIC_ID, outgoing.handle, incoming.handle, {
         hostStamp: "host-a",
         ownerIdentityKey: "owner-a",
-        editsTransferredToReplacement: false,
       }),
     ).toBe(true);
-    expect(registry.retainedQueueSizesForTests(EPIC_ID)).toEqual([
-      retainedQueueSize,
-    ]);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+    const retainedQuitRows = registry.getUnsyncedQuitSnapshot();
+    expect(retainedQuitRows).toMatchObject([{ epicId: EPIC_ID }]);
     const outgoingWritesAtRepoint = outgoing.outboundWrites.length;
 
     await incoming.announceEpoch("editor");
@@ -4208,10 +4180,15 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         ?.getAttribute("contenteditable"),
     ).toBe("false");
     expect(incoming.outboundWrites).toHaveLength(0);
+    expect(
+      incoming.handle.store.getState().retainedUnsyncedEdits,
+    ).toMatchObject({
+      liveIsDirty: false,
+    });
+    expect(outgoing.handle.store.getState().isDirty).toBe(true);
     expect(outgoing.outboundWrites).toHaveLength(outgoingWritesAtRepoint);
-    expect(registry.retainedQueueSizesForTests(EPIC_ID)).toEqual([
-      retainedQueueSize,
-    ]);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+    expect(registry.getUnsyncedQuitSnapshot()).toEqual(retainedQuitRows);
     const retainedBody = outgoing.handle.store
       .getState()
       .getArtifactFragment(NODE_A.id);

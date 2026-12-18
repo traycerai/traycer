@@ -51,7 +51,6 @@ function laneStateSnapshot() {
     ],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Lane memory accounting", updatedAt: 1000 },
@@ -112,9 +111,6 @@ function openLaneStore(): {
     epicId: EPIC_ID,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open in this lane test");
-      },
       laneSelection,
     },
     writeCommand: null,

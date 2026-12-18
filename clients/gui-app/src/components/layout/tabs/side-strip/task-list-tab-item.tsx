@@ -6,8 +6,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import * as m from "motion/react-m";
 import { shallow } from "zustand/shallow";
+import { cn } from "@/lib/utils";
 import {
   useEpicDndStore,
   useTopLevelStripPairPreview,
@@ -16,7 +18,7 @@ import type { MergeSide } from "@/components/epic-canvas/dnd/strip-drag-model";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
-import type { HeaderTab } from "@/stores/tabs/types";
+import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { SplitPairPreview } from "../split-pair-preview";
 import { stripItemPinPropsEqual } from "../tab-strip-rows";
@@ -24,11 +26,14 @@ import {
   StripTabContextMenu,
   StripTabTitleInput,
 } from "../strip-tab-item-parts";
+import type { TaskListPinOverride } from "../tab-strip-context-menu";
 import { useHeaderTabDisplacementTransition } from "../tab-chrome-tokens";
 import { useStripItemDisplacement } from "../use-strip-item-displacement";
 import {
   useStripTabItem,
   type HeaderTabDndConfig,
+  type StripTabItem,
+  type StripTabLeaderBadge,
 } from "../use-strip-tab-item";
 import {
   sideTabSessionOf,
@@ -68,15 +73,72 @@ export const TaskListTabItem = memo(function TaskListTabItem(
  * comparing them by identity redrew every row when one task opened; the
  * batch is read for this row's tab alone.
  */
+/**
+ * Sortable wiring and Pinned-block flags for an open tab drawn inside Pinned:
+ * replaces the strip's drag with Pinned's own sortable drag and hides the
+ * close cross. `null` everywhere outside Pinned.
+ */
+export interface TaskListPinnedSlot {
+  readonly listeners: DraggableSyntheticListeners;
+  readonly setNodeRef: ((node: HTMLElement | null) => void) | null;
+  readonly transform: string | undefined;
+  readonly transition: string | undefined;
+  readonly isDragging: boolean;
+  readonly anyDragging: boolean;
+}
+
+function samePinnedSlot(
+  a: TaskListPinnedSlot | null,
+  b: TaskListPinnedSlot | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.listeners === b.listeners &&
+    a.setNodeRef === b.setNodeRef &&
+    a.isDragging === b.isDragging &&
+    a.anyDragging === b.anyDragging &&
+    a.transform === b.transform &&
+    a.transition === b.transition
+  );
+}
+
+function sameTaskListPin(
+  a: TaskListPinOverride | null,
+  b: TaskListPinOverride | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.pinned === b.pinned &&
+    a.pinnedRow?.home === b.pinnedRow?.home &&
+    a.pinnedRow?.hostId === b.pinnedRow?.hostId
+  );
+}
+
 function taskListTabItemEqual<P extends TaskListTabItemProps>(
   prev: P,
   next: P,
 ): boolean {
-  const { handlers: prevHandlers, row: prevRow, ...prevRest } = prev;
-  const { handlers: nextHandlers, row: nextRow, ...nextRest } = next;
+  const {
+    handlers: prevHandlers,
+    row: prevRow,
+    pinnedSlot: prevPinnedSlot,
+    taskListPin: prevTaskListPin,
+    ...prevRest
+  } = prev;
+  const {
+    handlers: nextHandlers,
+    row: nextRow,
+    pinnedSlot: nextPinnedSlot,
+    taskListPin: nextTaskListPin,
+    ...nextRest
+  } = next;
   return (
     shallow(prevRest, nextRest) &&
     sameTaskListTabRow(prevRow, nextRow) &&
+    samePinnedSlot(prevPinnedSlot, nextPinnedSlot) &&
+    sameTaskListPin(prevTaskListPin, nextTaskListPin) &&
     stripItemPinPropsEqual<SideStripHandlers>(() => [nextRow.tab])(
       prevHandlers,
       nextHandlers,
@@ -86,15 +148,12 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
 
 function sameTaskListTabRow(a: TaskListTabRow, b: TaskListTabRow): boolean {
   if (a === b) return true;
-  const { memberTabs: aMembers, group: aGroup, ...aRest } = a;
-  const { memberTabs: bMembers, group: bGroup, ...bRest } = b;
+  const { memberTabs: aMembers, ...aRest } = a;
+  const { memberTabs: bMembers, ...bRest } = b;
   return (
     shallow(aRest, bRest) &&
     aMembers.length === bMembers.length &&
-    aMembers.every((tab, index) => tab === bMembers[index]) &&
-    (aGroup === null || bGroup === null
-      ? aGroup === bGroup
-      : aGroup.groupId === bGroup.groupId && aGroup.group === bGroup.group)
+    aMembers.every((tab, index) => tab === bMembers[index])
   );
 }
 
@@ -116,6 +175,14 @@ interface TaskListTabItemProps {
   readonly onTogglePanel: (() => void) | null;
   /** The computer the list was read from, which serves a task it opens. */
   readonly listHostId: string | null;
+  /** The row draws the people icon: a team's task or one shared with the person. */
+  readonly peopleMark: boolean;
+  /** The environment its hover card names, or `null` for none. */
+  readonly environmentName: string | null;
+  /** Pinned-block sortable wiring when drawn in Pinned; `null` everywhere else. */
+  readonly pinnedSlot: TaskListPinnedSlot | null;
+  /** Resolved pin state from the Pinned block for menu consistency; `null` when unknown. */
+  readonly taskListPin: TaskListPinOverride | null;
 }
 
 const DrawnTaskListTabItem = memo(
@@ -126,21 +193,17 @@ const DrawnTaskListTabItem = memo(
 function TaskListTabItemRow(
   props: TaskListTabItemProps & { readonly tab: HeaderTab },
 ): ReactNode {
-  const { row, tab } = props;
-  const transition = useHeaderTabDisplacementTransition();
-  const frameRef = useRef<HTMLDivElement | null>(null);
-  const y = useStripItemDisplacement({
-    nodeRef: frameRef,
-    offset: props.offset,
-    transition,
-  });
-  const dnd = useMemo<HeaderTabDndConfig>(
-    () => ({
-      stripItemId: row.itemId,
-      index: props.stripIndex,
-      isDropSlot: true,
-    }),
-    [row.itemId, props.stripIndex],
+  const { row, tab, pinnedSlot } = props;
+  const dnd = useMemo<HeaderTabDndConfig | null>(
+    () =>
+      pinnedSlot !== null
+        ? null
+        : {
+            stripItemId: row.itemId,
+            index: props.stripIndex,
+            isDropSlot: true,
+          },
+    [pinnedSlot, row.itemId, props.stripIndex],
   );
   const input = stripTabItemInputOf(
     {
@@ -167,104 +230,268 @@ function TaskListTabItemRow(
     [rootRef],
   );
   const joined = useSideTabJoin(
-    props.isActive && !item.isDragging,
+    props.isActive && !rowIsDragging(item.isDragging, pinnedSlot),
     rowNode,
     tab,
   );
-  const activate = item.rootProps.onClick;
   const agents = useSideTabLiveAgents(tab.kind === "epic" ? tab.epicId : null);
   const tabFailed = hasUnreadNonTerminalFailure(item.indicatorState);
-  const idleLine = selectedIdleLineOf(tab, props.isActive, row.recentAt);
   const title = row.draft ? row.title : item.displayName;
-  const close: SideTabRowClose = {
-    label: `Close ${title}`,
-    testId: `tab-close-${tab.kind}-${tab.id}`,
-    disabled: !item.canClose,
-    onClose: item.close,
+  const close = rowCloseOf(pinnedSlot !== null, tab, title, item);
+  const presentation = rowPresentationOf(
+    pinnedSlot,
+    item,
+    props.dropIndicator,
+    pairPreviewOf(pairPreview, title),
+  );
+  return (
+    <TaskListTabItemFrame
+      pinnedSlot={pinnedSlot}
+      itemId={row.itemId}
+      lane={props.lane}
+      offset={props.offset}
+      isDragging={item.isDragging}
+    >
+      <StripTabContextMenu
+        item={item}
+        input={input}
+        taskListPin={props.taskListPin}
+      >
+        <div className="contents">
+          <TaskListRow
+            frame={{
+              ...presentation.dragListeners,
+              ...item.rootProps,
+              className: "cursor-pointer [-webkit-app-region:no-drag]",
+            }}
+            shell={{ ...joinedAttribute(joined), ref: bindRow }}
+            row={row}
+            title={rowTitleOf(item, tab, title)}
+            selected={props.isActive}
+            draft={row.draft}
+            peopleMark={props.peopleMark}
+            needsYouCount={props.needsYouCount}
+            agents={agents}
+            withFailed={failedReadFor(tab, tabFailed)}
+            panelExpanded={props.panelExpanded}
+            onTogglePanel={props.onTogglePanel}
+            idleLine={selectedIdleLineOf(tab, props.isActive, row.recentAt)}
+            leaderBadge={leaderBadgeOf(item.leaderBadge)}
+            close={close}
+            colors={item.appearance?.colors ?? NO_TAB_COLORS}
+            session={sideTabSessionOf(tab, props.isActive)}
+            dropIndicator={presentation.dropIndicator}
+            pairPreview={presentation.pairPreview}
+            dragSource={presentation.dragSource}
+            card={taskCardOf({
+              tab,
+              row,
+              title,
+              onOpen: item.rootProps.onClick,
+              listHostId: props.listHostId,
+              environmentName: props.environmentName,
+              close,
+            })}
+            cardEnabled={cardEnabledOf(
+              tab,
+              item.rename.isEditing,
+              dragging,
+              pinnedSlot,
+            )}
+          />
+        </div>
+      </StripTabContextMenu>
+    </TaskListTabItemFrame>
+  );
+}
+
+function rowIsDragging(
+  stripDragging: boolean,
+  pinnedSlot: TaskListPinnedSlot | null,
+): boolean {
+  return stripDragging || (pinnedSlot?.isDragging ?? false);
+}
+
+function cardEnabledOf(
+  tab: HeaderTab,
+  isEditing: boolean,
+  stripDragging: boolean,
+  pinnedSlot: TaskListPinnedSlot | null,
+): boolean {
+  return (
+    tab.kind === "epic" &&
+    !isEditing &&
+    !stripDragging &&
+    !(pinnedSlot?.anyDragging ?? false)
+  );
+}
+
+function rowPresentationOf(
+  pinnedSlot: TaskListPinnedSlot | null,
+  item: Pick<StripTabItem, "dragListeners" | "isDragging">,
+  dropIndicator: DropIndicator,
+  pairPreview: ReactNode,
+): {
+  readonly dragListeners: DraggableSyntheticListeners;
+  readonly dropIndicator: DropIndicator;
+  readonly pairPreview: ReactNode;
+  readonly dragSource: boolean;
+} {
+  if (pinnedSlot !== null) {
+    return {
+      dragListeners: pinnedSlot.listeners,
+      dropIndicator: null,
+      pairPreview: null,
+      dragSource: false,
+    };
+  }
+  return {
+    dragListeners: item.dragListeners,
+    dropIndicator,
+    pairPreview,
+    dragSource: item.isDragging,
   };
+}
+
+function TaskListTabItemFrame(props: {
+  readonly pinnedSlot: TaskListPinnedSlot | null;
+  readonly itemId: string;
+  readonly lane: string;
+  readonly offset: number;
+  readonly isDragging: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.pinnedSlot !== null) {
+    const { setNodeRef, transform, transition, isDragging } = props.pinnedSlot;
+    return (
+      <div
+        ref={setNodeRef ?? undefined}
+        style={
+          transform === undefined && transition === undefined
+            ? undefined
+            : { transform, transition }
+        }
+        className={cn(
+          "relative flex flex-col",
+          isDragging && "z-10 opacity-75",
+        )}
+      >
+        {props.children}
+      </div>
+    );
+  }
+  return (
+    <StripTabItemMotionFrame
+      itemId={props.itemId}
+      lane={props.lane}
+      offset={props.offset}
+      isDragging={props.isDragging}
+    >
+      {props.children}
+    </StripTabItemMotionFrame>
+  );
+}
+
+function StripTabItemMotionFrame(props: {
+  readonly itemId: string;
+  readonly lane: string;
+  readonly offset: number;
+  readonly isDragging: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const transition = useHeaderTabDisplacementTransition();
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const y = useStripItemDisplacement({
+    nodeRef: frameRef,
+    offset: props.offset,
+    transition,
+  });
   return (
     <m.div
       ref={frameRef}
       initial={false}
       // Hidden on the frame the overlay first paints, so the list never shows
       // two copies of the dragged row.
-      animate={{ opacity: item.isDragging ? 0 : 1 }}
+      animate={{ opacity: props.isDragging ? 0 : 1 }}
       style={{ y }}
       transition={transition}
-      data-strip-item-id={row.itemId}
+      data-strip-item-id={props.itemId}
       data-strip-item-mergeable="true"
       data-strip-lane={props.lane}
       className="relative flex flex-col"
     >
-      <StripTabContextMenu item={item} input={input}>
-        <div className="contents">
-          <TaskListRow
-            frame={{
-              ...item.dragListeners,
-              ...item.rootProps,
-              className: "cursor-pointer [-webkit-app-region:no-drag]",
-            }}
-            shell={{ ...joinedAttribute(joined), ref: bindRow }}
-            row={row}
-            title={
-              item.rename.isEditing ? (
-                <StripTabTitleInput
-                  item={item}
-                  tab={tab}
-                  className={SIDE_TAB_TITLE_INPUT_CLASS}
-                />
-              ) : (
-                title
-              )
-            }
-            selected={props.isActive}
-            draft={row.draft}
-            needsYouCount={props.needsYouCount}
-            agents={agents}
-            withFailed={failedReadFor(tab, tabFailed)}
-            panelExpanded={props.panelExpanded}
-            onTogglePanel={props.onTogglePanel}
-            idleLine={idleLine}
-            leaderBadge={
-              item.leaderBadge === null ? null : (
-                <LeaderDigitBadge
-                  digit={leaderDigitFor(item.leaderBadge.index)}
-                  modifier={item.leaderBadge.modifier}
-                  ariaLabel={item.leaderBadge.hint}
-                  testId={`tab-digit-${leaderDigitFor(item.leaderBadge.index)}`}
-                  className={undefined}
-                />
-              )
-            }
-            close={close}
-            accentColor={item.appearance?.color ?? null}
-            session={sideTabSessionOf(tab, props.isActive)}
-            dropIndicator={props.dropIndicator}
-            pairPreview={pairPreviewOf(pairPreview, title)}
-            dragSource={item.isDragging}
-            card={
-              tab.kind === "epic" ? (
-                <TaskHoverCard
-                  task={{
-                    id: tab.epicId,
-                    title,
-                    onOpen: activate,
-                    servingHostId: tab.hostId ?? props.listHostId,
-                    tabId: tab.id,
-                    factoryBadge:
-                      row.kind === "factory" ? { color: row.badgeColor } : null,
-                    close,
-                  }}
-                />
-              ) : null
-            }
-            cardEnabled={
-              tab.kind === "epic" && !item.rename.isEditing && !dragging
-            }
-          />
-        </div>
-      </StripTabContextMenu>
+      {props.children}
     </m.div>
+  );
+}
+
+function rowCloseOf(
+  inPinned: boolean,
+  tab: HeaderTab,
+  title: string,
+  item: Pick<StripTabItem, "canClose" | "close">,
+): SideTabRowClose | null {
+  if (inPinned) return null;
+  return {
+    label: `Close ${title}`,
+    testId: `tab-close-${tab.kind}-${tab.id}`,
+    disabled: !item.canClose,
+    onClose: item.close,
+  };
+}
+
+function rowTitleOf(
+  item: Pick<StripTabItem, "rename">,
+  tab: HeaderTab,
+  title: string,
+): ReactNode {
+  if (!item.rename.isEditing) return title;
+  return (
+    <StripTabTitleInput
+      item={item}
+      tab={tab}
+      className={SIDE_TAB_TITLE_INPUT_CLASS}
+    />
+  );
+}
+
+function leaderBadgeOf(badge: StripTabLeaderBadge | null): ReactNode {
+  if (badge === null) return null;
+  return (
+    <LeaderDigitBadge
+      digit={leaderDigitFor(badge.index)}
+      modifier={badge.modifier}
+      ariaLabel={badge.hint}
+      testId={`tab-digit-${leaderDigitFor(badge.index)}`}
+      className={undefined}
+    />
+  );
+}
+
+function taskCardOf(input: {
+  readonly tab: HeaderTab;
+  readonly row: TaskListTabRow;
+  readonly title: string;
+  readonly onOpen: () => void;
+  readonly listHostId: string | null;
+  readonly environmentName: string | null;
+  readonly close: SideTabRowClose | null;
+}): ReactNode {
+  const { tab, row } = input;
+  if (tab.kind !== "epic") return null;
+  return (
+    <TaskHoverCard
+      task={{
+        id: tab.epicId,
+        title: input.title,
+        onOpen: input.onOpen,
+        servingHostId: tab.hostId ?? input.listHostId,
+        tabId: tab.id,
+        factoryBadge: row.kind === "factory" ? { color: row.badgeColor } : null,
+        environmentName: input.environmentName,
+        close: input.close,
+      }}
+    />
   );
 }
 

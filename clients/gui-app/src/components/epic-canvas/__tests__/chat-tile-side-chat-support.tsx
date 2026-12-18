@@ -7,7 +7,7 @@ import { expect } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   useChatComposerSubmit,
@@ -45,8 +45,8 @@ const OWNER_ID = "owner-1";
 
 function chatRow(
   chatId: string,
-  overrides: Partial<ChatRecordSummaryV110>,
-): ChatRecordSummaryV110 {
+  overrides: Partial<ChatRecordSummaryV113>,
+): ChatRecordSummaryV113 {
   return {
     chatId,
     ownerUserId: OWNER_ID,
@@ -59,13 +59,14 @@ function chatRow(
     archived: false,
     archivedAt: null,
     runSettingsSummary: "claude",
-    revision: 1,
+    revision: 2,
     visibility: "private",
     origin: "own",
     docResident: false,
     evicted: false,
     pendingMove: false,
     publicId: null,
+    ownerEpoch: 0,
     chatKind: "bot",
     ...overrides,
   };
@@ -88,7 +89,7 @@ export function projectTileChatAs(kind: TileChatKind): void {
   const handle = getOpenEpicRegistry().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not open");
   const state = handle.store.getState();
-  const rows: ChatRecordSummaryV110[] =
+  const rows: ChatRecordSummaryV113[] =
     kind === "thread"
       ? [
           chatRow(BOT_ID, {}),
@@ -113,7 +114,7 @@ export async function mountSideChatTile(
   kind: TileChatKind,
   createChatMinor: number,
   classicSkin: boolean,
-): Promise<void> {
+): Promise<() => void> {
   chatHarness.teardown();
   // The queue panel the load waits for is the classic skin's; a bot's own
   // skin draws a waiting message in its transcript. The skin the case asks
@@ -122,7 +123,7 @@ export async function mountSideChatTile(
   chatHarness.install("owner", [
     queuedPromptItem("queue-untouched", QUEUED_CONTENT),
   ]);
-  renderChatTile();
+  const { rerender } = renderChatTile();
   await waitForChatTileLoaded();
   negotiateCreateChat(createChatMinor);
   chatIsClassic(classicSkin);
@@ -130,6 +131,7 @@ export async function mountSideChatTile(
   await waitFor(() => {
     expect(submitCapture.onSideChat).not.toBeNull();
   });
+  return rerender;
 }
 
 /** A paragraph document. */
@@ -163,6 +165,8 @@ export function mountComposer(content: JsonContent) {
     useChatComposerSubmit({
       taskId: EPIC_ID,
       draftAddress: address,
+      draftStored: true,
+      textOnly: false,
       editorRef,
       pickerStore: createComposerPickerStore(),
       toolbarStore: createComposerToolbarStore({
@@ -250,9 +254,13 @@ export function nameBotUnchecked(): void {
           outcome: "done",
           reason: null,
           kindlessAreUpdating: false,
-          exemptChatIds: [],
+          chatCreateReadiness: "ready",
           uncheckedChatIds: [
-            { ownerUserId: OWNER_ID, chatId: CHAT_ARTIFACT.id },
+            {
+              ownerUserId: OWNER_ID,
+              chatId: CHAT_ARTIFACT.id,
+              reason: "no-evidence",
+            },
           ],
           setAsideChatIds: [],
           counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },

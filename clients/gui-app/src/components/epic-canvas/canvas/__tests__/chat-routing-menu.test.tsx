@@ -69,7 +69,6 @@ const CHAT_RECORD = {
   events: [],
   archivedAt: null,
   pinnedUserProviderHandle: null,
-  lastDeliveredRolesDigest: null,
 };
 
 describe("the routing choice a chat carries", () => {
@@ -258,6 +257,7 @@ describe("the setting for an open chat", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         }),

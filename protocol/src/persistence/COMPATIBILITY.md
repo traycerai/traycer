@@ -193,15 +193,16 @@ interpreted event lacks the key, so publication preserves the provenance. Both
 head and shard move together; no reader floor changes. Older stream subscribers
 receive the frozen event without the key through the negotiated-minor projection.
 
-### Logged change: the cloud chat list states each chat's kind
+### Logged change: cloud chat metadata states kind and history
 
-`epic.listCloudChats` 1.3 adds optional `chatKind` and `threadOf` to a listed
-row, copied from the cloud row the owning host wrote them to. No record changes:
-the host reads both from the server's row and stores nothing. A host below 1.3
-sends neither key, and a caller reads their absence as "not stated", never as a
-kind. The 1.2 row is unchanged. 1.3 is unreleased; if `main` reaches its own
-1.3 first, this line is renumbered above main's at the merge
-(`LIST_CLOUD_CHATS_KIND_MINOR`).
+`epic.listCloudChats` 1.3 and `epic.resolveCloudChatHead` 1.3 add optional
+`chatKind`, `threadOf` and `oldHistory` to a cloud chat summary, copied from the
+cloud row the owning host wrote them to. No record changes: the host reads them
+from the server's row and stores nothing. A caller reads their absence as "not
+stated", never as a kind or history value. `epic.listCloudChats` starts at 1.3:
+every peer that passes the compatibility epoch speaks it. On
+`epic.resolveCloudChatHead`, a 1.2 peer sends none of these keys and the 1.2
+summary is unchanged.
 
 ## Frozen epic-schema guard
 
@@ -705,9 +706,9 @@ no permission to send. A reader or repair never submits feedback itself.
 `chat.subscribe` 1.45 interprets both additions. Released lines through 1.44
 keep their frozen assistant and tool-block leaves; outbound projection removes
 both additions across full snapshots, tails and ranges. The previous 1.42
-feedback stamp stays available to 1.42–1.44 task-card readers. `bot.subscribe`
-contains no transcript bodies and does not change. Raw replica/history pipes
-preserve bytes and rely on the chat-sync envelope for interpretation.
+feedback stamp stays available to 1.42–1.44 task-card readers. Raw
+replica/history pipes preserve bytes and rely on the chat-sync envelope for
+interpretation.
 
 The legacy epic record is unchanged. A host producer must not write these
 fields through legacy regeneration by stripping them: it must refuse an
@@ -882,3 +883,49 @@ id, reason and dismissal state. An older reader preserves the raw block and
 re-emits it, so this field adds no reader floor. `chat.subscribe` 1.58 carries
 the stamp on transcript rows and tool completions. Earlier streams omit the
 stamp while retaining the other fields on the block and event.
+
+### Reply next steps (chat-sync 1.24)
+
+A tool block for a send to the person may carry an optional `nextSteps`: the
+messages the send offers the person to send back with one click, in the order
+a reader draws them. The host stamps it from an accepted `traycer_reply`, and
+never writes an empty list; its absence means the send offers none. The wire
+puts no bound on the list or its entries, so a later writer's limits need no
+reader floor.
+
+`chat.subscribe` 1.59 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.58 keeps its frozen
+tool-block and completed-event leaves, and outbound projection removes the key
+for them. No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim. The legacy epic record is
+unchanged and never carries the key.
+
+### Skill change (chat-sync 1.25)
+
+A tool block may carry an optional `skillChange`: the change an agent made to
+a skill, with the operation, the environment whose store holds the skill, the
+skill's id and name, the version the change made, and whether the change
+waits for an admin. Only the host writes it, on a card of its own: a
+`tool_call.completed` under a block id the host mints. Its absence means the
+block is not a skill change card.
+
+`chat.subscribe` 1.61 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.60 keeps its frozen
+tool-block and completed-event leaves and is sent no such block at all: the
+host drops the completion and outbound projection drops the block from rows,
+since without its stamp it would draw as a second row of the agent's own call.
+No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim. The legacy epic record is
+unchanged and never carries the key.
+
+### Trigger proposal (chat-sync 1.26)
+
+An optional `triggerProposal` on the host's own tool block describes one
+rule, its dismissal state and the set of installation keys the host observed
+or an explicit disconnected state. A reopened card must compare these keys
+with current offers before allowing a selection. A disconnected card first
+needs a connection decision. The block ID identifies the proposal. Older
+chat-sync readers preserve the raw block, so there is no reader floor. The
+legacy epic record is unchanged. Registered `chat.subscribe` lines keep
+their frozen leaves. Below 1.62, the host omits the
+completion and the row projection omits that block.

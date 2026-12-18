@@ -2,9 +2,14 @@ import { useEffect } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  useDraftRestoreRetryRevision,
+  type ChatRestoreDraftTarget,
+} from "@/hooks/chats/use-chat-restore-draft-target";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   readComposerDraftSnapshot,
+  restoreComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
@@ -22,27 +27,39 @@ import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
  * seats the withdrawal, and refuses to restore the message by id while the
  * view names it, so this is the only way the prompt comes back.
  *
- * WHEN is `takeMessageDeliveryRestoration`'s call, once per message per
+ * WHEN is `peekMessageDeliveryRestoration`'s answer, once per message per
  * session: the chat's owner, a restore to take, and either a withdrawal this
  * session watched happen (the view named the message while it was pending or
  * preparing) or one no composer has claimed yet - so reopening a chat never
  * pushes an old prompt into a composer the user has moved on from. The tile
- * adds its own gate: an open stream it can act on, which is also what lets the
- * acknowledgement go out at once.
+ * adds its own gates: an open stream it can act on, which is also what lets
+ * the acknowledgement go out at once, and a composer that can take the prompt
+ * now (`draftTarget`), asked before the read so a composer still opening
+ * leaves the prompt untouched.
  *
  * MERGED, NEVER OVERWRITTEN. A composer holding a draft keeps it: the restored
  * prompt goes first and the draft follows, in one document. The withdrawal can
  * land while the user is already typing their next message, and neither text
- * is ours to drop.
+ * is ours to drop. On the desktop main admits the merge only over the slot it
+ * was made from, so a sibling window's typing since is merged in as well
+ * (`restoreComposerDraft`), and the message is claimed with the saved row:
+ * two windows watching the withdrawal put it back once.
  *
- * ACKNOWLEDGED ONCE RESTORED. `messageDeliveryRestored` tells the host a
- * composer holds the prompt (`restoreClaimed`); an acknowledgement that cannot
+ * SETTLED ONCE LANDED. Nothing is consumed before the restore lands: the
+ * message is marked handled and its notice said only then
+ * (`settleMessageDeliveryRestoration`). A restore main refused leaves the
+ * prompt claimable, asked again when main's projection moves
+ * ({@link useDraftRestoreRetryRevision}). `messageDeliveryRestored` tells the
+ * host a composer holds the prompt (`restoreClaimed`), and goes out from the
+ * window that restored it, or from any window that finds main saved the
+ * restore and was never told the host heard (`unacknowledged`): main keeps
+ * the row until then, across its own restart. An acknowledgement that cannot
  * go out stays owed in the store, and on this device across a reload, and is
  * sent when the session can.
  */
 interface ChatMessageDeliveryRestoreDriverOptions {
   readonly handle: ChatSessionStoreHandle;
-  readonly nodeId: string;
+  readonly draftTarget: ChatRestoreDraftTarget;
   readonly profileUserId: string | null;
   readonly waitingForFollowUps: boolean;
 }
@@ -50,7 +67,7 @@ interface ChatMessageDeliveryRestoreDriverOptions {
 export function useChatMessageDeliveryRestoreDriver(
   options: ChatMessageDeliveryRestoreDriverOptions,
 ): void {
-  const { handle, nodeId, profileUserId, waitingForFollowUps } = options;
+  const { handle, draftTarget, profileUserId, waitingForFollowUps } = options;
   const { canAct, connectionStatus, messageDelivery } = useStore(
     handle.store,
     useShallow((state) => ({
@@ -60,6 +77,7 @@ export function useChatMessageDeliveryRestoreDriver(
     })),
   );
   const replaceDraft = useComposerDraftStore((state) => state.replaceDraft);
+  const retryRevision = useDraftRestoreRetryRevision();
 
   useEffect(() => {
     if (waitingForFollowUps || messageDelivery?.state.phase !== "withdrawn")
@@ -67,27 +85,44 @@ export function useChatMessageDeliveryRestoreDriver(
     if (connectionStatus !== "open" || !canAct || profileUserId === null) {
       return;
     }
+    const address = draftTarget.resolve();
+    if (address === null) return;
     const store = handle.store.getState();
-    const restoration = store.takeMessageDeliveryRestoration();
+    const restoration = store.peekMessageDeliveryRestoration();
     if (restoration === null) return;
-    // Read live, never through a subscription: the draft that counts is the
-    // one in the composer at the moment the prompt lands in it.
-    const address = { epicId: handle.epicId, chatId: nodeId };
-    const draft = readComposerDraftSnapshot(address).content;
-    replaceDraft(address, mergedIntoDraft(restoration.content, draft), null);
-    store.messageDeliveryRestored({
-      messageId: restoration.messageId,
-      expectedRevision: restoration.revision,
-    });
+    const restored = restoreComposerDraft(
+      address,
+      () => {
+        // Read live, never through a subscription: the draft that counts is
+        // the one in the composer at the moment the prompt lands in it.
+        const draft = readComposerDraftSnapshot(address).content;
+        replaceDraft(
+          address,
+          mergedIntoDraft(restoration.content, draft),
+          null,
+        );
+      },
+      store.draftRestoreClaim("message-delivery", restoration.messageId),
+    );
+    if (restored === "refused") return;
+    store.settleMessageDeliveryRestoration(
+      restoration,
+      restored === "restored",
+    );
+    if (restored !== "claimed")
+      store.messageDeliveryRestored({
+        messageId: restoration.messageId,
+        expectedRevision: restoration.revision,
+      });
   }, [
     canAct,
     connectionStatus,
-    handle.epicId,
+    draftTarget,
     handle.store,
     messageDelivery,
-    nodeId,
     profileUserId,
     replaceDraft,
+    retryRevision,
     waitingForFollowUps,
   ]);
 }
@@ -98,7 +133,7 @@ export function useChatMessageDeliveryRestoreDriver(
  * user had started. "Started" is {@link contentIsSubmittable}, so an
  * attachment-only draft is kept too - images cannot be retyped.
  */
-function mergedIntoDraft(
+export function mergedIntoDraft(
   restored: JsonContent,
   draft: JsonContent,
 ): JsonContent {

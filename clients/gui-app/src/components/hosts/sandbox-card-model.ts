@@ -11,7 +11,10 @@ import {
   type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  sandboxImageVerificationStoppedMessage,
+  sandboxWakeRefusalMessage,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
@@ -20,6 +23,7 @@ import {
   formatSandboxUtcDay,
   sandboxFailedToStart,
   sandboxFrozenClock,
+  sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
 
@@ -275,8 +279,10 @@ const CHAT_STORE_NEWER_CODE = "chat-store-newer";
 
 /** Why a stopped sandbox's last start did not complete, in the person's terms. */
 function stoppedFailureLine(failureCode: string): string {
-  const roomRefusal = sandboxWakeCapacityRefusalMessage(failureCode);
-  if (roomRefusal !== null) return roomRefusal;
+  const refusal =
+    sandboxImageVerificationStoppedMessage(failureCode) ??
+    sandboxWakeRefusalMessage(failureCode);
+  if (refusal !== null) return refusal;
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
   }
@@ -298,7 +304,12 @@ export function sandboxStateLine(
   // The control plane clears the code only when the row next wakes, so on a
   // stopped row it is a start (or stop) that did not complete: a rolled-back
   // start lands here, and without the reason the person retries forever.
-  if (state === "stopped" && summary !== null && summary.failureCode !== null) {
+  if (
+    state === "stopped" &&
+    summary !== null &&
+    summary.failureCode !== null &&
+    !sandboxWakeCancelled(summary)
+  ) {
     return stoppedFailureLine(summary.failureCode);
   }
   if (state === "awake" && summary?.kind === "automation") {
@@ -575,7 +586,8 @@ export function sandboxHeaderFailureLine(sandbox: {
   if (
     sandbox.state === "stopped" &&
     sandbox.summary !== null &&
-    sandbox.summary.failureCode !== null
+    sandbox.summary.failureCode !== null &&
+    !sandboxWakeCancelled(sandbox.summary)
   )
     return sandboxStateLine(sandbox.state, sandbox.summary);
   return null;

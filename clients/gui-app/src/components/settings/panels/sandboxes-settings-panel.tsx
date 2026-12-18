@@ -1,3 +1,4 @@
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
@@ -75,6 +76,7 @@ import {
   automationsShapeLine,
   rowInConfiguration,
   sandboxClockLine,
+  type SandboxClockInput,
   sandboxDestroyAllIdleOffered,
   sandboxFilterCount,
   sandboxFilterSummary,
@@ -119,6 +121,7 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import { useConfigurationSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { SandboxDefaultsSection } from "@/components/settings/panels/sandbox-defaults-section";
+import { SandboxListRefreshButton } from "@/components/settings/host-scope/host-refresh-buttons";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
@@ -169,6 +172,7 @@ export function SandboxesSettingsPanel(): ReactNode {
               Team usage and credits ↗
             </Button>
           ) : null}
+          <SandboxListRefreshButton />
         </div>
       }
     >
@@ -1029,6 +1033,13 @@ function useFrozenRowFacts(
   };
 }
 
+function rowClock(input: SandboxClockInput): string | null {
+  const { summary } = input;
+  if (summary.frozen) return sandboxFrozenClock(summary.frozenAt);
+  if (sandboxCapacityWait(summary) !== null) return null;
+  return sandboxClockLine(input);
+}
+
 function SandboxListRow(props: {
   readonly summary: SandboxSummary;
   readonly list: UseQueryResult<SandboxListResponse | null>;
@@ -1042,7 +1053,8 @@ function SandboxListRow(props: {
   const settingsFailed = sandboxSettingsFailed(settingsItems);
   const publicState = sandboxPublicState(summary);
   const state = summary.state;
-  const awake = publicState === "awake";
+  const waiting = sandboxCapacityWait(summary) !== null;
+  const awake = publicState === "awake" && !waiting;
   const sessions = useSandboxRowSessionReport(summary);
   const wake = useSandboxWakeString(summary);
   const now = useSampledNow();
@@ -1062,24 +1074,19 @@ function SandboxListRow(props: {
   const credits = useRowCredits(summary, configuration);
   const frozen = useFrozenRowFacts(summary, credits);
   const frozenCause = frozen.cause;
-  let clock: string | null;
-  if (summary.frozen) clock = sandboxFrozenClock(summary.frozenAt);
-  else
-    clock = sandboxClockLine({
-      // A setting the host reports failed is a setup failure too, so its
-      // clock reads the same as a guest that was never configured.
-      summary: settingsFailed
-        ? { ...summary, guestConfigured: false }
-        : summary,
-      configuration,
-      credits,
-      cost: props.cost,
-      wakeString: wake,
-      viewerUserId,
-      reachability,
-      resumePending,
-      now,
-    });
+  const clock = rowClock({
+    // A setting the host reports failed is a setup failure too, so its
+    // clock reads the same as a guest that was never configured.
+    summary: settingsFailed ? { ...summary, guestConfigured: false } : summary,
+    configuration,
+    credits,
+    cost: props.cost,
+    wakeString: wake,
+    viewerUserId,
+    reachability,
+    resumePending,
+    now,
+  });
 
   return (
     <li

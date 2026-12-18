@@ -72,6 +72,7 @@ function createHarness(): Harness {
           rangeRequests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -120,7 +121,6 @@ function primeWindowAtTail(
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
@@ -287,7 +287,6 @@ describe("chat-session-store - held transcript ordinals", () => {
             isTitleEditedByUser: false,
             settings: null,
             archivedAt: null,
-            lastDeliveredRolesDigest: null,
             activeSessionChain: null,
             claudePendingWakes: [],
             pinnedUserProviderHandle: null,

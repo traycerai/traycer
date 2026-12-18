@@ -55,6 +55,7 @@ import {
   historyRowPeerId,
 } from "@/lib/history-composition/history-row-peer";
 import { useHostClient } from "@/lib/host";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import {
   servingPeerHostIdOf,
   useServingPeerHostId,
@@ -69,7 +70,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 const GROUP_PREVIEW_COUNT = 5;
@@ -86,6 +87,7 @@ export function CurrentTasksSection(): ReactNode {
     activityCoverage,
     retryActivity,
     listPeerId,
+    pinnedPeerId,
     userId,
   } = useCurrentTasks();
   const { openHistory } = useSystemTabModalActions();
@@ -94,25 +96,44 @@ export function CurrentTasksSection(): ReactNode {
   const client = useHostClient();
   const peerId = useServingPeerHostId();
   const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
+  const fromPinnedList = (item: HistoryItem): boolean =>
+    pinnedPeerId !== null &&
+    pinnedPeerId !== listPeerId &&
+    item.listedByPeerId === pinnedPeerId;
   const pinPeerFor = (item: HistoryItem): string | null =>
-    historyRowPeerId(listPeerId, peerId, historyRowEvidence(item), false);
+    historyRowPeerId(
+      fromPinnedList(item) ? pinnedPeerId : listPeerId,
+      peerId,
+      historyRowEvidence(item),
+      false,
+    );
   const onSetPinned = (item: HistoryItem, pinned: boolean): void => {
     const rowPeer = poolConfigured ? pinPeerFor(item) : (item.hostId ?? null);
+    const usesPinnedScope = fromPinnedList(item);
+    const capturedListPeerId = usesPinnedScope ? pinnedPeerId : listPeerId;
+    const currentListPeerId = usesPinnedScope
+      ? readServingTierHostId(
+          "epic.listPinned",
+          client.getActiveHostId(),
+          null,
+          null,
+        )
+      : readHistoryPagePeerId(
+          client,
+          client.getActiveHostId(),
+          LIST_CLOUD_TASKS_REQUEST,
+        );
     if (
       poolConfigured &&
       (rowPeer === null ||
         !historyActionScopeMatches(
-          { userId, peerId, listPeerId },
+          { userId, peerId, listPeerId: capturedListPeerId },
           {
             userId: client.getRequestContextUserId(),
             peerId: servingPeerHostIdOf(
               useSelectionAuthorityStore.getState().servingPeer,
             ),
-            listPeerId: readHistoryPagePeerId(
-              client,
-              client.getActiveHostId(),
-              LIST_CLOUD_TASKS_REQUEST,
-            ),
+            listPeerId: currentListPeerId,
           },
         ))
     )
@@ -126,7 +147,7 @@ export function CurrentTasksSection(): ReactNode {
       hostId: rowPeer,
     });
   };
-  const chord = useBindingForAction("app.history.open");
+  const chord = useShownChord("app.history.open");
   const headingId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const historyRef = useRef<HTMLButtonElement>(null);
@@ -347,7 +368,7 @@ function CurrentTaskRow(props: {
   // The organization view only carries tasks some surface registered. Open
   // tabs and History register theirs, but a pinned or running task that is
   // not open is registered by nobody else, and its menu would then read no
-  // group membership or appearance. Same exclusions as History's registration.
+  // group membership or labels. Same exclusions as History's registration.
   const hasTaskOrganization =
     item.taskType === "epic" &&
     item.isLocalHome !== true &&

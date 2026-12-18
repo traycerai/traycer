@@ -41,6 +41,19 @@ import { TaskPanel } from "../task-panel";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import * as virtualList from "../task-panel-virtual-list";
 
+const botDeleteGuardSpies = vi.hoisted(() => ({
+  botDeletePlan: vi.fn(),
+}));
+vi.mock("@/lib/task-bots/bot-delete-guard", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/task-bots/bot-delete-guard")>();
+  botDeleteGuardSpies.botDeletePlan.mockImplementation(actual.botDeletePlan);
+  return {
+    ...actual,
+    botDeletePlan: botDeleteGuardSpies.botDeletePlan,
+  };
+});
+
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
     await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
@@ -368,13 +381,11 @@ describe("the Bots panel of a 3,594-record task", () => {
       if (row === undefined) throw new Error(`${botId} is not drawn`);
       return within(row).getByRole("button", { name: /^Live bot/ });
     };
-    /** A bot with threads draws its in-front fill on the wrapper around the row. */
+    /** A bot row carries its own in-front fill. */
     const filledBots = (): string[] =>
       screen
         .getAllByTestId("task-panel-bot-row")
-        .filter((row) =>
-          row.parentElement?.classList.contains("bg-foreground/6"),
-        )
+        .filter((row) => row.classList.contains("bg-foreground/6"))
         .map((row) => row.dataset.chatId ?? "");
     const click = (botId: string): void => {
       fireEvent.click(nameOf(botId));
@@ -390,5 +401,25 @@ describe("the Bots panel of a 3,594-record task", () => {
     expect(filledBots()).toEqual(["live-bot-1"]);
     expectNoClassifying();
     expect(listRows[listRows.length - 1]).toBe(before);
+  });
+
+  it("runs zero botDeletePlan scans on unrelated store notifications while every menu is closed", () => {
+    render(openPanel(TASK_A, tabA));
+    expect(screen.getAllByTestId("task-panel-bot-row").length).toBeGreaterThan(
+      0,
+    );
+    botDeleteGuardSpies.botDeletePlan.mockClear();
+
+    const handle = __getOpenEpicRegistryForTests().peek(TASK_A);
+    if (handle === null) throw new Error(`${TASK_A} is not warm`);
+    for (let step = 0; step < 5; step += 1) {
+      act(() => {
+        handle.store.setState((state) => ({
+          chats: { ...state.chats },
+        }));
+      });
+    }
+
+    expect(botDeleteGuardSpies.botDeletePlan).not.toHaveBeenCalled();
   });
 });

@@ -42,9 +42,8 @@ export const retiredComposerCanvasAnnotationsKeyPrefix = (): string =>
 export const retiredComposerCanvasAnnotationsKey = (windowId: string): string =>
   `${retiredComposerCanvasAnnotationsKeyPrefix()}${encodeURIComponent(windowId)}`;
 
-// Where mobile builds before the move kept each account's picked computer,
-// outside the persisted prefix. A launch moves these keys under it; Clear
-// sweeps this prefix too, so a key an older build wrote never outlives Clear.
+// Clear local app state also erases keys written outside the app prefix by
+// older mobile builds. Host selection never reads or writes these keys.
 export const retiredMobilePreferredHostKeyPrefix = (): string =>
   "traycer.mobile.preferred-host.";
 
@@ -74,6 +73,16 @@ export const worktreeIntentMemoryKey = (identity: string | null): string =>
 export const worktreeIntentStagingKey = (identity: string | null): string =>
   scopedPersistKey("worktree-intent-staging", scopeBucket(identity));
 
+export const historySearchKey = (identity: string | null): string =>
+  scopedPersistKey(STORE_KEYS.historySearch, scopeBucket(identity));
+
+export const landingDraftKey = (identity: string | null): string =>
+  scopedPersistKey(
+    STORE_KEYS.landingDraft,
+    "account",
+    encodeURIComponent(scopeBucket(identity)),
+  );
+
 export const epicCanvasKey = (identity: string | null): string =>
   scopedPersistKey("epic-canvas", scopeBucket(identity));
 
@@ -101,6 +110,11 @@ export const openEpicKey = (identity: string | null, epicId: string): string =>
 // the bucket on sign-out, same as composer run settings.
 export const githubMentionFiltersKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.githubMentionFilters, scopeBucket(identity));
+
+// What Settings ▸ Skills last showed skills for, for one account. Wiped on
+// sign-out with the account's other buckets.
+export const settingsSkillsPickKey = (identity: string | null): string =>
+  scopedPersistKey(STORE_KEYS.settingsSkillsPick, scopeBucket(identity));
 
 // The configuration Settings ▸ Environment shows in one window, for one
 // account: a pick names that account's computers and teams. Wiped on sign-out.
@@ -272,7 +286,7 @@ export const PERSIST_STORES = [
     leaf: "sandbox-failed-row-retry",
     kind: "scoped",
   },
-  // ── Scoped zustand stores (11) ───────────────────────────────────────────
+  // ── Scoped zustand stores ───────────────────────────────────────────
   {
     camelName: "composerRunSettings",
     leaf: "composer-run-settings",
@@ -293,6 +307,8 @@ export const PERSIST_STORES = [
     leaf: "worktree-intent-staging",
     kind: "scoped",
   },
+  { camelName: "historySearch", leaf: "history-search", kind: "scoped" },
+  { camelName: "landingDraft", leaf: "draft", kind: "scoped" },
   { camelName: "epicCanvas", leaf: "epic-canvas", kind: "scoped" },
   {
     camelName: "landingTerminals",
@@ -314,6 +330,11 @@ export const PERSIST_STORES = [
   {
     camelName: "settingsEnvironmentPick",
     leaf: "settings-environment-pick",
+    kind: "scoped",
+  },
+  {
+    camelName: "settingsSkillsPick",
+    leaf: "settings-skills-pick",
     kind: "scoped",
   },
 
@@ -341,7 +362,7 @@ export const PERSIST_STORES = [
     kind: "scoped",
   },
 
-  // ── Static zustand stores (34) ───────────────────────────────────────────
+  // ── Static zustand stores ───────────────────────────────────────────
   { camelName: "onboarding", leaf: "onboarding", kind: "static" },
   { camelName: "commandPalette", leaf: "command-palette", kind: "static" },
   // Chat drafts keyed by task and chat (`chatDraftKey`).
@@ -430,8 +451,6 @@ export const PERSIST_STORES = [
     kind: "static",
   },
   { camelName: "fileTree", leaf: "file-tree", kind: "static" },
-  { camelName: "historySearch", leaf: "history-search", kind: "static" },
-  { camelName: "landingDraft", leaf: "draft", kind: "static" },
   {
     camelName: "hostUpdateBanner",
     leaf: "host-update-banner",

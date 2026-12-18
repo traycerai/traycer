@@ -1,3 +1,4 @@
+import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
@@ -14,14 +15,28 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { SandboxCreateRequest } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
+import {
+  type PendingSandboxSend,
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
+import { ownsPendingSandboxSendExclusively } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import { endPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -44,6 +59,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
+  composerSurfaceKey,
   newConversationSurfaceKey,
   notifyEffectiveHostChanged,
   useSurfaceHostSelectionStore,
@@ -128,8 +144,9 @@ const toastMocks = vi.hoisted(() => ({
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  const options = hostOptionsFixture({ hosts: [] });
-  return { useHostOptions: () => options };
+  return {
+    useHostOptions: () => hostOptionsFixture({ hosts: testState.pickerHosts }),
+  };
 });
 vi.mock(
   "@/hooks/sandboxes/use-task-sandbox-placement",
@@ -147,7 +164,11 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/composer/use-sandbox-staging")
     >()),
-    useInTaskSandboxStagingSurface: () => null,
+    useInTaskSandboxStagingSurface: (
+      _epicId: string,
+      surfaceKey: string,
+      hostId: string | null,
+    ) => (hostId === null ? { surfaceKey } : null),
     useSandboxStagingTask: () => ({
       hosts: null,
       groups: [],
@@ -157,7 +178,11 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    line: null,
+    preparation: testState.preparation,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 
@@ -216,6 +241,13 @@ const testState = vi.hoisted(() => ({
     readonly initialContent: ComposerBodyProps["initialContent"];
   }>,
   installEditor: null as (() => void) | null,
+  /** The editor's first authored edit, as the modal wired it. */
+  authored: (() => undefined) as () => void,
+  /** What a staged New sandbox's send hook offers, in place of the real runner. */
+  preparation: {
+    run: vi.fn<(fresh: boolean) => void>(),
+    costLine: "$0.12 an hour while awake",
+  },
   /** Drives what the modal's placement resolves to, per test. */
   placement: placementHolder(),
   pinIsPinned: { current: false },
@@ -249,6 +281,7 @@ const testState = vi.hoisted(() => ({
   taskSessionHostId: "host-session",
   /** The sandbox the task's only agents run on. */
   taskSandboxHost: null as HostScopeOption | null,
+  pickerHosts: [] as HostScopeOption[],
   /**
    * The workspace-controls element the body was handed. The
    * ComposerBody mock renders only the banner, so the picker's `hostScope`
@@ -275,14 +308,6 @@ const testState = vi.hoisted(() => ({
         readonly operation: EnvironmentCloud;
       }) => Promise<{ readonly environmentId: string }>
     >(),
-  poolActivate:
-    vi.fn<
-      (
-        option: HostScopeOption,
-        report: (show: () => void) => void,
-        current: () => boolean,
-      ) => Promise<ActivationOutcome>
-    >(),
   poolOpenTransport: vi.fn<
     (hostId: string) => {
       readonly close: () => void;
@@ -300,6 +325,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
+      testState.authored = props.onAuthoredDocumentChange ?? (() => undefined);
       testState.bodySnapshots.push({ initialContent: props.initialContent });
       testState.workspaceControlsElements.push(props.workspaceControls);
       testState.installEditor = () => {
@@ -312,7 +338,11 @@ vi.mock("@/components/home/composer/composer-body", async () => {
         testState.poolActionsEnabled
           ? React.createElement(
               "button",
-              { type: "button", onClick: props.onSubmit },
+              {
+                type: "button",
+                disabled: !props.canSubmit,
+                onClick: props.onSubmit,
+              },
               "Send",
             )
           : null,
@@ -344,6 +374,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -784,26 +815,8 @@ vi.mock(
         ...args: Parameters<typeof actual.useEpicAttachEnvironment>
       ) =>
         testState.poolActionsEnabled
-          ? { mutateAsync: testState.poolAttach }
+          ? { mutateAsync: testState.poolAttach, isPending: false }
           : actual.useEpicAttachEnvironment(...args),
-    };
-  },
-);
-vi.mock(
-  "@/components/settings/host-scope/use-host-scope",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/settings/host-scope/use-host-scope")
-      >();
-    return {
-      ...actual,
-      useMakeActiveHost: (
-        ...args: Parameters<typeof actual.useMakeActiveHost>
-      ) =>
-        testState.poolActionsEnabled
-          ? { makeActiveWithWakeNotice: testState.poolActivate }
-          : actual.useMakeActiveHost(...args),
     };
   },
 );
@@ -999,8 +1012,15 @@ function ModalHostHarness() {
  * body was handed. `null` when the element is not that component (the arm
  * then fails on the shape assertion rather than on a thrown read).
  */
-function workspaceControlsHostScope(element: unknown): unknown {
-  if (!isValidElement<{ readonly hostScope: unknown }>(element)) return null;
+function workspaceControlsHostScope(
+  element: unknown,
+): HostWorkspaceControlsHostScope | null {
+  if (
+    !isValidElement<{ readonly hostScope: HostWorkspaceControlsHostScope }>(
+      element,
+    )
+  )
+    return null;
   return element.props.hostScope;
 }
 
@@ -1060,7 +1080,6 @@ function prepareRealPoolPlacement(options: {
   readonly pool?: "ready" | "offline";
   readonly readyComputers?: ReadonlyArray<string>;
   readonly deadComputers?: ReadonlyArray<string>;
-  readonly savedPick?: string | null;
 }): SelectionAuthorityFixture {
   testState.useRealEpicPlacement = true;
   testState.poolActionsEnabled = true;
@@ -1092,10 +1111,10 @@ function prepareRealPoolPlacement(options: {
     },
   });
   const authority = mountTestSelectionAuthority({
+    accountId: "fake-user",
     hosts: options.hosts.map((host) => ({ ...host, route: "relay" })),
     pool: options.pool ?? "ready",
     readyComputers: options.readyComputers,
-    savedPick: options.savedPick,
   });
   if (options.pool !== "offline") authority.openPool();
   for (const hostId of options.deadComputers ?? []) {
@@ -1104,19 +1123,140 @@ function prepareRealPoolPlacement(options: {
   return authority;
 }
 
-function reopenModalRequest(request: {
-  readonly hostId: string | null;
-  readonly parentId: string | null;
-}): void {
+function listedSandbox(
+  hostId: string,
+  id: string,
+  state: "awake" | "stopped",
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId,
+    kind: "sandbox",
+    isLocalMachine: false,
+    connectable: state === "awake",
+    sandbox: {
+      state,
+      frozen: false,
+      teamOwned: false,
+      ownerKind: "user",
+      summary: sandboxSummaryFixture({ hostId, id, state }),
+    },
+  });
+}
+
+function pickTaskHost(hostId: string): void {
+  const scope = workspaceControlsHostScope(
+    testState.workspaceControlsElements.at(-1),
+  );
+  if (scope?.kind !== "selected")
+    throw new Error("Task picker must own the selection");
   act(() => {
-    useNewConversationModalOpenStore.getState().close();
-    useNewConversationModalOpenStore.getState().open({
-      epicId: "epic-1",
-      tabId: "tab-1",
-      placement: null,
-      hostId: request.hostId,
-      parentId: request.parentId,
+    void useStagedSandboxStore
+      .getState()
+      .pick(newConversationSurfaceKey("epic-1"), null, hostId);
+    scope.onSelect(hostId);
+  });
+}
+
+function deferSandboxLock(): PromiseWithResolvers<void> {
+  const original = Object.getOwnPropertyDescriptor(navigator, "locks");
+  const grant = Promise.withResolvers<void>();
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (
+        _name: string,
+        _options: LockOptions,
+        held: () => Promise<void>,
+      ) => grant.promise.then(held),
+    },
+  });
+  onTestFinished(() => {
+    grant.resolve();
+    if (original === undefined) Reflect.deleteProperty(navigator, "locks");
+    else Object.defineProperty(navigator, "locks", original);
+  });
+  return grant;
+}
+
+async function handCloudDraft(): Promise<{
+  readonly pending: PendingSandboxSend;
+  readonly surfaceKey: string;
+  readonly authority: SelectionAuthorityFixture;
+}> {
+  const other = "other-task-host";
+  const authority = prepareRealPoolPlacement({
+    hosts: [
+      { hostId: other, kind: "remote", teamOwned: false },
+      { hostId: "manual", kind: "sandbox", teamOwned: false },
+    ],
+    sessionHostId: other,
+    deadComputers: [other],
+    hasTeam: false,
+  });
+  authority.publishRegistry([]);
+  const surfaceKey = newConversationSurfaceKey("epic-1");
+  useSurfaceHostSelectionStore.getState().setSelection(surfaceKey, other);
+  const first = renderModalHost({ hostId: null });
+  act(() => testState.installEditor?.());
+  const send = screen.getByRole("button", { name: "Send" });
+  expect(readStagedSandbox(surfaceKey)).toMatchObject({
+    phase: "staged",
+    clientRequestId: null,
+    target: { kind: "new", configuration: { kind: "personal" } },
+  });
+  expect(testState.poolCreateSandbox).not.toHaveBeenCalled();
+  expect(testState.poolAttach).not.toHaveBeenCalled();
+  expect(send.matches(":disabled")).toBe(false);
+  fireEvent.click(send);
+  await waitFor(() =>
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull(),
+  );
+  expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toHaveLength(
+    1,
+  );
+  const [pending] = Object.values(usePendingSandboxSendStore.getState().sends);
+  const pendingKey = pendingSendSurfaceKey(pending.id);
+  expect(pending).toMatchObject({
+    epicId: "epic-1",
+    content: DIRTY_CONTENT,
+  });
+  expect(readStagedSandbox(pendingKey)).toMatchObject({
+    clientRequestId: pending.id,
+    sendTaken: true,
+    target: { kind: "new", configuration: { kind: "personal" } },
+  });
+  expect(testState.createChat).not.toHaveBeenCalled();
+  expect(readStagedSandbox(surfaceKey)).toBeNull();
+  first.unmount();
+
+  return { pending, surfaceKey, authority };
+}
+
+const CREATED_HOST = "created-box";
+const CREATED_ID = "created-id";
+
+function reportCreatedSandbox(
+  authority: SelectionAuthorityFixture,
+  id: string,
+): void {
+  act(() => {
+    useStagedSandboxStore.getState().report(pendingSendSurfaceKey(id), {
+      createdHostId: CREATED_HOST,
+      createdSandboxId: CREATED_ID,
     });
+    authority.publishFleet(
+      [
+        ...authority.fleetComputers(),
+        {
+          hostId: CREATED_HOST,
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      null,
+    );
+    authority.publishRegistry([]);
   });
 }
 
@@ -1141,11 +1281,11 @@ function acceptedSandbox(
   };
 }
 
-async function serveSandbox(
+function serveSandbox(
   authority: SelectionAuthorityFixture,
   hostId: string,
-): Promise<void> {
-  await act(async () => {
+): void {
+  act(() => {
     authority.publishFleet(
       [
         ...authority.fleetComputers(),
@@ -1155,7 +1295,6 @@ async function serveSandbox(
     );
     authority.connectComputer(hostId);
     authority.succeedDial(hostId);
-    await authority.activate(hostId);
   });
 }
 
@@ -1202,14 +1341,15 @@ beforeEach(() => {
   testState.poolCatalogue = null;
   testState.poolCreateSandbox.mockReset();
   testState.poolAttach.mockReset();
-  testState.poolActivate.mockReset();
   testState.poolOpenTransport.mockReset();
   testState.placementInputs.length = 0;
   testState.realPlacementResults.length = 0;
   testState.overrideHostId = null;
   testState.taskSessionHostId = "host-session";
   testState.taskSandboxHost = null;
-  useStagedSandboxStore.getState().clear(newConversationSurfaceKey("epic-1"));
+  testState.pickerHosts = [];
+  useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   testState.useRealEpicPlacement = false;
   useSurfaceHostSelectionStore
     .getState()
@@ -1219,6 +1359,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (const id of Object.keys(usePendingSandboxSendStore.getState().sends))
+    endPendingSandboxSend(id);
+  usePendingSandboxSendStore.setState({ sends: {} });
+  useStagedSandboxStore.setState({ bySurface: {} });
   testState.createChatClientHostIds.length = 0;
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore
@@ -1229,10 +1373,16 @@ afterEach(() => {
   testState.onSubmitted.mockClear();
   testState.bodySubmit = null;
   testState.installEditor = null;
+  testState.authored = () => undefined;
+  testState.preparation.run.mockClear();
   testState.poolActionsEnabled = false;
   testState.poolEntry = null;
   testState.poolDirectoryListeners.clear();
-  useAuthStore.setState({ profile: null, contextMetadata: null });
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalOpenStore.getState().close();
   useAddHostDialogStore.getState().closeDialog();
@@ -1240,136 +1390,277 @@ afterEach(() => {
 });
 
 describe("new-conversation modal shares the composer's placement semantics", () => {
-  it("sends from the real Team chooser to the ready pinned computer", async () => {
-    testState.poolActionsEnabled = true;
-    testState.poolUser = userWith(
-      userSubscription({
-        totalPlanCredits: 100,
-        consumedFromPlan: 0,
-        bonusCredits: 0,
-        consumedFromBonus: 0,
-        bundleRemaining: 100,
-      }),
-      [teamSubscription(100)],
-    );
-    testState.poolCatalogue = readinessCatalogue({
-      warm: 0,
-      coldCreateMeasuredMs: 60_000,
+  it("suggests Sandbox and enables Send when the previous chat's registered computer dies", () => {
+    const old = "last-computer";
+    const key = newConversationSurfaceKey("epic-1");
+    const authority = prepareRealPoolPlacement({
+      hosts: [{ hostId: old, kind: "remote", teamOwned: false }],
+      sessionHostId: POOL_HOST_ID,
+      hasTeam: false,
+      readyComputers: [old],
     });
-    testState.poolAttach.mockImplementation(() => {
-      testState.poolEvents.push("attach");
-      return Promise.resolve({ environmentId: "team-env" });
-    });
-    testState.poolCreateSandbox.mockImplementation((input) => {
-      testState.poolEvents.push("create");
-      expect(input.environmentId).toBe("team-env");
-      return Promise.resolve({
-        kind: "ok",
-        accepted: {
-          sandboxId: "sandbox-team",
-          hostId: "team-host",
-          sandbox: sandboxSummaryFixture({
-            id: "sandbox-team",
-            hostId: "team-host",
-            state: "creating",
-            wakeBudgetMs: 60_000,
-            environmentId: "team-env",
-          }),
-        },
-      });
-    });
-    testState.poolOpenTransport.mockReturnValue({
-      close: vi.fn(),
-      closeWithReason: vi.fn(),
-    });
-    testState.recordPlacement.mockImplementation((hostId) => {
-      testState.placement.current = {
-        resolvedHostId: hostId,
-        client: {
-          getActiveHostId: () => hostId,
-        },
-        hostLabel: "Acme sandbox",
-        isPinned: true,
-        namedHostDead: false,
-      };
-    });
-    useAuthStore.setState({
-      profile: {
-        userId: "fake-user",
-        userName: "Test User",
-        email: "test@example.invalid",
-      },
-    });
-    const authority = mountTestSelectionAuthority({ hosts: [] });
-
-    testState.taskSessionHostId = POOL_HOST_ID;
-    const view = renderModal();
-    expect(testState.placementInputs.at(-1)?.sessionHostId).toBe(POOL_HOST_ID);
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Host: none selected" }),
-      { button: 0 },
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: /New acme sandbox/i }),
-    );
-
-    await waitFor(() =>
-      expect(testState.poolEvents).toEqual(["attach", "create"]),
-    );
-    expect(testState.poolCreateSandbox).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ environmentId: "team-env" }),
-    );
-    expect(testState.poolActivate).not.toHaveBeenCalled();
-
+    useSurfaceHostSelectionStore.getState().setSelection(key, old);
+    authority.publishRegistry([]);
+    renderModalHost({ hostId: null });
+    expect(testState.realPlacementResults.at(-1)?.resolvedHostId).toBe(old);
     act(() => {
-      testState.poolEntry = sandboxHostEntry("team-host", {
-        id: "team-1",
-        name: "Acme",
-      });
-      for (const listener of testState.poolDirectoryListeners) listener();
+      authority.goCold(old);
     });
-    await waitFor(() =>
-      expect(testState.poolOpenTransport).toHaveBeenCalledExactlyOnceWith(
-        "team-host",
-      ),
-    );
-    act(() => {
-      authority.publishFleet(
-        [
-          {
-            hostId: "team-host",
-            kind: "sandbox",
-            teamOwned: true,
-            route: "relay",
-          },
-        ],
-        null,
-      );
-      authority.connectComputer("team-host");
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    expect(readStagedSandbox(key)?.target).toMatchObject({
+      kind: "new",
+      configuration: { kind: "personal" },
     });
-    await waitFor(() =>
-      expect(testState.recordPlacement).toHaveBeenCalledExactlyOnceWith(
-        "team-host",
-      ),
-    );
-    expect(testState.placement.current.resolvedHostId).toBe("team-host");
-    expect(testState.poolActivate).not.toHaveBeenCalled();
-
-    view.rerender(<Harness />);
-    await screen.findByRole("button", { name: "Send" });
-    act(() => testState.installEditor?.());
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(testState.createChat).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ hostId: "team-host" }),
-      ),
-    );
-    expect(testState.createChatClientHostIds).toEqual(["team-host"]);
-    const sentMessage = testState.createChat.mock.calls[0]?.[0].initialMessage;
-    expect(sentMessage).toEqual(
-      expect.objectContaining({ content: DIRTY_CONTENT }),
-    );
+    expect(
+      screen.getByRole("button", { name: "Send" }).matches(":disabled"),
+    ).toBe(false);
+    expect(useSurfaceHostSelectionStore.getState().selections[key]).toBe(old);
   });
+
+  it("picks an awake sandbox for the task before any placement without changing the landing pin", () => {
+    const box = "awake-sandbox";
+    const landing = composerSurfaceKey(null);
+    const key = newConversationSurfaceKey("epic-1");
+    const authority = prepareRealPoolPlacement({
+      hosts: [
+        { hostId: box, kind: "sandbox", teamOwned: false },
+        { hostId: "landing", kind: "remote", teamOwned: false },
+      ],
+      sessionHostId: POOL_HOST_ID,
+      hasTeam: false,
+    });
+    authority.publishRegistry([]);
+    testState.pickerHosts = [listedSandbox(box, "awake-id", "awake")];
+    const pins = useSurfaceHostSelectionStore.getState();
+    pins.setSelection(landing, "landing");
+    try {
+      renderModalHost({ hostId: null });
+      expect(
+        workspaceControlsHostScope(testState.workspaceControlsElements.at(-1)),
+      ).toMatchObject({ kind: "selected", hostId: null });
+      expect(readStagedSandbox(key)?.target.kind).toBe("new");
+      pickTaskHost(box);
+      expect(readStagedSandbox(key)).toBeNull();
+      expect(useSurfaceHostSelectionStore.getState().selections[key]).toBe(box);
+      expect(useSurfaceHostSelectionStore.getState().selections[landing]).toBe(
+        "landing",
+      );
+      expect(testState.realPlacementResults.at(-1)?.resolvedHostId).toBe(box);
+      expect(
+        screen.getByRole("button", { name: "Send" }).matches(":disabled"),
+      ).toBe(false);
+    } finally {
+      pins.setSelection(landing, null);
+    }
+  });
+
+  it("blocks a second New sandbox by button or shortcut while the first create is unlisted", async () => {
+    const { pending, surfaceKey, authority } = await handCloudDraft();
+    const reopened = renderModalHost({ hostId: null });
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    act(() => {
+      testState.installEditor?.();
+      useNewConversationModalStore
+        .getState()
+        .setContent("epic-1", DIRTY_CONTENT);
+    });
+    const earlySend = screen.getByRole("button", { name: "Send" });
+    expect(earlySend.matches(":disabled")).toBe(true);
+    fireEvent.click(earlySend);
+    // The keyboard shortcut reaches the submit handler even while disabled.
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual([
+      pending.id,
+    ]);
+    expect(
+      Object.values(useStagedSandboxStore.getState().bySurface).flatMap(
+        (stage) =>
+          stage?.target.kind === "new" ? [stage.clientRequestId] : [],
+      ),
+    ).toEqual([pending.id]);
+    expect(draftSurvived()).toBe(true);
+    reportCreatedSandbox(authority, pending.id);
+    testState.pickerHosts = [listedSandbox(CREATED_HOST, CREATED_ID, "awake")];
+    reopened.rerender(<ModalHostHarness />);
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+    ).toBeUndefined();
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    pickTaskHost(CREATED_HOST);
+    expect(
+      screen.getByRole("button", { name: "Send" }).matches(":disabled"),
+    ).toBe(false);
+  });
+
+  it.each(["while open", "across a reopen"] as const)(
+    "keeps a manual pick that went cold before the created row appeared %s",
+    async (scenario) => {
+      const { pending, surfaceKey, authority } = await handCloudDraft();
+      const manual = listedSandbox("manual", "manual-id", "awake");
+      testState.pickerHosts = [manual];
+      let view = renderModalHost({ hostId: null });
+      pickTaskHost("manual");
+      expect(testState.realPlacementResults.at(-1)?.resolvedHostId).toBe(
+        "manual",
+      );
+      act(() => {
+        authority.goCold("manual");
+      });
+      if (scenario === "across a reopen") {
+        view.unmount();
+        view = renderModalHost({ hostId: null });
+      }
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+      ).toBe("manual");
+      expect(testState.realPlacementResults.at(-1)?.resolvedHostId).not.toBe(
+        "manual",
+      );
+      reportCreatedSandbox(authority, pending.id);
+      testState.pickerHosts = [
+        manual,
+        listedSandbox(CREATED_HOST, CREATED_ID, "awake"),
+      ];
+      view.rerender(<ModalHostHarness />);
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+      ).toBe("manual");
+    },
+  );
+
+  it.each([
+    "untouched",
+    "manual pick",
+    "lock grant",
+    "account return",
+    "tab reopen",
+  ] as const)(
+    "follows the exact listed sandbox after the real task handoff and %s",
+    async (scenario) => {
+      const lock = scenario === "lock grant" ? deferSandboxLock() : null;
+      const { pending, surfaceKey, authority } = await handCloudDraft();
+      const pendingKey = pendingSendSurfaceKey(pending.id);
+      let reopened = renderModalHost({ hostId: null });
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      if (lock !== null) {
+        const target = readStagedSandbox(pendingKey)?.target;
+        act(() => lock.resolve());
+        await waitFor(() =>
+          expect(ownsPendingSandboxSendExclusively(pending.id)).toBe(true),
+        );
+        const rehydrated = readStagedSandbox(pendingKey)?.target;
+        expect(rehydrated).toEqual(target);
+        expect(rehydrated).not.toBe(target);
+      }
+      if (scenario === "account return") {
+        reopened.unmount();
+        const { profile } = useAuthStore.getState();
+        useAuthStore.setState({ profile: null });
+        useStagedSandboxStore.getState().clearAll();
+        usePendingSandboxSendStore.getState().clearDelivered();
+        useAuthStore.setState({ profile });
+        reopened = renderModalHost({ hostId: null });
+      }
+      const manual = listedSandbox("manual", "manual-id", "awake");
+      testState.pickerHosts = [
+        manual,
+        listedSandbox(CREATED_HOST, "wrong", "awake"),
+        listedSandbox("wrong", CREATED_ID, "awake"),
+      ];
+      if (scenario === "tab reopen") reopened.unmount();
+      reportCreatedSandbox(authority, pending.id);
+      if (scenario === "tab reopen")
+        reopened = renderModalHost({ hostId: null });
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      const selected = () =>
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey];
+      expect(selected()).toBeUndefined();
+      if (scenario === "manual pick") pickTaskHost("manual");
+      const rows = [manual, listedSandbox(CREATED_HOST, CREATED_ID, "awake")];
+      testState.pickerHosts = rows;
+      reopened.rerender(<ModalHostHarness />);
+      const expectedHost = scenario === "manual pick" ? "manual" : CREATED_HOST;
+      expect(selected()).toBe(expectedHost);
+      expect(testState.realPlacementResults.at(-1)?.resolvedHostId).toBe(
+        expectedHost,
+      );
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      if (scenario === "untouched") {
+        pickTaskHost("manual");
+        testState.pickerHosts = [manual];
+        reopened.rerender(<ModalHostHarness />);
+        testState.pickerHosts = rows;
+        reopened.rerender(<ModalHostHarness />);
+        expect(selected()).toBe("manual");
+      }
+      expect(readStagedSandbox(pendingKey)).toMatchObject({
+        sendTaken: true,
+        clientRequestId: pending.id,
+        createdHostId: CREATED_HOST,
+        createdSandboxId: CREATED_ID,
+      });
+    },
+  );
+
+  it.each([
+    "failed",
+    "delivered",
+    "withdrawn",
+    "other user",
+    "other task",
+  ] as const)(
+    "releases the default and ignores the exact row for a %s send",
+    async (scenario) => {
+      const { pending, surfaceKey, authority } = await handCloudDraft();
+      const reopened = renderModalHost({ hostId: null });
+      reportCreatedSandbox(authority, pending.id);
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      act(() => {
+        if (scenario === "failed") {
+          useStagedSandboxStore
+            .getState()
+            .report(pendingSendSurfaceKey(pending.id), {
+              failure: { kind: "failed", code: "gone", step: "booting" },
+            });
+          return;
+        }
+        const changes: Record<
+          Exclude<typeof scenario, "failed">,
+          Partial<PendingSandboxSend>
+        > = {
+          delivered: {
+            delivery: {
+              chatId: "chat-1",
+              hostId: CREATED_HOST,
+              sandboxId: CREATED_ID,
+              readySeconds: 1,
+            },
+          },
+          withdrawn: { returnRequested: { saveInDrafts: true } },
+          "other user": { userId: "different-account" },
+          "other task": { epicId: "different-task" },
+        };
+        usePendingSandboxSendStore.setState({
+          sends: { [pending.id]: { ...pending, ...changes[scenario] } },
+        });
+      });
+      testState.pickerHosts = [
+        listedSandbox(CREATED_HOST, CREATED_ID, "awake"),
+      ];
+      reopened.rerender(<ModalHostHarness />);
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+      ).toBeUndefined();
+      expect(readStagedSandbox(surfaceKey)).toMatchObject({
+        target: { kind: "new" },
+        clientRequestId: null,
+        sendTaken: false,
+      });
+    },
+  );
 
   it("uses real Epic placement for Team Start and sends through the ready sandbox requester", async () => {
     const namedHostId = "computer-row";
@@ -1416,7 +1707,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       hostId: null,
     });
     expect(testState.poolCreateSandbox).toHaveBeenCalledTimes(1);
-    expect(testState.poolActivate).not.toHaveBeenCalled();
 
     act(() => {
       testState.poolEntry = sandboxHostEntry(teamHostId, {
@@ -1464,7 +1754,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     expect(
       screen.queryByRole("button", { name: "Start a sandbox" }),
     ).toBeNull();
-    expect(testState.poolActivate).not.toHaveBeenCalled();
 
     act(() => testState.installEditor?.());
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1483,176 +1772,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     view.unmount();
   });
 
-  it("shows the ordinary Epic default while a personal start remains pending", async () => {
-    const defaultHostId = "computer-row";
-    const effectiveHostId = "current-computer";
-    const sandboxHostId = "personal-sandbox";
-    const fallbackHostId = "fallback-computer";
-    const surfaceKey = newConversationSurfaceKey("epic-1");
-    const authority = prepareRealPoolPlacement({
-      hosts: [
-        { hostId: effectiveHostId, kind: "remote", teamOwned: false },
-        { hostId: fallbackHostId, kind: "remote", teamOwned: false },
-      ],
-      sessionHostId: defaultHostId,
-      hasTeam: false,
-      readyComputers: [effectiveHostId],
-      savedPick: effectiveHostId,
-      deadComputers: [effectiveHostId],
-    });
-    const activation = Promise.withResolvers<ActivationOutcome>();
-    testState.poolCreateSandbox.mockImplementation(() => {
-      testState.poolEntry = sandboxHostEntry(sandboxHostId, null);
-      return Promise.resolve(
-        acceptedSandbox(sandboxHostId, "sandbox-personal", null),
-      );
-    });
-    testState.poolActivate.mockImplementation(() => activation.promise);
-
-    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
-    const view = renderModalHost({ hostId: defaultHostId });
-    fireEvent.click(screen.getByRole("button", { name: "Start a sandbox" }));
-    expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
-      parentId: null,
-      hostId: null,
-    });
-    await waitFor(() =>
-      expect(testState.poolCreateSandbox).toHaveBeenCalledTimes(1),
-    );
-    await waitFor(() =>
-      expect(testState.poolActivate).toHaveBeenCalledTimes(1),
-    );
-    expect(testState.poolCreateSandbox).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      authority.connectComputer(effectiveHostId);
-      authority.succeedDial(effectiveHostId);
-    });
-    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
-    expect(authority.snapshot().effectiveHostId).toBe(fallbackHostId);
-    act(() => {
-      authority.connectComputer(fallbackHostId);
-    });
-    expect(authority.snapshot().effectiveHostId).toBe(fallbackHostId);
-    act(() => {
-      authority.publishFleet(
-        [
-          ...authority.fleetComputers(),
-          {
-            hostId: defaultHostId,
-            kind: "remote",
-            teamOwned: false,
-            route: "relay",
-          },
-        ],
-        null,
-      );
-      authority.connectComputer(defaultHostId);
-      authority.succeedDial(defaultHostId);
-    });
-    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
-    expect(authority.snapshot().effectiveHostId).not.toBe(defaultHostId);
-    expect(
-      authority
-        .snapshot()
-        .leases.some(
-          (lease) => lease.hostId === defaultHostId && lease.status === "ready",
-        ),
-    ).toBe(true);
-    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
-      undefined,
-    );
-    expect(testState.realPlacementResults.at(-1)).toMatchObject({
-      resolvedHostId: defaultHostId,
-      resolvedFrom: "default",
-      namedHostDead: false,
-      hasClient: true,
-      pinSelection: null,
-      pinResolvedHostId: defaultHostId,
-      followingHostId: defaultHostId,
-    });
-    await screen.findByRole("button", { name: "Send" });
-    act(() => testState.installEditor?.());
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(testState.createChat).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ hostId: defaultHostId }),
-      ),
-    );
-    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
-    expect(testState.createChatClientHostIds).toEqual([defaultHostId]);
-    expect(testState.poolCreateSandbox).toHaveBeenCalledTimes(1);
-    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
-      defaultHostId,
-    );
-
-    await serveSandbox(authority, sandboxHostId);
-    await act(async () => {
-      activation.resolve("saved");
-      await Promise.resolve();
-    });
-    expect(testState.poolCreateSandbox).toHaveBeenCalledTimes(1);
-    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
-      defaultHostId,
-    );
-    view.unmount();
-  });
-
-  it.each(["ready-before-reopen", "reopen-before-ready"] as const)(
-    "keeps the real Epic pin empty for Personal completion order %s",
-    async (order) => {
-      const namedHostId = "computer-row";
-      const sandboxHostId = "personal-sandbox";
-      const surfaceKey = newConversationSurfaceKey("epic-1");
-      const authority = prepareRealPoolPlacement({
-        hosts: [{ hostId: namedHostId, kind: "remote", teamOwned: false }],
-        sessionHostId: POOL_HOST_ID,
-        hasTeam: false,
-        deadComputers: [namedHostId],
-      });
-      const activation = Promise.withResolvers<ActivationOutcome>();
-      testState.poolCreateSandbox.mockImplementation(() => {
-        testState.poolEntry = sandboxHostEntry(sandboxHostId, null);
-        return Promise.resolve(
-          acceptedSandbox(sandboxHostId, "sandbox-personal", null),
-        );
-      });
-      testState.poolActivate.mockImplementation(() => activation.promise);
-
-      const view = renderModalHost({ hostId: namedHostId });
-      fireEvent.click(screen.getByRole("button", { name: "Start a sandbox" }));
-      await waitFor(() =>
-        expect(testState.poolActivate).toHaveBeenCalledTimes(1),
-      );
-      if (order === "reopen-before-ready") {
-        reopenModalRequest({ hostId: null, parentId: "parent-chat" });
-      }
-
-      await serveSandbox(authority, sandboxHostId);
-      await act(async () => {
-        activation.resolve("saved");
-        await Promise.resolve();
-      });
-      await screen.findByRole("button", { name: "Send" });
-      if (order === "ready-before-reopen") {
-        reopenModalRequest({ hostId: null, parentId: "parent-chat" });
-      }
-      expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
-        {
-          parentId: "parent-chat",
-          hostId: null,
-        },
-      );
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBeUndefined();
-
-      expect(testState.poolCreateSandbox).toHaveBeenCalledTimes(1);
-      view.unmount();
-    },
-  );
-
-  it("rehydrates the text and workspace into a fresh store through the pool controls, then returns to the composer with both", async () => {
+  it("rehydrates text and workspace under the pool and keeps both on computer return", async () => {
     const folder: WorkspaceFolderInfo = {
       path: "/repo",
       name: "repo",
@@ -1675,7 +1795,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       hosts: [
         { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
       ],
-      savedPick: "host-a",
       readyComputers: ["host-a"],
     });
     authority.goCold("host-a");
@@ -1683,10 +1802,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.taskSessionHostId = POOL_HOST_ID;
     const view = renderModal();
     expect(testState.placementInputs.at(-1)?.sessionHostId).toBe(POOL_HOST_ID);
-    expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
-    expect(testState.bodySnapshots).toEqual([]);
+    expect(testState.bodySnapshots.at(-1)?.initialContent).toEqual(
+      DIRTY_CONTENT,
+    );
 
     useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
     window.localStorage.setItem(NEW_CHAT_DRAFT_STORAGE_KEY, persistedBytes);
@@ -1703,16 +1821,13 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       throw new Error("new-chat draft did not reload into a fresh store");
     expect(freshRestored.content).toEqual(DIRTY_CONTENT);
     expect(freshRestored.workspace?.folders).toEqual(["/repo"]);
-    expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
 
     await act(async () => {
       await useNewConversationModalStore.persist.rehydrate();
     });
-    expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
+    expect(testState.bodySnapshots.at(-1)?.initialContent).toEqual(
+      DIRTY_CONTENT,
+    );
 
     const restored =
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
@@ -1786,7 +1901,109 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     view.unmount();
   });
 
-  it("releases a cold named modal synchronously and restores its quoted draft without pinning the surface", async () => {
+  it.each(["submit", "new parent"] as const)(
+    "keeps the later %s when a named Personal start finishes",
+    async (intervening) => {
+      const defaultHostId = "task-computer";
+      const previous = "previous-computer";
+      const box = "personal-sandbox";
+      const key = newConversationSurfaceKey("epic-1");
+      const authority = prepareRealPoolPlacement({
+        hosts: [
+          { hostId: previous, kind: "remote", teamOwned: false },
+          { hostId: "fallback", kind: "remote", teamOwned: false },
+        ],
+        sessionHostId: defaultHostId,
+        hasTeam: false,
+        readyComputers: [previous],
+        deadComputers: [previous],
+      });
+      const closed = vi.fn();
+      testState.poolOpenTransport.mockReturnValue({
+        close: closed,
+        closeWithReason: vi.fn(),
+      });
+      testState.poolCreateSandbox.mockImplementation(() => {
+        testState.poolEntry = sandboxHostEntry(box, null);
+        return Promise.resolve(acceptedSandbox(box, "sandbox-personal", null));
+      });
+      renderModalHost({ hostId: defaultHostId });
+      fireEvent.click(screen.getByRole("button", { name: "Start a sandbox" }));
+      await waitFor(() =>
+        expect(testState.poolOpenTransport).toHaveBeenCalledExactlyOnceWith(
+          box,
+        ),
+      );
+      expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
+        { parentId: null, hostId: null },
+      );
+      if (intervening === "submit") {
+        act(() => {
+          authority.publishFleet(
+            [
+              ...authority.fleetComputers(),
+              {
+                hostId: defaultHostId,
+                kind: "remote",
+                teamOwned: false,
+                route: "relay",
+              },
+            ],
+            null,
+          );
+          authority.connectComputer(defaultHostId);
+          authority.succeedDial(defaultHostId);
+        });
+        expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+        expect(authority.snapshot().effectiveHostId).not.toBe(defaultHostId);
+        expect(authority.snapshot().leases).toContainEqual(
+          expect.objectContaining({ hostId: defaultHostId, status: "ready" }),
+        );
+        expect(testState.realPlacementResults.at(-1)).toMatchObject({
+          resolvedHostId: defaultHostId,
+          resolvedFrom: "default",
+          pinSelection: null,
+          followingHostId: defaultHostId,
+        });
+        act(() => testState.installEditor?.());
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        await waitFor(() =>
+          expect(testState.createChat).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ hostId: defaultHostId }),
+          ),
+        );
+        expect(testState.createChatClientHostIds).toEqual([defaultHostId]);
+        expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+        expect(useSurfaceHostSelectionStore.getState().selections[key]).toBe(
+          defaultHostId,
+        );
+      } else {
+        act(() =>
+          useNewConversationModalOpenStore.getState().open({
+            epicId: "epic-1",
+            tabId: "tab-1",
+            placement: null,
+            parentId: "parent-chat",
+            hostId: null,
+          }),
+        );
+      }
+      expect(closed).not.toHaveBeenCalled();
+      serveSandbox(authority, box);
+      await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+      expect(testState.poolCreateSandbox).toHaveBeenCalledOnce();
+      expect(useSurfaceHostSelectionStore.getState().selections[key]).toBe(
+        intervening === "submit" ? defaultHostId : undefined,
+      );
+      if (intervening === "new parent") {
+        expect(
+          useNewConversationModalOpenStore.getState().request,
+        ).toMatchObject({ parentId: "parent-chat", hostId: null });
+      }
+    },
+  );
+
+  it("releases a cold named modal synchronously and pins the ready personal sandbox with its quoted draft", async () => {
     const namedHostId = "computer-row";
     const sandboxHostId = "personal-sandbox";
     const authority = prepareRealPoolPlacement({
@@ -1811,11 +2028,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
           }),
         },
       });
-    });
-    testState.poolActivate.mockImplementation(async (option) => {
-      expect(option.hostId).toBe(sandboxHostId);
-      await serveSandbox(authority, sandboxHostId);
-      return "saved";
     });
     const folder: WorkspaceFolderInfo = {
       path: "/parent-project",
@@ -1871,22 +2083,25 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       parentId: null,
       hostId: null,
     });
-    expect(testState.poolCreateSandbox).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(testState.poolCreateSandbox).toHaveBeenCalledTimes(1),
+    );
     expect(testState.poolCreateSandbox.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ createdByHostId: null, createdByTaskId: null }),
     );
     await waitFor(() =>
-      expect(testState.poolActivate).toHaveBeenCalledTimes(1),
+      expect(testState.poolOpenTransport).toHaveBeenCalledExactlyOnceWith(
+        sandboxHostId,
+      ),
     );
-    expect(testState.poolActivate.mock.calls[0]?.[0].hostId).toBe(
-      sandboxHostId,
+    serveSandbox(authority, sandboxHostId);
+    await waitFor(() =>
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newConversationSurfaceKey("epic-1")
+        ],
+      ).toBe(sandboxHostId),
     );
-    expect(testState.recordPlacement).not.toHaveBeenCalled();
-    expect(
-      useSurfaceHostSelectionStore.getState().selections[
-        newConversationSurfaceKey("epic-1")
-      ],
-    ).toBeUndefined();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Send" })).toBeTruthy(),
     );
@@ -1907,63 +2122,119 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     view.unmount();
   });
 
-  it("keeps the composer for a task whose sandbox rests while the pool serves it", () => {
-    const sandboxHostId = "task-sandbox";
-    const surfaceKey = newConversationSurfaceKey("epic-1");
-    const taskSandbox = (state: "stopped" | "awake"): HostScopeOption =>
-      hostScopeOptionFixture({
-        hostId: sandboxHostId,
-        isLocalMachine: false,
-        connectable: false,
-        kind: "sandbox",
-        sandbox: {
-          state,
-          frozen: false,
-          teamOwned: false,
-          ownerKind: "unknown",
-          summary: sandboxSummaryFixture({ hostId: sandboxHostId, state }),
-        },
-      });
-    prepareRealPoolPlacement({
-      hosts: [{ hostId: sandboxHostId, kind: "sandbox", teamOwned: false }],
+  it("offers Start once at the first authored edit of the pool's New sandbox, and starts the staged runner from it", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "fake-user", username: "fake-user" },
+    });
+    const authority = prepareRealPoolPlacement({
+      hosts: [],
       sessionHostId: POOL_HOST_ID,
       hasTeam: false,
-      deadComputers: [sandboxHostId],
     });
-    testState.taskSandboxHost = taskSandbox("stopped");
+    authority.publishRegistry([]);
+    const key = newConversationSurfaceKey("epic-1");
+    renderModalHost({ hostId: null });
+    expect(readStagedSandbox(key)?.target.kind).toBe("new");
+    expect(screen.queryByRole("button", { name: "Start once" })).toBeNull();
+    expect(testState.preparation.run).not.toHaveBeenCalled();
 
-    const view = renderModalHost({ hostId: null });
-    expect(readPoolComputerUnavailable(sandboxHostId)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Send" })).not.toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Start a sandbox" }),
-    ).toBeNull();
-    expect(readStagedSandbox(surfaceKey)).toMatchObject({
-      phase: "staged",
-      target: { kind: "existing", hostId: sandboxHostId, verb: "start" },
-    });
+    act(() => testState.authored());
+    fireEvent.click(screen.getByRole("button", { name: "Start once" }));
 
-    // The first send wakes it: the row leaves rest before its computer is ready.
-    act(() => {
-      useStagedSandboxStore
-        .getState()
-        .begin(surfaceKey, false, Date.now(), false);
+    expect(testState.preparation.run).toHaveBeenCalledTimes(1);
+    expect(testState.createChat).not.toHaveBeenCalled();
+    expect(readStagedSandbox(key)).toMatchObject({
+      ownerId: "tab-1",
+      sendTaken: false,
+      openTerminal: false,
     });
-    expect(readStagedSandbox(surfaceKey)?.phase).toBe("creating");
-    testState.taskSandboxHost = taskSandbox("awake");
-    view.rerender(<ModalHostHarness />);
-    expect(readPoolComputerUnavailable(sandboxHostId)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Send" })).not.toBeNull();
   });
 
-  it("offers the pool's actions when the task's sandbox cannot be woken", () => {
+  it("keeps a typed New sandbox when the task's resting sandbox arrives", () => {
+    const hostId = "resting-task";
+    const authority = prepareRealPoolPlacement({
+      hosts: [{ hostId, kind: "sandbox", teamOwned: false }],
+      sessionHostId: POOL_HOST_ID,
+      hasTeam: false,
+      deadComputers: [hostId],
+    });
+    authority.publishRegistry([]);
+    const key = newConversationSurfaceKey("epic-1");
+    const view = renderModalHost({ hostId: null });
+    const stage = readStagedSandbox(key);
+    expect(stage?.target.kind).toBe("new");
+    testState.taskSandboxHost = listedSandbox(hostId, "task-id", "stopped");
+    view.rerender(<ModalHostHarness />);
+    expect(readStagedSandbox(key)).toBe(stage);
+  });
+
+  it.each(["initial", "late"] as const)(
+    "stages the resting task sandbox on %s arrival while the pool serves",
+    (arrival) => {
+      const sandboxHostId = "task-sandbox";
+      const surfaceKey = newConversationSurfaceKey("epic-1");
+      const authority = prepareRealPoolPlacement({
+        hosts: [{ hostId: sandboxHostId, kind: "sandbox", teamOwned: false }],
+        sessionHostId: POOL_HOST_ID,
+        hasTeam: false,
+        deadComputers: [sandboxHostId],
+      });
+      authority.publishRegistry([]);
+      const resting = listedSandbox(sandboxHostId, "task-id", "stopped");
+      if (arrival === "initial") testState.taskSandboxHost = resting;
+      else useNewConversationModalStore.getState().resetForTests();
+      const view = renderModalHost({ hostId: null });
+      if (arrival === "late") {
+        expect(readStagedSandbox(surfaceKey)?.target.kind).toBe("new");
+        testState.taskSandboxHost = resting;
+        view.rerender(<ModalHostHarness />);
+        act(() =>
+          useNewConversationModalStore
+            .getState()
+            .setContent("epic-1", DIRTY_CONTENT),
+        );
+        expect(
+          screen.getByRole("button", { name: "Send" }).matches(":disabled"),
+        ).toBe(false);
+      }
+      expect(readPoolComputerUnavailable(sandboxHostId)).toBe(true);
+      expect(screen.queryByRole("button", { name: "Send" })).not.toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Start a sandbox" }),
+      ).toBeNull();
+      expect(readStagedSandbox(surfaceKey)).toMatchObject({
+        phase: "staged",
+        target: { kind: "existing", hostId: sandboxHostId, verb: "start" },
+      });
+
+      // The first send wakes it: the row leaves rest before its computer is ready.
+      act(() => {
+        useStagedSandboxStore
+          .getState()
+          .begin(surfaceKey, false, Date.now(), false);
+      });
+      expect(readStagedSandbox(surfaceKey)?.phase).toBe("creating");
+      testState.taskSandboxHost = listedSandbox(
+        sandboxHostId,
+        "task-id",
+        "awake",
+      );
+      view.rerender(<ModalHostHarness />);
+      expect(readPoolComputerUnavailable(sandboxHostId)).toBe(true);
+      expect(screen.queryByRole("button", { name: "Send" })).not.toBeNull();
+    },
+  );
+
+  it("suggests a new sandbox when the task sandbox cannot be woken", () => {
     const sandboxHostId = "task-sandbox";
-    prepareRealPoolPlacement({
+    const authority = prepareRealPoolPlacement({
       hosts: [{ hostId: sandboxHostId, kind: "sandbox", teamOwned: false }],
       sessionHostId: POOL_HOST_ID,
       hasTeam: false,
       deadComputers: [sandboxHostId],
     });
+    authority.publishRegistry([]);
     testState.taskSandboxHost = hostScopeOptionFixture({
       hostId: sandboxHostId,
       isLocalMachine: false,
@@ -1973,7 +2244,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
         state: "stopped",
         frozen: true,
         teamOwned: false,
-        ownerKind: "unknown",
+        ownerKind: "user",
         summary: sandboxSummaryFixture({
           hostId: sandboxHostId,
           state: "stopped",
@@ -1984,8 +2255,11 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     renderModalHost({ hostId: null });
     expect(
       screen.queryByRole("button", { name: "Start a sandbox" }),
-    ).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(
+      readStagedSandbox(newConversationSurfaceKey("epic-1"))?.target,
+    ).toMatchObject({ kind: "new", configuration: { kind: "personal" } });
   });
 
   it("releases a named modal before opening the usual computer chooser", () => {
@@ -2081,7 +2355,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       sessionHostId: servingHostId,
       hasTeam: false,
       pool: "offline",
-      savedPick: servingHostId,
       readyComputers: [servingHostId],
       deadComputers: [namedHostId],
     });
@@ -2120,7 +2393,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
   });
 
   it.each(["connecting", "pool-session"] as const)(
-    "restores the ordinary message box and the same draft from %s",
+    "keeps the same draft in the message box through %s",
     (placement) => {
       const authority = mountTestSelectionAuthority({
         hosts: [
@@ -2131,7 +2404,6 @@ describe("new-conversation modal shares the composer's placement semantics", () 
             route: "relay",
           },
         ],
-        savedPick: "host-a",
         readyComputers: placement === "connecting" ? [] : ["host-a"],
         pool: "offline",
       });
@@ -2161,9 +2433,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
           POOL_HOST_ID,
         );
       }
-      expect(
-        screen.getByRole("button", { name: "Connect a computer" }),
-      ).toBeTruthy();
+      expect(testState.bodySnapshots.at(-1)?.initialContent).toEqual(
+        DIRTY_CONTENT,
+      );
       expect(
         useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
       ).toBe(message);

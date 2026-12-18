@@ -30,14 +30,27 @@ export interface SystemTab {
   readonly kind: "history" | "settings";
   readonly name: string;
   readonly lastPath: string | null;
+  /**
+   * Set when the person moved the modal into this tab ("Open as a tab"). Such
+   * a tab stays a tab on a window wider than a phone, where Settings and
+   * History otherwise show only as modals (`systemTabHeldAsTab`). Absent on
+   * the phone's page and on the page a gated startup shows.
+   */
+  readonly openedAsTab?: true;
 }
 
 export type TabIcon = ComponentType<{ className: string | undefined }>;
 
 export interface HeaderTabAppearance {
-  readonly color: string | null;
-  readonly icon: string | null;
+  /**
+   * The colours the tab is marked with, in order. A place with room for one
+   * colour draws the first; a sidebar row's bar draws them all.
+   */
+  readonly colors: readonly string[];
 }
+
+/** The colours of a tab marked with none. */
+export const NO_TAB_COLORS: readonly string[] = [];
 
 /**
  * Canonical, render-ready tab projected by `useHeaderTabs`. The strip

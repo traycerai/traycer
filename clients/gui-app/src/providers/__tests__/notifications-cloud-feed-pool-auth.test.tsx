@@ -380,7 +380,6 @@ function publishServingPeer(
   const hostId = hosts[peer];
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer:
@@ -454,8 +453,8 @@ function recordRemoteCloudFeedManifest(): void {
 
 function recordTeamComputerManifest(): void {
   const current = accountWideManifestFixtures().current;
-  if (current.size !== 19) {
-    throw new Error("the current team computer manifest must have 19 methods");
+  if (current.size !== 21) {
+    throw new Error("the current team computer manifest must have 21 methods");
   }
   const manifest: Record<string, { major: number; minor: number }> = {};
   for (const method of current) {
@@ -1103,7 +1102,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
       id: "team-1",
       name: "Team",
     });
-    expect(accountWideManifestFixtures().current.size).toBe(19);
+    expect(accountWideManifestFixtures().current.size).toBe(21);
     expect(
       pool.subscribes.filter(
         ({ method }) => method === "host.notifications.cloudFeed.subscribe",

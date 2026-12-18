@@ -42,11 +42,9 @@ export interface SettingsSearchFixture {
 }
 
 const FEATURE_SETTINGS: FeatureSettingsBridge = {
-  get: () => Promise.resolve({ agentRoles: false, agentFeedback: true }),
+  get: () => Promise.resolve({ agentFeedback: true }),
   setAgentFeedbackEnabled: (enabled: boolean) =>
-    Promise.resolve({ agentRoles: false, agentFeedback: enabled }),
-  setAgentRolesEnabled: (enabled: boolean) =>
-    Promise.resolve({ agentRoles: enabled, agentFeedback: true }),
+    Promise.resolve({ agentFeedback: enabled }),
 };
 
 const DESKTOP_ZOOM: DesktopZoomBridge = {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -9,10 +9,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
-import {
-  useWorkspaceReadFile,
-  type WorkspaceFileOpening,
-} from "../use-read-file-query";
+import { useWorkspaceReadFile } from "../use-read-file-query";
 
 function createFixture(initialContent: string) {
   const queryClient = createAppQueryClient();
@@ -117,51 +114,5 @@ describe("useWorkspaceReadFile mount freshness", () => {
     await waitFor(() => {
       expect(second.current.data?.content).toBe("");
     });
-  });
-
-  it("hands a large confirmed file to its own observer without re-reading at paint", () => {
-    const fixture = createFixture("a newer ordinary read");
-    const content = "const value = 42;\n".repeat(14_000);
-    const opening: WorkspaceFileOpening = {
-      read: {
-        readId: "checked-read",
-        manifestId: "checked-manifest",
-        cut: {
-          revision: "checked-revision",
-          anchor: "start",
-          window: 0,
-          empty: false,
-        },
-      },
-      data: {
-        workspacePath: "/work/repo",
-        filePath: "src/index.ts",
-        content,
-        truncated: false,
-        error: null,
-      },
-      live: false,
-      canAct: () => false,
-      permits: () => true,
-      dispatch: { begin: () => null, allows: () => false },
-      signal: new AbortController().signal,
-      onPaint: vi.fn(),
-      retry: vi.fn(),
-    };
-    const pane = renderHook(
-      ({ live }) =>
-        useWorkspaceReadFile(fixture.client, "/work/repo", "src/index.ts", {
-          ...opening,
-          live,
-        }),
-      {
-        wrapper: fixture.Wrapper,
-        initialProps: { live: false },
-      },
-    );
-    expect(pane.result.current.data?.content).toBe(content);
-    pane.rerender({ live: true });
-    expect(pane.result.current.data?.content).toBe(content);
-    expect(fixture.callCount()).toBe(0);
   });
 });

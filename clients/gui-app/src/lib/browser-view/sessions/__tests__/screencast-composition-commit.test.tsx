@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent } from "@testing-library/react";
-import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserScreencastClientFrame,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
 import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
 import {
   FRAME_METADATA,
@@ -33,6 +36,11 @@ function press(overlay: HTMLElement, pointerType: PressType): void {
  * The keyboard's open composition now reads `text`, not yet committed: the
  * input holds it, as a browser's does while a composition is open.
  */
+function told(conflicts: readonly boolean[]): number {
+  return conflicts.filter((shown, index) => shown && !conflicts[index - 1])
+    .length;
+}
+
 function composeTo(imeInput: HTMLTextAreaElement, text: string): void {
   imeInput.value = text;
   fireEvent(
@@ -569,7 +577,8 @@ describe("marked text on an authorized route", () => {
   ])(
     "discards and resets only the over-limit held word under the %s",
     (_budget, values) => {
-      const { controller, imeInput, sent } = mountController(undefined);
+      const { controller, imeInput, sent, fieldConflicts } =
+        mountController(undefined);
       imeInput.focus();
       advertiseCompositionTarget(controller);
       fireEvent.keyDown(imeInput, { key: "Enter", code: "Enter" });
@@ -595,6 +604,7 @@ describe("marked text on an authorized route", () => {
         "commit next",
         "keyUp",
       ]);
+      expect(told(fieldConflicts)).toBe(1);
     },
   );
 });
@@ -1093,6 +1103,95 @@ describe("a press ends the keyboard's composition", () => {
     ]);
   });
 
+  describe("a word for a field with no mirror, across a tap and the next field's sample", () => {
+    type TextField = Extract<
+      BrowserScreencastServerFrame,
+      { kind: "textField" }
+    >;
+
+    function fieldFrame(overrides: Partial<TextField>): TextField {
+      return {
+        kind: "textField",
+        hasBinaryPayload: false,
+        documentToken: "document-1",
+        targetToken: "field-1",
+        mode: "keys",
+        inputType: "password",
+        inputMode: null,
+        enterKeyHint: null,
+        autocapitalize: null,
+        autocorrect: null,
+        spellcheck: null,
+        multiline: false,
+        text: "",
+        windowStart: 0,
+        selectionStart: 0,
+        selectionEnd: 0,
+        composingStart: null,
+        composingEnd: null,
+        rect: null,
+        caret: null,
+        appliedSeq: 0,
+        refusedSeq: null,
+        sampleSeq: 1,
+        ...overrides,
+      };
+    }
+
+    const FIELD_B = fieldFrame({
+      mode: "mirrored",
+      inputType: "text",
+      targetToken: "field-2",
+      sampleSeq: 3,
+    });
+
+    function keysModeWord(text: string) {
+      const mounted = mountController(undefined);
+      const { controller, imeInput } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+      controller.noteTextFieldReady(true);
+      controller.noteTextField(fieldFrame({}));
+      imeInput.focus();
+      compose(imeInput, text);
+      return mounted;
+    }
+
+    it("sends the word once ahead of the tap and nothing at its unchanged end", () => {
+      const mounted = keysModeWord("か");
+      const { controller, overlay, imeInput, sent, fieldConflicts } = mounted;
+      press(overlay, "touch");
+      controller.noteTextField(FIELD_B);
+      fireEvent.compositionEnd(imeInput, { data: "か" });
+
+      expect(pageInput(sent)).toEqual(["insertText か", "down", "up"]);
+      expect(told(fieldConflicts)).toBe(0);
+    });
+
+    it("sends no more of a word that grew after the tap, and tells once", () => {
+      const mounted = keysModeWord("か");
+      const { controller, overlay, imeInput, sent, fieldConflicts } = mounted;
+      press(overlay, "touch");
+      composeTo(imeInput, "かな");
+      controller.noteTextField(FIELD_B);
+      fireEvent.compositionEnd(imeInput, { data: "かな" });
+
+      expect(pageInput(sent)).toEqual(["insertText か", "down", "up"]);
+      expect(told(fieldConflicts)).toBe(1);
+    });
+
+    it("tells nothing when the word ends before the next field's sample", () => {
+      const mounted = keysModeWord("か");
+      const { controller, overlay, imeInput, sent, fieldConflicts } = mounted;
+      press(overlay, "touch");
+      fireEvent.compositionEnd(imeInput, { data: "か" });
+      controller.noteTextField(FIELD_B);
+
+      expect(pageInput(sent)).toEqual(["insertText か", "down", "up"]);
+      expect(told(fieldConflicts)).toBe(0);
+    });
+  });
+
   it.each([
     { initial: "abc", shorter: ["ab"], final: "abd", added: "d" },
     { initial: "abcd", shorter: ["abc", "ab", "a"], final: "axy", added: "xy" },
@@ -1195,5 +1294,62 @@ describe("a press ends the keyboard's composition", () => {
           frame.key === "Shift",
       ),
     ).toHaveLength(1);
+  });
+});
+
+describe("a desktop word when access narrows to navigation", () => {
+  function wordSentAs(text: string) {
+    const mounted = mountController(undefined);
+    const { controller, imeInput } = mounted;
+    armViaGesture(mounted, 1);
+    imeInput.focus();
+    advertiseCompositionTarget(controller);
+    compose(imeInput, text);
+    return mounted;
+  }
+
+  function commits(sent: readonly BrowserScreencastClientFrame[]) {
+    return sent.flatMap((frame) =>
+      frame.kind === "composition" && frame.operation.kind === "commit"
+        ? [frame]
+        : [],
+    );
+  }
+
+  it("cancels the sent word at once when access narrows, never commits it, and tells once at its end", () => {
+    const { controller, imeInput, sent, fieldConflicts } = wordSentAs("cat");
+    const cancels = (): unknown[] =>
+      sent.flatMap((frame) =>
+        frame.kind === "composition" && frame.operation.kind === "cancel"
+          ? [frame.compositionId]
+          : [],
+      );
+
+    controller.setInputAccess("navigation");
+    expect(cancels()).toHaveLength(1);
+    expect(told(fieldConflicts)).toBe(0);
+
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    expect(told(fieldConflicts)).toBe(1);
+
+    controller.setInputAccess("all");
+
+    expect(commits(sent)).toEqual([]);
+    expect(cancels()).toHaveLength(1);
+    expect(told(fieldConflicts)).toBe(1);
+  });
+
+  it("never sends the commit when the stream is lost first, and tells once", () => {
+    const { controller, imeInput, sent, fieldConflicts } = wordSentAs("cat");
+
+    controller.setInputAccess("navigation");
+    controller.noteStreamLost(true);
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.setInputAccess("all");
+
+    expect(commits(sent)).toEqual([]);
+    expect(told(fieldConflicts)).toBe(1);
   });
 });

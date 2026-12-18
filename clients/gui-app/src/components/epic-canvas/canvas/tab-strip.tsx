@@ -27,12 +27,14 @@ import {
   FileDiff,
   FilePlus,
   Eye,
+  EyeClosed,
   GitPullRequest,
   Lock,
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
   Trash2,
+  ArrowLeftRight,
   X,
 } from "lucide-react";
 import { LayoutGroup, useReducedMotion, type Transition } from "motion/react";
@@ -63,7 +65,6 @@ import {
   setUnwrittenBotDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
-import { isUnwritten } from "@/lib/bots-in-tasks/unused-chat";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useThreadTabTitle } from "./use-thread-tab-title";
@@ -152,7 +153,7 @@ import {
 } from "@/lib/git/git-diff-tile";
 import { getBasename } from "@/lib/path/cross-platform-path";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
   reportShiftKeyHeld,
   useShiftKeyHeld,
@@ -330,14 +331,19 @@ export function TabStrip(props: TabStripProps) {
   // `indicatorState` only ever answers about the rows its own host holds: the
   // active-host read left host B's `pendingFork` permanently dark and could
   // light a tab from an unrelated chat on A that shares its host-minted id.
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
   const indicatorScopes = useMemo(
     () =>
-      chatIndicatorHostScopes(
-        tabs.flatMap((tab) =>
-          tab.type === "chat" ? [{ hostId: tab.hostId, chatId: tab.id }] : [],
-        ),
-      ),
-    [tabs],
+      sessionReady
+        ? chatIndicatorHostScopes(
+            tabs.flatMap((tab) =>
+              tab.type === "chat"
+                ? [{ hostId: tab.hostId, chatId: tab.id }]
+                : [],
+            ),
+          )
+        : [],
+    [sessionReady, tabs],
   );
   // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host layer ask for its exact
   // `home: local` partition in mixed mode instead of the pendingFork-only
@@ -473,8 +479,8 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const shiftHeld = useShiftKeyHeld();
-  const splitHorizontalBinding = useBindingForAction("group.split.horizontal");
-  const splitVerticalBinding = useBindingForAction("group.split.vertical");
+  const splitHorizontalBinding = useShownChord("group.split.horizontal");
+  const splitVerticalBinding = useShownChord("group.split.vertical");
   const splitsDown = shiftHeld && (hovered || focused);
   const direction = splitsDown ? "vertical" : "horizontal";
   const actionLabel = splitsDown ? "Split group down" : "Split group right";
@@ -548,8 +554,8 @@ function shortenedTitleClass(
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot, a thread the thread mark, an agent the worker mark over its status;
- * anything else the tab kind's icon.
+ * mascot with its state on the corner, a thread the thread mark, an agent the
+ * worker mark over its status; anything else the tab kind's icon.
  */
 export function TabItemIcon(props: {
   readonly epicId: string;
@@ -569,6 +575,7 @@ export function TabItemIcon(props: {
   if (chat === null) return icon;
   return (
     <TaskChatTabIcon
+      epicId={props.epicId}
       tab={chat}
       worker={
         <WorkerTabIcon
@@ -578,6 +585,7 @@ export function TabItemIcon(props: {
         />
       }
       fallback={icon}
+      botStateTile={props.tab.type === "chat" ? props.tab : null}
     />
   );
 }
@@ -600,7 +608,8 @@ interface ActiveChatTile {
  * in, the pick is also the view the bots made after it start in.
  * `onSwitched` runs after the switch, for the menu drawn over the chat to get
  * out of its way. A separator heads it, drawn only with the item, since it
- * opens a group of its own.
+ * opens a group of its own. Its eye is the chat's: open in Detailed view,
+ * shut in the conversation.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
@@ -623,7 +632,7 @@ export function DetailedViewMenuItem(props: {
           props.onSwitched();
         }}
       >
-        <Eye aria-hidden />
+        {detailed ? <Eye aria-hidden /> : <EyeClosed aria-hidden />}
         {detailed ? "Leave detailed view" : "Detailed view"}
       </DropdownMenuItem>
     </>
@@ -656,7 +665,7 @@ const NO_SESSION_SUBSCRIBE = (): (() => void) => () => {};
 /**
  * Whether the chat is a bot's, not a thread, and the session its tile
  * instance selected has loaded with nothing in it and nothing of this
- * window's on its way (`isUnwritten`): a first message still sending is
+ * window's on its way: a first message still sending is
  * not empty. `false` while nothing is loaded, and before the tile has
  * selected a session: what is not known here is not empty.
  */
@@ -678,7 +687,15 @@ function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
     handle === null ? NO_SESSION_SUBSCRIBE : handle.store.subscribe,
     () => {
       if (handle === null) return false;
-      return isUnwritten(handle.store.getState());
+      const state = handle.store.getState();
+      return (
+        state.snapshotLoaded &&
+        state.messages.length === 0 &&
+        state.transcriptWindow.rowCount === 0 &&
+        state.queue.items.length === 0 &&
+        state.pendingUserMessages.length === 0 &&
+        Object.keys(state.pendingActions).length === 0
+      );
     },
   );
 }
@@ -860,7 +877,7 @@ function useTabRenameControl(args: {
     epicId,
     terminalHostClient,
   );
-  const threadTitle = useThreadTabTitle(epicId, tab);
+  const threadTitle = useThreadTabTitle(tab);
   const liveTitle = threadTitle ?? fallbackDisplayTitle.display;
   useRecordTitleWriteThrough(
     tab,
@@ -1622,6 +1639,7 @@ function renderFixedTabIcon(
       return (
         <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" />
       );
+    case "chat-draft":
     case "blank":
       return <FilePlus className="size-3.5 shrink-0 text-muted-foreground" />;
     case "managed-command-output":
@@ -1638,6 +1656,10 @@ function renderFixedTabIcon(
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
     case "deleted-artifacts":
       return <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />;
+    case "agent-conversation":
+      return (
+        <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
+      );
     case "simulator":
       return <Smartphone className="size-3.5 shrink-0 text-muted-foreground" />;
     default:

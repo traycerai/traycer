@@ -232,6 +232,7 @@ function createHarness(): Harness {
           rangeRequests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -301,7 +302,6 @@ function snapshot(input: {
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,

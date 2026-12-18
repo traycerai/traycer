@@ -69,9 +69,9 @@ import {
   getEpicSessionHandleHostId,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
+  openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -89,6 +89,12 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { flattenLayoutRefs } from "@/stores/tabs/layout";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
+import {
+  createLaneSessionDriver,
+  laneTask,
+  silentLaneFactories,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 
 const { toastInfo } = vi.hoisted(() => ({ toastInfo: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { info: toastInfo } }));
@@ -108,26 +114,11 @@ const TEST_SETTINGS: ChatRunSettings = {
 // HOST clearing, not host scoping itself, so any single consistent id works.
 const TEST_HOST_ID = "host-1";
 
-const fakeFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => {},
-  awareness: () => {},
-  applyArtifactRoomUpdate: () => {},
-  artifactRoomAwareness: () => {},
-  retryMigration: () => {},
-  close: () => {},
-});
-
 function openSession(epicId: string): OpenedStoreForTest {
   return openStoreForTest({
     epicId: epicId,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: fakeFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
 }
@@ -162,7 +153,6 @@ function replaceSession(
     registry.replaceMounted(epicId, outgoing, successor, {
       hostStamp: TEST_HOST_ID,
       ownerIdentityKey: "owner-1",
-      editsTransferredToReplacement: false,
     });
   });
   expect(registry.peek(epicId)).toBe(successor);
@@ -2135,6 +2125,111 @@ describe("EpicAccessCoordinator", () => {
     });
   });
 
+  it.each(["FORBIDDEN", "NOT_FOUND"] as const)(
+    "closes the mounted task when a refusal probe reports %s before its lead",
+    async (code) => {
+      const lanes = createLaneSessionDriver({
+        unaries: absentLaneUnaries(),
+        onLanesOpened: null,
+      });
+      let missingArtifact = false;
+      const handle = openStoreForTestAtHost(
+        {
+          epicId: "epic-1",
+          userId: null,
+          writeCommand: null,
+          factories: {
+            laneSelection: {
+              ...lanes.factories.laneSelection,
+              support: (method) =>
+                missingArtifact && method === "artifact.subscribe"
+                  ? "unsupported"
+                  : "supported",
+            },
+          },
+        },
+        TEST_HOST_ID,
+      );
+      __getOpenEpicRegistryForTests().acquire("epic-1", () => handle);
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      renderCoordinatorAt("/epics/epic-1/tab-1");
+      await act(async () => {
+        lanes.serve(laneTask({ permissionRole: "editor" }));
+        await handle.flush();
+      });
+      expect(handle.store.getState().permissionRole).toBe("editor");
+
+      const initial = lanes.statusCallbacks();
+      await act(async () => {
+        missingArtifact = true;
+        initial.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "INCOMPATIBLE",
+              reason: "Required task lane unavailable",
+              incompatibleMethods: null,
+              upgradeGuidance: {
+                clientShouldUpgrade: false,
+                hostShouldUpgrade: true,
+              },
+            },
+          },
+          null,
+          null,
+        );
+        await handle.flush();
+        handle.requestFreshSnapshot();
+        await handle.flush();
+      });
+      expect(handle.store.getState().snapshotFetchError?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-1"]);
+      const probe = lanes.statusCallbacks();
+      expect(probe).not.toBe(initial);
+
+      await act(async () => {
+        missingArtifact = false;
+        probe.onHandshake?.(() => true);
+        probe.onConnectionStatus("open", null, null, null);
+        probe.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code,
+              reason: "Task unavailable on this computer",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        await handle.flush();
+      });
+      expect(handle.store.getState()).toMatchObject({
+        accessLost: true,
+        permissionRole: null,
+        snapshotFetchError: { code, upgradeGuidance: null },
+      });
+      await waitFor(() =>
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+      );
+      expect(toastInfo).toHaveBeenCalledWith(expect.any(String), {
+        id: "epic-access:epic-1",
+        cancel: null,
+      });
+    },
+  );
+
   it("closes an active tab with a neutral toast when the room is unavailable on open", async () => {
     const handle = registerSession("epic-1");
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
@@ -2888,7 +2983,7 @@ describe("EpicAccessCoordinator", () => {
   it("does not grace a replica that holds unsynced work (isDirty)", async () => {
     markEpicCreatedThisSession("epic-1", "host-x");
     const handle = registerSession("epic-1");
-    // Explicit, not incidental: a freshly built handle from `fakeFactory`
+    // Explicit, not incidental: a freshly built handle on silent lanes
     // starts clean, so this is what actually exercises the guard rather than
     // some setup side effect.
     handle.store.setState({ isDirty: true, unsyncedQueueSize: 0 });
@@ -3022,14 +3117,13 @@ describe("EpicAccessCoordinator", () => {
         const successor = openStoreForTest({
           epicId: "epic-1",
           userId: null,
-          factories: { streamClientFactory: fakeFactory, laneSelection: null },
+          factories: silentLaneFactories(),
           writeCommand: null,
         });
         expect(
           registry.replaceMounted("epic-1", predecessor, successor, {
             hostStamp: TEST_HOST_ID,
             ownerIdentityKey: "owner-1",
-            editsTransferredToReplacement: false,
           }),
         ).toBe(true);
         handle = successor;

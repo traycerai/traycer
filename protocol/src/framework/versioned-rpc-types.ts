@@ -127,7 +127,7 @@ export const RPC_ERROR_CODES = [
   // be read safely. Distinct from FORBIDDEN: the caller may hold editor access
   // while the document itself is intentionally read-only.
   "E_EPIC_READ_ONLY",
-  // `environment.host.bind` refused: a live bot of the host's current
+  // Host binding refused: a live bot of the host's current
   // environment is bound to it, and a host belongs to exactly one
   // environment. Same additive degrade story as E_INVALID_ARGUMENT.
   "E_HOST_HAS_BOTS_OF_ANOTHER_ENVIRONMENT",
@@ -238,6 +238,19 @@ export const RPC_ERROR_CODES = [
   // gets one pending state from all of them. Same additive degrade story as
   // E_INVALID_ARGUMENT.
   "E_CHAT_PENDING_MOVE",
+  // A fork or clone named a source chat whose kind has not been committed yet.
+  // Retryable once the source chat's kind commits (409): nothing is created or
+  // altered on the source.
+  "E_CHAT_KIND_UNSTATED",
+  // A fork or clone named a source chat whose history fact has not settled yet
+  // (`pending`). Retryable (409): nothing is created or altered on the source,
+  // and the same call succeeds once the source chat's history backfill settles.
+  "E_CHAT_HISTORY_PENDING",
+  // A fork or clone named a source chat whose history fact is `unavailable`
+  // (`no-evidence`). Terminal (409): nothing is created or altered on the
+  // source, and the app offers Report rather than falling back to an empty
+  // destination.
+  "E_CHAT_HISTORY_UNAVAILABLE",
   // `worktree.setAutoCleanupPolicy` was called with an `expectedRevision` the
   // host no longer holds - another surface changed this host's automatic
   // cleanup policy first. A precondition failure on the CALLER's stale read,
@@ -423,6 +436,8 @@ export const RPC_ERROR_CODES = [
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   "CHAT_NOT_CHECKED",
+  "CHAT_KIND_CONFLICT",
+  "CHAT_ACCESS_UNAVAILABLE",
   // ─── A whole draft saved or deleted through the pool ───────────────────
   //
   // `drafts.mutateWhole`: the person's drafts scope moved on before the
@@ -430,6 +445,28 @@ export const RPC_ERROR_CODES = [
   // Additive, as above.
   "CHAT_PUBLICATION_STALE_AUTHORITY",
   "NOT_FOUND",
+  // ─── A Factory's custom metrics (`host.factory.metrics.*`) ─────────────
+  //
+  // Additive, as above. Nothing was written on any of them.
+  //
+  // This deployment records no Factory metrics (503). Not retryable: the
+  // surface reads "not available here".
+  "E_FACTORY_METRICS_NOT_OFFERED",
+  // The Task defines no such metric name or version (404).
+  "E_FACTORY_METRIC_NOT_FOUND",
+  // An observation key already recorded for that metric version with other
+  // content (409); the message lists the keys.
+  "E_FACTORY_METRIC_CONFLICT",
+  // First Send (`epic.createChat@1.8`): no chat or message committed.
+  // Older peers keep the status and message under RPC_ERROR.
+  // The bot's workspace binding isn't ready to copy (409, retryable).
+  "THREAD_WORKSPACE_PENDING",
+  // The anchored bot message does not exist on the parent bot chat (400).
+  "ANCHOR_NOT_FOUND",
+  // The parent isn't an accessible bot of this task (400).
+  "THREAD_BOT_INVALID",
+  // This Records host cannot create threads (409).
+  "NATIVE_THREADS_UNAVAILABLE",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

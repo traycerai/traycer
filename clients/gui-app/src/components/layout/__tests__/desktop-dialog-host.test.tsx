@@ -1,5 +1,4 @@
 import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
@@ -396,8 +395,6 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "unauthorized" as const }),
     replaceEnvironmentApiKey: () =>
       Promise.resolve({ kind: "failed" as const }),
-    decideSecretRequest: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),
@@ -573,6 +570,7 @@ function createDirtyEpicHandle(
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
+    chatRecordListReaders: 0,
     chatRecordListFailed: false,
     chatPublicationRedirectRevision: null,
     chatPublicationRedirectRevisionSupported: false,
@@ -756,7 +754,6 @@ function createDirtyEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => !store.getState().isDirty,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
   };
 }
 

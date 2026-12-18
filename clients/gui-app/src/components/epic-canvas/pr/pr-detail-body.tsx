@@ -1,27 +1,27 @@
-import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { use, useCallback, useLayoutEffect, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { AlertCircle } from "lucide-react";
-import { v4 as uuidv4 } from "uuid";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   PrActivityItem,
   PrReviewThread,
   PrChangedFile,
   PrSourceStatus,
 } from "@traycer/protocol/host/pr-schemas";
+import {
+  appendBlocksToNewConversationDraft,
+  appendQuoteToDraft,
+} from "@/components/chat/quote/append-quote-to-draft";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { BoundedTileLoad } from "@/components/epic-canvas/renderers/tile-host-load-state";
-import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scroll-restoration";
+import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
 import {
   usePrDetailSubscription,
   type PrDetailSubscriptionData,
-  type PrDetailSubscriptionResult,
 } from "@/hooks/pr/use-pr-detail-subscription";
-import { usePrQuoteTargets } from "@/hooks/pr/use-pr-quote-targets";
+import { usePrSendTo } from "@/hooks/pr/use-pr-send-to";
 import { useOpenLink, type LinkClickEvent } from "@/lib/links/open-link";
 import {
   derivePrAttentionQueue,
@@ -35,10 +35,10 @@ import {
   buildPrDescriptionQuote,
   buildPrFileQuote,
   buildPrOverviewQuote,
-  sendPrQuoteToTarget,
-  type PrQuoteTarget,
+  type PrQuoteTo,
 } from "@/lib/pr/pr-quote";
 import { cn } from "@/lib/utils";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   PrDetailHeader,
   PrDetailMergeLine,
@@ -60,7 +60,6 @@ import {
   usePrDetailTab,
   usePrDetailViewStore,
 } from "@/stores/epics/pr-detail-view-store";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
 const PR_DETAIL_REFRESH_TIMEOUT_MS = 10_000;
 
@@ -97,8 +96,7 @@ const PR_DETAIL_SHELL_WIDTH = "max-w-3xl @min-[1180px]:max-w-[min(92vw,72rem)]";
 const CARD_AT_WIDE = "hidden @min-[1180px]:block";
 const CARD_WIDTH = "w-full max-w-[min(24vw,18rem)]";
 
-type PrDetailBodyProps = {
-  readonly instanceId?: string;
+export function PrDetailBody(props: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly githubHost: string;
@@ -106,18 +104,10 @@ type PrDetailBodyProps = {
   readonly repo: string;
   readonly prNumber: number;
   readonly isActive: boolean;
-  readonly subscription?: PrDetailSubscriptionResult | undefined;
-};
-
-export function PrDetailBody(props: PrDetailBodyProps): ReactNode {
-  return props.subscription ? (
-    <PrDetailBodyContent {...props} subscription={props.subscription} />
-  ) : (
-    <PrDetailBodySubscribed {...props} />
-  );
-}
-
-function PrDetailBodySubscribed(props: PrDetailBodyProps): ReactNode {
+}): ReactNode {
+  // The tile's bound host - the one `usePrDetailSubscription` subscribes
+  // through, so the one whose silence the bounded load is about.
+  const detailTabHostId = useTabHostId();
   const subscription = usePrDetailSubscription({
     epicId: props.epicId,
     githubHost: props.githubHost,
@@ -127,25 +117,6 @@ function PrDetailBodySubscribed(props: PrDetailBodyProps): ReactNode {
     enabled: props.isActive,
   });
 
-  return <PrDetailBodyContent {...props} subscription={subscription} />;
-}
-
-function PrDetailBodyContent(
-  props: PrDetailBodyProps & {
-    readonly subscription: PrDetailSubscriptionResult;
-  },
-): ReactNode {
-  const detailTabHostId = useTabHostId();
-  const { subscription, instanceId } = props;
-  const { scrollContainerRef, onScroll } = useNativeDivScrollRestoration(
-    instanceId ?? "",
-    instanceId !== undefined && subscription.data !== null,
-  );
-  const opening = use(ReviewOpeningContext);
-  const onPaint = opening?.onPaint;
-  useLayoutEffect(() => {
-    if (subscription.data !== null) onPaint?.();
-  }, [onPaint, subscription.data]);
   const onRefresh = useCallback((): Promise<void> => {
     subscription.sendRefresh();
     return Promise.resolve();
@@ -212,8 +183,6 @@ function PrDetailBodyContent(
   return (
     <div
       className="@container flex h-full min-h-0 flex-col overflow-y-auto"
-      ref={scrollContainerRef}
-      onScroll={onScroll}
       data-testid="pr-detail-body"
       data-source-status={subscription.data.sourceStatus}
     >
@@ -255,7 +224,7 @@ function PrDetailBodyContent(
  * and shift the column, so the card's presence and absence would produce two
  * different layouts; overlaying dead space means the column renders identically
  * either way and toggling the card costs no reflow. It also cannot cover a
- * "Fix in chat" button, because the column ends before the gutter starts.
+ * row's Send to button, because the column ends before the gutter starts.
  *
  * Inside that gutter the card is `sticky`, not pinned to the top: on a PR with
  * a long description the reader is several screens down by the time they want
@@ -271,7 +240,6 @@ function PrDetailLoaded(props: {
   readonly onRefresh: () => void;
 }): ReactNode {
   const { core, checks, activity, reviewThreads, files, commits } = props.data;
-  const { openTile } = useEpicTileNavigation();
   const hostId = useTabHostId();
   const viewKey = prDetailViewKey({
     githubHost: props.githubHost,
@@ -281,11 +249,21 @@ function PrDetailLoaded(props: {
   });
   const tab = usePrDetailTab(viewKey);
   const setTab = usePrDetailViewStore((state) => state.setTab);
-  const quote = usePrQuoteTargets({ viewKey, owners: core.owners });
+  const recipients = usePrSendTo({
+    epicId: props.epicId,
+    viewKey,
+    owners: core.owners,
+  });
+  const revealChat = useRevealChatInTab({
+    epicId: props.epicId,
+    viewTabId: props.viewTabId,
+  });
+  const openNewConversationModal = useNewConversationModalOpenStore(
+    (state) => state.open,
+  );
   const openLink = useOpenLink();
   const queue = derivePrAttentionQueue({ core, checks, activity });
-  const opening = use(ReviewOpeningContext);
-  const target = opening && !opening.canAct() ? null : quote.target;
+  const target = recipients.sendTo;
 
   const openDetails = useCallback(
     (url: string, event: LinkClickEvent): void => {
@@ -294,122 +272,72 @@ function PrDetailLoaded(props: {
     [openLink],
   );
 
+  // A queue row is a one-line projection, so re-resolve the fact it came from
+  // and quote the FULL body rather than the row's summary.
+  const queueItemQuote = (item: PrAttentionItem): JsonContent => {
+    if (item.kind === "check-failure") {
+      // Rebuild the queue's own key rather than guessing at `entry.name`:
+      // `derivePrAttentionQueue` keys on `prCheckContextKey(context, index)`
+      // over this same `checks.contexts`, so anything else never matches and
+      // silently downgrades the quote to the generic overview.
+      const context = checks.contexts.find(
+        (entry, index) =>
+          `check:${prCheckContextKey(entry, index)}` === item.key,
+      );
+      if (context !== undefined) return buildPrCheckQuote(core, context);
+    }
+    const source = activity.items.find(
+      (entry) => `review:${entry.id}` === item.key,
+    );
+    return source === undefined
+      ? buildPrOverviewQuote(core)
+      : buildPrActivityQuote(core, source);
+  };
+
   /**
-   * "Fix in chat" reported as a dead button, and it was not disabled - it wrote
-   * the quote into the target's composer draft and left the reader looking at
-   * the PR. If that chat's tab is not the visible one, a correct send and a
-   * no-op are indistinguishable.
-   *
-   * So the imperative affordance FINISHES the gesture: it reveals the chat it
-   * just wrote to, composer focused, quote in place, one keystroke from sent.
-   * The passive `⌁` glyphs (description, a comment, a file row) deliberately do
-   * NOT - those are for stacking context before you go, and yanking the tab out
-   * from under someone collecting three quotes would be its own bug.
+   * A row's button FINISHES the gesture: it reveals the chat it just wrote to,
+   * composer focused, quote in place, one keystroke from sent. Writing only to
+   * a draft whose tab is not the visible one would look exactly like a dead
+   * button. The passive `⌁` glyphs (description, a comment, a file row)
+   * deliberately do NOT - those are for stacking context before you go, and
+   * yanking the tab out from under someone collecting three quotes would be
+   * its own bug.
    */
-  const revealTarget = useCallback(
-    (next: PrQuoteTarget): void => {
-      openTile(
-        tileIntent(
-          makeOpenableNodeRef({
-            id: next.id,
-            instanceId: uuidv4(),
-            type: "chat",
-            name: next.title,
-            hostId,
-          }),
-          { tabId: props.viewTabId },
-          "explicit",
-          "direct_ui",
+  const sendQueueItem = (item: PrAttentionItem, chatId: string): void => {
+    recipients.storeTarget(chatId);
+    appendQuoteToDraft({ epicId: props.epicId, chatId }, queueItemQuote(item));
+    revealChat(chatId);
+  };
+
+  const sendQueueItemToNewBot = (item: PrAttentionItem): void => {
+    appendBlocksToNewConversationDraft(props.epicId, [
+      queueItemQuote(item),
+      { type: "paragraph" },
+    ]);
+    openNewConversationModal({
+      epicId: props.epicId,
+      tabId: props.viewTabId,
+      placement: null,
+      parentId: null,
+      // Every computer reads the pull request from GitHub, so the new bot
+      // takes the task's usual placement rather than a named computer.
+      hostId: null,
+    });
+  };
+
+  function quoteTo<Fact>(
+    buildQuote: (fact: Fact) => JsonContent,
+  ): PrQuoteTo<Fact> | null {
+    if (target === null) return null;
+    return {
+      recipientTitle: target.title,
+      quote: (fact) =>
+        appendQuoteToDraft(
+          { epicId: props.epicId, chatId: target.chatId },
+          buildQuote(fact),
         ),
-        "user",
-      );
-    },
-    [openTile, props.viewTabId, hostId],
-  );
-
-  const sendQueueItem = useCallback(
-    (item: PrAttentionItem): void => {
-      if (target === null || (opening && !opening.canAct())) return;
-      // A queue row is a one-line projection, so re-resolve the fact it came
-      // from and quote the FULL body rather than the row's summary.
-      if (item.kind === "check-failure") {
-        // Rebuild the queue's own key rather than guessing at `entry.name`:
-        // `derivePrAttentionQueue` keys on `prCheckContextKey(context, index)`
-        // over this same `checks.contexts`, so anything else never matches and
-        // silently downgrades the quote to the generic overview.
-        const context = checks.contexts.find(
-          (entry, index) =>
-            `check:${prCheckContextKey(entry, index)}` === item.key,
-        );
-        if (context !== undefined) {
-          sendPrQuoteToTarget(
-            props.epicId,
-            target,
-            buildPrCheckQuote(core, context),
-          );
-          revealTarget(target);
-          return;
-        }
-      }
-      const source = activity.items.find(
-        (entry) => `review:${entry.id}` === item.key,
-      );
-      sendPrQuoteToTarget(
-        props.epicId,
-        target,
-        source === undefined
-          ? buildPrOverviewQuote(core)
-          : buildPrActivityQuote(core, source),
-      );
-      revealTarget(target);
-    },
-    [
-      opening,
-      target,
-      checks.contexts,
-      activity.items,
-      core,
-      revealTarget,
-      props.epicId,
-    ],
-  );
-
-  const sendFile = useCallback(
-    (file: PrChangedFile): void => {
-      if (target === null || (opening && !opening.canAct())) return;
-      sendPrQuoteToTarget(props.epicId, target, buildPrFileQuote(core, file));
-    },
-    [opening, target, core, props.epicId],
-  );
-
-  const sendActivity = useCallback(
-    (item: PrActivityItem): void => {
-      if (target === null || (opening && !opening.canAct())) return;
-      sendPrQuoteToTarget(
-        props.epicId,
-        target,
-        buildPrActivityQuote(core, item),
-      );
-    },
-    [opening, target, core, props.epicId],
-  );
-
-  const sendReviewThread = useCallback(
-    (thread: PrReviewThread): void => {
-      if (target === null || (opening && !opening.canAct())) return;
-      sendPrQuoteToTarget(
-        props.epicId,
-        target,
-        buildPrReviewThreadQuote(core, thread),
-      );
-    },
-    [opening, target, core, props.epicId],
-  );
-
-  const sendDescription = useCallback((): void => {
-    if (target === null || (opening && !opening.canAct())) return;
-    sendPrQuoteToTarget(props.epicId, target, buildPrDescriptionQuote(core));
-  }, [opening, target, core, props.epicId]);
+    };
+  }
 
   return (
     // `shrink-0`, NOT `flex-1 min-h-0`: this row has to be as tall as the
@@ -479,13 +407,15 @@ function PrDetailLoaded(props: {
             <div className="flex min-w-0 flex-col gap-4">
               <PrDetailQueue
                 queue={queue}
-                target={target}
+                epicId={props.epicId}
+                recipients={recipients}
                 onSendItem={sendQueueItem}
+                onSendItemToNewBot={sendQueueItemToNewBot}
                 onOpenDetails={openDetails}
               />
               <PrDetailDescriptionCard
                 core={core}
-                onQuote={target === null ? null : sendDescription}
+                quoteDescription={quoteTo(buildPrDescriptionQuote)}
               />
             </div>
           ) : null}
@@ -494,8 +424,12 @@ function PrDetailLoaded(props: {
               core={core}
               activity={activity}
               reviewThreads={reviewThreads}
-              onQuoteItem={target === null ? null : sendActivity}
-              onQuoteThread={target === null ? null : sendReviewThread}
+              quoteActivity={quoteTo((item: PrActivityItem) =>
+                buildPrActivityQuote(core, item),
+              )}
+              quoteThread={quoteTo((thread: PrReviewThread) =>
+                buildPrReviewThreadQuote(core, thread),
+              )}
             />
           ) : null}
           {tab === "files" ? (
@@ -504,7 +438,9 @@ function PrDetailLoaded(props: {
               files={files}
               viewTabId={props.viewTabId}
               hostId={hostId}
-              onQuoteFile={target === null ? null : sendFile}
+              quoteFile={quoteTo((file: PrChangedFile) =>
+                buildPrFileQuote(core, file),
+              )}
             />
           ) : null}
           {tab === "checks" ? (

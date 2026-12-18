@@ -53,7 +53,6 @@ export const CHAT_ARTIFACT_DND_TYPE = "chat-artifact";
 export const ACTIVE_AGENT_DND_TYPE = "active-agent";
 export const MANAGED_COMMAND_OUTPUT_DND_TYPE = "managed-command-output";
 export const LEFT_PANEL_RAIL_ITEM_DND_TYPE = "left-panel-rail-item";
-export const TASK_PANEL_CHAT_DND_TYPE = "task-panel-chat";
 export const COMPOSER_ATTACHMENT_DROP_TARGET_TYPE =
   "composer-attachment-drop-target";
 export const EPIC_CANVAS_DND_SOURCE_TYPES = [
@@ -103,8 +102,22 @@ export interface EpicCanvasSidebarNodeDragData {
   readonly hostId: string;
   readonly nodeId: string;
   /**
-   * The row can only be mentioned: its move cannot be sent to the chat's
-   * owner (offline, or too old), so its only drop is a message box.
+   * The owner of the chat the row stood for at drag start, `null` for an
+   * artifact or a row that names none. With `hostId` it tells the dragged
+   * chat from another person's chat under the same id (a fork keeps its
+   * source's id).
+   */
+  readonly ownerUserId: string | null;
+  /**
+   * A bot or thread row of the task panel: on a message box it becomes the
+   * chip the box's @-menu gives for that chat, and on the canvas it opens the
+   * tile a click on the row opens. `false` for an artifact row.
+   */
+  readonly chatRow: boolean;
+  /**
+   * The row can only be mentioned: a task panel chat row that a click does
+   * not open (set aside, or a bot being moved), whose only drop is a message
+   * box.
    */
   readonly mentionOnly: boolean;
 }
@@ -233,32 +246,6 @@ export interface EpicCanvasActiveAgentDragData {
   };
 }
 
-/**
- * A bot or thread row of the task panel, dragged onto a message box to
- * mention that chat. Composer-only: it opens no tile and moves nothing, so it
- * is not in {@link EPIC_CANVAS_DND_SOURCE_TYPES}.
- *
- * The identity is the chat and its owner as the row held them at drag start;
- * the drop resolves the record again and mentions it only while it is still
- * that owner's chat on that host. `occurrenceId` is the mounted row's own,
- * which the drag id embeds, so the root provider can keep this payload for a
- * row that unmounts during the gesture. `rowKind` and `label` are what the
- * row draws, for the drag overlay only.
- */
-export interface EpicCanvasTaskPanelChatDragData {
-  readonly kind: typeof TASK_PANEL_CHAT_DND_TYPE;
-  readonly epicId: string;
-  readonly viewTabId: string;
-  readonly chatId: string;
-  /** The row's `userId`; `null` for a row that names no owner. */
-  readonly ownerUserId: string | null;
-  /** The chat's host: its own, or the session's for a row that names none. */
-  readonly hostId: string;
-  readonly occurrenceId: string;
-  readonly rowKind: "bot" | "thread";
-  readonly label: string;
-}
-
 export type EpicCanvasDragSourceData =
   | EpicCanvasArtifactTabDragData
   | EpicCanvasSidebarNodeDragData
@@ -271,8 +258,7 @@ export type EpicCanvasDragSourceData =
   | EpicCanvasChatArtifactDragData
   | EpicCanvasActiveAgentDragData
   | EpicCanvasManagedCommandOutputDragData
-  | EpicCanvasLeftPanelRailDragData
-  | EpicCanvasTaskPanelChatDragData;
+  | EpicCanvasLeftPanelRailDragData;
 
 /**
  * Ephemeral composer target data. The callbacks deliberately live in dnd-kit
@@ -285,7 +271,8 @@ export interface ComposerAttachmentDropTargetData {
   readonly accepts: (source: EpicCanvasDragSourceData) => boolean;
   /**
    * A drop the box takes without acting on it and without showing that it
-   * accepts: it lands nowhere else, so nothing moves.
+   * accepts: it lands nowhere else, so nothing moves. A dragged chat the
+   * box's @-menu does not offer is one, and the box says why while over it.
    */
   readonly swallows: (source: EpicCanvasDragSourceData) => boolean;
   readonly attach: (source: EpicCanvasDragSourceData) => void;
@@ -365,6 +352,19 @@ export type EpicCanvasDropTargetData =
       readonly kind: "sidebar-reparent-panel";
       readonly epicId: string;
       readonly viewTabId: string;
+      readonly panelId: RootCreatePanelId;
+    }
+  | {
+      /**
+       * A display-only folder row in the artifacts tree. It is not an
+       * artifact, so nothing is dropped into it, and it covers the panel
+       * behind it: a drop here moves nothing. Hovering it opens it, as it
+       * does a row's children, so the drag can reach the rows inside.
+       */
+      readonly kind: "sidebar-reparent-folder";
+      readonly epicId: string;
+      readonly viewTabId: string;
+      readonly folderKey: string;
       readonly panelId: RootCreatePanelId;
     };
 
@@ -551,7 +551,7 @@ export function getChatArtifactDragId(occurrenceKey: string): string {
 
 /**
  * Keyed by the mounted row's occurrence, like an active-agent row: the same
- * bot can have a row in the Bots and in the Threads list at once.
+ * chat can have a row in more than one mounted list at once.
  */
 export function getTaskPanelChatDragId(occurrenceId: string): string {
   return `task-panel-chat:${occurrenceId}`;
@@ -593,6 +593,10 @@ export function getSidebarReparentPanelDropId(
   panelId: RootCreatePanelId,
 ): string {
   return `sidebar-reparent-panel:${panelId}`;
+}
+
+export function getSidebarReparentFolderDropId(folderKey: string): string {
+  return `sidebar-reparent-folder:${folderKey}`;
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
@@ -670,6 +674,8 @@ function readSidebarNodeSource(
     ...scope,
     hostId: value.hostId,
     nodeId: value.nodeId,
+    ownerUserId: isNonEmptyString(value.ownerUserId) ? value.ownerUserId : null,
+    chatRow: value.chatRow === true,
     mentionOnly: value.mentionOnly === true,
   };
 }
@@ -823,42 +829,6 @@ function readLeftPanelRailItemSource(
   };
 }
 
-/** A row's owner: a user id, or `null` for a row that names none. */
-function readRowOwner(
-  value: unknown,
-): { readonly ownerUserId: string | null } | null {
-  if (value === null) return { ownerUserId: null };
-  return isNonEmptyString(value) ? { ownerUserId: value } : null;
-}
-
-function readTaskPanelChatSource(
-  value: Record<string, unknown>,
-): EpicCanvasDragSourceData | null {
-  const scope = readCanvasSourceScope(value);
-  const owner = readRowOwner(value.ownerUserId);
-  if (
-    scope === null ||
-    owner === null ||
-    !isNonEmptyString(value.chatId) ||
-    !isNonEmptyString(value.hostId) ||
-    !isNonEmptyString(value.occurrenceId) ||
-    (value.rowKind !== "bot" && value.rowKind !== "thread") ||
-    typeof value.label !== "string"
-  ) {
-    return null;
-  }
-  return {
-    kind: TASK_PANEL_CHAT_DND_TYPE,
-    ...scope,
-    chatId: value.chatId,
-    ownerUserId: owner.ownerUserId,
-    hostId: value.hostId,
-    occurrenceId: value.occurrenceId,
-    rowKind: value.rowKind,
-    label: value.label,
-  };
-}
-
 export function readEpicCanvasDragSourceData(
   value: unknown,
 ): EpicCanvasDragSourceData | null {
@@ -883,8 +853,6 @@ export function readEpicCanvasDragSourceData(
     return readManagedCommandOutputSource(value);
   if (value.kind === LEFT_PANEL_RAIL_ITEM_DND_TYPE)
     return readLeftPanelRailItemSource(value);
-  if (value.kind === TASK_PANEL_CHAT_DND_TYPE)
-    return readTaskPanelChatSource(value);
   return null;
 }
 
@@ -957,18 +925,17 @@ export function readEpicCanvasDropTargetData(
 
 type EpicCanvasSidebarReparentDropTargetData = Extract<
   EpicCanvasDropTargetData,
-  { readonly kind: "sidebar-reparent-row" | "sidebar-reparent-panel" }
+  {
+    readonly kind:
+      | "sidebar-reparent-row"
+      | "sidebar-reparent-panel"
+      | "sidebar-reparent-folder";
+  }
 >;
 
 function readSidebarReparentDropTargetData(
   value: Record<string, unknown>,
 ): EpicCanvasSidebarReparentDropTargetData | null {
-  if (
-    value.kind !== "sidebar-reparent-row" &&
-    value.kind !== "sidebar-reparent-panel"
-  ) {
-    return null;
-  }
   if (
     !isNonEmptyString(value.epicId) ||
     !isNonEmptyString(value.viewTabId) ||
@@ -976,22 +943,29 @@ function readSidebarReparentDropTargetData(
   ) {
     return null;
   }
-  if (value.kind === "sidebar-reparent-row") {
-    if (!isNonEmptyString(value.nodeId)) return null;
-    return {
-      kind: "sidebar-reparent-row",
-      epicId: value.epicId,
-      viewTabId: value.viewTabId,
-      nodeId: value.nodeId,
-      panelId: value.panelId,
-    };
-  }
-  return {
-    kind: "sidebar-reparent-panel",
+  const scope = {
     epicId: value.epicId,
     viewTabId: value.viewTabId,
     panelId: value.panelId,
   };
+  switch (value.kind) {
+    case "sidebar-reparent-row":
+      return isNonEmptyString(value.nodeId)
+        ? { kind: "sidebar-reparent-row", ...scope, nodeId: value.nodeId }
+        : null;
+    case "sidebar-reparent-folder":
+      return isNonEmptyString(value.folderKey)
+        ? {
+            kind: "sidebar-reparent-folder",
+            ...scope,
+            folderKey: value.folderKey,
+          }
+        : null;
+    case "sidebar-reparent-panel":
+      return { kind: "sidebar-reparent-panel", ...scope };
+    default:
+      return null;
+  }
 }
 
 function readLeftPanelDropTargetData(
@@ -1084,6 +1058,7 @@ export function getArtifactTabDropIndexFromPoint(
   if (target.kind === "left-panel-body") return null;
   if (target.kind === "sidebar-reparent-row") return null;
   if (target.kind === "sidebar-reparent-panel") return null;
+  if (target.kind === "sidebar-reparent-folder") return null;
   if (target.kind === "artifact-tab-strip-end") return target.index;
   if (rect === null) return target.index;
   if (pointerX < rect.left + rect.width / 2) return target.index;
@@ -1197,6 +1172,7 @@ export function getEpicCanvasDropPreview(
   // dnd-store reparent selectors), never a canvas drop preview.
   if (target.kind === "sidebar-reparent-row") return null;
   if (target.kind === "sidebar-reparent-panel") return null;
+  if (target.kind === "sidebar-reparent-folder") return null;
   return {
     kind: "artifact-tab-strip",
     groupId: target.groupId,

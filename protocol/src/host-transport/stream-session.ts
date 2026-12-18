@@ -1,4 +1,5 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type { StreamDialTiming } from "./stream-websocket";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   SESSION_CLOSED_FATAL_CODE,
@@ -207,7 +208,15 @@ export type StatusChangeHandler = (
   continuity: StreamContinuity,
 ) => void;
 
+/** Local diagnostic sample. Only the first SUBSCRIBE write may fill it. */
+export interface StreamDialCapture {
+  dial: StreamDialTiming | undefined;
+}
+
 export interface IStreamSession {
+  captureFirstSubscribeDial?(capture: StreamDialCapture): void;
+  /** Method support from this session's current handshake, if exposed. */
+  getHandshakeMethodSupport?(method: string): boolean | null;
   /** The pool handshake used for this stream's most recent subscribe attempt. */
   getPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
 

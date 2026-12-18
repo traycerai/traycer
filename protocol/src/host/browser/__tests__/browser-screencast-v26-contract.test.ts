@@ -60,24 +60,43 @@ const textField = {
   composingStart: null,
   composingEnd: null,
   appliedSeq: 0,
+  refusedSeq: null,
   rect: { x: 10, y: 20, width: 200, height: 32 },
+  caret: null,
 } as const;
 
 describe("browser.screencast@2.6 native input contract", () => {
-  it("introduces viewer identity at 2.6 and retains it at 2.7", () => {
+  it("registers 2.6 and adds viewer identity only to the new open request", () => {
     const line = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(line.latestMinor).toBe(7);
     expect(line.versions[5]?.contract).toBe(browserScreencastV25);
     expect(line.versions[6]?.contract).toBe(browserScreencastV26);
     expect(browserScreencastV26.schemaVersion).toEqual({ major: 2, minor: 6 });
-    expect(
-      line.versions[7].contract.openRequestSchema.parse(openRequest),
-    ).toEqual(openRequest);
     expect(browserScreencastV26.openRequestSchema.parse(openRequest)).toEqual(
       openRequest,
     );
     expect(
       browserScreencastV25.openRequestSchema.safeParse(openRequest).success,
+    ).toBe(false);
+  });
+
+  it("freezes the 2.6 textFocus frame without a field hints key", () => {
+    const textFocus = {
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+      documentRevision: 4,
+      settledTapId: 7,
+      editable: true,
+    } as const;
+
+    expect(browserScreencastV26.serverFrameSchema.parse(textFocus)).toEqual(
+      textFocus,
+    );
+    expect(
+      browserScreencastV26.serverFrameSchema.safeParse({
+        ...textFocus,
+        field: null,
+      }).success,
     ).toBe(false);
   });
 
@@ -160,7 +179,7 @@ describe("browser.screencast@2.6 native input contract", () => {
     ).toBe(false);
   });
 
-  it("accepts timestamped touch pointer frames starting at 2.6", () => {
+  it("accepts timestamped touch pointer frames only on 2.6", () => {
     expect(
       browserScreencastV25.clientFrameSchema.safeParse(touch).success,
     ).toBe(false);
@@ -176,7 +195,7 @@ describe("browser.screencast@2.6 native input contract", () => {
     }
   });
 
-  it("delivers field snapshots and exactly-once edit identities starting at 2.6", () => {
+  it("delivers field snapshots and exactly-once edit identities only on 2.6", () => {
     const ready = {
       kind: "textFieldReady",
       hasBinaryPayload: false,
@@ -193,6 +212,7 @@ describe("browser.screencast@2.6 native input contract", () => {
       deleteBefore: 0,
       deleteAfter: 0,
       replaceComposing: false,
+      expectedSelection: null,
       text: "!",
       composing: false,
     } as const;

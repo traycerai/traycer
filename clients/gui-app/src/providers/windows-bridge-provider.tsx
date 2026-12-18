@@ -24,6 +24,7 @@ import type {
 import { appLogger } from "@/lib/logger";
 import {
   applyEpicCanvasDesktopProjection,
+  reconcileLocalChatDrafts,
   setEpicCanvasDesktopProjectionBridge,
 } from "@/stores/epics/canvas/store";
 import {
@@ -32,7 +33,10 @@ import {
   setLandingDraftDesktopProjectionBridge,
 } from "@/stores/home/landing-draft-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import {
+  setDesktopEpicOwnershipBridge,
+  setOwnershipAdmission,
+} from "@/lib/windows/desktop-epic-ownership";
 import { installCrossWindowEpicVisibility } from "@/lib/epics/cross-window-epic-visibility";
 import { installDesktopWindowVisibility } from "@/lib/epics/desktop-window-visibility";
 import { installDesktopBackgroundRendering } from "@/lib/browser-view/tiles/desktop-background-rendering";
@@ -56,7 +60,6 @@ import {
   forgetDesktopPendingNeutralNavigationOnAccountLoss,
   hydrateDesktopTabs,
   hydrateDesktopTabsDuringPendingBind,
-  applyDesktopOrganizationLayout,
   agreedDesktopLandingAdmission,
   installDesktopTabsPersistence,
   isDesktopTabsCapabilitySupported,
@@ -112,7 +115,6 @@ interface DesktopTabsVerification {
 }
 
 interface DesktopSnapshotObservation {
-  organizationNotice: DesktopPerWindowSnapshot | null;
   latest: DesktopPerWindowSnapshot | null;
   pendingBind: DesktopPendingBind | null;
 }
@@ -297,7 +299,6 @@ function installDesktopWindowsBridge(
     void drainDesktopTabsPersistence().catch(() => undefined);
     void fileEditRuntimeRegistry.flushRecovery().catch(() => undefined);
   };
-  setDesktopEpicOwnershipBridge(bridge);
   // Renderer parking's cross-window arm (plan C, C6). Installed beside the
   // ownership bridge because it has the same lifetime and the same degradation
   // story, and torn down in this effect's cleanup rather than in
@@ -322,7 +323,6 @@ function installDesktopWindowsBridge(
 
   const snapshotObservation: DesktopSnapshotObservation = {
     latest: null,
-    organizationNotice: null,
     pendingBind: null,
   };
   let accountScopedLanding = false;
@@ -335,6 +335,11 @@ function installDesktopWindowsBridge(
 
   const agreedAdmission = (): number | null =>
     agreedDesktopLandingAdmission(appliedLandingAdmission);
+  setDesktopEpicOwnershipBridge(bridge);
+  setOwnershipAdmission(() => {
+    const id = admissionBeingApplied ?? appliedLandingAdmission;
+    return id !== null && id === agreedAdmission() ? id : undefined;
+  });
 
   function withSnapshotBoundary<T>(apply: () => T): T {
     const wasApplying = applyingSnapshot;
@@ -372,18 +377,6 @@ function installDesktopWindowsBridge(
   ): void {
     withSnapshotBoundary(() => applyNewestSnapshotNow(snapshot, source));
   }
-
-  const applyOrganizationNotice = (
-    snapshot: DesktopPerWindowSnapshot,
-  ): void => {
-    if (
-      (snapshot.organizationLayoutRevision ?? 0) >
-      (snapshotObservation.organizationNotice?.organizationLayoutRevision ?? 0)
-    ) {
-      snapshotObservation.organizationNotice = snapshot;
-      applyDesktopOrganizationLayout(snapshot);
-    }
-  };
 
   const olderThanLatest = (snapshot: DesktopPerWindowSnapshot): boolean =>
     snapshotObservation.latest !== null &&
@@ -506,10 +499,6 @@ function installDesktopWindowsBridge(
       incoming,
       source === "change",
     );
-    if (received.organizationLayoutOnly) {
-      applyOrganizationNotice(received);
-      return;
-    }
     if (olderThanLatest(received)) return;
     const previousBind = snapshotObservation.pendingBind;
     const keepPreviousBind =
@@ -585,10 +574,11 @@ function installDesktopWindowsBridge(
       deferredAdmissionReset = true;
       return;
     }
+    const activeAdmission = admissionBeingApplied ?? appliedLandingAdmission;
     if (
       applyingSnapshot &&
-      admission === null &&
-      (appliedLandingAdmission !== null || admissionBeingApplied !== null)
+      activeAdmission !== null &&
+      admission !== activeAdmission
     ) {
       ++refreshGeneration;
       forgetDesktopPendingNeutralNavigation();
@@ -597,7 +587,7 @@ function installDesktopWindowsBridge(
     }
     if (admission === appliedLandingAdmission) return;
     const generation = ++refreshGeneration;
-    if (admission === null) {
+    if (admission === null || appliedLandingAdmission !== null) {
       forgetDesktopPendingNeutralNavigation();
       const latest = snapshotObservation.latest;
       if (latest !== null)
@@ -609,7 +599,7 @@ function installDesktopWindowsBridge(
           },
           "local",
         );
-      return;
+      if (admission === null) return;
     }
     const current = (): boolean =>
       !lifecycle.cancelled &&
@@ -670,8 +660,10 @@ function installDesktopWindowsBridge(
       const bootstrapCompatible = verification.supported;
       configureDesktopTabsAuthority(bootstrapCompatible);
       let hydrationSnapshot = snapshotObservation.latest ?? snapshot;
-      const historyRoute = readPersistedCurrentRoute(bridge.windowId);
       const hydrateCurrent = () => {
+        const historyRoute = accountScopedLanding
+          ? null
+          : readPersistedCurrentRoute(bridge.windowId);
         const previousAdmission = appliedLandingAdmission;
         return withSnapshotBoundary(() => {
           admissionBeingApplied = previousAdmission;
@@ -720,17 +712,13 @@ function installDesktopWindowsBridge(
           bridge,
           Math.max(hydratedTabs.revision, verification.acknowledgedRevision),
         );
-        applyDesktopOrganizationLayout(hydrationSnapshot);
-        if (snapshotObservation.organizationNotice !== null)
-          applyDesktopOrganizationLayout(
-            snapshotObservation.organizationNotice,
-          );
       }
       trackAppOpenedOnce(
         hydrationSnapshot.epicTabs.length > 0 ||
           hydrationSnapshot.landingDrafts.length > 0,
       );
       bindRestoredChat(hydratedTabs.route);
+      if (tabsCompatible) reconcileLocalChatDrafts();
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot
@@ -850,31 +838,20 @@ function withoutLandingDraftMove(
   return { snapshot: rest, move: fromChange ? landingDraftMove : undefined };
 }
 
-/** The snapshot with no landing: what shows until an admission is agreed. */
+/** Until admission, only window metadata can be shown. */
 function neutralLandingSnapshot(
   snapshot: DesktopPerWindowSnapshot,
 ): DesktopPerWindowSnapshot {
-  const {
-    landingPlacements: _placements,
-    landingRecoveryUpgrades: _upgrades,
-    landingDraftLineage: _lineage,
-    landingDraftLineageOnly: _lineageOnly,
-    landingDraftOwnershipChange: _ownership,
-    landingDraftsRestored: _restored,
-    landingDraftsRestoredIfMissing: _restoredIfMissing,
-    landingDraftsRemoved: _removed,
-    pendingLandingDraftId: _pending,
-    ...neutral
-  } = snapshot;
   return {
-    ...neutral,
+    revision: snapshot.revision,
+    landingClearRevision: snapshot.landingClearRevision,
+    epicTabs: [],
+    activeTabId: null,
+    canvasByTabId: {},
+    tabStripLayout: null,
     landingDrafts: [],
     activeLandingDraftId: null,
-    landingAdmissionId: undefined,
-    activeRoute:
-      neutral.activeRoute?.startsWith("/draft/") === true
-        ? null
-        : neutral.activeRoute,
+    activeRoute: null,
     landingAccountChanged: true,
     landingRoutePending: true,
   };
@@ -913,10 +890,11 @@ function applyPerWindowSnapshot(
 ): NonNullable<DesktopPerWindowStatePatch["landingDraftEdits"]> {
   const normalized = normalizePerWindowSnapshot(snapshot);
   if (
-    normalized.landingDraftLineageOnly !== true &&
-    normalized.landingDraftOwnershipChange === undefined &&
-    normalized.landingDraftsRestored === undefined &&
-    normalized.landingDraftsRemoved === undefined
+    normalized.landingAccountChanged === true ||
+    (normalized.landingDraftLineageOnly !== true &&
+      normalized.landingDraftOwnershipChange === undefined &&
+      normalized.landingDraftsRestored === undefined &&
+      normalized.landingDraftsRemoved === undefined)
   )
     applyEpicCanvasDesktopProjection(normalized);
   return applyLandingDraftDesktopProjection(

@@ -317,7 +317,6 @@ export function publishedChatSessionState(
       isTitleEditedByUser: false,
       settings: null,
       pinnedUserProviderHandle: null,
-      lastDeliveredRolesDigest: null,
       activeSessionChain: null,
       claudePendingWakes: [],
       // No `messages`/`events` here: the record is a `ChatSessionRecord`, and
@@ -347,6 +346,12 @@ export function publishedChatSessionState(
     portForwards: [],
     // The chat's own host answers a person's write; a copy is not that host.
     personWrite: null,
+    chatRole: { kind: "pending" },
+    accessVerdict: { kind: "inapplicable" },
+    publication: { kind: "published" },
+    accessVerdictEpoch: 0,
+    history: null,
+    retryingHistoryFromRevision: null,
     runStatus: "idle",
     activeTurn: null,
     turnLifecycleRevision: 0,
@@ -363,6 +368,7 @@ export function publishedChatSessionState(
     // queue-pause notice stays in the transcript. Published and replica alike.
     queuePauseReasonProtocolSupported: false,
     managedCommandsOpenOnly: null,
+    historyFactProtocolSupported: null,
     draftBlobBridgeSupported: false,
     interviewDeliveryRetryProtocolSupported: false,
     turnInProgress: false,
@@ -384,6 +390,8 @@ export function publishedChatSessionState(
     coldRewrittenMessageIds: new Set(),
     jumpTargetOrdinal: null,
     requestTranscriptOrdinal: () => undefined,
+    requestPassiveFollowBodyProof: () => undefined,
+    completePassiveFollowBodyProof: () => undefined,
     findReadOrdinal: null,
     requestFindReadOrdinal: () => undefined,
     heldReadOrdinals: [],
@@ -467,6 +475,7 @@ export function publishedChatSessionState(
     retryPoolStream: () => undefined,
     retryFromUser: () => undefined,
     retryKeepingTranscript: () => undefined,
+    retryHistoryBackfill: () => undefined,
     wake: () => undefined,
     // A published copy is complete: every ordinal is hydrated by construction,
     // so a viewport report has nothing to request.
@@ -523,7 +532,11 @@ export function publishedChatSessionState(
     stateFailedSendRestoration: () => undefined,
     markNoticeDelivered: () => undefined,
     takeSetupFailedRestoration: () => null,
-    takeMessageDeliveryRestoration: () => null,
+    peekSetupFailedRestoration: () => null,
+    peekMessageDeliveryRestoration: () => null,
+    settleMessageDeliveryRestoration: () => undefined,
+    bindComposerRestoreTarget: () => () => undefined,
+    draftRestoreClaim: () => null,
     setCurrentComposerSettings: () => undefined,
     dispose: () => undefined,
   };

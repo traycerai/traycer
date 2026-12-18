@@ -1,17 +1,4 @@
-import {
-  changeOpeningDraft,
-  destinationKey,
-  draftDestinationId,
-  openingDraftPartitionSchema,
-  purgesOpeningKey,
-  type DesktopOpeningDraftRequest,
-  type OpeningDraftResult,
-  type OpeningNote,
-} from "@traycer-clients/shared/opening-chat-draft";
-import {
-  chatDraftKey,
-  chatDraftAddressFromKey,
-} from "@traycer-clients/shared/chat-draft-address";
+import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
   authoredDraftEditId,
@@ -24,10 +11,13 @@ import {
 } from "@traycer-clients/shared/draft-take-operations";
 import {
   admitAuthoredDraftEdit,
+  draftRestoreVerdict,
   moveDraftPayload,
   prepareDraftTake,
+  type DraftRestoreConflict,
   type DraftTakeSlot,
 } from "./draft-takes";
+import type { DraftRestoreExpectation } from "@traycer-clients/shared/landing-send-operations";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   type DesktopDraftDelivery,
@@ -50,7 +40,6 @@ import {
 } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
 import {
-  COMPOSER_DRAFTS_KEY,
   DRAFT_RECORD_KEYS,
   withMissingDraftEntries,
 } from "@traycer-clients/shared/draft-entry-operations";
@@ -348,8 +337,6 @@ interface OwedRequest {
 }
 
 interface RecordUnit extends WriteStreak {
-  /** A sibling of the composer body on disk. Never in a served record. */
-  openingDrafts?: string | undefined;
   confirmedFailures: number;
   readonly heldEdits: HeldEdit[];
   /** The requests owed on this record that are not yet settled. */
@@ -604,19 +591,7 @@ export class DesktopStateService {
   >();
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
-  private readonly openingWriters = new Map<
-    string,
-    {
-      readonly key: string;
-      readonly destination: string;
-      readonly initial: OpeningNote;
-      readonly admitted: () => boolean;
-    }
-  >();
   private readonly pendingDraftSlots = new Set<string>();
-  // This service serializes the file. Synchronous take/admit calls also
-  // observe the destination during the atomic rename and folder sync.
-  private readonly adoptingSlots = new Set<string>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
@@ -1695,7 +1670,6 @@ export class DesktopStateService {
         marked,
         unit.emailSource,
         this.ledger.cutoffs.clearGeneration,
-        unit.openingDrafts,
       );
       const outcome = await this.writeStemFile(unit.stem, text);
       if (outcome.kind === "failed") {
@@ -1973,7 +1947,6 @@ export class DesktopStateService {
   ): void {
     this.clearRevision = revision;
     this.draftTakeSlots.clear();
-    this.openingWriters.clear();
     this.pendingDraftSlots.clear();
     this.takenDraftAddresses.clear();
     this.releasedDraftIds.clear();
@@ -2492,7 +2465,7 @@ export class DesktopStateService {
     const stem = legacyStem(family);
     const staged = await this.writeStemFile(
       stem,
-      envelopeText(body, false, null, generation, undefined),
+      envelopeText(body, false, null, generation),
     );
     if (staged.kind !== "committed") {
       await this.unlinkQuietly(this.pathOf(stem));
@@ -3023,10 +2996,6 @@ export class DesktopStateService {
           unit.unlinkOwed = !this.clearWork.files.includes(`${unit.stem}.json`);
           return;
         }
-        unit.openingDrafts =
-          typeof result.fields.openingDrafts === "string"
-            ? result.fields.openingDrafts
-            : undefined;
         const body = asRouteRecord(unit.route, result.body);
         if (body !== null) {
           unit.current = { value: body, revision: 0 };
@@ -3432,14 +3401,9 @@ export class DesktopStateService {
    * folder syncs its parent first; that failure is `failed`, not uncertain,
    * because the rename has not happened.
    */
-  private writeStemFile(stem: string, content: string): Promise<WriteOutcome> {
-    return this.writeCheckedStemFile(stem, content, null);
-  }
-
-  private async writeCheckedStemFile(
+  private async writeStemFile(
     stem: string,
     content: string,
-    admitRename: (() => boolean) | null,
   ): Promise<WriteOutcome> {
     this.tmpCounter += 1;
     const tmp = join(
@@ -3450,8 +3414,6 @@ export class DesktopStateService {
       await this.ensureDirectoryEntry();
       await this.options.fs.mkdir(this.options.directory);
       await this.options.fs.writeFile(tmp, content);
-      if (admitRename !== null && !admitRename())
-        throw new Error("Draft owner changed");
       await this.options.fs.rename(tmp, this.pathOf(stem));
     } catch (error) {
       await this.unlinkQuietly(tmp);
@@ -3537,7 +3499,6 @@ export class DesktopStateService {
           marked,
           unit.emailSource,
           this.ledger.cutoffs.clearGeneration,
-          unit.openingDrafts,
         ),
       );
     } else if (unit.unlinkOwed) {
@@ -3585,10 +3546,6 @@ export class DesktopStateService {
       unit.unlinkOwed = false;
       cancelRetry(unit);
       if (result.kind === "ok") {
-        unit.openingDrafts =
-          typeof result.fields.openingDrafts === "string"
-            ? result.fields.openingDrafts
-            : undefined;
         const value = asRouteRecord(unit.route, result.body);
         if (value !== null) {
           unit.current = { value, revision: this.nextRevision() };
@@ -4243,7 +4200,6 @@ export class DesktopStateService {
    */
   private acceptDelete(unit: RecordUnit, revision: number): void {
     this.pendingLandingPrunes.delete(unit);
-    unit.openingDrafts = undefined;
     unit.current = { value: null, revision };
     unit.durable = unit.current;
     unit.dirty = false;
@@ -4381,269 +4337,8 @@ export class DesktopStateService {
     return { ...record, value: visible };
   }
 
-  /** The same lane and atomic file as normal edits, hand-backs and clears.
-   * Private changes never publish a preference revision, even to their author. */
-  openingDraft(
-    request: DesktopOpeningDraftRequest,
-    admitted: () => boolean,
-    soleWriter: () => boolean,
-  ): Promise<OpeningDraftResult> {
-    return this.turn<OpeningDraftResult>(async () => {
-      const unit = this.writableRecord({
-        key: COMPOSER_DRAFTS_KEY,
-        accountId: null,
-      });
-      const current = () =>
-        admitted() && request.clearRevision === this.clearRevision;
-      if (!current()) return { kind: "stale" };
-      if (unit.blocked || this.holdsEdits(unit) || unit.importPending !== null)
-        throw new Error("Draft owner unavailable");
-      if (unit.dirty || unit.heldEdits.length > 0) await this.writeRecord(unit);
-      if (unit.dirty || unit.unlinkOwed || !current())
-        throw new Error("Draft write unavailable");
-      const partition = openingDraftPartitionSchema.parse(
-        JSON.parse(unit.openingDrafts ?? "{}"),
-      );
-      const record = unit.current.value ?? {
-        version: CURRENT_PERSIST_VERSION,
-        state: {},
-      };
-      const marked = this.marks(unit);
-      if ("purge" in request) {
-        for (const [id, writer] of this.openingWriters) {
-          if (purgesOpeningKey(request, writer.destination))
-            this.openingWriters.delete(id);
-        }
-        const keys = Object.keys(partition).filter((key) =>
-          purgesOpeningKey(request, key),
-        );
-        if (keys.length > 0) {
-          for (const key of keys) delete partition[key];
-          const privateText = JSON.stringify(partition);
-          const written = await this.writeCheckedStemFile(
-            unit.stem,
-            envelopeText(
-              record,
-              marked,
-              unit.emailSource,
-              this.ledger.cutoffs.clearGeneration,
-              privateText,
-            ),
-            current,
-          );
-          if (written.kind !== "committed")
-            throw new Error("Draft purge unavailable");
-          unit.openingDrafts = privateText;
-        }
-        return { kind: "withdrawn" };
-      }
-      const key = chatDraftKey(request.scope);
-      const destination = destinationKey(request.scope);
-      const writerId = (writer: string) =>
-        JSON.stringify([destination, writer]);
-      const id = writerId(request.writer);
-      for (const [other, held] of this.openingWriters) {
-        if (
-          !held.admitted() ||
-          (request.action.kind === "withdraw" &&
-            held.destination === destination)
-        )
-          this.openingWriters.delete(other);
-      }
-      if (request.action.kind === "release") {
-        if (this.openingWriters.get(id)?.initial.epoch === request.epoch)
-          this.openingWriters.delete(id);
-        return { kind: "unchanged" };
-      }
-      const initial = this.openingWriters.get(id)?.initial;
-      if (request.action.kind === "recover" && initial?.epoch !== request.epoch)
-        return { kind: "stale" };
-      const address = { kind: "chat-composer", key } as const;
-      const isolatedKey = chatDraftKey({
-        ...request.scope,
-        destination: { id: draftDestinationId(request.scope), isolated: true },
-      });
-      const isolatedAddress = {
-        kind: "chat-composer",
-        key: isolatedKey,
-      } as const;
-      const slotKey = draftTakeSlotKey(address);
-      const isolatedSlotKey = draftTakeSlotKey(isolatedAddress);
-      const state = asRecordValue(record.state ?? null);
-      const rows = asRecordValue(state?.drafts ?? null);
-      const raw = rows?.[key];
-      const active = this.draftTakeSlot(address);
-      const sidecars = this.openingDraftSidecars(
-        state,
-        address,
-        isolatedAddress,
-        active,
-      );
-      const change = changeOpeningDraft(partition, request, {
-        row:
-          raw === undefined ? null : typeof raw === "string" ? raw : undefined,
-        isolatedRow: rows?.[isolatedKey],
-        sidecars,
-        initial,
-        active: (writer) => this.openingWriters.has(writerId(writer)),
-      });
-      if (change.result.kind === "opened") {
-        this.openingWriters.set(id, {
-          key,
-          destination,
-          initial: change.result.note,
-          admitted: current,
-        });
-        if (!change.result.note.edited) return change.result;
-      }
-      if (change.partition === partition) return change.result;
-      const privateText = JSON.stringify(change.partition);
-      // Reopening a saved note needs a new epoch but no file write.
-      if (
-        change.result.kind === "opened" ||
-        change.result.kind === "unchanged"
-      ) {
-        unit.openingDrafts = privateText;
-        return change.result;
-      }
-      const adopted = change.adopted;
-      // An untouched sibling may already be using the normal editor while
-      // this window is still awaiting its first private save.
-      const exclusiveEditor = () =>
-        soleWriter() &&
-        !Array.from(this.openingWriters).some(
-          ([other, held]) =>
-            other !== id && held.key === key && held.admitted(),
-        );
-      if (adopted !== undefined && !exclusiveEditor())
-        return { kind: "conflict" };
-      const next =
-        adopted === undefined
-          ? record
-          : {
-              ...record,
-              state: { ...state, drafts: { ...rows, [key]: adopted } },
-            };
-      if (
-        adopted !== undefined &&
-        (change.result.kind !== "adopted" ||
-          this.landingStagingRetirements?.retiredState(
-            change.result.draftId,
-          ) !== "live")
-      )
-        return { kind: "conflict" };
-      const admit = () => {
-        if (!current()) return false;
-        if (adopted === undefined) return true;
-        if (
-          !exclusiveEditor() ||
-          this.pendingDraftSlots.has(slotKey) ||
-          this.pendingDraftSlots.has(isolatedSlotKey) ||
-          this.draftTakeSlot(isolatedAddress) !== null ||
-          (active !== null &&
-            this.draftSlotReleased(address, active.draftId)) ||
-          change.result.kind !== "adopted" ||
-          this.landingStagingRetirements?.retiredState(
-            change.result.draftId,
-          ) !== "live"
-        )
-          return false;
-        this.adoptingSlots.add(slotKey);
-        this.adoptingSlots.add(isolatedSlotKey);
-        return true;
-      };
-      try {
-        const outcome = await this.writeCheckedStemFile(
-          unit.stem,
-          envelopeText(
-            next,
-            marked,
-            unit.emailSource,
-            this.ledger.cutoffs.clearGeneration,
-            privateText,
-          ),
-          admit,
-        );
-        if (outcome.kind !== "committed") {
-          if (outcome.kind === "uncertain") {
-            unit.rereadOwed = true;
-            this.scheduleRetry(unit, () => this.writeRecord(unit));
-          }
-          if (adopted !== undefined && this.adoptingSlots.size === 0)
-            return { kind: "conflict" };
-          throw new Error("Draft not saved");
-        }
-      } finally {
-        this.adoptingSlots.clear();
-      }
-      unit.openingDrafts = privateText;
-      if (adopted !== undefined && change.result.kind === "adopted") {
-        this.draftTakeSlots.set(slotKey, {
-          draftId: change.result.draftId,
-          row: adopted,
-          editId: request.epoch,
-          used: true,
-          leased: false,
-        });
-        unit.current = { value: next, revision: this.nextRevision() };
-        unit.durable = unit.current;
-        unit.editSeq += 1;
-        this.settleDurable(unit, unit.editSeq);
-        this.publishRecord(null, unit, null, true);
-      }
-      return current() ? change.result : { kind: "stale" };
-    });
-  }
-
-  private openingDraftSidecars(
-    state: DesktopStateRecordValue | null,
-    address: DraftTakeAddress,
-    isolatedAddress: DraftTakeAddress,
-    active: DraftTakeSlot | null,
-  ): string[] {
-    const windows = asRecordValue(state?.canvasByWindow ?? null);
-    const sidecars = Object.values(windows ?? {}).flatMap((window) => {
-      const values = asRecordValue(window);
-      return [values?.[address.key], values?.[isolatedAddress.key]].flatMap(
-        (entry) => (entry === undefined ? [] : [JSON.stringify(entry)]),
-      );
-    });
-    const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
-    for (const lease of [
-      leases?.[address.key],
-      leases?.[isolatedAddress.key],
-    ]) {
-      if (lease !== undefined) sidecars.push(JSON.stringify(lease));
-    }
-    if (active !== null) {
-      const pending = asRecordValue(
-        state?.pendingSubmittedDraftDeletes ?? null,
-      )?.[active.draftId];
-      if (pending !== undefined) sidecars.push(JSON.stringify(pending));
-      if (this.draftSlotReleased(address, active.draftId))
-        sidecars.push("released");
-    }
-    if (this.draftTakeSlot(isolatedAddress) !== null) sidecars.push("isolated");
-    const exclusive =
-      !this.pendingDraftSlots.has(draftTakeSlotKey(address)) &&
-      !this.pendingDraftSlots.has(draftTakeSlotKey(isolatedAddress)) &&
-      this.landingStagingRetirements?.retirementReady() === true &&
-      (active === null ||
-        (!active.leased &&
-          this.landingStagingRetirements.retiredState(active.draftId) ===
-            "live"));
-    // An outstanding take disallows adoption, but an existing device row
-    // still needs an ownership check before the editor can display it.
-    if (!exclusive) sidecars.push("unavailable");
-    return sidecars;
-  }
-
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
-    if (
-      edit.clearRevision !== this.clearRevision ||
-      this.adoptingSlots.has(draftTakeSlotKey(edit.address))
-    )
-      return null;
+    if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
     const held = this.draftTakeSlot(address);
     const current =
@@ -4671,6 +4366,97 @@ export class DesktopStateService {
     return slot;
   }
 
+  /**
+   * The slot a prompt put back from outside its editor would install, read
+   * against the slot the restore observed ({@link draftRestoreVerdict}) and
+   * changing nothing: the caller records what it owes durably first, then
+   * {@link installDraftRestore} in the same turn. `null` refuses it: a clear
+   * since, a slot the restore may not write, or an id this address can no
+   * longer write.
+   */
+  prepareDraftRestore(
+    edit: AuthoredDraftEdit,
+    expected: DraftRestoreExpectation,
+  ):
+    | { readonly kind: "admit"; readonly slot: DraftTakeSlot }
+    | DraftRestoreConflict
+    | null {
+    const { address } = edit;
+    if (edit.clearRevision !== this.clearRevision) return null;
+    const held = this.draftTakeSlot(address);
+    const current =
+      held !== null && this.draftSlotReleased(address, held.draftId)
+        ? null
+        : held;
+    const verdict = draftRestoreVerdict(expected, current);
+    if (verdict !== "admit") return verdict;
+    const writer = JSON.stringify([edit.editorId, address.kind, address.key]);
+    const taken = this.takenDraftAddresses.get(edit.draftId);
+    if (
+      edit.sequence <= (this.admittedDraftEdits.get(writer) ?? 0) ||
+      (taken !== undefined && !sameDraftTakeAddress(taken, address)) ||
+      (taken === undefined &&
+        this.landingStagingRetirements?.retiredState(edit.draftId) ===
+          "retired")
+    )
+      return null;
+    const slot = admitAuthoredDraftEdit(edit, current);
+    return slot === null ? null : { kind: "admit", slot };
+  }
+
+  /** The id the address's edits resolve onto now, if it holds one. */
+  currentDraftSlotId(address: DraftTakeAddress): string | null {
+    return this.draftTakeSlot(address)?.draftId ?? null;
+  }
+
+  /** Installs the slot {@link prepareDraftRestore} admitted for `edit`. */
+  installDraftRestore(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void {
+    const { address } = edit;
+    if (slot.draftId !== edit.draftId)
+      this.takenDraftAddresses.set(edit.draftId, address);
+    this.admittedDraftEdits.set(
+      JSON.stringify([edit.editorId, address.kind, address.key]),
+      edit.sequence,
+    );
+    this.installDraftTakeSlot(address, slot);
+  }
+
+  /**
+   * A restore main saved a receipt for, put back after a restart when the
+   * preference write it queued did not land: into a slot that holds no row,
+   * or only an earlier restore of the same row (`earlierEditIds`), so nothing
+   * written since is replaced.
+   */
+  reinstallDraftRestore(
+    restored: {
+      readonly address: DraftTakeAddress;
+      readonly draftId: string;
+      readonly editId: string;
+      readonly row: string;
+    },
+    earlierEditIds: ReadonlySet<string>,
+  ): "present" | "reinstalled" | "superseded" {
+    const current = this.draftTakeSlot(restored.address);
+    if (current !== null && current.row !== null) {
+      if (current.draftId !== restored.draftId) return "superseded";
+      if (current.editId === restored.editId) return "present";
+      // Only an earlier restore of this row landed; anything else is newer.
+      if (current.editId === null || !earlierEditIds.has(current.editId))
+        return "superseded";
+    }
+    this.installDraftTakeSlot(restored.address, {
+      draftId: restored.draftId,
+      row: restored.row,
+      editId: restored.editId,
+      used: true,
+      leased:
+        current !== null &&
+        current.draftId === restored.draftId &&
+        current.leased,
+    });
+    return "reinstalled";
+  }
+
   occupyDraftSlot(address: DraftTakeAddress, clearRevision: number): void {
     if (clearRevision !== this.clearRevision) return;
     const slot = this.draftTakeSlot(address);
@@ -4691,13 +4477,6 @@ export class DesktopStateService {
   ): void {
     if (clearRevision !== this.clearRevision) return;
     const slotKey = draftTakeSlotKey(address);
-    if (this.adoptingSlots.has(slotKey)) {
-      this.runTurn(() => {
-        this.releaseDraftSlot(address, draftId, clearRevision);
-        return Promise.resolve();
-      });
-      return;
-    }
     const resolved = this.draftTakeSlot(address)?.draftId;
     // No row write stands on the deleted id's edits any more, whether or not
     // the cleared row has already landed.
@@ -4736,11 +4515,7 @@ export class DesktopStateService {
   }
 
   prepareChatDraftTake(source: DraftTakeSource): DraftTake | null {
-    if (
-      source.clearRevision !== this.clearRevision ||
-      this.adoptingSlots.has(draftTakeSlotKey(source.address))
-    )
-      return null;
+    if (source.clearRevision !== this.clearRevision) return null;
     const { pendingEdit } = source;
     if (
       pendingEdit !== undefined &&
@@ -4782,11 +4557,7 @@ export class DesktopStateService {
   }
 
   canRestoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
-    if (
-      take.clearGeneration < this.ledger.cutoffs.clearCutoff ||
-      this.adoptingSlots.has(draftTakeSlotKey(take.address))
-    )
-      return false;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return false;
     const slot = this.draftTakeSlot(take.address);
     return slot === null
       ? newAddress
@@ -5604,7 +5375,6 @@ function envelopeText(
   imported: boolean,
   importedFrom: string | null,
   generation: number,
-  openingDrafts: string | undefined,
 ): string {
   const envelope: Record<string, JsonValue> = {
     formatVersion: FORMAT_VERSION,
@@ -5614,7 +5384,6 @@ function envelopeText(
     envelope.imported = true;
     if (importedFrom !== null) envelope.importedFrom = importedFrom;
   }
-  if (openingDrafts !== undefined) envelope.openingDrafts = openingDrafts;
   envelope.body = value;
   return `${JSON.stringify(envelope, null, 2)}\n`;
 }

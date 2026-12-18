@@ -1,17 +1,6 @@
 /**
- * The records lane's read model: `epic.state.subscribe@1.0` rows in, the same
- * raw populations the `@1` root doc produces out.
- *
- * This is the second HEAD of one projection, not a second projection. The `@1`
- * head reads artifacts, tombstones, the epic header and the role claims out of
- * a `Y.Doc`; this one decodes them from typed rows. Both hand
- * `EpicRawProjectionSources` to `composeEpicProjection`, which owns the unions,
- * the dead-mutation sweep, the role-claim visibility filter, the optimistic
- * overlay and the tree. That is what makes the cutover's exit line -
- * "indistinguishable to the projection layer from the legacy adapter on
- * identical epic content" - a structural property rather than an aspiration:
- * the only thing two adapters CAN differ on is what they put in, which is
- * exactly what the equivalence test compares.
+ * The read model for the task's records lane. It feeds typed artifacts,
+ * tombstones and header data to the shared projection and optimistic overlay.
  *
  * ## One keyed set, one reconciliation
  *
@@ -59,7 +48,6 @@
  * rebuild, so two lanes reporting one epoch change coalesce into a single
  * replacement instead of racing two.
  */
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type {
   EpicArtifactRecord,
   EpicDeletedArtifactRecord,
@@ -89,7 +77,6 @@ import type {
 } from "../types";
 import {
   EMPTY_ARRAY,
-  EMPTY_CHATS_SLICE,
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
 } from "../types";
@@ -162,7 +149,6 @@ export interface EpicLaneStateSlices {
   readonly artifacts: ArtifactsSlice;
   readonly deletedArtifacts: DeletedArtifactsSlice;
   readonly epicHeader: EpicHeader;
-  readonly roleClaims: readonly RoleClaim[];
   readonly commentThreads: CommentThreadsSlice;
 }
 
@@ -176,7 +162,6 @@ export const EMPTY_LANE_STATE_SLICES: EpicLaneStateSlices = Object.freeze({
   artifacts: EMPTY_PROJECTED_SLICES.artifacts,
   deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
   epicHeader: EMPTY_PROJECTED_SLICES.epic,
-  roleClaims: Object.freeze([]),
   commentThreads: EMPTY_COMMENT_THREADS_SLICE,
 });
 
@@ -291,10 +276,6 @@ function laneSlicesEq(a: EpicLaneStateSlices, b: EpicLaneStateSlices): boolean {
     deletedArtifactsSliceEq(a.deletedArtifacts, b.deletedArtifacts) &&
     a.epicHeader.title === b.epicHeader.title &&
     a.epicHeader.updatedAt === b.epicHeader.updatedAt &&
-    arrayShallowEq(
-      a.roleClaims.map((claim) => claim.claimId),
-      b.roleClaims.map((claim) => claim.claimId),
-    ) &&
     commentThreadsEq(a.commentThreads, b.commentThreads)
   );
 }
@@ -383,7 +364,6 @@ function buildLaneSlices(
   const deletedById: Record<string, DeletedArtifactProjection> = {};
   const deletedIds: string[] = [];
   const threadsByArtifactId: Record<string, CommentThreadWire[]> = {};
-  let roleClaims: readonly RoleClaim[] = EMPTY_LANE_STATE_SLICES.roleClaims;
   let epicHeader: EpicHeader = EMPTY_LANE_STATE_SLICES.epicHeader;
 
   for (const held of rows) {
@@ -416,9 +396,6 @@ function buildLaneSlices(
         }
         break;
       }
-      case "role-claims":
-        roleClaims = row.claims;
-        break;
       case "epic-meta":
         epicHeader = { title: row.meta.title, updatedAt: row.meta.updatedAt };
         break;
@@ -442,7 +419,6 @@ function buildLaneSlices(
       allIds: deletedIds.length === 0 ? EMPTY_ARRAY : deletedIds,
     },
     epicHeader,
-    roleClaims,
     commentThreads: projectCommentThreads(
       threadsByArtifactId,
       deletedIds,
@@ -466,9 +442,7 @@ export function laneRawProjectionSources(
   return {
     artifacts: slices.artifacts,
     deletedArtifacts: slices.deletedArtifacts,
-    docChats: EMPTY_CHATS_SLICE,
     epicHeader: slices.epicHeader,
-    roleClaims: slices.roleClaims,
   };
 }
 
@@ -482,18 +456,13 @@ export function createEpicLaneStateReplica(
     createRecordTable(
       {
         rowKey: (row) => row.rowId,
-        /**
-         * The same key the row is held by. A lane `remove` names one `rowId`
-         * exactly, so the shared algorithm's coarser-removal arm has nothing to
-         * hit here - unlike the chat plane, whose removal frame carries no owner.
-         */
+        /** The same key the row is held by: a lane `remove` names one `rowId`. */
         retractionIdOf: (row) => row.rowId,
+        /** A lane row never moves to another authority, so one rank holds every copy. */
+        watermarkOf: () => 0,
+        nodeIdOf: (row) => row.rowId,
         /**
-         * Every row on this lane is visible to whoever can see the epic. Artifacts,
-         * tombstones and comment threads have no owner at all, and the role-claim
-         * SET is filtered per viewer downstream, inside the shared composition,
-         * where the chats it is filtered against are also in hand. Filtering here would need a claim set this table cannot see the
-         * inputs for.
+         * Every row on this lane is visible to whoever can see the epic.
          */
         isVisibleToUser: () => true,
         supersedesOnSnapshot: (candidate, held) =>
@@ -534,7 +503,6 @@ export function createEpicLaneStateReplica(
         onBeforePublish: () => {},
         onRowServed: () => {},
         onUpsertAdmitted: () => {},
-        onRemoval: () => false,
       },
     );
 
@@ -571,15 +539,21 @@ export function createEpicLaneStateReplica(
 
   function applyChange(change: RecordChange<EpicStateRow>): boolean {
     if (change.kind === "remove") {
-      // The shared table types its removal reason as `ChatRecordRemovalReason`
-      // - a chat-plane enum on the one algorithm every plane shares, which is a
-      // seam wart rather than a statement about this lane. It is carried into a
-      // retraction map that THIS plane never publishes (only the chat and
-      // terminal planes surface `chatRetractions`), so the mapping is lossless
-      // in effect; the adapter's own closed constant
-      // (`ARTIFACT_TOMBSTONE_REMOVE_REASON` / `COMMENT_THREAD_REMOVE_REASON`)
-      // stays the diagnostic, and both of them ARE deletions.
-      return table.applyRemoval(change.rowId, "deleted") !== null;
+      // The shared table types its removal reason as a chat-plane enum on the
+      // one algorithm every plane shares, which is a seam wart rather than a
+      // statement about this lane. It is carried into a retraction map that
+      // THIS plane never publishes (only the chat plane surfaces
+      // `chatRetractions`), so the mapping is lossless in effect; the
+      // adapter's own closed constant (`ARTIFACT_TOMBSTONE_REMOVE_REASON` /
+      // `COMMENT_THREAD_REMOVE_REASON`) stays the diagnostic, and both of them
+      // ARE deletions.
+      return (
+        table.applyRemoval(
+          change.rowId,
+          { reason: "deleted", watermark: 0 },
+          () => false,
+        ) !== null
+      );
     }
     const held = heldRowFor(change.row);
     if (held === null) return false;

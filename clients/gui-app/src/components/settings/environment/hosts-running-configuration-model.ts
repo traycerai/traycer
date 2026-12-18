@@ -101,12 +101,8 @@ export function hostsRunningConfiguration(input: {
   );
   const unclaimed = (hostId: string): boolean =>
     input.localHostIds.has(hostId) || input.unreadHostIds.has(hostId);
-  const keepsLocalRow = (row: EnvironmentHostRecordV12): boolean =>
-    input.personal &&
-    (row.hasLocalRow === true ||
-      (row.kind === "personal" && row.lastReportedAt === null));
   const runs = (row: EnvironmentHostRecordV12): boolean =>
-    !unclaimed(row.hostId) && !keepsLocalRow(row);
+    !unclaimed(row.hostId) && !(input.personal && keepsPersonalLocalRow(row));
   const listed: Omit<RunningHost, "name">[] = input.rows
     .filter(runs)
     .map((row) => {
@@ -144,6 +140,13 @@ export function hostsRunningConfiguration(input: {
     })),
     collisions,
   };
+}
+
+export function keepsPersonalLocalRow(row: EnvironmentHostRecordV12): boolean {
+  return (
+    row.hasLocalRow === true ||
+    (row.kind === "personal" && row.lastReportedAt === null)
+  );
 }
 
 function nameCollisions(

@@ -37,8 +37,13 @@ import {
 } from "@testing-library/react";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 import {
   WORDS,
@@ -57,15 +62,6 @@ import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexe
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 
 type Handler = (payload: unknown) => void;
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 interface Edge {
   readonly respondToQuitRequest: Mock<(payload: unknown) => Promise<void>>;
@@ -131,16 +127,23 @@ function installEdge(): Edge {
 }
 
 function openDirtyEpic(epicId: string, title: string): void {
+  const driver = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId,
+        title: title,
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: driver.factories,
     writeCommand: null,
   });
-  handle.doc.getMap("epic").set("title", title);
+  driver.serve(laneTask({ title: title }));
   handle.store.setState({ isDirty: true, unsyncedQueueSize: 2 });
   __getOpenEpicRegistryForTests().acquireMounted(epicId, () => handle);
 }

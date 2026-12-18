@@ -33,11 +33,7 @@ import { officeBenchOverride } from "@/components/epic-canvas/comm-graph/office/
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
-import type { CommGraphSnapshot } from "@/lib/comm-graph/comm-graph-events";
-import {
-  useCommGraphAgents,
-  type CommGraphAgents,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import { useCommGraphSnapshot } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -276,8 +272,11 @@ function EmptyCommGraph(props: { readonly tileInstanceId: string }) {
 }
 
 export function CommGraphTile(props: CommGraphTileProps) {
-  const { node } = props;
-  const { nodes: epicAgents, hostIds } = useCommGraphAgents();
+  const { node, viewTabId } = props;
+  // Only the office draws a model; the node graph asks no host for one.
+  const { nodes: epicAgents, hostIds } = useCommGraphAgents(
+    node.view.mode === "office",
+  );
   // THE DEV BENCH, substituted as far upstream as there is: everything below -
   // the timeline projection, the visible set, the partition, the plan - runs on
   // whatever this is, so a benched office is the office. `null` in production,
@@ -288,18 +287,6 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // `useTabHostId()`: this tile's own binding is the inert placeholder.
   const tabHostId = useEpicSessionHostId();
   const snapshot = useCommGraphSnapshot(node.epicId, hostIds, tabHostId);
-  return <CommGraphContent {...props} agents={agents} snapshot={snapshot} />;
-}
-
-export function CommGraphContent({
-  node,
-  viewTabId,
-  agents,
-  snapshot,
-}: CommGraphTileProps & {
-  readonly agents: CommGraphAgents["nodes"];
-  readonly snapshot: CommGraphSnapshot;
-}) {
   const projection = useCommGraphTimelineProjection(
     node.epicId,
     snapshot.events,

@@ -39,7 +39,6 @@ import {
   modelProviderAuthResultSchema,
   modelProvidersListResultSchema,
   nativeAuthActionSchema,
-  nativeAuthCancelContextSchema,
   nativeAuthPollContextSchema,
   nativeAuthResultSchema,
   nativeListQuerySchema,
@@ -70,7 +69,6 @@ import {
   type ModelProviderAuthResult,
   type ModelProvidersListResult,
   type NativeAuthAction,
-  type NativeAuthCancelContext,
   type NativeAuthPollContext,
   type NativeAuthResult,
   type NativeListQuery,
@@ -1728,7 +1726,6 @@ const providerProfileProjectionSchemaV1010 = lazySchema(() =>
 
 export const ANTIGRAVITY_LOGIN_METHODS = [
   "oauth-personal",
-  "oauth-business",
   "agent-platform",
 ] as const;
 
@@ -3046,7 +3043,7 @@ export const providersListResponseSchemaV1018Preimage = lazySchema(() =>
   }),
 );
 /** Only a managed local listing can attest to the revision of the selected folder. */
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1019Preimage = lazySchema(() =>
   providersListResponseSchemaV1018Preimage.extend({
     onHostOnly: z
       .array(
@@ -3057,6 +3054,42 @@ export const providersListResponseSchema = lazySchema(() =>
           }),
       )
       .optional(),
+  }),
+);
+export const providerLocalSignInStatusSchema = lazySchema(() =>
+  z.enum(["signed-in", "signed-out", "unchecked", "disabled"]),
+);
+export type ProviderLocalSignInStatus = z.infer<
+  typeof providerLocalSignInStatusSchema
+>;
+
+const providerLocalSignInSchema = lazySchema(() =>
+  z.object({
+    status: providerLocalSignInStatusSchema,
+    // A confirmed signed-out login with no covering profile on this host.
+    needsSignIn: z.boolean(),
+    // Kept for Settings so the person can turn the login back on.
+    disabledProfile: providerProfileProjectionSchema.optional(),
+  }),
+);
+export type ProviderLocalSignIn = z.infer<typeof providerLocalSignInSchema>;
+
+export const providersListRequestSchemaV1020 = lazySchema(() =>
+  providersListRequestSchemaV1016.extend({
+    expectedEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+export type ProvidersListRequestV1020 = z.infer<
+  typeof providersListRequestSchemaV1020
+>;
+
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1019Preimage.extend({
+    providers: z.array(
+      providersListResponseSchemaV1019Preimage.shape.providers.element.extend({
+        localSignIn: providerLocalSignInSchema.optional(),
+      }),
+    ),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -4364,9 +4397,8 @@ export type ProvidersStartLoginResponseV10 = z.infer<
 >;
 
 /**
- * `providers.startLogin@1.1` request (classic provider login only). MCP auth
- * does NOT fold onto this released carrier - it rides the dedicated optional
- * `providers.mcpAuth@1.0` method (see `registry.ts`).
+ * `providers.startLogin@1.1` handles classic provider login.
+ * MCP authentication uses the optional `providers.mcpAuth@1.0` method.
  */
 export const providersStartLoginRequestSchema = lazySchema(() =>
   z.object({
@@ -4496,9 +4528,9 @@ export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION = {
 
 /**
  * `providers.startLogin@1.8` request - adds `antigravityMethod` so an
- * Antigravity CLI sign-in can choose personal Google OAuth, Gemini Enterprise,
- * or Google Cloud Application Default Credentials. Null/absent preserves
- * personal OAuth (or an existing profile's stored method).
+ * Antigravity CLI sign-in can choose personal Google OAuth or Google Cloud
+ * Application Default Credentials. Null/absent preserves personal OAuth (or an
+ * existing profile's stored method).
  */
 export const providersStartLoginRequestSchemaV18 = lazySchema(() =>
   providersStartLoginRequestSchemaV15.extend({
@@ -5002,8 +5034,7 @@ export type ProvidersCancelLoginResponseV10 = z.infer<
 >;
 
 /**
- * `providers.cancelLogin@1.1` request (classic provider login only). MCP
- * cancel rides the dedicated optional `providers.cancelMcpAuth@1.0` method.
+ * `providers.cancelLogin@1.1` request (classic provider login only).
  */
 export const providersCancelLoginRequestSchema = lazySchema(() =>
   z.object({
@@ -5110,33 +5141,6 @@ export const providersAwaitMcpAuthResponseSchema = lazySchema(() =>
 );
 export type ProvidersAwaitMcpAuthResponse = z.infer<
   typeof providersAwaitMcpAuthResponseSchema
->;
-
-/** `providers.cancelMcpAuth@1.0` request. */
-export const providersCancelMcpAuthRequestSchema = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    context: nativeAuthCancelContextSchema,
-  }),
-);
-export type ProvidersCancelMcpAuthRequest = z.infer<
-  typeof providersCancelMcpAuthRequestSchema
->;
-
-/**
- * `providers.cancelMcpAuth@1.0` response. `cancelled` reports whether a
- * pending auth was actually found and torn down, distinct from `result`, which
- * describes the server's resulting auth state - cancelling something that was
- * never in flight is `cancelled: false` with a perfectly normal result.
- */
-export const providersCancelMcpAuthResponseSchema = lazySchema(() =>
-  z.object({
-    cancelled: z.boolean(),
-    result: nativeAuthResultSchema,
-  }),
-);
-export type ProvidersCancelMcpAuthResponse = z.infer<
-  typeof providersCancelMcpAuthResponseSchema
 >;
 
 /**
@@ -5361,8 +5365,7 @@ export type ProvidersCancelModelProviderAuthRequest = z.infer<
  * whether a pending attempt was actually found and torn down, distinct from
  * `result`, which describes the resulting auth state - cancelling an attempt
  * that already completed, expired or was superseded is `cancelled: false` with
- * a perfectly normal result. Same split as
- * `providersCancelMcpAuthResponseSchema`.
+ * a perfectly normal result.
  *
  * Cancel is best-effort and LOCAL: upstream exposes no OAuth-cancel endpoint,
  * so this discards the pending attempt and releases its server lease. It never
@@ -5385,7 +5388,6 @@ export type {
   ModelProviderAuthResult,
   ModelProvidersListResult,
   NativeAuthAction,
-  NativeAuthCancelContext,
   NativeAuthPollContext,
   NativeAuthResult,
   NativeListQuery,
@@ -6355,6 +6357,9 @@ export type DowngradableToV10ProviderState = (
   antigravityCliPicker?: ProviderCliState["antigravityCliPicker"];
   // (v10.18) the observed Antigravity CLI, absent from earlier rows.
   antigravityCli?: ProviderCliState["antigravityCli"];
+  // List-only fields with no representation on v1.0.
+  usageReporting?: boolean;
+  localSignIn?: ProviderLocalSignIn;
   // `V70` is named explicitly rather than left to ride the `V10` arm on the
   // strength of structural width: the v7.0 and v8.0 list lines are pinned to
   // `providerLoginCapabilitySchemaV70`, so that is the concrete shape those
@@ -6448,6 +6453,8 @@ export function downgradeProviderCliStateToV10(
     antigravityCliPicker: _antigravityCliPicker,
     // (v10.18) the observed Antigravity CLI.
     antigravityCli: _antigravityCli,
+    usageReporting: _usageReporting,
+    localSignIn: _localSignIn,
     ...rest
   } = state;
   const parsed = providerCliStateSchemaV10.safeParse({

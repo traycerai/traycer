@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -505,6 +506,8 @@ function makeNoopCallbacks(
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
     onPersonWriteChanged: () => undefined,
+    onAccessPublicationChanged: () => undefined,
+    onChatHistoryChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: () => undefined,
     onConnectionStatus: () => undefined,
@@ -694,6 +697,8 @@ describe("ChatStreamClient", () => {
       },
       onThinkingTokens: () => undefined,
       onPersonWriteChanged: () => undefined,
+      onAccessPublicationChanged: () => undefined,
+      onChatHistoryChanged: () => undefined,
       onConnectionStatus: () => undefined,
       readSkeletonResume: () => null,
     };
@@ -1354,6 +1359,7 @@ interface RecordedWindowedFrames {
   readonly legacySnapshots: unknown[];
   readonly blockDeltas: unknown[];
   readonly portForwardSets: string[][];
+  readonly historyChanges: unknown[];
 }
 
 function recordingCallbacks(): {
@@ -1369,6 +1375,7 @@ function recordingCallbacks(): {
     legacySnapshots: [],
     blockDeltas: [],
     portForwardSets: [],
+    historyChanges: [],
   };
   const callbacks: ChatStreamCallbacks = {
     onSnapshot: (frame) => {
@@ -1414,6 +1421,10 @@ function recordingCallbacks(): {
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
     onPersonWriteChanged: () => undefined,
+    onAccessPublicationChanged: () => undefined,
+    onChatHistoryChanged: (frame) => {
+      recorded.historyChanges.push(frame.history);
+    },
     onPortForwardsChanged: (frame) => {
       recorded.portForwardSets.push(
         frame.portForwards.map((forward) => forward.forwardId),
@@ -1441,7 +1452,6 @@ function windowedChatRecord(): Record<string, unknown> {
     sessionRef: null,
     settings: null,
     archivedAt: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 
@@ -1613,6 +1623,72 @@ describe("ChatStreamClient windowed line", () => {
     client.close();
   });
 
+  it("dispatches chatHistoryChanged and sends retryHistoryBackfill on 1.64 while dropping retryHistoryBackfill below 1.64", () => {
+    const v164 = stubClientAtVersion({ major: 1, minor: 64 });
+    const { callbacks, recorded } = recordingCallbacks();
+    const client164 = new ChatStreamClient({
+      wsStreamClient: v164.wsStreamClient,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
+      callbacks,
+    });
+
+    v164.session.deliver({
+      kind: "chatHistoryChanged",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      history: {
+        value: { version: 1, state: "unfolded" },
+        revision: 4,
+      },
+    });
+    expect(recorded.historyChanges).toEqual([
+      {
+        value: { version: 1, state: "unfolded" },
+        revision: 4,
+      },
+    ]);
+
+    client164.sendAction({
+      kind: "retryHistoryBackfill",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+    });
+    expect(v164.session.sentFrames).toEqual([
+      {
+        kind: "retryHistoryBackfill",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-1",
+      },
+    ]);
+    client164.close();
+
+    const v163 = stubClientAtVersion({ major: 1, minor: 63 });
+    const client163 = new ChatStreamClient({
+      wsStreamClient: v163.wsStreamClient,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
+      callbacks: recordingCallbacks().callbacks,
+    });
+    client163.sendAction({
+      kind: "retryHistoryBackfill",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+    });
+    expect(v163.session.sentFrames).toEqual([]);
+    client163.close();
+  });
+
   it("does not take the windowed parse path off the windowed line", () => {
     // The two lines share the `snapshot` kind and disagree about its shape, so
     // this is not a tidiness gate: parsing a legacy snapshot against the
@@ -1723,6 +1799,27 @@ describe("ChatStreamClient windowed line", () => {
     client.close();
     client.requestResnapshot();
     expect(windowed.session.sentFrames).toEqual([]);
+  });
+
+  it.each([
+    { minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR - 1, line: null },
+    {
+      minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+      line: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+    },
+  ])("reports the held-records line on 1.$minor", ({ minor, line }) => {
+    const stub = stubClientAtVersion({ major: 1, minor });
+    const client = new ChatStreamClient({
+      wsStreamClient: stub.wsStreamClient,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
+      callbacks: recordingCallbacks().callbacks,
+    });
+    expect(client.heldRecordsLine()).toBe(line);
+    client.close();
   });
 });
 

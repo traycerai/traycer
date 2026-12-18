@@ -1,25 +1,16 @@
 import { landingDraftIntroSchema } from "@traycer-clients/shared/landing-draft-intro";
-import { type TaskListBucket } from "@/components/layout/tabs/side-strip/task-list-grouping";
 
 /**
  * What marks a Start Page draft as the list's New task, kept on the draft's
  * own row so the marker and its text are stored, restored and moved together:
- * the list environment it was started under, when it opened, the account
- * signed in then and the composer's host then. `kind` and `badgeColor` are
- * fixed: a stored marker keeps both fields, which a build that also started
- * factories reads.
+ * when it opened, the account signed in then and the composer's host then.
+ * It names no environment: a new task belongs wherever the computer picked
+ * in the composer belongs, read when its row is drawn and when it is sent.
+ * `kind` and `badgeColor` are fixed: a stored marker keeps both fields,
+ * which a build that also started factories reads.
  */
 export interface LandingDraftIntro {
   readonly kind: "task";
-  readonly environment: {
-    /** `personal`, a computer's `local:<hostId>` or a team's directory id. */
-    readonly id: string;
-    readonly bucket: TaskListBucket;
-    /** The team that owns it, for a team environment. */
-    readonly ownerId: string | null;
-    /** The computer, for a group of computer-only tasks. */
-    readonly hostId: string | null;
-  };
   readonly badgeColor: null;
   /** The moment the draft was opened. */
   readonly openedAt: number;
@@ -28,20 +19,18 @@ export interface LandingDraftIntro {
   /** The composer's host when it opened. */
   readonly hostId: string | null;
   /**
-   * `environment` was set by the new task opener before the environment
-   * directory answered, and is not confirmed: once it answers, the draft
-   * takes the answered environment while it is open. Absent once confirmed.
-   * Only the opener writes a draft's environment; anything that ever lets a
-   * person choose it must drop this, so their choice is never replaced.
+   * What a marker saved by an older build named, never read: carried as it
+   * was stored so the marker is written back unchanged (see the shared
+   * `landingDraftIntroSchema`).
    */
-  readonly provisional?: true;
+  readonly environment?: unknown;
+  readonly provisional?: unknown;
 }
 
 /**
  * A stored marker, or `null` for one that does not read as one. A new
- * factory's marker, which no control starts any longer, reads as a new task
- * under the same environment: a factory is a task with its Factory label
- * ticked.
+ * factory's marker, which no control starts any longer, reads as a new task:
+ * a factory is a task with its Factory label ticked.
  */
 export function parseLandingDraftIntro(
   value: unknown,
@@ -51,12 +40,6 @@ export function parseLandingDraftIntro(
   return { ...parsed.data, kind: "task", badgeColor: null };
 }
 
-/**
- * Whether a draft with `intro` is shown while `signedInUserId` is signed in:
- * a marked draft of one account is hidden, and kept, while another account is
- * signed in. Unmarked drafts, and drafts marked while signed out, show to
- * anyone, as does any draft while no one is signed in.
- */
 /** Whether two markers are the same one, field by field. */
 export function sameLandingDraftIntro(
   left: LandingDraftIntro,
@@ -65,15 +48,16 @@ export function sameLandingDraftIntro(
   return (
     left.openedAt === right.openedAt &&
     left.accountId === right.accountId &&
-    left.hostId === right.hostId &&
-    left.provisional === right.provisional &&
-    left.environment.id === right.environment.id &&
-    left.environment.bucket === right.environment.bucket &&
-    left.environment.ownerId === right.environment.ownerId &&
-    left.environment.hostId === right.environment.hostId
+    left.hostId === right.hostId
   );
 }
 
+/**
+ * Whether a draft with `intro` is shown while `signedInUserId` is signed in:
+ * a marked draft of one account is hidden, and kept, while another account
+ * or no one is signed in. Unmarked drafts, and drafts marked while signed
+ * out, show to anyone.
+ */
 export function landingDraftIntroShown(
   intro: LandingDraftIntro | undefined,
   signedInUserId: string | null,
@@ -81,7 +65,6 @@ export function landingDraftIntroShown(
   return (
     intro === undefined ||
     intro.accountId === null ||
-    signedInUserId === null ||
     intro.accountId === signedInUserId
   );
 }

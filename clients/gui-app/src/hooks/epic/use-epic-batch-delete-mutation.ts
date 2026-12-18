@@ -1,3 +1,4 @@
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -1091,6 +1092,7 @@ function settleDeletedEpics(input: {
   const deletedIds = input.results.flatMap((result) =>
     result.success ? [result.taskId] : [],
   );
+  if (deletedIds.length > 0) void refreshConnectorUsage(queryClient);
   const { accountWideIds, hostScopedIds } = splitEpicDeleteScopes(
     input.results,
     deletedIds,

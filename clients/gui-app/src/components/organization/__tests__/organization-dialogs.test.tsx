@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,8 +20,6 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 import { OrganizationDialogHost } from "@/components/organization/organization-dialogs";
-import { OrganizationContext } from "@/hooks/organization/organization-context";
-import { useHostClient } from "@/lib/host";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   createRealSignInBinding,
@@ -45,8 +43,7 @@ import {
 } from "@/components/ui/context-menu";
 
 const state = vi.hoisted(() => {
-  const viewListeners = new Set<() => void>();
-  let currentView: OrganizationView = {
+  const currentView: OrganizationView = {
     catalog: [],
     groups: { version: "0", groups: [], memberships: [] },
     appearances: [{ taskId: "task-1", version: "0", color: null, icon: null }],
@@ -64,16 +61,12 @@ const state = vi.hoisted(() => {
     supported: true,
     userId: "user-1",
     readView: () => currentView,
-    subscribeView: (listener: () => void) => {
-      viewListeners.add(listener);
-      return () => viewListeners.delete(listener);
-    },
+    subscribeView: () => () => undefined,
     register: vi.fn((_key: string, _taskIds: readonly string[]) => () => {
       return undefined;
     }),
     openDialog,
     command,
-    editAppearance: () => Promise.resolve(),
     refresh: () => Promise.resolve(),
   };
   const collaboratorRows: Array<{
@@ -84,14 +77,7 @@ const state = vi.hoisted(() => {
     command,
     collaboratorRows,
     organization,
-    get view() {
-      return currentView;
-    },
-    liveViewHooks: false,
-    publishView: () => {
-      currentView = { ...currentView };
-      for (const listener of viewListeners) listener();
-    },
+    view: currentView,
   };
 });
 
@@ -128,25 +114,7 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
     ...actual,
     useOrganization: () => state.organization,
     useOrganizationTasks: () => state.organization,
-    useOrganizationView<T>(
-      select: (view: OrganizationView | undefined) => T,
-      equal: (a: T, b: T) => boolean,
-    ) {
-      return state.liveViewHooks
-        ? actual.useOrganizationView(select, equal)
-        : overrides.useOrganizationView(select, equal);
-    },
-    useTaskOrganization: (
-      taskId: string,
-      fallback: Parameters<typeof actual.useTaskOrganization>[1],
-    ) =>
-      state.liveViewHooks
-        ? actual.useTaskOrganization(taskId, fallback)
-        : overrides.useTaskOrganization(taskId, fallback),
-    useOrganizationTaskSlices: () =>
-      state.liveViewHooks
-        ? actual.useOrganizationTaskSlices()
-        : overrides.useOrganizationTaskSlices(),
+    ...overrides,
   };
 });
 
@@ -154,23 +122,15 @@ vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
     readonly color: string | null;
     readonly onChange: (color: string | null) => void;
-    readonly onDefault?: () => void;
   }) => (
-    <>
-      {props.onDefault ? (
-        <button type="button" aria-label="Default" onClick={props.onDefault}>
-          Default
-        </button>
-      ) : null}
-      <button
-        type="button"
-        aria-label="Choose color"
-        data-color={props.color ?? "default"}
-        onClick={() => props.onChange("#445566")}
-      >
-        Choose color
-      </button>
-    </>
+    <button
+      type="button"
+      aria-label="Choose color"
+      data-color={props.color ?? "default"}
+      onClick={() => props.onChange("#445566")}
+    >
+      Choose color
+    </button>
   ),
 }));
 
@@ -184,7 +144,7 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   }),
 }));
 
-/** Traycer cloud serves while a registered computer is the saved pick but offline. */
+/** Traycer cloud serves while the only registered computer is offline. */
 function serveFromCloudWithOfflineComputer(): void {
   mountTestSelectionAuthority({
     hosts: [
@@ -195,7 +155,6 @@ function serveFromCloudWithOfflineComputer(): void {
         route: "relay-refused",
       },
     ],
-    savedPick: "computer-offline",
   });
 }
 
@@ -213,23 +172,11 @@ function resetOrganization(): void {
     { taskId: "task-1", version: "0", color: null, icon: null },
   ];
   state.view.taskLabels = {};
-  state.liveViewHooks = false;
   state.collaboratorRows.length = 0;
 }
 
 function renderDialog(dialog: OrganizationDialog) {
   return render(<OrganizationDialogHost dialog={dialog} onClose={vi.fn()} />);
-}
-
-function OrganizationContextHarness(props: { readonly children: ReactNode }) {
-  const client = useHostClient();
-  return (
-    <OrganizationContext.Provider
-      value={{ ...state.organization, client, hostSupport: null }}
-    >
-      {props.children}
-    </OrganizationContext.Provider>
-  );
 }
 
 function FocusHarness(props: { readonly initialDialog: OrganizationDialog }) {
@@ -341,67 +288,6 @@ afterEach(() => {
 });
 
 describe("organization dialogs", () => {
-  it("keeps pool fallback read-only until task label state arrives, then allows assignment edits", async () => {
-    serveFromCloudWithOfflineComputer();
-    state.liveViewHooks = true;
-    const dialog: OrganizationDialog = {
-      kind: "labels",
-      taskId: "task-1",
-      canEdit: false,
-      poolFallback: true,
-    };
-    render(
-      <OrganizationContextHarness>
-        <OrganizationDialogHost dialog={dialog} onClose={vi.fn()} />
-      </OrganizationContextHarness>,
-    );
-    expect(
-      screen.queryByRole("button", { name: /Remove .* from task/ }),
-    ).toBeNull();
-
-    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
-    state.view.catalog = [
-      label({ ownerId: "user-1", labelId: "label-1", name: "Urgent" }),
-    ];
-    act(() => state.publishView());
-
-    await waitFor(() =>
-      expect(
-        screen.getByText(
-          "Labels are visible to everyone with access to this task.",
-        ),
-      ).toBeTruthy(),
-    );
-    expect(
-      screen.getByText(
-        "Labels are visible to everyone with access to this task.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Create label" })).toBeTruthy();
-    await userEvent
-      .setup()
-      .click(screen.getByRole("checkbox", { name: "Urgent" }));
-    await waitFor(() =>
-      expect(state.command).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: "labels" }),
-      ),
-    );
-  });
-
-  it("keeps present task labels read-only when a computer is serving", () => {
-    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
-    renderDialog({
-      kind: "labels",
-      taskId: "task-1",
-      canEdit: false,
-      poolFallback: true,
-    });
-    expect(
-      screen.getByText("You can inspect labels and copy them to your catalog."),
-    ).toBeTruthy();
-    expect(screen.queryByRole("checkbox")).toBeNull();
-  });
-
   it("keeps a non-tab labels dialog read-only while the pool serves", () => {
     state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
     serveFromCloudWithOfflineComputer();
@@ -451,18 +337,6 @@ describe("organization dialogs", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
-  it("returns focus to the opener after a new-group cancellation", async () => {
-    render(
-      <FocusHarness initialDialog={{ kind: "new-group", taskId: "task-1" }} />,
-    );
-    const opener = screen.getByRole("button", { name: "Open organization" });
-    opener.focus();
-    fireEvent.click(opener);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    await waitFor(() => expect(document.activeElement).toBe(opener));
-  });
-
   it("preserves the opener through label management and its editor", async () => {
     state.view.taskLabels = {
       "task-1": { labels: [], removed: [] },
@@ -508,53 +382,6 @@ describe("organization dialogs", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
 
     await waitFor(() => expect(document.activeElement).toBe(document.body));
-  });
-
-  it("leaves no command when creating a group is cancelled", async () => {
-    const user = userEvent.setup();
-    const onClose = vi.fn();
-    render(
-      <OrganizationDialogHost
-        dialog={{ kind: "new-group", taskId: "task-1" }}
-        onClose={onClose}
-      />,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-
-    expect(state.command).not.toHaveBeenCalled();
-    expect(onClose).toHaveBeenCalledOnce();
-  });
-
-  it("creates and assigns a new group in one ordered action", async () => {
-    const user = userEvent.setup();
-    renderDialog({ kind: "new-group", taskId: "task-1" });
-
-    await user.type(screen.getByLabelText("Name"), "Backend work");
-    await user.click(screen.getByRole("button", { name: "Create group" }));
-
-    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
-    const action = state.command.mock.calls[0][0];
-    if (action.kind !== "groups") {
-      throw new Error("Expected a groups organization action");
-    }
-    expect(action.operations).toHaveLength(2);
-    const createOperation = action.operations.at(0);
-    const moveOperation = action.operations.at(1);
-    if (
-      createOperation === undefined ||
-      moveOperation === undefined ||
-      createOperation.operation !== "create" ||
-      moveOperation.operation !== "moveTask"
-    ) {
-      throw new Error("Expected create followed by moveTask");
-    }
-    expect(createOperation.name).toBe("Backend work");
-    expect(createOperation.color).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(createOperation.position).toBe(0);
-    expect(moveOperation.taskId).toBe("task-1");
-    expect(moveOperation.position).toBe(0);
-    expect(moveOperation.groupId).toBe(createOperation.groupId);
   });
 
   it("lets a viewer inspect and copy a foreign label without editing assignments", async () => {
@@ -811,7 +638,87 @@ describe("organization dialogs", () => {
     expect(state.command).not.toHaveBeenCalled();
   });
 
-  it("shows complete read-only group and label ownership details to a viewer", () => {
+  it("tells names that differ only by an emoji apart when creating a label, and still blocks one that differs by case and accents", async () => {
+    const user = userEvent.setup();
+    state.view.catalog = [
+      label({ ownerId: "user-1", labelId: "existing", name: "Café 🦋" }),
+    ];
+    state.view.taskLabels = {
+      "task-1": { labels: [], removed: [] },
+    };
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
+    await user.click(screen.getByRole("button", { name: "Create label" }));
+    const name = screen.getByLabelText("Name");
+    const createButton = screen.getByRole("button", {
+      name: "Create and apply",
+    });
+
+    await user.type(name, "CAFE 🐼");
+
+    expect(screen.queryByText(/You already have a label named/)).toBeNull();
+    expect(createButton.hasAttribute("disabled")).toBe(false);
+
+    await user.clear(name);
+    await user.type(name, "CAFE 🦋");
+
+    expect(screen.getByText(/You already have a label named/)).toBeTruthy();
+    expect(createButton.hasAttribute("disabled")).toBe(true);
+  });
+
+  describe("a label named like a system label", () => {
+    async function openLabelEditor(name: string): Promise<UserEvent> {
+      const user = userEvent.setup();
+      renderDialog({ kind: "manage-labels" });
+      await user.click(
+        screen.getByRole("button", { name: `Options for ${name}` }),
+      );
+      await user.click(screen.getByRole("menuitem", { name: "Edit label" }));
+      return user;
+    }
+
+    it("can still be recoloured: its name was free before Factory was listed as a system label", async () => {
+      state.view.catalog = [
+        label({ ownerId: "user-1", labelId: "factory", name: "Factory" }),
+      ];
+      const user = await openLabelEditor("Factory");
+
+      await user.click(screen.getByRole("button", { name: "Choose color" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+      expect(state.command.mock.calls[0]?.[0]).toEqual({
+        kind: "catalog",
+        command: {
+          operation: "update",
+          labelId: "factory",
+          name: "Factory",
+          color: "#445566",
+        },
+      });
+    });
+
+    it("is refused to another label that is renamed to it", async () => {
+      state.view.catalog = [
+        label({ ownerId: "user-1", labelId: "docs", name: "Docs" }),
+      ];
+      const user = await openLabelEditor("Docs");
+
+      await user.clear(screen.getByLabelText("Name"));
+      await user.type(screen.getByLabelText("Name"), "factory");
+
+      expect(
+        screen.getByText(
+          "This name belongs to a system label. Choose another name.",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+      ).toBe(true);
+      expect(state.command).not.toHaveBeenCalled();
+    });
+  });
+
+  it("shows complete read-only label ownership details to a viewer, and no group an older host still sends", () => {
     const first = label({
       ownerId: "owner-a",
       labelId: "label-a",
@@ -850,10 +757,7 @@ describe("organization dialogs", () => {
     expect(
       screen.getByRole("heading", { name: "Task organization" }),
     ).toBeTruthy();
-    const groupSection = screen.getByLabelText("Group");
-    expect(groupSection.textContent).toContain(
-      "A group name that remains complete",
-    );
+    expect(screen.queryByLabelText("Group")).toBeNull();
     const labelsSection = screen.getByLabelText("Labels");
     expect(labelsSection.textContent).toContain("Alice Long Collaborator Name");
     expect(labelsSection.textContent).toContain("Bob Long Collaborator Name");

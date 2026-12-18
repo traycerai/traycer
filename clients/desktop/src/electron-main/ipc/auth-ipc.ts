@@ -37,7 +37,10 @@ import {
   type TeamChatAutoArchiveWriteResult,
 } from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
-import { sandboxCatalogueReadinessRequestSchema } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxCancelWakeRequestSchema,
+  sandboxCatalogueReadinessRequestSchema,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -70,6 +73,8 @@ import {
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
+  SANDBOX_ID_PATTERN,
+  cancelSandboxWakeViaHttp,
   createSandboxViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
@@ -95,7 +100,6 @@ import {
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import { voiceLiveWindows } from "../windows/voice-live-windows";
 import {
-  decideSecretRequestViaHttp,
   replaceEnvironmentApiKeyViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
@@ -119,7 +123,6 @@ import {
   parseSandboxLifecycleVerb,
   parseSandboxVerbGesture,
   parseSandboxPatchRequest,
-  parseSecretRequestDecision,
   parseUpdateHostVersionPolicyInput,
 } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
@@ -971,18 +974,24 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       bearerToken: unknown,
       sandboxId: unknown,
       onlyIfIdle: unknown,
+      answerOnceRecorded: unknown,
     ) => {
       assertString(bearerToken, "destroySandbox.bearerToken");
       assertString(sandboxId, "destroySandbox.sandboxId");
       const idle = onlyIfIdle === undefined ? false : onlyIfIdle;
       assertBoolean(idle, "destroySandbox.onlyIfIdle");
-      return destroySandboxViaHttp(
+      if (answerOnceRecorded !== undefined)
+        assertBoolean(answerOnceRecorded, "destroySandbox.answerOnceRecorded");
+      const args = [
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
         sandboxId,
         idle,
-      );
+      ] as const;
+      return answerOnceRecorded === true
+        ? destroySandboxViaHttp(...args, true)
+        : destroySandboxViaHttp(...args);
     },
   );
 
@@ -1050,13 +1059,19 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       verb: unknown,
       gesture: unknown,
       timeoutMs: unknown,
+      waitForCapacity: unknown,
+      answerOnceRecorded: unknown,
     ) => {
       assertString(bearerToken, "runSandboxVerb.bearerToken");
       assertString(sandboxId, "runSandboxVerb.sandboxId");
       assertNumber(timeoutMs, "runSandboxVerb.timeoutMs");
       const parsedVerb = parseSandboxLifecycleVerb(verb);
       const parsedGesture = parseSandboxVerbGesture(gesture);
-      return runSandboxVerbViaHttp(
+      if (waitForCapacity !== undefined)
+        assertBoolean(waitForCapacity, "runSandboxVerb.waitForCapacity");
+      if (answerOnceRecorded !== undefined)
+        assertBoolean(answerOnceRecorded, "runSandboxVerb.answerOnceRecorded");
+      const args = [
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
@@ -1064,6 +1079,40 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         parsedVerb,
         parsedGesture,
         timeoutMs,
+      ] as const;
+      const wait =
+        waitForCapacity === true &&
+        (parsedVerb === "start" || parsedVerb === "resume");
+      return answerOnceRecorded === true
+        ? runSandboxVerbViaHttp(...args, wait, true)
+        : wait
+          ? runSandboxVerbViaHttp(...args, true)
+          : runSandboxVerbViaHttp(...args);
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.cancelSandboxWake,
+    async (
+      _event,
+      bearerToken: unknown,
+      sandboxId: unknown,
+      operationId: unknown,
+    ) => {
+      assertString(bearerToken, "cancelSandboxWake.bearerToken");
+      assertString(sandboxId, "cancelSandboxWake.sandboxId");
+      if (!SANDBOX_ID_PATTERN.test(sandboxId))
+        throw new Error("cancelSandboxWake requires a sandbox id");
+      const request = sandboxCancelWakeRequestSchema.safeParse({ operationId });
+      if (!request.success)
+        throw new Error("cancelSandboxWake requires a wake operation id");
+      return cancelSandboxWakeViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        sandboxId,
+        request.data.operationId,
+        null,
       );
     },
   );
@@ -1174,28 +1223,6 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         bridge.options.authnBaseUrl,
         bearerToken,
         parseRequiredId(environmentId, "getEnvironmentProviders.environmentId"),
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.decideSecretRequest,
-    async (
-      _event,
-      bearerToken: unknown,
-      environmentId: unknown,
-      requestId: unknown,
-      decision: unknown,
-    ) => {
-      assertString(bearerToken, "decideSecretRequest.bearerToken");
-      assertNullableString(environmentId, "decideSecretRequest.environmentId");
-      assertString(requestId, "decideSecretRequest.requestId");
-      return decideSecretRequestViaHttp(
-        bridge.options.authnBaseUrl,
-        bearerToken,
-        environmentId,
-        requestId,
-        parseSecretRequestDecision(decision),
       );
     },
   );

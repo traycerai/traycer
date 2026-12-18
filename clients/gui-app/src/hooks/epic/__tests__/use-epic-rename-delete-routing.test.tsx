@@ -15,7 +15,6 @@ import { type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -28,9 +27,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   DeleteChatRequest,
   RenameChatRequest,
@@ -52,7 +49,12 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -123,11 +125,11 @@ interface MutationCall {
 interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
-  readonly localRecords: ChatRecordSummaryV18[];
-  readonly remoteRecords: ChatRecordSummaryV18[];
-  readonly viewerForeign: ChatRecordSummaryV18[];
+  readonly localRecords: ChatRecordSummaryV113[];
+  readonly remoteRecords: ChatRecordSummaryV113[];
+  readonly viewerForeign: ChatRecordSummaryV113[];
   /** A bot the deletes never touch, so the task keeps one; kept out of `localRecords`. */
-  readonly survivors: ChatRecordSummaryV18[];
+  readonly survivors: ChatRecordSummaryV113[];
   readonly renameChatCalls: MutationCall[];
   readonly deleteChatCalls: MutationCall[];
   readonly selfDeletedAtChatDelete: Record<string, boolean>;
@@ -146,8 +148,8 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+  overrides: Partial<ChatRecordSummaryV113>,
+): ChatRecordSummaryV113 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -167,67 +169,31 @@ function record(
     evicted: false,
     publicId: null,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic rename/delete routing",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: VIEWER_ID,
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 function newSession(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic rename/delete routing",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("stream factory not invoked");
-  const seed = new Y.Doc();
-  seed.getMap("epic").set("chats", new Y.Map<unknown>());
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
+  lanes.serve(
+    laneTask({ title: "Epic rename/delete routing", permissionRole: "editor" }),
+  );
   return handle;
 }
 
@@ -245,10 +211,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV18[] = [];
-  const remoteRecords: ChatRecordSummaryV18[] = [];
-  const viewerForeign: ChatRecordSummaryV18[] = [];
-  const survivors: ChatRecordSummaryV18[] = [];
+  const localRecords: ChatRecordSummaryV113[] = [];
+  const remoteRecords: ChatRecordSummaryV113[] = [];
+  const viewerForeign: ChatRecordSummaryV113[] = [];
+  const survivors: ChatRecordSummaryV113[] = [];
   const renameChatCalls: MutationCall[] = [];
   const deleteChatCalls: MutationCall[] = [];
   const selfDeletedAtChatDelete: Record<string, boolean> = {};
@@ -515,7 +481,6 @@ function setSubtreeSelectionFleet(remoteIsDead: boolean): void {
   useSelectionAuthorityStore.setState((state) => ({
     ...state,
     attached: true,
-    preferredHostId: LOCAL.hostId,
     targetHostId: LOCAL.hostId,
     effectiveHostId: LOCAL.hostId,
     leases: [
@@ -619,7 +584,6 @@ describe("useEpicRenameChat routing", () => {
         chatsById,
         isChatRow: true,
         nodeId: REMOTE_CHAT_ID,
-        sessionHostId: LOCAL.hostId,
       }),
     ).toBe("registry-rpc");
 
@@ -979,7 +943,6 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
         chatsById: fixture.handle.store.getState().chats.byId,
         isChatRow: true,
         nodeId: SUBTREE_PARENT_ID,
-        sessionHostId: LOCAL.hostId,
       }),
     ).toBe("unavailable");
 

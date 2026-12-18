@@ -131,6 +131,7 @@ import {
   applyHostUpdateMenuState,
   armLocalHostBootOnSignIn,
   refreshHostRegistryIfNotRemoved,
+  refreshHostUpdateMenuState,
   runLaunchHostConvergeReconcile,
   signedInGateFromAuthSession,
   type HostUpdateMenuSurface,
@@ -1062,6 +1063,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   );
   zoomController = createdZoomController;
 
+  desktopStateStore.isolateLanding();
   const restorableWindowEntries =
     desktopStateStore.getRestorableWindowEntries();
   if (restorableWindowEntries.length > 0) {
@@ -1078,6 +1080,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  perWindowState.on("change", ({ snapshot }) => {
+    if (snapshot.landingAccountChanged === true) ownership.restoreMountedTabs();
+  });
   const stopLandingAccounts = perWindowState.followAccounts(
     desktopStateAdmissions,
   );
@@ -1204,8 +1209,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     hostLifecycle: host,
     supervisorRun: lifecycleStore,
     // Wrapped, not passed raw: the controller re-probes this endpoint on every
-    // status read (the renderer polls it continuously), and until int #48 every
-    // one of those successes was discarded. On 2026-08-11 that meant probes
+    // status read (the status broadcast reads again while the host answers and
+    // a `busy` verdict stands), and until int #48 every one of those successes
+    // was discarded. On 2026-08-11 that meant probes
     // against a healthy host succeeded for two hours while the renderer was
     // still being told the host was gone - the evidence existed, nothing
     // carried it to the component that owns the verdict. This is the single
@@ -1300,7 +1306,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   log.debug("[desktop] authn base URL", { authnBaseUrl: config.authnBaseUrl });
   const bridge = new RunnerIpcBridge({
-    desktopState: desktopStateService,
     sandboxArtifacts: state.sandboxArtifacts,
     host,
     hostController,
@@ -1380,10 +1385,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       );
     },
     returnTo: (windowId) => {
-      const window = windowRegistry.getWindowById(windowId);
-      if (window !== null && !window.isDestroyed() && window.isMinimized()) {
-        window.restore();
-      }
       windowRegistry.focusById(windowId);
     },
   });
@@ -1846,9 +1847,13 @@ function localHostLaneStarters(
         // The registry probe's own result only carries version-comparison state
         // (no activation domain) - the menu label is derived from a fresh
         // `getStatus()` read taken right after, since the probe's background
-        // `stageLatest()` may have just changed `stagedVersion`.
-        const status = await services.hostController.getStatus();
-        applyHostUpdateMenuState(services.menu, status);
+        // `stageLatest()` may have just changed `stagedVersion`. Guarded
+        // per-menu so an intervening broadcast publication cannot be erased by
+        // an older probe completing afterward.
+        await refreshHostUpdateMenuState(
+          services.hostController,
+          services.menu,
+        );
         log.debug("[host-registry] launch probe complete", {
           reachable: result.reachable,
           latestVersion: result.latestVersion,
@@ -2347,12 +2352,9 @@ async function createTraySafe(
 // `TWindow` (rather than hardcoding the default `BrowserWindow`) so a test's
 // `WindowRegistry<FakeRegistryWindow>` can be passed directly - the bound is
 // exactly the surface this function actually calls, nothing Electron-specific.
-export function createMruWindowProxy<
-  TWindow extends RegistryManagedWindow & {
-    isMinimized(): boolean;
-    restore(): void;
-  },
->(registry: WindowRegistry<TWindow>): TrayManagedWindow & ShortcutTargetWindow {
+export function createMruWindowProxy<TWindow extends RegistryManagedWindow>(
+  registry: WindowRegistry<TWindow>,
+): TrayManagedWindow & ShortcutTargetWindow {
   const current = (): TWindow | null => registry.getMruRecord()?.window ?? null;
   return {
     isDestroyed: () => {

@@ -1,4 +1,3 @@
-import { acceptsTaskProjection } from "@traycer-clients/shared/replica-runtime/worker/task-opening";
 import {
   spawnEpicRuntimeWorker,
   type EpicRuntimeBodyReturnTarget,
@@ -14,6 +13,7 @@ import {
   EpicWriteCommandTransportUnavailableError,
   readWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import { bindTaskStreams } from "@/lib/perf/open-timing";
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
 import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import { appLogger } from "@/lib/logger";
@@ -531,18 +531,8 @@ export function createEpicSessionHandle(
         },
       },
     });
-    projection.attach({
-      ...created.projection,
-      apply(value, revision) {
-        const { taskSourceAttemptId, ...patch } = value;
-        if (
-          taskSourceAttemptId &&
-          !acceptsTaskProjection(wsStreamClient, taskSourceAttemptId)
-        )
-          return;
-        created.projection.apply(patch, revision);
-      },
-    });
+    bindTaskStreams(created.store, wsStreamClient);
+    projection.attach(created.projection);
     bodyTarget = created.body;
 
     /**
@@ -594,6 +584,12 @@ export function createEpicSessionHandle(
     };
     detachSessionHealthy = created.store.subscribe(noteSessionHealth);
     noteSessionHealth(created.store.getState());
+    transport.subscribeHostRedial?.(() => {
+      runtimeWorker.command({
+        kind: "request-fresh-snapshot",
+        payload: { hostChanged: true },
+      });
+    });
 
     // Construction-honest stamp, written exactly once: the transport above was
     // opened with this run's `hostId`, so the stamp IS the handle's transport

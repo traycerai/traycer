@@ -65,7 +65,6 @@ function buildRow(
     title: "Approval requested",
     body: "Agent • Waiting for approval",
     payload: { kind: "chat", epicId: EPIC_ID, chatId: "bot" },
-    secrets: null,
     hostKind: "approval.requested",
     appLocalKind: null,
     globalEntry: null,

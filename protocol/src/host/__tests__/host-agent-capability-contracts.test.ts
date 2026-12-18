@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
-import { upgradeResponseToVersion } from "@traycer/protocol/framework/versioned-rpc";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { agentArchiveV10 } from "@traycer/protocol/host/agent/archive";
 import {
@@ -8,11 +7,7 @@ import {
   HOST_FILE_TRANSFER_MAX_CHUNK_BASE64_CHARS,
   HOST_FILE_TRANSFER_MAX_CHUNK_BYTES,
   HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH,
-  hostAgentCreateFromRemoteSenderV10,
-  hostAgentCreateFromRemoteSenderV11,
-  hostAgentCreateFromRemoteSenderV12,
   hostAgentCreateFromRemoteSenderV13,
-  hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
   hostFileCopyCancelV10,
   hostFileCopyFailureSchema,
   hostFileCopyManifestSchema,
@@ -54,7 +49,7 @@ const NEW_METHODS = [
   hostFileTransferOpenV10.method,
   hostFileTransferReadChunkV10.method,
   hostFileTransferCloseV10.method,
-  hostAgentCreateFromRemoteSenderV10.method,
+  hostAgentCreateFromRemoteSenderV13.method,
   browserReplRunCellV10.method,
   browserReplReleaseRealmV10.method,
   browserReplStopCellV10.method,
@@ -430,6 +425,7 @@ describe("host-agent capability contracts", () => {
     const CREATE_FIELDS = {
       senderAgentId: "sender-agent",
       epicId: "epic-1",
+      senderTaskId: "epic-1",
       name: null,
       surface: "gui",
       harnessId: "claude",
@@ -457,7 +453,7 @@ describe("host-agent capability contracts", () => {
     } as const;
 
     it("carries epicId at the top level, where the editor gate and the verb capture read it", () => {
-      const parsed = hostAgentCreateFromRemoteSenderV10.requestSchema.parse({
+      const parsed = hostAgentCreateFromRemoteSenderV13.requestSchema.parse({
         ...CREATE_FIELDS,
         senderFacts: GUI_SENDER_FACTS,
         workspaceIntent: null,
@@ -468,14 +464,14 @@ describe("host-agent capability contracts", () => {
 
     it("encodes the folderless intent the released create params cannot", () => {
       expect(
-        hostAgentCreateFromRemoteSenderV10.requestSchema.parse({
+        hostAgentCreateFromRemoteSenderV13.requestSchema.parse({
           ...CREATE_FIELDS,
           senderFacts: GUI_SENDER_FACTS,
           workspaceIntent: "folderless",
         }).workspaceIntent,
       ).toBe("folderless");
       expect(
-        hostAgentCreateFromRemoteSenderV10.requestSchema.safeParse({
+        hostAgentCreateFromRemoteSenderV13.requestSchema.safeParse({
           ...CREATE_FIELDS,
           senderFacts: GUI_SENDER_FACTS,
           workspaceIntent: "inherit",
@@ -485,60 +481,42 @@ describe("host-agent capability contracts", () => {
 
     it("requires the sender facts - a bare create request is not this verb", () => {
       expect(
-        hostAgentCreateFromRemoteSenderV10.requestSchema.safeParse({
+        hostAgentCreateFromRemoteSenderV13.requestSchema.safeParse({
           ...CREATE_FIELDS,
           workspaceIntent: null,
         }).success,
       ).toBe(false);
     });
 
-    it("keeps v1.0 frozen and carries a named service tier on v1.1", () => {
+    it("carries a named service tier, and is the contract the registry serves at 1.3", () => {
       const baseRequest = {
         ...CREATE_FIELDS,
         senderFacts: GUI_SENDER_FACTS,
         workspaceIntent: null,
       } as const;
-      const v10Request =
-        hostAgentCreateFromRemoteSenderV10.requestSchema.parse(baseRequest);
-
       expect(
-        hostAgentCreateFromRemoteSenderV10.requestSchema.parse({
-          ...baseRequest,
-          serviceTier: "ultrafast",
-        }),
-      ).not.toHaveProperty("serviceTier");
-      expect(
-        hostAgentCreateFromRemoteSenderV11.requestSchema.parse({
+        hostAgentCreateFromRemoteSenderV13.requestSchema.parse({
           ...baseRequest,
           serviceTier: "ultrafast",
         }).serviceTier,
       ).toBe("ultrafast");
       expect(
-        hostAgentCreateFromRemoteSenderV11.requestSchema.parse({
+        hostAgentCreateFromRemoteSenderV13.requestSchema.parse({
           ...baseRequest,
           serviceTier: null,
         }).serviceTier,
       ).toBeNull();
       expect(
-        hostAgentCreateFromRemoteSenderUpgradeV10ToV11.upgradeRequest(
-          v10Request,
-        ),
-      ).toEqual(v10Request);
-      expect(
         hostRpcRegistry["host.agent.createFromRemoteSender"][1].latestMinor,
       ).toBe(3);
       expect(
-        hostRpcRegistry["host.agent.createFromRemoteSender"][1].versions[1]
+        hostRpcRegistry["host.agent.createFromRemoteSender"][1].versions[3]
           .contract,
-      ).toBe(hostAgentCreateFromRemoteSenderV11);
-      expect(
-        hostRpcRegistry["host.agent.createFromRemoteSender"][1].versions[2]
-          .contract,
-      ).toBe(hostAgentCreateFromRemoteSenderV12);
+      ).toBe(hostAgentCreateFromRemoteSenderV13);
     });
 
     it("takes a TUI sender's launch tuple and refuses a GUI-only harness there", () => {
-      const parsed = hostAgentCreateFromRemoteSenderV10.requestSchema.parse({
+      const parsed = hostAgentCreateFromRemoteSenderV13.requestSchema.parse({
         ...CREATE_FIELDS,
         senderFacts: {
           surface: "tui",
@@ -553,7 +531,7 @@ describe("host-agent capability contracts", () => {
       });
       expect(parsed.senderFacts.surface).toBe("tui");
       expect(
-        hostAgentCreateFromRemoteSenderV10.requestSchema.safeParse({
+        hostAgentCreateFromRemoteSenderV13.requestSchema.safeParse({
           ...CREATE_FIELDS,
           senderFacts: {
             surface: "tui",
@@ -571,7 +549,7 @@ describe("host-agent capability contracts", () => {
 
     it("keeps the settings tuple whole - a partial one is not a settings write", () => {
       expect(
-        hostAgentCreateFromRemoteSenderV10.requestSchema.safeParse({
+        hostAgentCreateFromRemoteSenderV13.requestSchema.safeParse({
           ...CREATE_FIELDS,
           senderFacts: {
             surface: "gui",
@@ -591,14 +569,15 @@ describe("host-agent capability contracts", () => {
 
     it("returns the created agent id and its warnings", () => {
       expect(
-        hostAgentCreateFromRemoteSenderV10.responseSchema.parse({
+        hostAgentCreateFromRemoteSenderV13.responseSchema.parse({
           agentId: "child-1",
           warnings: [],
+          admission: { status: "pending" },
         }).agentId,
       ).toBe("child-1");
     });
 
-    describe("v1.2 admission", () => {
+    describe("admission", () => {
       const CREATED_RECORD = {
         taskId: "epic-1",
         chatId: "child-1",
@@ -615,14 +594,10 @@ describe("host-agent capability contracts", () => {
         archiveChangedAt: null,
         runSettingsSummary: null,
         metadataUpdatedAt: 1_700_000_000_500,
-        roleClaims: [],
         head: null,
       } as const;
-      const V11 = { major: 1, minor: 1 } as const;
-      const V12 = { major: 1, minor: 2 } as const;
-
       it("parses an admitted reply with its record and a pending reply", () => {
-        const schema = hostAgentCreateFromRemoteSenderV12.responseSchema;
+        const schema = hostAgentCreateFromRemoteSenderV13.responseSchema;
         expect(
           schema.parse({
             agentId: "child-1",
@@ -648,7 +623,7 @@ describe("host-agent capability contracts", () => {
       it("parses an admitted record that carries a valid head", () => {
         const record = { ...CREATED_RECORD, head: VALID_HEAD };
         expect(
-          hostAgentCreateFromRemoteSenderV12.responseSchema.parse({
+          hostAgentCreateFromRemoteSenderV13.responseSchema.parse({
             agentId: "child-1",
             warnings: [],
             admission: { status: "admitted", record },
@@ -664,7 +639,7 @@ describe("host-agent capability contracts", () => {
         ["archiveChangedAt 0.5", { archiveChangedAt: 0.5 }],
       ])("refuses an admitted reply whose record has %s", (_name, override) => {
         expect(
-          hostAgentCreateFromRemoteSenderV12.responseSchema.safeParse({
+          hostAgentCreateFromRemoteSenderV13.responseSchema.safeParse({
             agentId: "child-1",
             warnings: [],
             admission: {
@@ -677,7 +652,7 @@ describe("host-agent capability contracts", () => {
 
       it("refuses an admitted reply that carries no record", () => {
         expect(
-          hostAgentCreateFromRemoteSenderV12.responseSchema.safeParse({
+          hostAgentCreateFromRemoteSenderV13.responseSchema.safeParse({
             agentId: "child-1",
             warnings: [],
             admission: { status: "admitted" },
@@ -685,56 +660,39 @@ describe("host-agent capability contracts", () => {
         ).toBe(false);
       });
 
-      it("reads admission null on an old owner's v1.1 reply upgraded through the registry", () => {
-        const v11Reply =
-          hostAgentCreateFromRemoteSenderV11.responseSchema.parse({
-            agentId: "child-1",
-            warnings: ["w"],
-          });
-        expect(
-          upgradeResponseToVersion(
-            hostRpcRegistry["host.agent.createFromRemoteSender"],
-            V11,
-            V12,
-            v11Reply,
-          ),
-        ).toEqual({ agentId: "child-1", warnings: ["w"], admission: null });
-      });
-
-      it("drops admission when an old caller parses a v1.2 reply with its v1.1 schema", () => {
-        expect(
-          hostAgentCreateFromRemoteSenderV11.responseSchema.parse({
-            agentId: "child-1",
-            warnings: [],
-            admission: { status: "admitted", record: CREATED_RECORD },
-          }),
-        ).toEqual({ agentId: "child-1", warnings: [] });
-      });
-
-      describe("v1.3 sender task and chat kind", () => {
-        const V13 = { major: 1, minor: 3 } as const;
+      describe("sender task and chat kind", () => {
         const baseRequest = {
           ...CREATE_FIELDS,
           senderFacts: GUI_SENDER_FACTS,
           workspaceIntent: null,
         } as const;
 
-        it("carries the sender's task on v1.3 only", () => {
+        it("carries the sender's task", () => {
           expect(
             hostAgentCreateFromRemoteSenderV13.requestSchema.parse({
               ...baseRequest,
               senderTaskId: "epic-0",
             }).senderTaskId,
           ).toBe("epic-0");
-          expect(
-            hostAgentCreateFromRemoteSenderV12.requestSchema.parse({
-              ...baseRequest,
-              senderTaskId: "epic-0",
-            }),
-          ).not.toHaveProperty("senderTaskId");
         });
 
-        it("carries the admitted record's kind on v1.3 only", () => {
+        it("refuses a request that names no sender task", () => {
+          const { senderTaskId: _senderTaskId, ...withoutSenderTask } =
+            baseRequest;
+          expect(
+            hostAgentCreateFromRemoteSenderV13.requestSchema.safeParse(
+              withoutSenderTask,
+            ).success,
+          ).toBe(false);
+          expect(
+            hostAgentCreateFromRemoteSenderV13.requestSchema.safeParse({
+              ...baseRequest,
+              senderTaskId: null,
+            }).success,
+          ).toBe(false);
+        });
+
+        it("carries the admitted record's kind", () => {
           const reply = {
             agentId: "child-1",
             warnings: [],
@@ -748,10 +706,6 @@ describe("host-agent capability contracts", () => {
               .admission,
           ).toEqual(reply.admission);
           expect(
-            hostAgentCreateFromRemoteSenderV12.responseSchema.parse(reply)
-              .admission,
-          ).toEqual({ status: "admitted", record: CREATED_RECORD });
-          expect(
             hostAgentCreateFromRemoteSenderV13.responseSchema.safeParse({
               ...reply,
               admission: {
@@ -762,25 +716,20 @@ describe("host-agent capability contracts", () => {
           ).toBe(false);
         });
 
-        it("reads a v1.2 owner's admitted record as one without a kind", () => {
-          const v12Reply =
-            hostAgentCreateFromRemoteSenderV12.responseSchema.parse({
+        it("refuses a reply that names no admission", () => {
+          expect(
+            hostAgentCreateFromRemoteSenderV13.responseSchema.safeParse({
               agentId: "child-1",
               warnings: [],
-              admission: { status: "admitted", record: CREATED_RECORD },
-            });
+            }).success,
+          ).toBe(false);
           expect(
-            upgradeResponseToVersion(
-              hostRpcRegistry["host.agent.createFromRemoteSender"],
-              V12,
-              V13,
-              v12Reply,
-            ),
-          ).toEqual({
-            agentId: "child-1",
-            warnings: [],
-            admission: { status: "admitted", record: CREATED_RECORD },
-          });
+            hostAgentCreateFromRemoteSenderV13.responseSchema.safeParse({
+              agentId: "child-1",
+              warnings: [],
+              admission: null,
+            }).success,
+          ).toBe(false);
         });
       });
     });

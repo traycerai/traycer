@@ -425,6 +425,56 @@ describe("composeHistoryPage", () => {
 
     expect(ids(composed)).toEqual(["z", "a"]);
   });
+
+  it.each(["recent", "created-desc"] as const)(
+    "keeps pinned arrival order with local pins after cloud pins under %s",
+    (sort) => {
+      const cloudFirst = poolRow("cloud-old-first", {
+        role: "owner",
+        updatedAt: 1,
+        recentAt: 1,
+        pinned: true,
+      });
+      const cloudSecond = poolRow("cloud-new-second", {
+        role: "owner",
+        updatedAt: 500,
+        recentAt: 500,
+        pinned: true,
+      });
+      const localPin = localRow({
+        id: "local-newest-pin",
+        recentAt: 999,
+        updatedAt: 999,
+        pinned: true,
+        createdAt: 999,
+      });
+      const unpinned = poolRow("unpinned", {
+        role: "owner",
+        updatedAt: 1000,
+        recentAt: 1000,
+        pinned: false,
+      });
+
+      const composed = composeHistoryPage({
+        page: pageOf([cloudFirst, cloudSecond, unpinned], {
+          hasMore: false,
+          nextCursor: undefined,
+        }),
+        contributingPeerId: "host-1",
+        contribution: readOf({ localHomeRows: [localPin] }),
+        sort,
+        query: undefined,
+        placement: "admit",
+      });
+
+      expect(ids(composed)).toEqual([
+        "cloud-old-first",
+        "cloud-new-second",
+        "local-newest-pin",
+        "unpinned",
+      ]);
+    },
+  );
 });
 
 describe("composeHistoryPageWithoutPool", () => {

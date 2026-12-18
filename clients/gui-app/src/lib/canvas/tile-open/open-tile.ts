@@ -1,4 +1,3 @@
-import { selectPane } from "@/lib/perf/task-open";
 /**
  * `openTile` for callers that are not React components (decision C1).
  *
@@ -20,7 +19,7 @@ import type {
 } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
+import { isChatPendingMoveOnHost } from "@/stores/epics/open-epic/projection-helpers";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import {
   useEpicCanvasStore,
@@ -204,54 +203,12 @@ export function openTileExistingInstanceId(
     : (openTileHit(intent, canvas)?.instanceId ?? null);
 }
 
-// Address placement suppresses a second user claim at the nested navigation
-// boundary. The canvas can also mint a new instance in the secondary slot.
-function measurePlacement({
-  plan,
-  epicId,
-  tabId,
-  intent,
-  target,
-  started,
-}: {
-  plan: TileOpenPlan;
-  epicId: string | null;
-  tabId: string;
-  intent: TileOpenIntent;
-  target: NestedFocusTarget | null;
-  started: number | null;
-}): void {
-  if (started === null || epicId === null) return;
-  const secondary = plan.kind === "show-in-mobile-secondary";
-  if (!secondary && !intent.addressAuthority) return;
-  const instance = secondary
-    ? useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId]
-        ?.instanceId
-    : target?.tileInstanceId;
-  if (instance)
-    selectPane(
-      {
-        epicId,
-        tabId,
-        instance,
-        resource: intent.node.id,
-        hostId: intent.node.hostId,
-      },
-      started,
-      secondary ? "touch" : "selection",
-    );
-}
-
 function openTileThrough(
   intent: TileOpenIntent,
   navigateNested: NavigateNestedFocus,
   options: OpenTileOptions,
   execute: (args: ExecuteTileOpenArgs) => NestedFocusTarget | null,
 ): NestedFocusTarget | null {
-  const started =
-    options.provenance === "user" && navigateNested !== commitWithoutNavigation
-      ? performance.now()
-      : null;
   if (opensPendingMove(intent)) return null;
   // Resolve the header tab FIRST: for an `{ epicId }` target this can create
   // one, and the resolver needs THAT tab's canvas.
@@ -295,7 +252,6 @@ function openTileThrough(
     adoptHtmlVersion: intent.adoptHtmlVersion === true,
     addressAuthority: intent.addressAuthority,
   });
-  measurePlacement({ plan, epicId, tabId, intent, target, started });
   // And again on the id it landed under: into a pane, the canvas mints one of
   // its own, because a row's ref outlives one open.
   if (target?.tileInstanceId !== undefined) {
@@ -334,21 +290,25 @@ export function opensPendingMove(intent: TileOpenIntent): boolean {
       ? intent.target.epicId
       : useEpicCanvasStore.getState().tabsById[intent.target.tabId]?.epicId;
   if (epicId === undefined) return false;
-  return isOpenEpicChatPendingMove(epicId, node.id);
+  return isOpenEpicChatPendingMove(epicId, node.id, node.hostId);
 }
 
 /**
  * Whether the epic's open session lists this agent as pending its move into
- * chats. `false` when the epic has no open session: the chat tile's own gate
- * holds a pending chat's session closed once the tile mounts.
+ * chats, on the host the open names. A same-id agent moving on another host
+ * is not this one, so it refuses nothing here. `hostId: null` and a record
+ * with no host match any host. `false` when the epic has no open session: the
+ * chat tile's own gate holds a pending chat's session closed once the tile
+ * mounts.
  */
 export function isOpenEpicChatPendingMove(
   epicId: string,
   chatId: string,
+  hostId: string | null,
 ): boolean {
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return false;
-  return isChatPendingMove(handle.store.getState().chats, chatId);
+  return isChatPendingMoveOnHost(handle.store.getState().chats, chatId, hostId);
 }
 
 /**

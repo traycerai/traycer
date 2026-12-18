@@ -7,6 +7,7 @@ import {
 import { sandboxBalanceMc } from "@/lib/sandboxes/sandbox-balance";
 import type { StagePrice } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import {
+  awakeHourlyRate,
   notEnoughCreditsLine,
   teamCreditsShortLine,
   teamPossessive,
@@ -16,6 +17,7 @@ import {
   reachSentence,
   restingStorageClause,
   teamAccessClause,
+  UNPRICED_AWAKE_RATE,
   unpricedCostLine,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -117,7 +119,7 @@ export interface ConsequencesInput {
   /** Ongoing billing stays visible even when the balance needs replenishing. */
   readonly billingStarted: boolean;
   readonly shortfallMc?: number | null;
-  /** A team sandbox this action wakes, before the viewer takes over payment. */
+  /** The existing sandbox this action wakes. Its configuration pays. */
   readonly wakingName?: string | null;
   readonly audience: StageAudience;
   /**
@@ -146,6 +148,18 @@ export interface ConsequenceClause {
 /** The price clause, never collapsed: a price is not a disclosure. */
 export function priceClause(input: ConsequencesInput): ConsequenceClause {
   const copy = stageConfigurationCopy(input.configuration);
+  if (input.wakingName && copy.kind === "team") {
+    const payer =
+      input.needsCredits && !input.billingStarted
+        ? teamCreditsShortLine(copy.teamName, input.shortfallMc ?? null)
+        : `Waking ${input.wakingName} uses ${teamPossessive(copy.teamName)} credits.`;
+    const price = input.price;
+    const rate =
+      price === null
+        ? UNPRICED_AWAKE_RATE
+        : `${price.exact ? "" : "from "}${awakeHourlyRate(price.awakeMcPerHour, price.offer)} while awake`;
+    return { kind: "price", text: `${payer} ${rate}.` };
+  }
   if (input.needsCredits && !input.billingStarted) {
     return {
       kind: "price",
@@ -153,12 +167,6 @@ export function priceClause(input: ConsequencesInput): ConsequenceClause {
         copy.kind === "team"
           ? teamCreditsShortLine(copy.teamName, input.shortfallMc ?? null)
           : notEnoughCreditsLine(input.shortfallMc ?? null),
-    };
-  }
-  if (input.wakingName && copy.kind === "team") {
-    return {
-      kind: "price",
-      text: `Waking ${input.wakingName} uses ${teamPossessive(copy.teamName)} credits.`,
     };
   }
   if (input.price === null) {

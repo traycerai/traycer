@@ -20,7 +20,6 @@ import { A2A_PERMISSION_MODE_INSTRUCTION } from "@traycer/protocol/agent/agent-s
 import { AGENT_FACING_HARNESS_ID_LIST } from "@traycer/protocol/host/agent/shared";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
-import { readFeatureSettingsSync } from "@traycer/protocol/config/store";
 import { config } from "./config";
 import { resolveHostAuth } from "./internal/host-auth";
 import { currentCliAuthMode } from "./internal/managed-host-auth";
@@ -62,6 +61,7 @@ import {
   buildPublishDesktopSlotCommand,
 } from "./commands/cli-mark-source";
 import { buildCliReAnchorCommand } from "./commands/cli-re-anchor";
+import { buildLinuxImageCheck } from "./commands/linux-image-check";
 import { buildCliUpgradeCommand } from "./commands/cli-upgrade";
 import { buildAgentArchiveCommand } from "./commands/agent-archive";
 import { buildAgentRenameCommand } from "./commands/agent-rename";
@@ -74,11 +74,6 @@ import { buildAgentProfileRateLimitsCommand } from "./commands/agent-profile-rat
 import { buildAgentListHarnessesCommand } from "./commands/agent-list-harnesses";
 import { buildAgentListHarnessModelsCommand } from "./commands/agent-list-harness-models";
 import { buildAgentListCommand } from "./commands/agent-list";
-import {
-  buildAgentRoleClaimCommand,
-  buildAgentRoleListCommand,
-  buildAgentRoleRelinquishCommand,
-} from "./commands/agent-role";
 import { buildAgentSelectionGuideCommand } from "./commands/agent-selection-guide";
 import { buildAgentSendCommand } from "./commands/agent-send";
 import { buildAgentTranscriptCommand } from "./commands/agent-transcript";
@@ -96,7 +91,15 @@ import {
 } from "./commands/profile-mutations";
 import { buildWorkspaceListCommand } from "./commands/workspace-list";
 import { buildWorktreeCreateCommand } from "./commands/worktree-create";
+import {
+  cancelSandboxWakeCommand,
+  listSandboxWaitsCommand,
+} from "./commands/sandbox-cancel-wake";
 import { buildTaskCreateCommand } from "./commands/task-create";
+import {
+  buildMetricsPublishCommand,
+  readMetricsPublishStdin,
+} from "./commands/metrics-publish";
 import { buildWorktreeListCommand } from "./commands/worktree-list";
 import { buildWorktreeDeleteCommand } from "./commands/worktree-delete";
 import {
@@ -439,7 +442,7 @@ function parsePortArg(value: string): number | null {
 
 /**
  * The invoked command's path under the root program, space-joined
- * (`agent role claim`). Built from Commander's own parent chain rather than the
+ * (`agent transcript`). Built from Commander's own parent chain rather than the
  * argv the user typed, so an alias or an abbreviated path still resolves to the
  * canonical name the capability table is keyed by.
  */
@@ -718,15 +721,6 @@ export function isTraycerCliEntrypoint(argv1: string | undefined): boolean {
 // existing caller and test looks for them.
 export { LOCAL_CLI_VERSION, resolveCliVersion } from "./cli-version";
 
-// Construct the full commander program. Exported as a builder so tests
-// can assert command registration (subject of the
-// "Register native-packaging CLI commands in Traycer CLI entrypoint"
-// follow-up bug) without spawning a subprocess. The script-mode call at
-// the bottom of this file is the only place that invokes parseAsync.
-export function buildProgram(): Command {
-  return buildProgramWithAgentRoles(readFeatureSettingsSync().agentRoles);
-}
-
 // Upkeep, never a gate: a command must run whatever the slot's state is, so
 // every outcome here is logged and swallowed. `stageWellKnownCliBinary`
 // reports filesystem trouble as a `failed` OUTCOME rather than throwing, so
@@ -935,9 +929,7 @@ export function argvSelectsSupervisedHostStart(
 // genuine startup failure, and so `Restart=on-failure` units still restart.
 const EXIT_RESTART_INTO_REFRESHED_SLOT = 75;
 
-export function buildProgramWithAgentRoles(
-  agentRolesEnabled: boolean,
-): Command {
+export function buildProgram(): Command {
   const program = new Command();
   const cliVersion = resolveCliVersion(readonlyEnv());
   // Commander resolves the root's built-in `--version` before any child
@@ -965,7 +957,7 @@ export function buildProgramWithAgentRoles(
   // `optsWithGlobals()` which is what the runner-aware action handlers
   // rely on.
   addRunnerFlags(program);
-  registerCommands(program, agentRolesEnabled);
+  registerCommands(program);
   // Route commander's own parse failures (missing required option, unknown
   // option/command) through the runner's error contract so `--json`
   // consumers get a structured `result/error` envelope instead of a bare
@@ -1139,7 +1131,7 @@ function collectValueOptionFlags(root: Command): Set<string> {
 // group and returns void after wiring its commands onto `program`. Keep
 // this split when adding new commands - the body of `registerCommands`
 // stays a single page of declarative registrations.
-function registerCommands(program: Command, agentRolesEnabled: boolean): void {
+function registerCommands(program: Command): void {
   registerAuthCommands(program);
   registerHostCommands(program);
   registerCliCommands(program);
@@ -1149,8 +1141,10 @@ function registerCommands(program: Command, agentRolesEnabled: boolean): void {
   registerProfileCommands(program);
   registerWorkspaceCommands(program);
   registerWorktreeCommands(program);
+  registerSandboxCommands(program);
   registerTaskCommands(program);
-  registerAgentCommands(program, agentRolesEnabled);
+  registerMetricsCommands(program);
+  registerAgentCommands(program);
 }
 
 function registerAuthCommands(program: Command): void {
@@ -1785,7 +1779,6 @@ function registerHostCommands(program: Command): void {
         ).hideHelp(),
       )
       .option("--accept-store-format-loss", ACCEPT_STORE_FORMAT_LOSS_HELP)
-      .addOption(new Option("--desktop-replace-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption())
       .addHelpText(
@@ -1866,7 +1859,6 @@ function registerHostCommands(program: Command): void {
           ifIdle: opts.ifIdle === true,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
-          desktopReplacePark: opts.desktopReplacePark === true,
         })(ctx);
       };
     },
@@ -2914,6 +2906,28 @@ function registerCliCommands(program: Command): void {
       "Installs from Homebrew, npm, winget, Scoop, apt or rpm are updated with that package manager instead.",
   );
 
+  if (config.environment === "staging") {
+    withRunner(
+      cli
+        .command("check-linux-image", { hidden: true })
+        .description(
+          "Boot one paid staging Linux image, check its version and remove it.",
+        )
+        .requiredOption("--task <uuid>", "Empty staging task for this check")
+        .requiredOption("--receipt <path>", "Reviewed Linux upload receipt")
+        .requiredOption(
+          "--receipt-sha256 <digest>",
+          "Approved SHA-256 of the versioned receipt",
+        ),
+      (opts) =>
+        buildLinuxImageCheck({
+          task: opts.task,
+          receipt: opts.receipt,
+          receiptSha256: opts.receiptSha256,
+        }),
+    );
+  }
+
   withRunner(
     cli
       .command("upgrade")
@@ -3571,6 +3585,29 @@ function registerWorktreeCommands(program: Command): void {
   );
 }
 
+function registerSandboxCommands(program: Command): void {
+  const sandbox = program
+    .command("sandbox")
+    .description("Manage sandboxes waiting for capacity");
+  withRunner(
+    sandbox
+      .command("waits")
+      .description("List queued starts and resumes and how to cancel each one"),
+    () => listSandboxWaitsCommand,
+  );
+  withRunner(
+    sandbox
+      .command("cancel-wake")
+      .argument("<sandbox-id>", "Sandbox ID from traycer sandbox waits")
+      .argument("<operation-id>", "Operation ID of the wait to cancel")
+      .description(
+        "Cancel a start or resume that is still waiting for capacity",
+      ),
+    (_opts, [sandboxId, operationId]) =>
+      cancelSandboxWakeCommand(sandboxId ?? "", operationId ?? ""),
+  );
+}
+
 // For a person at a shell or a scheduled job: an agent starts a Task with
 // its `traycer_create_task` tool, and the command refuses inside an agent
 // session.
@@ -3653,16 +3690,123 @@ function registerTaskCommands(program: Command): void {
   );
 }
 
+// A Monitor script's way to chart what it watches, as the person signed in:
+// the Task comes from the shell the host started (`TRAYCER_SHELL_EPIC_ID`).
+// An agent publishes with its tool instead.
+function registerMetricsCommands(program: Command): void {
+  const metrics = program
+    .command("metrics")
+    .description("Publish to this Task's or Factory's custom metrics");
+
+  withRunner(
+    metrics
+      .command("publish")
+      .description(
+        "Record observations of a custom metric. Give one with flags, or up to 100 as JSON with --stdin. The same --key for the same metric version counts once, so it is safe to publish again; a different value under a used key is refused.",
+      )
+      .option(
+        "--stdin",
+        'Read the observations from stdin as JSON: one object, an array, or { "observations": [...] }. Use instead of the flags below.',
+      )
+      .option("--metric <name>", "Metric name, as the Bot defined it")
+      .option(
+        "--metric-version <number>",
+        "Metric version the observation is recorded against",
+      )
+      .option(
+        "--key <key>",
+        "Stable key for this observation, such as PAY-123/triage. Up to 191 characters.",
+      )
+      .option("--value <number>", "The value. For a ratio, the numerator.")
+      .option(
+        "--denominator <number>",
+        "For a ratio metric only: the denominator, greater than 0.",
+      )
+      .option(
+        "--label <key=value>",
+        "A label under one of the metric's dimensions. Repeatable.",
+        collectRepeatedOption,
+        [],
+      )
+      .option(
+        "--occurred-at <time>",
+        "When it happened: epoch milliseconds or an ISO 8601 time. Give the same time when publishing the same key again.",
+      ),
+    (opts) =>
+      buildMetricsPublishCommand({
+        input:
+          opts.stdin === true
+            ? metricsStdinInput(opts)
+            : {
+                kind: "flags",
+                flags: {
+                  metric: requiredStringOption(opts.metric, "--metric"),
+                  metricVersion: requiredStringOption(
+                    opts.metricVersion,
+                    "--metric-version",
+                  ),
+                  key: requiredStringOption(opts.key, "--key"),
+                  value: requiredStringOption(opts.value, "--value"),
+                  denominator:
+                    typeof opts.denominator === "string"
+                      ? opts.denominator
+                      : null,
+                  labels: stringValues(opts.label),
+                  occurredAt: requiredStringOption(
+                    opts.occurredAt,
+                    "--occurred-at",
+                  ),
+                },
+              },
+      }),
+  );
+}
+
+/** `--stdin` replaces the observation flags rather than combining with them. */
+function metricsStdinInput(opts: Record<string, unknown>): {
+  readonly kind: "stdin";
+  readonly readStdin: () => Promise<string>;
+} {
+  const flagValues: readonly (readonly [string, unknown])[] = [
+    ["--metric", opts.metric],
+    ["--metric-version", opts.metricVersion],
+    ["--key", opts.key],
+    ["--value", opts.value],
+    ["--denominator", opts.denominator],
+    ["--occurred-at", opts.occurredAt],
+  ];
+  const given = flagValues.flatMap(([flag, value]) =>
+    value === undefined ? [] : [flag],
+  );
+  if (stringValues(opts.label).length > 0) given.push("--label");
+  if (given.length > 0) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `metrics publish: --stdin cannot be combined with ${given.join(", ")}.`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  return { kind: "stdin", readStdin: readMetricsPublishStdin };
+}
+
+function requiredStringOption(value: unknown, flag: string): string {
+  if (typeof value === "string") return value;
+  throw cliError({
+    code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+    message: `metrics publish: ${flag} is required without --stdin.`,
+    details: null,
+    exitCode: 1,
+  });
+}
+
 function stringValues(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string")
     : [];
 }
 
-function registerAgentCommands(
-  program: Command,
-  agentRolesEnabled: boolean,
-): void {
+function registerAgentCommands(program: Command): void {
   // `--cwd` help points at `traycer worktree create` only for a caller that
   // command will run for; see `registerWorktreeCommands`, which hides it on
   // the same predicate.
@@ -4085,73 +4229,6 @@ function registerAgentCommands(
         agentId: typeof opts.agentId === "string" ? opts.agentId : "",
       }),
   );
-
-  if (agentRolesEnabled) {
-    const role = agent
-      .command("role")
-      .description(
-        "Claim, list, and relinquish the named roles that record which agent owns what in this Task",
-      );
-
-    withRunner(
-      role
-        .command("claim")
-        .description(
-          "Claim a named role for yourself in this Task, so other agents can see who owns what",
-        )
-        .requiredOption(
-          "--role <name>",
-          "Role name to claim. Short and memorable; disambiguate against existing roles.",
-        )
-        .requiredOption(
-          "--scope <scope>",
-          "Task-local scope of responsibility this role covers",
-        )
-        .option(
-          "--agent-id <id>",
-          "Claiming agent (defaults to $TRAYCER_AGENT_ID)",
-        ),
-      (opts) =>
-        buildAgentRoleClaimCommand({
-          epicId: null,
-          agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-          role: typeof opts.role === "string" ? opts.role : null,
-          scope: typeof opts.scope === "string" ? opts.scope : null,
-        }),
-    );
-
-    withRunner(
-      role
-        .command("list")
-        .description(
-          "List the roles currently claimed in this Task (your account's live agents only)",
-        ),
-      () =>
-        buildAgentRoleListCommand({
-          epicId: null,
-        }),
-    );
-
-    withRunner(
-      role
-        .command("relinquish")
-        .description("Give up a role you are currently holding in this Task")
-        .requiredOption(
-          "--claim-id <id>",
-          "Claim id to relinquish (see 'traycer agent role list')",
-        )
-        .option(
-          "--agent-id <id>",
-          "Relinquishing agent (defaults to $TRAYCER_AGENT_ID)",
-        ),
-      (opts) =>
-        buildAgentRoleRelinquishCommand({
-          epicId: null,
-          agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-          claimId: typeof opts.claimId === "string" ? opts.claimId : null,
-        }),
-    );
-  }
 }
 
 // Script entry. Skipped when this module is imported (e.g. by the

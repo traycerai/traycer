@@ -11,6 +11,8 @@
  * environment's MCP server declarations, a server with its credential.
  * `environment.builtInSkills.list` / `.read` - the skills Traycer ships.
  * `environment.configuration.policy.put` - the approval policy.
+ * `environment.configuration.a2aScreeningPolicy.get` / `.put` - a team's
+ * review policy for screened messages to its bots, its Admins' alone.
  * `environment.configuration.guide.get` / `.set` / `.reset` - the agent
  * selection guide. `environment.plans.list` / `.unlinkPreview` / `.unlink` -
  * the plans linked into a configuration.
@@ -23,6 +25,7 @@
  */
 import { z } from "zod";
 import {
+  defineContextualUpgradePath,
   defineRpcContract,
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
@@ -31,7 +34,6 @@ import {
   environmentItemKindSchema,
   environmentOsSchema,
 } from "@traycer/protocol/host/environment-schemas";
-import { providerSkillInspectCandidateSchema } from "@traycer/protocol/host/provider-native-schemas";
 import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
 
 const environmentIdSchema = lazySchema(() => z.string().min(1));
@@ -670,7 +672,7 @@ export const environmentConfigurationSkillsSetProvidersV10 = defineRpcContract({
   responseSchema: environmentConfigurationSkillSetProvidersResponseSchema,
 });
 
-// ── skills.list@1.1 / setPolicy / update / restoreBundled ───────────────────
+// ── skills.list@1.1 / setPolicy ─────────────────────────────────────────────
 
 /**
  * A skill's update policy: `auto-update` follows upstream and takes no local
@@ -715,7 +717,7 @@ export type EnvironmentSkillV11 = z.infer<typeof environmentSkillSchemaV11>;
  * `environment.configuration.skills.list@1.1`: the `@1.0` answer with each
  * skill's policy and version, the policies' revision (null while none was
  * written), which `setPolicy` quotes, and the bundled skills a person
- * removed, which `restoreBundled` seeds again.
+ * removed.
  */
 export const environmentConfigurationSkillsListResponseSchemaV11 = lazySchema(
   () =>
@@ -819,338 +821,40 @@ export const environmentConfigurationSkillsSetPolicyV10 = defineRpcContract({
   responseSchema: environmentConfigurationSkillSetPolicyResponseSchema,
 });
 
-/** Update a bundled skill to the serving host's version. Older refusal codes remain in the wire contract. */
-export const environmentConfigurationSkillUpdateRequestSchema = lazySchema(() =>
-  z.object({
-    environmentId: environmentIdSchema,
-    name: z.string().min(1).max(128),
-    confirm: z.boolean(),
-  }),
-);
-export type EnvironmentConfigurationSkillUpdateRequest = z.infer<
-  typeof environmentConfigurationSkillUpdateRequestSchema
->;
-
-export const environmentConfigurationSkillUpdateResponseSchema = lazySchema(
-  () =>
-    z.object({
-      outcome: z.enum([
-        "applied",
-        "nothing_to_apply",
-        "stale",
-        "not_served",
-        "forbidden",
-        "refused",
-      ]),
-      reason: z
-        .enum([
-          "not_ready",
-          "not_found",
-          "invalid_name",
-          "has_edits",
-          "no_upstream",
-          "fetch_failed",
-        ])
-        .nullable(),
-    }),
-);
-export type EnvironmentConfigurationSkillUpdateResponse = z.infer<
-  typeof environmentConfigurationSkillUpdateResponseSchema
->;
-
-export const environmentConfigurationSkillsUpdateV10 = defineRpcContract({
-  method: "environment.configuration.skills.update",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentConfigurationSkillUpdateRequestSchema,
-  responseSchema: environmentConfigurationSkillUpdateResponseSchema,
-});
-
-/**
- * `environment.configuration.skills.restoreBundled@1.0`: a bundled skill a
- * person removed, seeded again at this build's version under `auto-update`,
- * on the host that serves the environment. `not_found` for a name this build
- * ships no skill of, `not_deleted` for one still there; `stale` when the
- * room changed under the restore.
- */
-export const environmentConfigurationSkillRestoreBundledRequestSchema =
-  lazySchema(() =>
-    z.object({
-      environmentId: environmentIdSchema,
-      name: z.string().min(1).max(128),
-    }),
-  );
-
-export const environmentConfigurationSkillRestoreBundledResponseSchema =
-  lazySchema(() =>
-    z.object({
-      outcome: z.enum([
-        "restored",
-        "stale",
-        "not_served",
-        "forbidden",
-        "refused",
-      ]),
-      reason: z
-        .enum(["not_ready", "not_found", "invalid_name", "not_deleted"])
-        .nullable(),
-    }),
-  );
-export type EnvironmentConfigurationSkillRestoreBundledResponse = z.infer<
-  typeof environmentConfigurationSkillRestoreBundledResponseSchema
->;
-
-export const environmentConfigurationSkillsRestoreBundledV10 =
-  defineRpcContract({
-    method: "environment.configuration.skills.restoreBundled",
-    schemaVersion: { major: 1, minor: 0 } as const,
-    requestSchema: environmentConfigurationSkillRestoreBundledRequestSchema,
-    responseSchema: environmentConfigurationSkillRestoreBundledResponseSchema,
-  });
-
-// ── skills.state / import ────────────────────────────────────────────────────
-
-/** Host-specific bundled skill versions, available updates and removed built-ins. The legacy refresh field is ignored. */
-export const environmentConfigurationSkillsStateRequestSchema = lazySchema(() =>
-  z.object({
-    environmentId: environmentIdSchema,
-    refresh: z.boolean(),
-  }),
-);
-export type EnvironmentConfigurationSkillsStateRequest = z.infer<
-  typeof environmentConfigurationSkillsStateRequestSchema
->;
-
-export const environmentSkillServedStateSchema = lazySchema(() =>
-  z.object({
-    name: z.string().min(1).max(128),
-    version: z.string().min(1).max(256).nullable(),
-    updateAvailable: z.boolean(),
-  }),
-);
-export type EnvironmentSkillServedState = z.infer<
-  typeof environmentSkillServedStateSchema
->;
-
-export const environmentConfigurationSkillsStateResponseSchema = lazySchema(
-  () =>
-    z.discriminatedUnion("outcome", [
-      z.object({
-        outcome: z.literal("listed"),
-        skills: z.array(environmentSkillServedStateSchema),
-        deletedBundled: z.array(z.string().min(1).max(128)),
-      }),
-      z.object({ outcome: z.literal("not_served") }),
-      z.object({ outcome: z.literal("forbidden") }),
-    ]),
-);
-export type EnvironmentConfigurationSkillsStateResponse = z.infer<
-  typeof environmentConfigurationSkillsStateResponseSchema
->;
-
-export const environmentConfigurationSkillsStateV10 = defineRpcContract({
-  method: "environment.configuration.skills.state",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentConfigurationSkillsStateRequestSchema,
-  responseSchema: environmentConfigurationSkillsStateResponseSchema,
-});
-
-/** The most skills one import installs. */
-export const ENVIRONMENT_SKILL_IMPORT_MAX_SKILLS = 64;
-
-/**
- * The inspect token the `inspected` answer hands out and the `install` step
- * hands back: one schema on both ends, so a token the host issues always
- * round-trips.
- */
-const environmentSkillImportTokenSchema = lazySchema(() =>
-  z.string().min(1).max(128),
-);
-
-/**
- * `environment.configuration.skills.import@1.0`: skills from a public source
- * installed into the environment, on the host that serves it, in two steps.
- * `inspect` reads the source (GitHub's `owner/repo`, or an `https` URL of a
- * repository or a tree in it, with no credentials) and
- * answers each skill it holds at the commit it resolved, with a token bound
- * to that commit; `install` writes the chosen ones (by name) into the
- * environment's skills, each following its source (`auto-update`), together
- * or not at all.
- */
-export const environmentConfigurationSkillImportRequestSchema = lazySchema(() =>
-  z.discriminatedUnion("step", [
-    z.object({
-      step: z.literal("inspect"),
-      environmentId: environmentIdSchema,
-      source: z.string().min(1).max(2048),
-    }),
-    z.object({
-      step: z.literal("install"),
-      environmentId: environmentIdSchema,
-      token: environmentSkillImportTokenSchema,
-      names: z
-        .array(z.string().min(1).max(128))
-        .min(1)
-        .max(ENVIRONMENT_SKILL_IMPORT_MAX_SKILLS),
-    }),
-  ]),
-);
-export type EnvironmentConfigurationSkillImportRequest = z.infer<
-  typeof environmentConfigurationSkillImportRequestSchema
->;
-
-/**
- * Why an import was refused:
- * - `not_ready`: the configuration takes no write yet;
- * - `invalid_source`: not a public `https` source (another transport, a
- *   local path, credentials in the URL), or one holding two skills of one
- *   name;
- * - `fetch_failed`: the source could not be reached or read;
- * - `expired`: the token is unknown or its source moved since: inspect again;
- * - `not_found`: a chosen name is not one the source holds;
- * - `invalid_name`: a chosen skill's name is not one a skill may have;
- * - `exists`: the environment holds a skill of a chosen name: remove it first;
- * - `bundled_name`: a chosen name is a built-in skill's;
- * - `too_large`: the chosen skills are over the upload cap
- *   ({@link ENVIRONMENT_SKILL_ARCHIVE_MAX_BYTES}).
- */
-export const ENVIRONMENT_SKILL_IMPORT_REFUSAL_REASONS = [
-  "not_ready",
-  "invalid_source",
-  "fetch_failed",
-  "expired",
-  "not_found",
-  "invalid_name",
-  "exists",
-  "bundled_name",
-  "too_large",
-] as const;
-export type EnvironmentSkillImportRefusalReason =
-  (typeof ENVIRONMENT_SKILL_IMPORT_REFUSAL_REASONS)[number];
-
-/**
- * An import's answer: `inspected` with the token and the source's skills
- * (`installed`: the environment holds one of that name), `installed` with
- * the names written, `stale` when the environment changed under the install
- * (inspect is still good: install again). A refusal of a name names it.
- */
-export const environmentConfigurationSkillImportResponseSchema = lazySchema(
-  () =>
-    z.discriminatedUnion("outcome", [
-      z.object({
-        outcome: z.literal("inspected"),
-        token: environmentSkillImportTokenSchema,
-        commitSha: z.string().regex(/^[0-9a-f]{40}$/),
-        candidates: z.array(providerSkillInspectCandidateSchema),
-      }),
-      z.object({
-        outcome: z.literal("installed"),
-        names: z.array(z.string().min(1).max(128)),
-      }),
-      z.object({
-        outcome: z.literal("refused"),
-        reason: z.enum(ENVIRONMENT_SKILL_IMPORT_REFUSAL_REASONS),
-        name: z.string().min(1).max(128).nullable(),
-      }),
-      z.object({ outcome: z.literal("stale") }),
-      z.object({ outcome: z.literal("not_served") }),
-      z.object({ outcome: z.literal("forbidden") }),
-    ]),
-);
-export type EnvironmentConfigurationSkillImportResponse = z.infer<
-  typeof environmentConfigurationSkillImportResponseSchema
->;
-
-export const environmentConfigurationSkillsImportV10 = defineRpcContract({
-  method: "environment.configuration.skills.import",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentConfigurationSkillImportRequestSchema,
-  responseSchema: environmentConfigurationSkillImportResponseSchema,
-});
-
-/** The most results one directory search answers. */
-export const ENVIRONMENT_SKILL_SEARCH_MAX_RESULTS = 20;
-
-/**
- * `environment.configuration.skills.search@1.0`: the public skills.sh
- * directory searched for `query` (at least two characters), optionally
- * within one `owner`'s skills, on the host the page reads from. It sends the
- * query text and nothing else, and answers each result's id
- * (`owner/repo/slug`), name, install count and source (`owner/repo`), most
- * installed first. Only skills held in a GitHub repository are answered, as
- * an import reads git sources only. `unavailable` when the directory could
- * not be reached or answered something else: the page shows no results.
- */
-export const environmentConfigurationSkillSearchRequestSchema = lazySchema(() =>
-  z.object({
-    query: z.string().min(2).max(200),
-    owner: z.string().min(1).max(100).nullable(),
-  }),
-);
-export type EnvironmentConfigurationSkillSearchRequest = z.infer<
-  typeof environmentConfigurationSkillSearchRequestSchema
->;
-
-/** One directory result. */
-export const environmentSkillSearchResultSchema = lazySchema(() =>
-  z.object({
-    id: z.string().min(1).max(512),
-    name: z.string().min(1).max(256),
-    installs: z.number().int().nonnegative(),
-    source: z.string().min(1).max(256),
-  }),
-);
-export type EnvironmentSkillSearchResult = z.infer<
-  typeof environmentSkillSearchResultSchema
->;
-
-export const environmentConfigurationSkillSearchResponseSchema = lazySchema(
-  () =>
-    z.discriminatedUnion("outcome", [
-      z.object({
-        outcome: z.literal("found"),
-        skills: z
-          .array(environmentSkillSearchResultSchema)
-          .max(ENVIRONMENT_SKILL_SEARCH_MAX_RESULTS),
-      }),
-      z.object({ outcome: z.literal("unavailable") }),
-    ]),
-);
-export type EnvironmentConfigurationSkillSearchResponse = z.infer<
-  typeof environmentConfigurationSkillSearchResponseSchema
->;
-
-export const environmentConfigurationSkillsSearchV10 = defineRpcContract({
-  method: "environment.configuration.skills.search",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentConfigurationSkillSearchRequestSchema,
-  responseSchema: environmentConfigurationSkillSearchResponseSchema,
-});
-
 // ── builtInSkills.list / read ───────────────────────────────────────────────
 
 const builtInSkillNameSchema = lazySchema(() => z.string().min(1).max(128));
 const appReleaseSchema = lazySchema(() => z.string().min(1).max(256));
 
 /**
- * `environment.builtInSkills.list@1.0`: each skill the app on the asked
- * computer ships for the environment it serves, by name and the description
- * its `SKILL.md` gives, with that app's release; `not_served` on a computer
- * that does not serve that environment.
+ * `environment.builtInSkills.list@1.1`: each skill the app on the asked
+ * computer ships for the environment it serves, by fixed id, name and the
+ * description its `SKILL.md` gives, with that app's release; `not_served` on a
+ * computer that does not serve that environment. 1.0 answered without the id.
  */
 const environmentBuiltInSkillsListRequestSchema = lazySchema(() =>
   z.object({ environmentId: environmentIdSchema }),
 );
-const environmentBuiltInSkillsListResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("outcome", [
+function builtInSkillsListResponseSchema<Skill extends z.ZodRawShape>(
+  skill: Skill,
+) {
+  return z.discriminatedUnion("outcome", [
     z.object({
       outcome: z.literal("listed"),
       release: appReleaseSchema,
       skills: z.array(
-        z.object({ name: builtInSkillNameSchema, description: z.string() }),
+        z.object({
+          ...skill,
+          name: builtInSkillNameSchema,
+          description: z.string(),
+        }),
       ),
     }),
     z.object({ outcome: z.literal("not_served") }),
-  ]),
+  ]);
+}
+const environmentBuiltInSkillsListResponseSchema = lazySchema(() =>
+  builtInSkillsListResponseSchema({ id: builtInSkillNameSchema }),
 );
 export type EnvironmentBuiltInSkillsListResponse = z.infer<
   typeof environmentBuiltInSkillsListResponseSchema
@@ -1160,30 +864,72 @@ export const environmentBuiltInSkillsListV10 = defineRpcContract({
   method: "environment.builtInSkills.list",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentBuiltInSkillsListRequestSchema,
+  responseSchema: lazySchema(() => builtInSkillsListResponseSchema({})),
+});
+
+export const environmentBuiltInSkillsListV11 = defineRpcContract({
+  method: "environment.builtInSkills.list",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: environmentBuiltInSkillsListRequestSchema,
   responseSchema: environmentBuiltInSkillsListResponseSchema,
 });
 
 /**
- * `environment.builtInSkills.read@1.0`: one built-in's files as the app on the
+ * A computer from before ids answers none. No built-in was renamed before ids
+ * existed, so each listed skill's id is its name.
+ */
+export const environmentBuiltInSkillsListUpgradeV10ToV11 = defineUpgradePath<
+  typeof environmentBuiltInSkillsListV10,
+  typeof environmentBuiltInSkillsListV11
+>({
+  from: environmentBuiltInSkillsListV10.schemaVersion,
+  to: environmentBuiltInSkillsListV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) =>
+    response.outcome === "listed"
+      ? {
+          ...response,
+          skills: response.skills.map((skill) => ({
+            ...skill,
+            id: skill.name,
+          })),
+        }
+      : response,
+});
+
+/**
+ * `environment.builtInSkills.read@1.1`: one built-in's files as the app on the
  * asked computer ships them, each path inside the skill's folder with its
- * bytes in standard base64, `SKILL.md` among them, with that app's release;
- * `not_found` when that app ships no built-in of that name, `not_served` on a
- * computer that does not serve that environment.
+ * bytes in standard base64, `SKILL.md` among them, with that app's release
+ * and the built-in's fixed id; `not_found` when that app ships no built-in of
+ * that name (or `id`), `not_served` on a computer that does not serve that
+ * environment. 1.0 took no `id` and answered without one.
  *
  * The release travels with the files because the store records the two as
  * one pair: a release from an earlier `list` can belong to an app the
- * computer has since updated, or to another computer.
+ * computer has since updated, or to another computer. The id is what the
+ * store keeps the built-in's changed copy under, whatever its name; when
+ * given in the request, the app's text is named for `name` (the copy's fixed
+ * name).
  */
-const environmentBuiltInSkillsReadRequestSchema = lazySchema(() =>
+const environmentBuiltInSkillsReadRequestV10Schema = lazySchema(() =>
   z.object({
     environmentId: environmentIdSchema,
     name: builtInSkillNameSchema,
   }),
 );
-const environmentBuiltInSkillsReadResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("outcome", [
+const environmentBuiltInSkillsReadRequestSchema = lazySchema(() =>
+  environmentBuiltInSkillsReadRequestV10Schema.extend({
+    id: builtInSkillNameSchema.optional(),
+  }),
+);
+function builtInSkillsReadResponseSchema<Read extends z.ZodRawShape>(
+  read: Read,
+) {
+  return z.discriminatedUnion("outcome", [
     z.object({
       outcome: z.literal("read"),
+      ...read,
       release: appReleaseSchema,
       files: z
         .array(
@@ -1195,7 +941,10 @@ const environmentBuiltInSkillsReadResponseSchema = lazySchema(() =>
     }),
     z.object({ outcome: z.literal("not_found") }),
     z.object({ outcome: z.literal("not_served") }),
-  ]),
+  ]);
+}
+const environmentBuiltInSkillsReadResponseSchema = lazySchema(() =>
+  builtInSkillsReadResponseSchema({ id: builtInSkillNameSchema }),
 );
 export type EnvironmentBuiltInSkillsReadResponse = z.infer<
   typeof environmentBuiltInSkillsReadResponseSchema
@@ -1204,9 +953,39 @@ export type EnvironmentBuiltInSkillsReadResponse = z.infer<
 export const environmentBuiltInSkillsReadV10 = defineRpcContract({
   method: "environment.builtInSkills.read",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: environmentBuiltInSkillsReadRequestV10Schema,
+  responseSchema: lazySchema(() => builtInSkillsReadResponseSchema({})),
+});
+
+export const environmentBuiltInSkillsReadV11 = defineRpcContract({
+  method: "environment.builtInSkills.read",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: environmentBuiltInSkillsReadRequestSchema,
   responseSchema: environmentBuiltInSkillsReadResponseSchema,
 });
+
+/**
+ * A computer from before ids answers none. A built-in's id is the name it
+ * first shipped under, and no built-in was renamed before ids existed, so the
+ * id of the one read is the name asked for.
+ */
+export const environmentBuiltInSkillsReadUpgradeV10ToV11 =
+  defineContextualUpgradePath<
+    typeof environmentBuiltInSkillsReadV10,
+    typeof environmentBuiltInSkillsReadV11
+  >({
+    from: environmentBuiltInSkillsReadV10.schemaVersion,
+    to: environmentBuiltInSkillsReadV11.schemaVersion,
+    upgradeRequest: (request) => request,
+    upgradeResponse: (response, context) => {
+      if (response.outcome !== "read") return response;
+      if (context === undefined)
+        throw new Error(
+          "environment.builtInSkills.read 1.0 answers require the request when upgraded to 1.1",
+        );
+      return { ...response, id: context.request.name };
+    },
+  });
 
 /** authn's cap on a team policy document, in bytes. */
 export const ENVIRONMENT_POLICY_MAX_BYTES = 64 * 1024;
@@ -1236,6 +1015,161 @@ export const environmentConfigurationPolicyPutV10 = defineRpcContract({
   requestSchema: environmentConfigurationPolicyPutRequestSchema,
   responseSchema: environmentConfigurationWriteResponseSchema,
 });
+
+// ── a2aScreeningPolicy.get / .put ───────────────────────────────────────────
+
+/** authn's bound on a team's screening guide, in UTF-8 bytes. */
+export const ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES = 16 * 1024;
+
+// No lookbehind: a regex literal with one fails to parse on older WebKit.
+const UNPAIRED_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+const utf8 = new TextEncoder();
+
+/**
+ * A team's screening guide, the Admins' own restrictions a judge reads with
+ * every message: not empty (a reset is its own change), within
+ * {@link ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES}, with no NUL and no
+ * unpaired surrogate, as authn stores it.
+ */
+export const environmentA2aScreeningGuideSchema = lazySchema(() =>
+  z
+    .string()
+    .min(1)
+    .refine(
+      (guide) =>
+        utf8.encode(guide).byteLength <=
+        ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
+      `a screening guide is at most ${ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES} bytes`,
+    )
+    .refine(
+      (guide) => !guide.includes("\u0000") && !UNPAIRED_SURROGATE.test(guide),
+      "a screening guide holds storable text",
+    ),
+);
+
+export const ENVIRONMENT_A2A_SCREENING_MODES = ["human", "auto"] as const;
+export type EnvironmentA2aScreeningMode =
+  (typeof ENVIRONMENT_A2A_SCREENING_MODES)[number];
+
+/**
+ * A team environment's review policy for screened messages to its bots:
+ * `human` sends each held message to its Admins, `auto` has the team's judge
+ * screen it first. `guide` is null while none is saved. `revision` is a
+ * decimal string, `"0"` before any change, and moves only when a change
+ * alters the policy.
+ */
+export const environmentA2aScreeningPolicySchema = lazySchema(() =>
+  z.object({
+    mode: z.enum(ENVIRONMENT_A2A_SCREENING_MODES),
+    guide: environmentA2aScreeningGuideSchema.nullable(),
+    revision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  }),
+);
+export type EnvironmentA2aScreeningPolicy = z.infer<
+  typeof environmentA2aScreeningPolicySchema
+>;
+
+/**
+ * `environment.configuration.a2aScreeningPolicy.get@1.0`: authn's
+ * `a2a-screening-policy` route, for a current Admin of a team environment.
+ */
+export const environmentA2aScreeningPolicyGetRequestSchema = lazySchema(() =>
+  z.object({ environmentId: environmentIdSchema }),
+);
+export type EnvironmentA2aScreeningPolicyGetRequest = z.infer<
+  typeof environmentA2aScreeningPolicyGetRequestSchema
+>;
+
+export const environmentConfigurationA2aScreeningPolicyGetV10 =
+  defineRpcContract({
+    method: "environment.configuration.a2aScreeningPolicy.get",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: environmentA2aScreeningPolicyGetRequestSchema,
+    responseSchema: environmentA2aScreeningPolicySchema,
+  });
+
+/** One change; each leaves the other setting as it is. */
+export const environmentA2aScreeningPolicyChangeSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("mode"),
+      mode: z.enum(ENVIRONMENT_A2A_SCREENING_MODES),
+    }),
+    z.object({
+      kind: z.literal("guide"),
+      guide: environmentA2aScreeningGuideSchema,
+    }),
+    z.object({ kind: z.literal("reset_guide") }),
+  ]),
+);
+export type EnvironmentA2aScreeningPolicyChange = z.infer<
+  typeof environmentA2aScreeningPolicyChangeSchema
+>;
+
+/**
+ * `environment.configuration.a2aScreeningPolicy.put@1.0`: one change against
+ * the revision the editor read.
+ */
+export const environmentA2aScreeningPolicyPutRequestSchema = lazySchema(() =>
+  z.object({
+    environmentId: environmentIdSchema,
+    revision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+    change: environmentA2aScreeningPolicyChangeSchema,
+  }),
+);
+export type EnvironmentA2aScreeningPolicyPutRequest = z.infer<
+  typeof environmentA2aScreeningPolicyPutRequestSchema
+>;
+
+/**
+ * Why authn refused a screening policy write: a Personal environment
+ * (`team_only`), a change it does not take (`invalid`), an environment, team
+ * or seat that no longer resolves (`environment_not_found`), or a session it
+ * does not accept (`unauthorized`).
+ */
+export const ENVIRONMENT_A2A_SCREENING_POLICY_REFUSALS = [
+  "team_only",
+  "invalid",
+  "environment_not_found",
+  "unauthorized",
+] as const;
+
+/**
+ * A put's answer. `saved` with the policy as it now stands; a change that
+ * alters nothing saves with the revision unchanged. `stale` when the policy
+ * moved since the editor's revision, with the policy as it stands.
+ * `forbidden` for a reader who is not a current Admin.
+ */
+export const environmentA2aScreeningPolicyPutResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    z.object({
+      outcome: z.literal("saved"),
+      policy: environmentA2aScreeningPolicySchema,
+    }),
+    z.object({
+      outcome: z.literal("stale"),
+      current: environmentA2aScreeningPolicySchema,
+    }),
+    z.object({ outcome: z.literal("forbidden") }),
+    z.object({
+      outcome: z.literal("refused"),
+      reason: z.enum(ENVIRONMENT_A2A_SCREENING_POLICY_REFUSALS),
+    }),
+  ]),
+);
+export type EnvironmentA2aScreeningPolicyPutResponse = z.infer<
+  typeof environmentA2aScreeningPolicyPutResponseSchema
+>;
+
+export const environmentConfigurationA2aScreeningPolicyPutV10 =
+  defineRpcContract({
+    method: "environment.configuration.a2aScreeningPolicy.put",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: environmentA2aScreeningPolicyPutRequestSchema,
+    responseSchema: environmentA2aScreeningPolicyPutResponseSchema,
+  });
 
 // ── environment.plans.* ─────────────────────────────────────────────────────
 

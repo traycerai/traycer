@@ -47,27 +47,22 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
   // suppression entry through that await so the durable acknowledgement cannot
   // race its own echo back into the renderer.
   //
-  // This is a per-window DEPTH, not a set of ids: a set entry is idempotent, so
-  // two overlapping updates from the same window shared one entry and whichever
-  // settled first deleted it - un-suppressing the other update's own echo while
-  // it was still in flight, which is exactly the clobber this guard exists to
-  // prevent. Counting keeps a window suppressed until its last in-flight update
-  // has drained, and keeps windows independent of each other.
-  const echoSuppressionDepth = new Map<string, number>();
-  const beginEchoSuppression = (windowId: string): void => {
-    echoSuppressionDepth.set(
-      windowId,
-      (echoSuppressionDepth.get(windowId) ?? 0) + 1,
-    );
-  };
-  const endEchoSuppression = (windowId: string): void => {
-    const depth = echoSuppressionDepth.get(windowId);
-    if (depth === undefined) return;
-    if (depth <= 1) {
-      echoSuppressionDepth.delete(windowId);
-      return;
-    }
-    echoSuppressionDepth.set(windowId, depth - 1);
+  // Each overlapping update suppresses its own echo until its receipt. Keep
+  // their identities so a drain can't inherit a later update's lifetime.
+  type Receipt = { readonly projection: boolean };
+  const updates = new Map<string, Set<Receipt>>();
+  const suppressEcho = (
+    windowId: string,
+    projection: boolean,
+  ): (() => void) => {
+    const pending = updates.get(windowId) ?? new Set<Receipt>();
+    const receipt = { projection };
+    pending.add(receipt);
+    updates.set(windowId, pending);
+    return () => {
+      pending.delete(receipt);
+      if (pending.size === 0) updates.delete(windowId);
+    };
   };
 
   bridge.handleInvoke(RunnerHostInvoke.perWindowStateGet, (event) => {
@@ -83,13 +78,13 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
 
   bridge.handleInvoke(
     RunnerHostInvoke.perWindowStateUpdate,
-    async (event, patch: unknown) => {
+    async (event, patch: unknown, source: unknown) => {
       const windowId = bridge.resolveSenderWindowId(event);
       if (windowId === null) {
         log.warn("[runner-ipc] perWindowState.update from unknown window", {});
         return;
       }
-      beginEchoSuppression(windowId);
+      const release = suppressEcho(windowId, source === "projection");
       try {
         return await answerUnwritten(
           bridge.perWindowState.update(
@@ -98,10 +93,23 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
           ),
         );
       } finally {
-        endEchoSuppression(windowId);
+        release();
       }
     },
   );
+
+  bridge.handleInvoke(RunnerHostInvoke.perWindowStateRequestWrite, (event) => {
+    const windowId = bridge.resolveSenderWindowId(event);
+    if (windowId === null) return;
+    const pending = updates.get(windowId);
+    if (pending === undefined) return;
+    // Tab layout and other independent writers use the same update handler.
+    const awaited = [...pending].filter((update) => update.projection);
+    if (awaited.length === 0) return;
+    bridge.perWindowState.requestWrite(() =>
+      awaited.some((update) => pending.has(update)),
+    );
+  });
 
   bridge.handleInvoke(RunnerHostInvoke.perWindowStateClear, async (event) => {
     const windowId = bridge.resolveSenderWindowId(event);
@@ -109,38 +117,32 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
       log.warn("[runner-ipc] perWindowState.clear from unknown window", {});
       return;
     }
+    // The accepted Clear emptied the pressing window and every window's drafts.
+    // Replaying this delayed renderer call could erase a later account's work.
+    if (bridge.perWindowState.requiresLandingAdmission()) return;
     const current = bridge.perWindowState.get(windowId);
     const { revision: _revision, ...empty } = createEmptyPerWindowSnapshot();
-    const {
-      landingDrafts: _drafts,
-      activeLandingDraftId: _activeDraft,
-      ...neutral
-    } = empty;
     const canvasByTabId = Object.fromEntries(
       Object.keys(current.canvasByTabId).map((key) => [key, null]),
     );
     // Clearing local data leaves the native window open and restorable.
-    beginEchoSuppression(windowId);
+    const release = suppressEcho(windowId, false);
     try {
       const answer = await answerUnwritten(
         bridge.perWindowState.update(windowId, {
-          ...(bridge.perWindowState.requiresLandingAdmission()
-            ? neutral
-            : empty),
+          ...empty,
           canvasByTabId,
-          organizationLayoutRevision: current.organizationLayoutRevision,
         }),
       );
       return answer !== undefined && "unwritten" in answer ? answer : undefined;
     } finally {
-      endEchoSuppression(windowId);
+      release();
     }
   });
 
   const onPerWindowStateChange = (change: PerWindowStateChange): void => {
     // Don't bounce a window's own update back to it (see suppress note above).
-    if (change.origin === "update" && echoSuppressionDepth.has(change.windowId))
-      return;
+    if (change.origin === "update" && updates.has(change.windowId)) return;
     // A `clear` is a window-teardown wipe. Never push its empty snapshot to a
     // renderer: for a genuinely-closed window the send would no-op anyway, but a
     // window that dropped from the registry snapshot while its BrowserWindow is

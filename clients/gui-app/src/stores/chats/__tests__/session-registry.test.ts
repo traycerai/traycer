@@ -52,6 +52,7 @@ function createHandle(epicId: string, chatId: string) {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => {
           closeCount += 1;
         },
@@ -607,6 +608,7 @@ describe("ChatSessionRegistry", () => {
             draftBlobBridgeSupported: () => false,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           };
         },
@@ -629,7 +631,6 @@ describe("ChatSessionRegistry", () => {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       };
       stream.onConnectionStatus("open", null, null, null);
       stream.onSnapshot({
@@ -1023,6 +1024,55 @@ describe("ChatSessionRegistry", () => {
     expect(registry.peek("epic-1", "chat-c", HOST)).toBe(c.handle);
   });
 
+  function releaseAtWarmCap() {
+    const registry = new ChatSessionRegistry({
+      idleTtlMs: TTL_MS,
+      maxWarmSessions: 1,
+    });
+    const oldest = createHandle("epic-1", "chat-oldest");
+    const next = createHandle("epic-1", "chat-next");
+    const oldestTarget = {
+      epicId: "epic-1",
+      chatId: "chat-oldest",
+      hostId: HOST,
+      scopeKey: SCOPE,
+    };
+    registry.acquire(oldestTarget, () => oldest.handle);
+    registry.release("epic-1", "chat-oldest", HOST);
+    registry.acquire(
+      { ...oldestTarget, chatId: "chat-next" },
+      () => next.handle,
+    );
+    registry.releaseHandle("epic-1", "chat-next", HOST, next.handle);
+    return { registry, oldestTarget, oldest, next };
+  }
+
+  it("lets a same-turn acquire reclaim the oldest warm chat before enforcing the cap", async () => {
+    const { registry, oldestTarget, oldest, next } = releaseAtWarmCap();
+    const recreateOldest = vi.fn(
+      () => createHandle("epic-1", "chat-oldest").handle,
+    );
+    const reacquired = registry.acquire(oldestTarget, recreateOldest);
+    await Promise.resolve();
+
+    expect(reacquired).toBe(oldest.handle);
+    expect(recreateOldest).not.toHaveBeenCalled();
+    expect(registry.peek("epic-1", "chat-next", HOST)).toBe(next.handle);
+    expect(oldest.closeCount()).toBe(0);
+    expect(next.closeCount()).toBe(0);
+  });
+
+  it("evicts the oldest chat if the same turn leaves the warm pool over cap", async () => {
+    const { registry, oldest, next } = releaseAtWarmCap();
+    expect(oldest.closeCount()).toBe(0);
+    await Promise.resolve();
+
+    expect(oldest.closeCount()).toBe(1);
+    expect(next.closeCount()).toBe(0);
+    expect(registry.peek("epic-1", "chat-oldest", HOST)).toBeNull();
+    expect(registry.peek("epic-1", "chat-next", HOST)).toBe(next.handle);
+  });
+
   it("does not evict lease-free active sessions to satisfy the warm cap", () => {
     const registry = new ChatSessionRegistry({
       idleTtlMs: TTL_MS,
@@ -1334,7 +1384,7 @@ describe("ChatSessionRegistry on a sandbox host", () => {
     const { registry, owned } = acquireOn(SANDBOX_HOST);
     expect(owned.closeCount()).toBe(0);
 
-    registry.release("epic-1", "chat-1", SANDBOX_HOST);
+    registry.releaseHandle("epic-1", "chat-1", SANDBOX_HOST, owned.handle);
 
     expect(owned.closeCount()).toBe(1);
     expect(registry.peek("epic-1", "chat-1", SANDBOX_HOST)).toBeNull();

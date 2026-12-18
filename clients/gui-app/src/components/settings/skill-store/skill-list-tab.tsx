@@ -1,23 +1,14 @@
-import {
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import {
-  useQueryClient,
-  type QueryKey,
-  type UseQueryResult,
-} from "@tanstack/react-query";
-import { Lock, Search } from "lucide-react";
-import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
+import type { ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
-import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
+import type { ResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   InputGroup,
@@ -25,156 +16,115 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  useConfirmedSkillList,
-  type SkillListAnswer,
-} from "@/hooks/skill-store/use-skill-store-reads";
-import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
+  type Author,
   type ListedSkill,
-  type SkillWithCopy,
+  type SkillList,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   FROZEN_LOCK_TOOLTIP,
   WAITING_FOR_AN_ADMIN,
+  authorIsAgent,
   authorName,
-  sayChangedWhileLooking,
+  authorWhere,
+  reachesWholeEnvironment,
+  requestWords,
 } from "@/lib/skill-store/skill-store-words";
+import { skillsPickName, type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import {
-  skillReviewStillAsked,
-  type SkillReviewIntent,
-} from "@/stores/tabs/settings-open-intent-store";
+import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
+import type { OpenOverList } from "./skill-open-selection";
 import { InfoTip } from "./info-tip";
 import {
-  LEVEL_FILTERS,
-  levelCounts,
-  levelFilterLabel,
-  rowsShown,
-  skillRows,
-  waitingLines,
-  type LevelFilter,
-  type ShownRow,
-  type SkillRow,
+  FROM_TRAYCER,
+  listedRows,
+  rowMatches,
+  type ListRow,
+  type PickList,
+  type SubGroup,
   type WaitingLine,
 } from "./skill-list-model";
-import { ReviewHistoryEntry } from "./review-history-entry";
-import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
-import { SkillDialog } from "./skill-dialog";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillWaitingDot } from "./skill-waiting-dot";
+import type { PickListing, ShippedRead } from "./use-pick-listing";
 
 /**
- * What is open over the list. Only which: the entry is looked up in the list
- * each time it is read. `gone`: it left the list without the person acting
- * on it, which the page says once.
- */
-type OpenOverList =
-  | { readonly kind: "skill"; readonly skillId: string }
-  | {
-      readonly kind: "review";
-      readonly skillId: string;
-      readonly version: string;
-      readonly standIn: ConfirmedStandIn | null;
-    }
-  | { readonly kind: "gone" };
-
-/**
- * The entry a review from the bell was confirmed on, shown while the page
- * still has the read it had then: the confirmed list reaches the page a
- * moment after the confirmation answers.
- */
-interface ConfirmedStandIn {
-  readonly skill: ListedSkill;
-  readonly over: readonly ListedSkill[];
-  readonly updateCount: number;
-}
-
-type ShownOverList =
-  | { readonly kind: "skill"; readonly skill: SkillWithCopy }
-  | {
-      readonly kind: "review";
-      readonly skill: ListedSkill;
-      readonly change: WaitingChange;
-    };
-
-function shownOverList(
-  open: OpenOverList | null,
-  skills: readonly ListedSkill[],
-  updateCount: number,
-): ShownOverList | null {
-  if (open === null || open.kind === "gone") return null;
-  const listed = skills.find((entry) => entry.skillId === open.skillId);
-  if (open.kind === "skill")
-    return listed?.inUse ? { kind: "skill", skill: listed } : null;
-  const hasVersion = (entry: WaitingChange): boolean =>
-    entry.version === open.version;
-  const change = listed?.waiting.find(hasVersion);
-  if (listed !== undefined && change !== undefined)
-    return { kind: "review", skill: listed, change };
-  const standIn = open.standIn;
-  if (standIn?.over !== skills || standIn.updateCount !== updateCount)
-    return null;
-  const confirmedChange = standIn.skill.waiting.find(hasVersion);
-  return confirmedChange === undefined
-    ? null
-    : { kind: "review", skill: standIn.skill, change: confirmedChange };
-}
-
-/**
- * The Skills tab: the store's skills that apply in this environment, from the
- * page's list. A read that fails keeps the last list on screen, with what is
- * open over it; the failure is said only when there is nothing to show, or
- * when the store refused the person the environment.
+ * The Skills tab: Needs approval, the search and the pick's three groups. A
+ * read that fails keeps the last list on screen, with what is open over it;
+ * the failure is said only when there is nothing to show.
  */
 export function SkillListTab(props: {
-  readonly environmentId: string;
-  readonly list: UseQueryResult<SkillListAnswer>;
-  readonly listKey: QueryKey;
-  /** The review the bell asked this visit to open, until it is answered. */
-  readonly review: SkillReviewIntent | null;
-  readonly onReviewAnswered: (reviewId: number) => void;
-  readonly filter: LevelFilter;
+  readonly pick: SkillsPick;
+  readonly list: UseQueryResult<SkillList | null>;
+  readonly listing: PickListing;
+  /** The list or Deleted could not be read; said beside the last list, or alone with none. */
+  readonly failed: boolean;
+  readonly onRetry: () => void;
   readonly search: string;
-  readonly onFilter: (filter: LevelFilter) => void;
   readonly onSearch: (search: string) => void;
+  readonly onPick: (pick: SkillsPick) => void;
+  readonly onOpen: (selection: OpenOverList) => void;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
 }): ReactNode {
-  const { list } = props;
-  const name = useConfigurationName();
-  const queryClient = useQueryClient();
-  const subscribe = useQueryEntrySubscribe(props.listKey);
-  // Equal answers can share a data reference and timestamp. Read the
-  // update count and the displayed data from the same cache state.
-  const state = useSyncExternalStore(subscribe, () =>
-    queryClient.getQueryState<SkillListAnswer>(props.listKey),
+  const { list, listing } = props;
+  const readFailure = (
+    <TeamReadFailed
+      message={skillsReadFailed(props.pick.environment.name)}
+      onRetry={props.onRetry}
+    />
   );
-  if (state?.data !== undefined && state.data !== null)
+  if (
+    list.data !== undefined &&
+    list.data !== null &&
+    listing.list !== undefined
+  )
     return (
-      <SkillList
-        environmentId={props.environmentId}
-        skills={state.data.skills}
-        updateCount={state.dataUpdateCount}
-        review={props.review}
-        onReviewAnswered={props.onReviewAnswered}
-        filter={props.filter}
-        search={props.search}
-        onFilter={props.onFilter}
-        onSearch={props.onSearch}
-      />
+      <div className="flex flex-col gap-4">
+        {/* A failed re-read of the list or Deleted keeps the last list, with
+            Retry beside it: built-in actions stay off until both read again. */}
+        {props.failed ? readFailure : null}
+        <NeedsApproval
+          lines={listing.list.waiting}
+          reviewer={list.data.reviewer}
+          onOpenSkill={props.onOpenSkill}
+          onOpenReview={(skillId, version) =>
+            props.onOpen({ kind: "review", skillId, version })
+          }
+        />
+        <SkillSearch value={props.search} onChange={props.onSearch} />
+        <div
+          aria-label="Skills"
+          className="@container/skills flex flex-col overflow-hidden rounded-lg border border-border/60"
+        >
+          {props.search.trim() === "" ? (
+            <PickGroups
+              pick={props.pick}
+              list={listing.list.groups}
+              shipped={listing.shipped}
+              onPick={props.onPick}
+              onOpen={props.onOpen}
+            />
+          ) : (
+            <>
+              <SearchedRows
+                list={listing.list.groups}
+                search={props.search}
+                onOpen={props.onOpen}
+              />
+              {/* Built-ins not yet read are not searched; say so, with its Retry. */}
+              <ShippedState
+                shipped={listing.shipped}
+                environmentName={props.pick.environment.name}
+              />
+            </>
+          )}
+        </div>
+      </div>
     );
-  if (state?.data === null || state?.status === "error")
-    return (
-      <TeamReadFailed
-        message={skillsReadFailed(name)}
-        onRetry={() => void list.refetch()}
-      />
-    );
+  if (props.failed) return readFailure;
   return (
     <p role="status" className="flex items-center">
       <MutedAgentSpinner />
@@ -182,228 +132,466 @@ export function SkillListTab(props: {
   );
 }
 
-function SkillList(props: {
-  readonly environmentId: string;
-  readonly skills: readonly ListedSkill[];
-  readonly updateCount: number;
-  readonly review: SkillReviewIntent | null;
-  readonly onReviewAnswered: (reviewId: number) => void;
-  readonly filter: LevelFilter;
-  readonly search: string;
-  readonly onFilter: (filter: LevelFilter) => void;
-  readonly onSearch: (search: string) => void;
+function SkillSearch(props: {
+  readonly value: string;
+  readonly onChange: (value: string) => void;
 }): ReactNode {
-  const personal = useConfigurationIsPersonal();
-  // What is open resets with this tab. The query and the level live on the
-  // page, so a trip through Deleted keeps them.
-  const [open, setOpen] = useState<OpenOverList | null>(null);
-  useAskedReview(
-    props.environmentId,
-    props.review,
-    (skill, version) =>
-      setOpen({
-        kind: "review",
-        skillId: skill.skillId,
-        version,
-        standIn: { skill, over: props.skills, updateCount: props.updateCount },
-      }),
-    props.onReviewAnswered,
-  );
-  const rows = useMemo(
-    () => skillRows(props.skills, personal),
-    [props.skills, personal],
-  );
-  const shown = useMemo(
-    () => rowsShown(rows, props.filter, props.search),
-    [rows, props.filter, props.search],
-  );
-  const shownOver = shownOverList(open, props.skills, props.updateCount);
-  const openSkillId =
-    open === null || open.kind === "gone" ? null : open.skillId;
-  const ownWriteOnItsWay = useSkillWriteOnItsWay(openSkillId);
-  // An open skill or change that left the list was settled, removed or
-  // changed. While the person's own write on it is on its way, that write is
-  // why, and it goes quietly; otherwise it changed elsewhere, and is said.
-  if (openSkillId !== null && shownOver === null)
-    setOpen(ownWriteOnItsWay ? null : { kind: "gone" });
-  useEffect(() => {
-    if (open?.kind === "gone") sayChangedWhileLooking();
-  }, [open]);
-  const close = (): void => setOpen(null);
-  // A phone whose Back steps through history, rather than asking the app.
-  const phone = useIsMobileViewport();
-  const systemBack = useRunnerHostOrNull()?.systemBack ?? null;
-  const backStepsHistory = phone && systemBack === null;
   return (
-    <div className="flex flex-col gap-4">
-      <NeedsApproval
-        skills={props.skills}
-        personal={personal}
-        onOpenSkill={(skillId) => setOpen({ kind: "skill", skillId })}
-        onOpenReview={(skillId, version) =>
-          setOpen({ kind: "review", skillId, version, standIn: null })
+    <InputGroup className="h-8 w-full sm:max-w-60">
+      <InputGroupAddon align="inline-start">
+        <Search className="size-3.5" aria-hidden />
+      </InputGroupAddon>
+      <InputGroupInput
+        type="search"
+        value={props.value}
+        onChange={(event) => props.onChange(event.target.value)}
+        placeholder="Search skills"
+        aria-label="Search skills"
+        autoComplete="off"
+        spellCheck={false}
+      />
+    </InputGroup>
+  );
+}
+
+/** The three groups, each heading with its line, in the words of the pick. */
+function PickGroups(props: {
+  readonly pick: SkillsPick;
+  readonly list: PickList;
+  readonly shipped: ShippedRead;
+  readonly onPick: (pick: SkillsPick) => void;
+  readonly onOpen: (selection: OpenOverList) => void;
+}): ReactNode {
+  const { pick, list } = props;
+  const name = skillsPickName(pick);
+  const whole = pick.kind === "environment";
+  return (
+    <>
+      <GroupHeading
+        text={whole ? `For all of ${name}` : `For ${name}`}
+        help={
+          pick.kind === "bot"
+            ? `Skills only ${name} uses.`
+            : `Skills every agent in ${name} uses.`
         }
       />
-      <div className="flex flex-wrap items-center gap-2">
-        <InputGroup className="h-8 w-full sm:max-w-60">
-          <InputGroupAddon align="inline-start">
-            <Search className="size-3.5" aria-hidden />
-          </InputGroupAddon>
-          <InputGroupInput
-            type="search"
-            value={props.search}
-            onChange={(event) => props.onSearch(event.target.value)}
-            placeholder="Search skills"
-            aria-label="Search skills"
-            autoComplete="off"
-            spellCheck={false}
+      {list.own.length === 0 ? (
+        <p className="px-3 py-2.5 text-ui-xs text-muted-foreground">
+          Nothing here yet.
+        </p>
+      ) : (
+        <Rows rows={list.own} onOpen={props.onOpen} />
+      )}
+      {list.inside.length === 0 ? null : (
+        <>
+          <GroupHeading
+            text={
+              whole
+                ? `For specific tasks and bots in ${name}`
+                : `For specific bots in ${name}`
+            }
+            help={`Skills that only specific ${whole ? "tasks or bots" : "bots"} in ${name} use.`}
           />
-        </InputGroup>
-        <LevelPills
-          filter={props.filter}
-          counts={levelCounts(rows)}
-          personal={personal}
-          onChange={props.onFilter}
-        />
-      </div>
-      <div
-        aria-label="Skills"
-        className="@container/skills flex flex-col overflow-hidden rounded-lg border border-border/60"
-      >
-        <SkillRows
-          rows={rows}
-          shown={shown}
-          skills={props.skills}
-          onOpen={(skillId) => setOpen({ kind: "skill", skillId })}
-        />
-      </div>
-      {shownOver?.kind === "skill" ? (
-        <SkillDialog
-          environmentId={props.environmentId}
-          skill={shownOver.skill}
-          onClose={close}
-          onReview={(change) =>
-            setOpen({
-              kind: "review",
-              skillId: shownOver.skill.skillId,
-              version: change.version,
-              standIn: null,
-            })
-          }
-        />
-      ) : null}
-      {shownOver?.kind === "review" ? (
-        <SkillChangeReviewDialog
-          environmentId={props.environmentId}
-          skill={shownOver.skill}
-          change={shownOver.change}
-          onClose={close}
-        />
-      ) : null}
-      {shownOver?.kind === "review" && backStepsHistory ? (
-        <ReviewHistoryEntry onBack={close} />
-      ) : null}
-    </div>
+          {list.inside.map((group) => (
+            <SubGroupRows
+              key={group.key}
+              group={group}
+              notice={null}
+              onPick={props.onPick}
+              onOpen={props.onOpen}
+            />
+          ))}
+        </>
+      )}
+      {list.outside.length === 0 ? null : (
+        <>
+          <GroupHeading
+            text={`From outside ${name}`}
+            help={`Skills that reach ${name} from somewhere else.`}
+          />
+          {list.outside.map((group) => (
+            <SubGroupRows
+              key={group.key}
+              group={group}
+              notice={
+                group.key === FROM_TRAYCER ? (
+                  <ShippedState
+                    shipped={props.shipped}
+                    environmentName={pick.environment.name}
+                  />
+                ) : null
+              }
+              onPick={props.onPick}
+              onOpen={props.onOpen}
+            />
+          ))}
+        </>
+      )}
+    </>
   );
 }
 
-/**
- * Opens the review the bell asked this visit for once a list read that
- * starts here, after the press, confirms this person still reviews that
- * waiting version (`useConfirmedSkillList`). A read already on its way is
- * dropped, not used. A current list without that version says the change
- * went; a read that fails or is itself dropped opens nothing. A newer press,
- * leaving Skills, or a pick or another account since the press drops the
- * answer too.
- */
-function useAskedReview(
-  environmentId: string,
-  review: SkillReviewIntent | null,
-  openReview: (skill: ListedSkill, version: string) => void,
-  onAnswered: (reviewId: number) => void,
-): void {
-  const confirm = useConfirmedSkillList(environmentId);
-  const confirmPress = useEffectEvent(confirm);
-  const stillAsked = useEffectEvent(
-    (asked: SkillReviewIntent) =>
-      review?.id === asked.id && skillReviewStillAsked(asked),
-  );
-  const answer = useEffectEvent(
-    (asked: SkillReviewIntent, list: SkillListAnswer | undefined) => {
-      // A newer press or leaving Skills has replaced this one before the
-      // effect that asked for it was cleaned up: its answer says nothing.
-      if (review?.id !== asked.id) return;
-      onAnswered(asked.id);
-      if (!skillReviewStillAsked(asked) || list === undefined || list === null)
-        return;
-      const { skillId, version } = asked.review;
-      const skill = list.skills.find((entry) => entry.skillId === skillId);
-      if (
-        skill?.reviewer === true &&
-        skill.waiting.some((change) => change.version === version)
-      )
-        openReview(skill, version);
-      else sayChangedWhileLooking();
-    },
-  );
-  useEffect(() => {
-    if (review === null) return undefined;
-    let current = true;
-    void confirmPress(review.id, () => current && stillAsked(review)).then(
-      (list) => {
-        if (current) answer(review, list);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [review]);
-}
-
-function LevelPills(props: {
-  readonly filter: LevelFilter;
-  readonly counts: Readonly<Record<LevelFilter, number>>;
-  readonly personal: boolean;
-  readonly onChange: (filter: LevelFilter) => void;
+function GroupHeading(props: {
+  readonly text: string;
+  readonly help: string;
 }): ReactNode {
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {LEVEL_FILTERS.map((filter) => (
-        <Button
-          key={filter}
-          type="button"
-          variant="muted-outline"
-          size="pill"
-          aria-pressed={props.filter === filter}
-          onClick={() => props.onChange(filter)}
-        >
-          <span className="text-foreground">
-            {levelFilterLabel(filter, props.personal)}
-          </span>
-          <span className="tabular-nums">{props.counts[filter]}</span>
-        </Button>
-      ))}
+    <div className="flex items-center gap-1.5 border-t border-border/60 bg-foreground/3 px-3 pt-3 pb-1.5 text-ui-xs font-semibold first:border-t-0">
+      {props.text}
+      <InfoTip label={props.help} mark="info" side="bottom" />
     </div>
   );
 }
 
 /**
- * The strip of changes waiting on the environment's skills, shown only while
+ * A task's, a bot's or a source's rows under its name. A name that names a
+ * task, a bot or an environment picks it, so the page shows that place's
+ * view without leaving Settings.
+ */
+function SubGroupRows(props: {
+  readonly group: SubGroup;
+  /** Said under the rows: why Traycer's built-ins are not all listed. */
+  readonly notice: ReactNode;
+  readonly onPick: (pick: SkillsPick) => void;
+  readonly onOpen: (selection: OpenOverList) => void;
+}): ReactNode {
+  const { group } = props;
+  const { picks } = group;
+  return (
+    <>
+      <div className="border-t border-border/60 px-3 pt-2.5 pb-1 pl-6 text-ui-xs font-semibold text-muted-foreground">
+        {picks === null ? (
+          group.heading
+        ) : (
+          <Button
+            type="button"
+            variant="plain-link"
+            size="inline-xs"
+            onClick={() => props.onPick(picks)}
+          >
+            {picks.kind === "bot" ? (
+              <BotMascot
+                chatId={picks.chatId}
+                appearance={picks.appearance}
+                size={14}
+              />
+            ) : null}
+            {group.heading}
+            <ChevronRight data-icon="inline-end" aria-hidden />
+          </Button>
+        )}
+      </div>
+      <Rows rows={group.rows} onOpen={props.onOpen} />
+      {props.notice}
+    </>
+  );
+}
+
+/** Under Traycer's built-ins: why the app's own are not listed, while they are not. */
+function ShippedState(props: {
+  readonly shipped: ShippedRead;
+  readonly environmentName: string;
+}): ReactNode {
+  const { shipped } = props;
+  if (shipped.kind === "listed") return null;
+  return (
+    <div className="border-t border-border/60 px-3 py-2.5">
+      {shipped.kind === "reading" ? <MutedAgentSpinner /> : null}
+      {/* The rest of the page is read from the cloud and needs no computer;
+          only Traycer's built-ins come from one. So this says when they
+          show, and sends nobody off to start a computer for them. */}
+      {shipped.kind === "needs-host" ? (
+        <p role="status" className="text-ui-sm text-muted-foreground">
+          Built-in skills show when a computer in {props.environmentName} is
+          online.
+        </p>
+      ) : null}
+      {shipped.kind === "failed" ? (
+        <TeamReadFailed
+          message={skillsReadFailed(props.environmentName)}
+          onRetry={shipped.retry}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** While the search has text: the rows it leaves, each once, without headings. */
+function SearchedRows(props: {
+  readonly list: PickList;
+  readonly search: string;
+  readonly onOpen: (selection: OpenOverList) => void;
+}): ReactNode {
+  const seen = new Set<string>();
+  const rows = listedRows(props.list).filter((row) => {
+    if (seen.has(row.key) || !rowMatches(row, props.search)) return false;
+    seen.add(row.key);
+    return true;
+  });
+  if (rows.length === 0)
+    return (
+      <p className="px-3 py-4 text-ui-sm text-muted-foreground">
+        No skills match.
+      </p>
+    );
+  return <Rows rows={rows} onOpen={props.onOpen} />;
+}
+
+function Rows(props: {
+  readonly rows: readonly ListRow[];
+  readonly onOpen: (selection: OpenOverList) => void;
+}): ReactNode {
+  return props.rows.map((row) => (
+    <SkillListEntry
+      key={row.key}
+      row={row}
+      onOpen={() => props.onOpen(row.opens)}
+    />
+  ));
+}
+
+/**
+ * A row opens its skill wherever it is pressed; it holds no other control.
+ * Wide, the name's column is as wide on every row, so the descriptions start
+ * together. Under 28rem the name keeps the row's width beside who changed it,
+ * and the description and the chips each take a line of their own.
+ */
+function SkillListEntry(props: {
+  readonly row: ListRow;
+  readonly onOpen: () => void;
+}): ReactNode {
+  const { row } = props;
+  const justAdded = useJustAddedSkillStore(
+    (state) => row.skill !== null && state.skillId === row.skill.skillId,
+  );
+  return (
+    <button
+      type="button"
+      onClick={props.onOpen}
+      className={cn(
+        justAdded && "skill-row-added",
+        "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,min(24%,12rem))] @min-[28rem]/skills:py-0",
+      )}
+    >
+      <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
+        {row.waiting.length === 0 ? null : (
+          <SkillWaitingDot
+            fromTraycer={row.waiting.some((change) => change.by.traycer)}
+          />
+        )}
+        <span
+          className={cn(
+            "truncate",
+            row.notInUse !== null && "text-muted-foreground",
+          )}
+        >
+          {row.name}
+        </span>
+        {row.frozen ? (
+          <TooltipWrapper
+            label={FROZEN_LOCK_TOOLTIP}
+            side="top"
+            sideOffset={undefined}
+            align="center"
+          >
+            <Lock
+              role="img"
+              aria-label="Frozen"
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+          </TooltipWrapper>
+        ) : null}
+      </span>
+      <span className="col-span-2 col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
+        {row.descriptionLine}
+      </span>
+      <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
+        {row.notInUse === null ? null : (
+          <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
+        )}
+        {row.builtIn === null ? null : (
+          <>
+            <TextChip text="Built-in" tooltip="Shipped with the app." />
+            {row.builtIn.customized ? (
+              <TextChip
+                text="Customized"
+                tooltip="This environment has its own version. Traycer's updates wait for approval."
+              />
+            ) : null}
+          </>
+        )}
+        {/* A built-in says only where it reaches less or more than all of its environment. */}
+        {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
+          <SkillPlaceChip places={row.places} owner={row.owner} />
+        )}
+      </span>
+      <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
+        {row.lastChange === null ? (
+          <TooltipWrapper
+            label="Shipped with the app."
+            side="top"
+            sideOffset={undefined}
+            align="end"
+          >
+            <span className="text-ui-xs text-muted-foreground">Traycer</span>
+          </TooltipWrapper>
+        ) : (
+          <ChangedBy
+            event="Last changed"
+            by={row.lastChange.by}
+            at={row.lastChange.at}
+          />
+        )}
+      </span>
+    </button>
+  );
+}
+
+function TextChip(props: {
+  readonly text: string;
+  readonly tooltip: string;
+}): ReactNode {
+  return (
+    <TooltipWrapper
+      label={props.tooltip}
+      side="top"
+      sideOffset={undefined}
+      align="end"
+    >
+      <Badge variant="muted" className="shrink-0">
+        {props.text}
+      </Badge>
+    </TooltipWrapper>
+  );
+}
+
+/** The "not in use" mark: another skill of this name wins for every agent this one reaches. */
+function NotInUse(props: {
+  readonly row: ListRow;
+  readonly usedInstead: ListedSkill | null;
+}): ReactNode {
+  const { usedInstead, row } = props;
+  const line =
+    usedInstead === null ||
+    usedInstead.owner.name === null ||
+    (usedInstead.owner.kind === row.owner.kind &&
+      usedInstead.owner.name === row.owner.name)
+      ? "Another skill with this name is used instead."
+      : `${usedInstead.owner.name}'s ${skillName(usedInstead)} is used instead.`;
+  return (
+    <TooltipWrapper label={line} side="top" sideOffset={undefined} align="end">
+      <span className="shrink-0 text-ui-xs text-muted-foreground">
+        not in use
+        <span className="sr-only"> {line}</span>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
+/**
+ * Who did something to a skill and how long ago: on a row, who made the text
+ * in use, which a first reader would otherwise take for whoever created the
+ * skill, so the tooltip says which `event` it was, and where an agent works.
+ * A leaf, so the minute clock repaints only this.
+ */
+export function ChangedBy(props: {
+  readonly event: "Last changed" | "Removed";
+  readonly by: Author | null;
+  readonly at: number;
+}): ReactNode {
+  const age = useCompactRelativeTime(props.at);
+  const when = age === "now" ? "just now" : `${age} ago`;
+  if (props.by === null)
+    return (
+      <span className="text-ui-xs text-muted-foreground tabular-nums">
+        {age}
+      </span>
+    );
+  const where = authorWhere(props.by);
+  const said = `${props.event} by ${authorName(props.by)}, ${when}.${where === null ? "" : ` ${where}`}`;
+  // The sentence is also the byline's accessible text: a row is one button,
+  // so a keyboard never lands on the tooltip's trigger inside it.
+  return (
+    <TooltipWrapper label={said} side="top" sideOffset={undefined} align="end">
+      <span className="flex min-w-0 items-center text-ui-xs whitespace-nowrap text-muted-foreground">
+        <span aria-hidden className="flex min-w-0 items-center">
+          <AuthorName
+            author={props.by}
+            words={authorName(props.by)}
+            chatMark={props.event === "Last changed"}
+          />
+          <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
+        </span>
+        <span className="sr-only">{said}</span>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
+/**
+ * Words led by an author's name, with the bot mark before them when an agent,
+ * a bot or its worker, made it; a long one is cut at its end. `chatMark`: a
+ * skill's last change draws instead the mark the app gives that agent's chat
+ * where it names a task's chats (`authorChatMark`), keeping the bot mark for
+ * an agent that has none.
+ */
+function AuthorName(props: {
+  readonly author: Author;
+  readonly words: string;
+  readonly chatMark: boolean;
+}): ReactNode {
+  const agentMark = authorIsAgent(props.author) ? (
+    <Bot className="size-3 shrink-0" aria-hidden />
+  ) : null;
+  return (
+    <span className="flex min-w-0 items-center gap-0.5">
+      {props.chatMark ? (
+        <ResolvedTaskChatMarkIcon
+          mark={authorChatMark(props.author)}
+          className="size-3"
+          fallback={agentMark}
+          mascotSize={12}
+        />
+      ) : (
+        agentMark
+      )}
+      <span className="min-w-0 truncate">{props.words}</span>
+    </span>
+  );
+}
+
+/**
+ * The mark the app gives the chat of the agent that made it: its bot's sprite
+ * in the bot's saved look, a thread's mark, or a worker's mark. Null for a
+ * person and Traycer, an agent whose computer did not say what it is, and a
+ * bot this person cannot open, whose look they are not told, or whose chat a
+ * server from before it was sent leaves out.
+ */
+function authorChatMark(author: Author): ResolvedTaskChatMark | null {
+  const { agent, bot } = author;
+  if (agent?.kind === "worker") return { kind: "agent" };
+  if (agent?.kind === "agent") return null;
+  if (agent !== null && agent.botChatId !== null) return { kind: "thread" };
+  if (bot === null || bot.chatId === null || bot.name === null) return null;
+  return { kind: "bot", chatId: bot.chatId, appearance: bot.appearance };
+}
+
+/**
+ * The strip of changes waiting on the skills the pick lists, shown only while
  * one waits. Its reviewer reviews a change; anyone else may view it.
  */
 function NeedsApproval(props: {
-  readonly skills: readonly ListedSkill[];
-  readonly personal: boolean;
-  readonly onOpenSkill: (skillId: string) => void;
+  readonly lines: readonly WaitingLine[];
+  readonly reviewer: boolean;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onOpenReview: (skillId: string, version: string) => void;
 }): ReactNode {
-  const lines = waitingLines(props.skills);
+  const { lines } = props;
   if (lines.length === 0) return null;
-  const decides = whoDecides(lines, props.personal);
   return (
     <section
       aria-label="Needs approval"
-      className="flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
+      className="@container/approval flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
     >
       <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
         Needs approval
@@ -414,16 +602,19 @@ function NeedsApproval(props: {
           corner={null}
           noun="waiting"
         />
-        {decides === null ? null : (
-          <InfoTip label={decides} mark="info" side="top" />
-        )}
+        <InfoTip
+          label={props.reviewer ? "Any admin can decide." : "An admin decides."}
+          mark="info"
+          side="top"
+        />
       </div>
       {lines.map((line) => (
         <WaitingLineRow
           key={`${line.skill.skillId}:${line.change.version}`}
           skill={line.skill}
           change={line.change}
-          onOpenSkill={() => props.onOpenSkill(line.skill.skillId)}
+          opens={line.opens}
+          onOpenSkill={() => props.onOpenSkill(line.skill, line.change.version)}
           onOpenReview={() =>
             props.onOpenReview(line.skill.skillId, line.change.version)
           }
@@ -433,48 +624,48 @@ function NeedsApproval(props: {
   );
 }
 
-/** The strip's mark, in a team's environment only: in a person's own each line already says who decides. */
-function whoDecides(
-  lines: readonly WaitingLine[],
-  personal: boolean,
-): string | null {
-  if (personal) return null;
-  return lines.some((line) => line.skill.reviewer)
-    ? "Any admin can decide."
-    : "An admin decides.";
-}
-
 function WaitingLineRow(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly opens: WaitingLine["opens"];
   readonly onOpenSkill: () => void;
   readonly onOpenReview: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
   const name = skillName(props.skill);
+  const words = requestWords(props.skill, props.change);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-      <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-        {/* A new skill that only waits has no skill to open, only its change. */}
-        {props.skill.inUse === null ? (
-          <span className="max-w-full min-w-0 truncate font-medium">
-            {name}
+      {/* Below the list rows' breakpoint, Review or View goes under this, so
+          the line has the row's whole width. */}
+      <span className="flex min-w-0 max-w-full grow basis-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 @min-[28rem]/approval:basis-0">
+        <Button
+          type="button"
+          variant="plain-link"
+          size="inline"
+          className="max-w-full min-w-0"
+          onClick={
+            props.opens === "skill" ? props.onOpenSkill : props.onOpenReview
+          }
+        >
+          <span className="truncate">{name}</span>
+        </Button>
+        {/* A long skill name takes the line and this drops under it. Who
+            asked and the place are one string cut at its end, so the place
+            gives way before the name, and what the change does and when
+            always show. */}
+        <span className="flex max-w-full min-w-0 items-center overflow-hidden whitespace-nowrap text-muted-foreground">
+          <span className="shrink-0">{words.action}&nbsp;·&nbsp;</span>
+          {/* Never cut to nothing: the bot mark or an ellipsis stays between
+              the two separators. */}
+          <span className="flex min-w-4 overflow-hidden">
+            <AuthorName
+              author={props.change.by}
+              words={words.from}
+              chatMark={false}
+            />
           </span>
-        ) : (
-          <Button
-            type="button"
-            variant="plain-link"
-            size="inline"
-            className="max-w-full min-w-0"
-            onClick={props.onOpenSkill}
-          >
-            <span className="truncate">{name}</span>
-          </Button>
-        )}
-        {/* Not truncated: a long name takes the line and this drops under it,
-            instead of shrinking to nothing beside a name that will not shrink. */}
-        <span className="max-w-full text-muted-foreground wrap-anywhere">
-          {authorName(props.change.by)} · {age}
+          <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
         </span>
       </span>
       {props.skill.reviewer ? (
@@ -506,158 +697,4 @@ function WaitingLineRow(props: {
       )}
     </div>
   );
-}
-
-/** The rows the filter and the search leave, under their bot's or task's name where grouped, or why there are none. */
-function SkillRows(props: {
-  readonly rows: readonly SkillRow[];
-  readonly shown: readonly ShownRow[];
-  readonly skills: readonly ListedSkill[];
-  readonly onOpen: (skillId: string) => void;
-}): ReactNode {
-  const { shown } = props;
-  if (props.rows.length === 0)
-    return (
-      <p className="px-3 py-4 text-ui-sm text-muted-foreground">
-        No skills yet.
-      </p>
-    );
-  if (shown.length === 0)
-    return (
-      <p className="px-3 py-4 text-ui-sm text-muted-foreground">
-        No skills match.
-      </p>
-    );
-  return shown.map(({ row, group }, index) => {
-    const usedInsteadId = row.skill.inUse.usedInstead;
-    return (
-      <SkillListEntry
-        key={`${group?.key ?? ""}:${row.skill.skillId}`}
-        row={row}
-        heading={
-          group !== null &&
-          (index === 0 || shown[index - 1].group?.key !== group.key)
-            ? group.name
-            : null
-        }
-        usedInstead={
-          usedInsteadId === null
-            ? null
-            : (props.skills.find((skill) => skill.skillId === usedInsteadId) ??
-              null)
-        }
-        onOpen={() => props.onOpen(row.skill.skillId)}
-      />
-    );
-  });
-}
-
-/** A row opens its skill wherever it is pressed; it holds no other control. */
-function SkillListEntry(props: {
-  readonly row: SkillRow;
-  /** The bot's or task's name above its first row, under a filter that groups. */
-  readonly heading: string | null;
-  /** The skill used instead, when this one wins for no agent it reaches. */
-  readonly usedInstead: ListedSkill | null;
-  readonly onOpen: () => void;
-}): ReactNode {
-  const { skill } = props.row;
-  const notInUse =
-    skill.inUse.usedInstead === null
-      ? null
-      : usedInsteadLine(skill, props.usedInstead);
-  return (
-    <>
-      {props.heading === null ? null : (
-        <div className="border-t border-border/60 px-3 pt-2.5 pb-1 text-ui-xs font-semibold text-muted-foreground first:border-t-0">
-          {props.heading}
-        </div>
-      )}
-      {/* Wide, the name's column is as wide on every row, so the descriptions
-          start together. Under 28rem the name keeps the row's width beside
-          the age, and the description and the place each take a line of
-          their own. A place column beside the name was wide enough to leave
-          the name nothing in a 146px pane. */}
-      <button
-        type="button"
-        onClick={props.onOpen}
-        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none first:border-t-0 hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,35%)_minmax(0,1fr)_minmax(4.5rem,30%)_auto] @min-[28rem]/skills:py-0"
-      >
-        <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
-          <span
-            className={cn(
-              "truncate",
-              notInUse !== null && "text-muted-foreground",
-            )}
-          >
-            {skill.inUse.name}
-          </span>
-          {skill.waiting.length > 0 ? <SkillWaitingDot /> : null}
-          {skill.frozen ? (
-            <TooltipWrapper
-              label={FROZEN_LOCK_TOOLTIP}
-              side="top"
-              sideOffset={undefined}
-              align="center"
-            >
-              <Lock
-                role="img"
-                aria-label="Frozen"
-                className="size-3 shrink-0 text-muted-foreground"
-              />
-            </TooltipWrapper>
-          ) : null}
-        </span>
-        <span className="col-span-2 col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
-          {props.row.descriptionLine}
-        </span>
-        <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center justify-end gap-2 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1">
-          {notInUse === null ? null : (
-            <TooltipWrapper
-              label={notInUse}
-              side="top"
-              sideOffset={undefined}
-              align="end"
-            >
-              <span className="shrink-0 text-ui-xs text-muted-foreground">
-                Not in use
-                <span className="sr-only"> {notInUse}</span>
-              </span>
-            </TooltipWrapper>
-          )}
-          <SkillPlaceChip
-            places={skill.inUse.places}
-            owner={skill.owner}
-            control="row"
-          />
-        </span>
-        <SkillAge changedAt={skill.inUse.changedAt} />
-      </button>
-    </>
-  );
-}
-
-/** A leaf, so the minute clock repaints the age and not the row around it. */
-function SkillAge(props: { readonly changedAt: number }): ReactNode {
-  const age = useCompactRelativeTime(props.changedAt);
-  return (
-    <span className="col-start-2 row-start-1 text-right text-ui-xs text-muted-foreground tabular-nums @min-[28rem]/skills:col-start-4">
-      {age}
-    </span>
-  );
-}
-
-/** What the "Not in use" mark says is used instead. */
-function usedInsteadLine(
-  skill: SkillWithCopy,
-  usedInstead: ListedSkill | null,
-): string {
-  if (
-    usedInstead === null ||
-    usedInstead.owner.name === null ||
-    (usedInstead.owner.kind === skill.owner.kind &&
-      usedInstead.owner.name === skill.owner.name)
-  )
-    return "Another skill with this name is used instead.";
-  return `${usedInstead.owner.name}'s ${skillName(usedInstead)} is used instead.`;
 }

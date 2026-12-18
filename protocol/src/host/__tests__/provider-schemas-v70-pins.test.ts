@@ -18,6 +18,7 @@ import {
   providerManagedInstallStateSchemaV70Preimage,
   providersListRequestSchema,
   providersListRequestSchemaV1016,
+  providersListRequestSchemaV1020,
   providersListRequestSchemaV70,
   providersListResponseSchema,
   providersListResponseSchemaV60,
@@ -199,6 +200,10 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     const v90 = majorNine.versions[0].contract;
     const v91 = majorNine.versions[1].contract;
     const v92 = majorNine.versions[majorNine.latestMinor].contract;
+    const v1016 = majorTen.versions[16].contract;
+    const v1017 = majorTen.versions[17].contract;
+    const v1018 = majorTen.versions[18].contract;
+    const v1019 = majorTen.versions[19].contract;
     const head = majorTen.versions[majorTen.latestMinor].contract;
 
     // The head names live, whichever minor the head happens to be.
@@ -232,17 +237,19 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     expect(Object.keys(hostRpcRegistry["providers.list"][8].versions)).toEqual([
       "0",
     ]);
-    // The REQUEST side did not move: the freezes covered only the response, so
-    // every line still binds the live request and
-    // `providersListRequestSchemaV70` remains the hand-copy held equal to it by
-    // the pin above. Request-side enum growth is advisory (a released client
-    // never emits a new value), which is why it is allowed to track live here
-    // while the response is not.
+    // The request freezes stop at 10.19. Lines 10.16 through 10.19 retain the
+    // 10.16 request; 10.20 adds `expectedEnvironmentId` and names the current
+    // request schema. Major 7 and the older major-nine lines remain pinned to
+    // their existing request contracts.
     expect(v70.requestSchema).toBe(providersListRequestSchema);
     expect(v80.requestSchema).toBe(providersListRequestSchema);
     expect(v90.requestSchema).toBe(providersListRequestSchema);
     expect(v92.requestSchema).toBe(providersListRequestSchema);
-    expect(head.requestSchema).toBe(providersListRequestSchemaV1016);
+    expect(v1016.requestSchema).toBe(providersListRequestSchemaV1016);
+    expect(v1017.requestSchema).toBe(providersListRequestSchemaV1016);
+    expect(v1018.requestSchema).toBe(providersListRequestSchemaV1016);
+    expect(v1019.requestSchema).toBe(providersListRequestSchemaV1016);
+    expect(head.requestSchema).toBe(providersListRequestSchemaV1020);
     expect(v70.requestSchema).not.toBe(providersListRequestSchemaV70);
   });
 
@@ -824,7 +831,7 @@ describe("downgradeProviderCliStateToV10 strips every later-than-v1.0 field", ()
       },
       cliBinaryResolved: false,
       antigravityCliPicker: true,
-      antigravityCli: { path: "/usr/local/bin/agy", version: "1.5.23" },
+      antigravityCli: { path: "/usr/local/bin/agy", version: "1.5.31" },
       autoJudge: "traycer",
       nativeSubagents: true,
       managedLines: [

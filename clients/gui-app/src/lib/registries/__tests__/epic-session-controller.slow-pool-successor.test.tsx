@@ -2,12 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import {
-  getEpicSessionController,
-  installEpicSessionControllerEnvironment,
-} from "@/lib/registries/epic-session-controller";
-import { TaskAdmission } from "@/lib/registries/task-presentation";
-import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
@@ -38,43 +33,12 @@ const COMPUTER = "host-a";
 const EPIC_ID = "epic-slow-pool-successor";
 const TAB_ID = "tab-slow-pool-successor";
 
-function grantPool(client: FakeStreamClient, attemptId: string) {
-  const session = client.sessions[0];
-  session.negotiatedSchemaVersion = { major: 1, minor: 0 };
-  const binding = { attemptId, viewId: "task-view" };
-  session.emit(
-    {
-      kind: "reserved",
-      hasBinaryPayload: false,
-      binding,
-      subscriberId: "task-state",
-      readId: null,
-      preview: null,
-    },
-    null,
-  );
-  session.emit(
-    {
-      kind: "granted",
-      hasBinaryPayload: false,
-      binding,
-      sequence: 0,
-      remainingMs: 10_000,
-      canDraft: false,
-      home: { kind: "cloud" },
-      environmentId: null,
-    },
-    null,
-  );
-}
-
 async function openSeededTask(hostId: string, title: string) {
   const authority = mountTestSelectionAuthority(
     hostId === POOL_HOST_ID
       ? { hosts: [] }
       : {
           hosts: [{ hostId, kind: "remote", teamOwned: false, route: "relay" }],
-          savedPick: hostId,
           readyComputers: [hostId],
         },
   );
@@ -116,48 +80,6 @@ describe("pool successor records after the establishment deadline", () => {
     __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
     vi.useRealTimers();
     vi.restoreAllMocks();
-  });
-
-  it("gives the replacement of a held pool worker its own admission and transport on Retry", async () => {
-    mountTestSelectionAuthority({ hosts: [] });
-    const clients: FakeStreamClient[] = [];
-    installEpicSessionControllerEnvironment({
-      ...defaultTestEpicSessionEnvironment(),
-      taskAdmission: TaskAdmission,
-      openTransport: () => {
-        const client = new FakeStreamClient(true);
-        clients.push(client);
-        const close = () => client.close();
-        return { wsStreamClient: client, close, closeWithReason: close };
-      },
-    });
-    const controller = getEpicSessionController();
-    const registry = __getOpenEpicRegistryForTests();
-    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-    openTestEpicTab(TAB_ID, EPIC_ID, "Bound pool");
-    const detach = controller.attachSurface(EPIC_ID, TAB_ID);
-    try {
-      expect(clients).toHaveLength(1);
-      grantPool(clients[0], "first");
-      await waitFor(() => expect(spy.sessions).toHaveLength(1));
-      seedLanes(spy.sessions[0], "initial", "Bound pool");
-      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
-      const held = registry.peek(EPIC_ID);
-      controller.retry(EPIC_ID);
-      expect(clients[0].sessions[0].closed).toBe(true);
-      expect(clients).toHaveLength(2);
-      expect(clients[1].subscribes[0].method).toBe("epic.openView");
-      expect(spy.sessions).toHaveLength(1);
-      grantPool(clients[1], "replacement");
-      await waitFor(() => expect(spy.sessions).toHaveLength(2));
-      expect(registry.peek(EPIC_ID)).toBe(held);
-      seedLanes(spy.sessions[1], "retry", "Bound pool");
-      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(held));
-      expect(registry.peek(EPIC_ID)?.hostId).toBe(POOL_HOST_ID);
-      expect(clients).toHaveLength(2);
-    } finally {
-      detach();
-    }
   });
 
   it("keeps a writable status-admitted candidate alive past deadline and installs it when records arrive", async () => {

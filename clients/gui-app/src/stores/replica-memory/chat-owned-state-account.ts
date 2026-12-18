@@ -162,6 +162,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   queuePauseReasonProtocolSupported:
     "small scalar included in the fixed store charge",
   managedCommandsOpenOnly: "small scalar included in the fixed store charge",
+  historyFactProtocolSupported:
+    "small scalar included in the fixed store charge",
   turnInProgress: "boolean included in the fixed store charge",
   pendingApprovals: "charged by chatWholeSetSliceBytes",
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
@@ -190,6 +192,14 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   heldUpdates: true,
   portForwards: true,
   personWrite: true,
+  chatRole: true,
+  accessVerdict: true,
+  publication: true,
+  accessVerdictEpoch:
+    "epoch number or null, included in the fixed store charge",
+  history: true,
+  retryingHistoryFromRevision:
+    "small scalar included in the fixed store charge",
   pendingBackgroundStops: true,
   pendingBackgroundStopAll: true,
   pendingBackgroundSessionStop: true,
@@ -242,6 +252,8 @@ export interface ChatOwnedStateAccount {
   ): boolean;
   /** Window-owned image witness tables can outlive the transcript rows they saw. */
   updateImageWitnessSize(size: RetainedValueSize): boolean;
+  /** Range records kept for later asks that the window does not hold. */
+  updateRangeRecordCacheSize(size: RetainedValueSize): boolean;
   size(): RetainedValueSize;
 }
 
@@ -271,6 +283,10 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
     estimatedHeapBytes: 0,
   };
   let imageWitnessSize: RetainedValueSize = {
+    rawBytes: 0,
+    estimatedHeapBytes: 0,
+  };
+  let rangeRecordCacheSize: RetainedValueSize = {
     rawBytes: 0,
     estimatedHeapBytes: 0,
   };
@@ -379,6 +395,16 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
       imageWitnessSize = size;
       return true;
     },
+    updateRangeRecordCacheSize(size): boolean {
+      if (
+        rangeRecordCacheSize.rawBytes === size.rawBytes &&
+        rangeRecordCacheSize.estimatedHeapBytes === size.estimatedHeapBytes
+      ) {
+        return false;
+      }
+      rangeRecordCacheSize = size;
+      return true;
+    },
     createPrivateStringSet(name, onChange): Set<string> {
       if (privateSetCounts.has(name)) {
         throw new Error(`private string set already registered: ${name}`);
@@ -475,12 +501,14 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         rawBytes +
         summaryAssemblySize.rawBytes +
         privateSetRawBytes +
-        imageWitnessSize.rawBytes,
+        imageWitnessSize.rawBytes +
+        rangeRecordCacheSize.rawBytes,
       estimatedHeapBytes:
         estimatedHeapBytes +
         summaryAssemblySize.estimatedHeapBytes +
         privateSetEstimatedHeapBytes +
-        imageWitnessSize.estimatedHeapBytes,
+        imageWitnessSize.estimatedHeapBytes +
+        rangeRecordCacheSize.estimatedHeapBytes,
     }),
   };
 }

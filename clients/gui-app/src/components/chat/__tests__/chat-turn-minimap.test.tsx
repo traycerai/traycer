@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { RefObject } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import { shouldMountChatTurnMinimap } from "@/components/chat/chat-turn-minimap-logic";
@@ -46,7 +46,8 @@ function makeListRef(input: {
   readonly rowSize?: number;
 }): RefObject<LegendListRef | null> {
   const rowSize = input.rowSize ?? 100;
-  const list: Pick<LegendListRef, "getState"> = {
+  const scrollableNode = document.createElement("div");
+  const list: Pick<LegendListRef, "getState" | "getScrollableNode"> = {
     getState: () =>
       ({
         scroll: input.scroll,
@@ -55,6 +56,7 @@ function makeListRef(input: {
         positionAtIndex: (index: number) => index * rowSize,
         sizeAtIndex: () => rowSize,
       }) as never,
+    getScrollableNode: () => scrollableNode,
   };
   return { current: list as LegendListRef };
 }
@@ -123,6 +125,7 @@ function renderMinimap(
       })}
       transcriptWindow={null}
       senderFirst={false}
+      onRailDrawsChange={() => undefined}
       onSelect={onSelect}
       shown={options.shown ?? true}
       side={options.side ?? "right"}
@@ -148,9 +151,7 @@ function renderRegisteredMinimap(input: {
   readonly side: "left" | "right";
 }) {
   const viewport = document.createElement("div");
-  const measureRect = vi.fn(
-    () => ({ width: 1200, height: 600, top: 0, left: 0 }) as DOMRect,
-  );
+  const measureRect = vi.fn(() => new DOMRect(0, 0, 1200, 600));
   viewport.getBoundingClientRect = measureRect;
   document.body.append(viewport);
   const onSelect = vi.fn<(messageId: string) => void>();
@@ -170,6 +171,7 @@ function renderRegisteredMinimap(input: {
         })}
         transcriptWindow={null}
         senderFirst={false}
+        onRailDrawsChange={() => undefined}
         onSelect={onSelect}
         shown
         side={input.side}
@@ -449,11 +451,112 @@ describe("ChatTurnMinimap", () => {
   });
 });
 
+/** The minimap inside the container it measures, both mounted by one render. */
+function MinimapInsideItsContainer(): ReactNode {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  return (
+    <div
+      ref={(element) => {
+        if (element !== null) {
+          element.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 600);
+        }
+        viewportRef.current = element;
+      }}
+    >
+      <ChatTurnMinimap
+        bottomInset={0}
+        inViewRefreshRef={{ current: () => undefined }}
+        listStartRef={{ current: 0 }}
+        listRef={makeListRef({ scroll: 1050, scrollLength: 160 })}
+        atEndRef={{ current: false }}
+        rows={transcriptListRows({
+          window: null,
+          rendered: makeTranscript(12),
+          splitLongTurns: true,
+          oldHistory: null,
+        })}
+        transcriptWindow={null}
+        senderFirst={false}
+        onRailDrawsChange={() => undefined}
+        onSelect={() => undefined}
+        shown
+        side="right"
+        topOffsetAdjustmentRef={{ current: 0 }}
+        viewportRef={viewportRef}
+      />
+    </div>
+  );
+}
+
+describe("ChatTurnMinimap at the end of its list", () => {
+  function atEnd(turnCount: number): ReactNode {
+    return (
+      <ChatTurnMinimap
+        bottomInset={0}
+        inViewRefreshRef={{ current: () => undefined }}
+        listStartRef={{ current: 0 }}
+        listRef={{ current: null }}
+        atEndRef={{ current: true }}
+        rows={transcriptListRows({
+          window: null,
+          rendered: makeTranscript(turnCount),
+          splitLongTurns: true,
+          oldHistory: null,
+        })}
+        transcriptWindow={null}
+        senderFirst={false}
+        onRailDrawsChange={() => undefined}
+        onSelect={() => undefined}
+        shown
+        side="right"
+        topOffsetAdjustmentRef={{ current: 0 }}
+        viewportRef={{ current: attachedViewport() }}
+      />
+    );
+  }
+
+  function attachedViewport(): HTMLDivElement {
+    const viewport = document.createElement("div");
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 600);
+    document.body.append(viewport);
+    return viewport;
+  }
+
+  function activeIsLast(): boolean {
+    const ticks = screen.getAllByTestId("chat-turn-minimap-tick");
+    return ticks[ticks.length - 1].getAttribute("data-active") === "true";
+  }
+
+  it("marks the last turn at first render with no list attached, and follows a turn added at the end", () => {
+    const view = render(atEnd(3));
+    expect(screen.getAllByTestId("chat-turn-minimap-tick")).toHaveLength(3);
+    expect(activeIsLast()).toBe(true);
+
+    view.rerender(atEnd(4));
+
+    expect(screen.getAllByTestId("chat-turn-minimap-tick")).toHaveLength(4);
+    expect(activeIsLast()).toBe(true);
+  });
+});
+
+describe("ChatTurnMinimap in the commit that mounts its container", () => {
+  it("draws the rail in that commit's frame, which attaches the container after the rail's own effects", async () => {
+    render(<MinimapInsideItsContainer />);
+    await flushFrame();
+
+    expect(
+      screen.getByRole("group", { name: "Message minimap controls" }),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByTestId("chat-turn-minimap-tick").length,
+    ).toBeGreaterThan(0);
+  });
+});
+
 describe("ChatTurnMinimap publication under a hidden rail", () => {
   it("still registers a navigable outline the phone tile bar can open", async () => {
     const viewport = document.createElement("div");
-    viewport.getBoundingClientRect = () =>
-      ({ width: 400, height: 600, top: 0, left: 0 }) as DOMRect;
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 400, 600);
     document.body.append(viewport);
     const onSelect = vi.fn<(messageId: string) => void>();
     render(
@@ -472,6 +575,7 @@ describe("ChatTurnMinimap publication under a hidden rail", () => {
           })}
           transcriptWindow={null}
           senderFirst={false}
+          onRailDrawsChange={() => undefined}
           onSelect={onSelect}
           shown={false}
           side="right"

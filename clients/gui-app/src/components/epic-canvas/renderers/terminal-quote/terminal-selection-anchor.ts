@@ -85,14 +85,14 @@ const MIN_ROOM_ABOVE_PX = 28;
 const PANE_INSET_PX = 8;
 
 /**
- * Room held to the right of `left` for the control itself: roughly the pill's
- * natural width (icon, "Send to chat", chevron, padding). An approximation is
- * safe because it only decides how far right the control may START - `maxWidth`
- * is what actually prevents spill. Too generous and a right-edge selection
- * gets its control slightly to the left of it; too mean and the control is
- * capped narrower. Neither clips.
+ * Room held to the right of `left` for the control itself: the Send to button
+ * with about eight characters of its recipient's name, so a person can read
+ * where one click sends. An approximation is safe because it only decides how
+ * far right the control may START - `maxWidth` is what actually prevents
+ * spill. Too generous and a right-edge selection gets its control slightly to
+ * the left of it; too mean and the name is cut shorter. Neither clips.
  */
-const MIN_CONTROL_WIDTH_PX = 136;
+const MIN_CONTROL_WIDTH_PX = 200;
 
 export function terminalSelectionAnchor(
   input: TerminalSelectionAnchorInput,

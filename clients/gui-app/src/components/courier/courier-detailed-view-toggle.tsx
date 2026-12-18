@@ -1,20 +1,17 @@
 import {
   use,
+  useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
-import { Eye } from "lucide-react";
-import {
-  CourierViewEyeScopeContext,
-  type ViewEyePress,
-  type ViewEyeScope,
-} from "@/components/courier/courier-view-eye-scope";
+import { Eye, EyeClosed } from "lucide-react";
+import { CourierViewEyeScopeContext } from "@/components/courier/courier-view-eye-scope";
 import { ViewEyeRoomContext } from "@/components/courier/view-eye-room";
-import { ViewEyeSlot } from "@/components/courier/view-eye-slot";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
@@ -23,6 +20,7 @@ import {
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import {
   setCourierDetailedView,
@@ -31,20 +29,27 @@ import {
   useCourierDetailedView,
   useNewBotsDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
+import { useTileFindStore } from "@/stores/tile-find";
 
 /**
- * How long after a press an eye drawn in the pressed one's place still takes
- * its focus: a switch that left no eye hands nothing on to one drawn later.
+ * How long after a press the eye keeps the focus it had: the card that takes
+ * the composer's place in Detailed view would take it on its next frame.
  */
-const VIEW_EYE_FOCUS_HANDOFF_MS = 2000;
+const VIEW_EYE_FOCUS_HOLD_MS = 2000;
+
+/** How long a tap on a touch screen shows the words of the view it opened. */
+const VIEW_EYE_TAP_WORDS_MS = 2000;
 
 /**
- * The chat whose view the eye under its composer switches. The eye sits at
- * the right end of the composer's footer row (`CourierRowEye`); where nothing
- * draws that row, the composer being replaced by a notice or a card, the
- * dock draws a row of its own holding only the eye (`CourierBareEyeRow`), so
- * no one is left in Detailed view with no way out.
+ * The eye's gap from the top of the conversation, the find bar, the minimap's
+ * rail and the dock.
  */
+const FLOATING_EYE_GAP_PX = 6;
+
+/** The eye's distance from the pane's right edge. */
+const FLOATING_EYE_EDGE_PX = 4;
+
+/** The chat whose view the eye floating over its conversation switches. */
 export function CourierViewEyeScope(props: {
   readonly chatId: string;
   readonly loaded: boolean;
@@ -52,11 +57,9 @@ export function CourierViewEyeScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { chatId, loaded, hasMessages } = props;
-  const [rowEyes, setRowEyes] = useState(0);
-  const press = useRef<ViewEyePress>({ focusUntil: 0 });
   const scope = useMemo(
-    () => ({ chatId, loaded, hasMessages, rowEyes, setRowEyes, press }),
-    [chatId, loaded, hasMessages, rowEyes],
+    () => ({ chatId, loaded, hasMessages }),
+    [chatId, loaded, hasMessages],
   );
   return (
     <CourierViewEyeScopeContext value={scope}>
@@ -66,88 +69,237 @@ export function CourierViewEyeScope(props: {
 }
 
 /**
- * No eye anywhere under it, in the footer row or its own: a subagent's
- * conversation is open in the chat's place, and it is not a chat of its own.
+ * The eye floating at the top right of the chat's conversation, where the
+ * chat offers the switch (`useCourierViewEyeShown`): it takes no row and no
+ * column, and stays the same button across a switch. It sits in the pane the
+ * conversation fills, below anything drawn in flow above the conversation and
+ * below the tile's find bar while that is open, and left of the minimap's
+ * rail where the two would meet (a short pane with the find bar open). Where
+ * it does not fit above the dock (a short pane with a list open in the dock)
+ * it is not drawn. `hidden` while a subagent's conversation is open in the
+ * chat's place: it is not a chat of its own. In a bot nothing has been
+ * written in, the pick is also the view the bots made after it start in.
  */
-export function CourierViewEyeSuppressed(props: {
-  readonly when: boolean;
-  readonly children: ReactNode;
-}): ReactNode {
-  // Always the provider, so opening the conversation remounts nothing under it.
-  const scope = use(CourierViewEyeScopeContext);
-  return (
-    <CourierViewEyeScopeContext value={props.when ? null : scope}>
-      {props.children}
-    </CourierViewEyeScopeContext>
-  );
-}
-
-/**
- * The eye in the composer's footer row, beside the context ring, where the
- * chat offers the switch (`useCourierViewEyeShown`). In a bot nothing has
- * been written in, the pick is also the view the bots made after it start in.
- */
-export function CourierRowEye(): ReactNode {
-  const scope = use(CourierViewEyeScopeContext);
-  if (scope === null) return null;
-  return <ChatViewEye scope={scope} inRow />;
-}
-
-/**
- * A row of its own holding only the eye, at the same right end, where the
- * chat offers the switch and no composer footer row draws one. `hidden` where
- * the footer row would be hidden too: a phone's one-row keyboard layout.
- */
-export function CourierBareEyeRow(props: {
+export function CourierFloatingEye(props: {
   readonly hidden: boolean;
-  /** The frame the dock gives the row, the composer's own width and gutters. */
-  readonly frame: (row: ReactNode) => ReactNode;
+  /**
+   * The chat's lower surfaces as the tile measures them, the live dock or a
+   * restored thread's; `null` while it has none.
+   */
+  readonly dock: HTMLElement | null;
 }): ReactNode {
+  const { dock } = props;
   const scope = use(CourierViewEyeScopeContext);
-  const shown = useCourierViewEyeShown(
-    scope?.chatId ?? "",
-    scope?.loaded ?? false,
-    scope?.hasMessages ?? false,
-  );
-  if (scope === null || props.hidden || scope.rowEyes > 0 || !shown) {
-    return null;
-  }
-  return props.frame(
-    <div data-testid="courier-bare-eye-row" className="flex">
-      <ViewEyeSlot>
-        <ChatViewEye scope={scope} inRow={false} />
-      </ViewEyeSlot>
-    </div>,
-  );
-}
-
-function ChatViewEye(props: {
-  readonly scope: ViewEyeScope;
-  readonly inRow: boolean;
-}): ReactNode {
-  const { chatId, loaded, hasMessages, setRowEyes, press } = props.scope;
+  const chatId = scope?.chatId ?? "";
+  const loaded = scope?.loaded ?? false;
+  const hasMessages = scope?.hasMessages ?? false;
   const shown = useCourierViewEyeShown(chatId, loaded, hasMessages);
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
-  const counted = shown && props.inRow;
-  useLayoutEffect(() => {
-    if (!counted) return;
-    setRowEyes((n) => n + 1);
-    return () => {
-      setRowEyes((n) => n - 1);
-    };
-  }, [counted, setRowEyes]);
-  if (!shown) return null;
-  return (
-    <ViewEye
-      detailed={detailed}
-      pressRef={press}
-      onSwitch={(next) => {
-        if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
-        else setCourierDetailedView(chatId, next);
-      }}
-    />
+  const findOpen = useTileFindBarOpen();
+  // A move of the minimap to the other side moves its rail with no resize.
+  const minimapSide = useArrangementValue("minimapSide");
+  const [spot, setSpot] = useState<FloatingEyeSpot>({
+    top: FLOATING_EYE_GAP_PX,
+    right: FLOATING_EYE_EDGE_PX,
+    fits: true,
+  });
+  const place = useCallback(
+    (holder: HTMLDivElement | null) => {
+      if (holder === null) return;
+      const pane = holder.parentElement;
+      if (pane === null) return;
+      const reposition = (): void => {
+        setSpot(
+          floatingEyeSpot({
+            pane,
+            eye: holder,
+            dock,
+            railOnRight: minimapSide === "right",
+          }),
+        );
+      };
+      reposition();
+      let frame = 0;
+      const repositionNextFrame = (): void => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(reposition);
+      };
+      // What changed this placement (a side, the dock) may be laid out a
+      // frame later.
+      repositionNextFrame();
+      const observer = new ResizeObserver(reposition);
+      observer.observe(pane);
+      if (dock !== null) observer.observe(dock);
+      // The find bar is a new element each time it opens: observe that one.
+      const bar = findOpen ? findBarOf(pane) : null;
+      if (bar !== null) observer.observe(bar);
+      // A switch of view draws the conversation anew, after the eye: follow
+      // the conversation, whose top a line above it moves, and the minimap
+      // and its rail as they come and go. The minimap is drawn once the
+      // conversation has rows; its rail is centred in its box, which the
+      // dock's height sets, and grows with the conversation.
+      let followed: readonly Element[] = [];
+      const followRedrawn = (): void => {
+        const next = REDRAWN_SELECTORS.flatMap((selector) => {
+          const element = pane.querySelector(selector);
+          return element === null ? [] : [element];
+        });
+        if (
+          next.length === followed.length &&
+          next.every((element, index) => element === followed[index])
+        ) {
+          return;
+        }
+        for (const element of followed) observer.unobserve(element);
+        for (const element of next) observer.observe(element);
+        followed = next;
+        repositionNextFrame();
+      };
+      followRedrawn();
+      const drawn = new MutationObserver((records) => {
+        if (records.some(touchesRedrawn)) followRedrawn();
+      });
+      drawn.observe(pane, { childList: true, subtree: true });
+      return () => {
+        cancelAnimationFrame(frame);
+        observer.disconnect();
+        drawn.disconnect();
+      };
+    },
+    [findOpen, dock, minimapSide],
   );
+  if (scope === null || props.hidden || !shown) return null;
+  return (
+    <div
+      ref={place}
+      data-testid="courier-floating-eye"
+      // An opaque plate under the outline's see-through fill: text scrolling
+      // under the eye does not show through it.
+      className={cn(
+        "pointer-events-auto absolute z-30 flex rounded-full bg-canvas text-ui-sm shadow-sm",
+        !spot.fits && "invisible",
+      )}
+      style={{ top: spot.top, right: spot.right }}
+    >
+      <ViewEye
+        detailed={detailed}
+        onSwitch={(next) => {
+          if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
+          else setCourierDetailedView(chatId, next);
+        }}
+      />
+    </div>
+  );
+}
+
+/** Whether the find bar of the tile around this place is open. */
+function useTileFindBarOpen(): boolean {
+  const tileFind = use(TileFindContext);
+  const tileInstanceId = tileFind?.tileInstanceId ?? null;
+  return useTileFindStore((state) =>
+    tileInstanceId === null
+      ? false
+      : state.uiByTileInstanceId[tileInstanceId]?.isOpen === true,
+  );
+}
+
+/** The open find bar of the tile holding `pane`, if any. */
+function findBarOf(pane: HTMLElement): Element | null {
+  return (
+    pane
+      .closest("[data-tile-find-scope]")
+      ?.querySelector(':scope > [data-testid="tile-find-bar"]') ?? null
+  );
+}
+
+/** The minimap, whose rail of controls is drawn only for a pointer that hovers. */
+const MINIMAP_SELECTOR = '[data-testid="chat-turn-minimap"]';
+const RAIL_SELECTOR = `${MINIMAP_SELECTOR} [aria-label="Message minimap controls"]`;
+
+/**
+ * What a switch of view draws anew and the eye follows: the conversation, the
+ * minimap, and the minimap's rail, which can be drawn on its own.
+ */
+const TRANSCRIPT_SELECTOR = "[data-chat-transcript]";
+const REDRAWN_SELECTORS = [
+  TRANSCRIPT_SELECTOR,
+  MINIMAP_SELECTOR,
+  RAIL_SELECTOR,
+] as const;
+const ANY_REDRAWN = `${TRANSCRIPT_SELECTOR}, ${MINIMAP_SELECTOR}, [aria-label="Message minimap controls"]`;
+
+/** Whether a change to the pane's tree added or removed one of them. */
+function touchesRedrawn(record: MutationRecord): boolean {
+  for (const nodes of [record.addedNodes, record.removedNodes]) {
+    for (const node of nodes) {
+      if (
+        node instanceof Element &&
+        (node.matches(ANY_REDRAWN) || node.querySelector(ANY_REDRAWN) !== null)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+interface FloatingEyeSpot {
+  /** Its top and right offsets in the pane, px. */
+  readonly top: number;
+  readonly right: number;
+  /** Whether it fits above the dock; it is not drawn where it does not. */
+  readonly fits: boolean;
+}
+
+/**
+ * Where the eye goes in `pane`, `FLOATING_EYE_EDGE_PX` from its right edge
+ * at rest. Its top is a gap below the top of the conversation (a line drawn
+ * in flow above it, a destroyed sandbox's, pushes it down) and below the
+ * tile's open find bar, which floats over the same corner. Where the minimap's rail, centred
+ * on the same edge, reaches that height (a short pane with the find bar
+ * open), it moves left of the rail. It fits only with a gap above the dock.
+ * The eye's resting height is its width too: open to its words, it grows
+ * left, away from the rail.
+ */
+function floatingEyeSpot(input: {
+  readonly pane: HTMLElement;
+  readonly eye: HTMLElement;
+  readonly dock: HTMLElement | null;
+  /** Whether the minimap's rail is on the eye's side. */
+  readonly railOnRight: boolean;
+}): FloatingEyeSpot {
+  const { pane, eye, dock, railOnRight } = input;
+  const paneBox = pane.getBoundingClientRect();
+  const size = eye.getBoundingClientRect().height;
+  const transcript = pane.querySelector(TRANSCRIPT_SELECTOR);
+  const conversationTop =
+    transcript === null
+      ? 0
+      : transcript.getBoundingClientRect().top - paneBox.top;
+  const bar = findBarOf(pane);
+  const barBottom =
+    bar === null ? 0 : bar.getBoundingClientRect().bottom - paneBox.top;
+  const top = Math.max(conversationTop, barBottom, 0) + FLOATING_EYE_GAP_PX;
+  const eyeTop = paneBox.top + top;
+  const eyeBottom = eyeTop + size;
+  let right = FLOATING_EYE_EDGE_PX;
+  const rail = railOnRight
+    ? pane.querySelector(RAIL_SELECTOR)?.getBoundingClientRect()
+    : undefined;
+  if (rail !== undefined && rail.width > 0) {
+    const eyeRight = paneBox.right - FLOATING_EYE_EDGE_PX;
+    const meets =
+      eyeTop < rail.bottom + FLOATING_EYE_GAP_PX &&
+      eyeBottom + FLOATING_EYE_GAP_PX > rail.top &&
+      eyeRight - size < rail.right &&
+      eyeRight > rail.left;
+    if (meets) right = paneBox.right - rail.left + FLOATING_EYE_GAP_PX;
+  }
+  const fits =
+    dock === null ||
+    eyeBottom + FLOATING_EYE_GAP_PX <= dock.getBoundingClientRect().top;
+  return { top, right, fits };
 }
 
 /**
@@ -157,58 +309,66 @@ function ChatViewEye(props: {
  */
 export function NewBotsDetailedViewToggle(): ReactNode {
   const detailed = useNewBotsDetailedView();
-  const press = useRef<ViewEyePress>({ focusUntil: 0 });
-  return (
-    <ViewEye
-      detailed={detailed}
-      pressRef={press}
-      onSwitch={setNewBotsDetailedView}
-    />
-  );
+  return <ViewEye detailed={detailed} onSwitch={setNewBotsDetailedView} />;
 }
 
 /**
  * The switch between a chat's conversation (the focused view) and Detailed
- * view. At rest an eye only: plain in the focused view, pressed in Detailed
- * view. Where its slot has room (`ViewEyeSlot`) it opens to the left to the
- * words naming the view the person is in while the pointer is over it or it
- * has keyboard focus; where it has not, the same words are its tooltip. Its
- * name says what a press does. It is one button in both views, so the focus
- * stays on it across a switch.
+ * view. At rest an eye only: shut and plain in the focused view, open and
+ * pressed in Detailed view. Where it has room (outside a `ViewEyeSlot`, or in
+ * one wide enough) it opens to the left to the words naming the view the
+ * person is in while the pointer is over it or it has keyboard focus, and for
+ * two seconds after a tap on a touch screen, which has neither; where it has
+ * not, the same words are its tooltip. Its name says what a press does. It is
+ * one button in both views, so the focus stays on it across a switch.
  */
 function ViewEye(props: {
   readonly detailed: boolean;
-  readonly pressRef: RefObject<ViewEyePress>;
   readonly onSwitch: (detailed: boolean) => void;
 }): ReactNode {
-  const { detailed, pressRef, onSwitch } = props;
+  const { detailed, onSwitch } = props;
   const motion = useMotionEnabled();
   const focusIntent = usePaneActivationFocusIntent();
   const roomy = use(ViewEyeRoomContext);
   // The tooltip's own open and close, held shut while the words have room.
   const [tooltipOpen, setTooltipOpen] = useState(false);
+  // Counts taps on a touch screen; each one restarts the words' two seconds.
+  const [taps, setTaps] = useState(0);
+  const tapWords = taps > 0;
+  useEffect(() => {
+    if (taps === 0) return;
+    const timer = window.setTimeout(() => {
+      setTaps(0);
+    }, VIEW_EYE_TAP_WORDS_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [taps]);
   const wordsText = detailed ? "Detailed view" : "Focused view";
-  // The focus stays on the eye across a switch, whether it is this button or
-  // one drawn in its place, and the card that takes the composer's place does
-  // not take it on its next frame: the pane is told the person's focus is on
-  // a control.
+  // The focus stays on the eye across a switch, and the card that takes the
+  // composer's place does not take it on its next frame: the pane is told
+  // the person's focus is on a control.
   const button = useRef<HTMLButtonElement>(null);
+  const focusUntil = useRef(0);
+  // What pressed the eye: a finger or a pen shows its words on the switch,
+  // on a touch laptop whose main pointer is a mouse too.
+  const pressedBy = useRef("");
   useLayoutEffect(() => {
-    const until = pressRef.current.focusUntil;
+    const until = focusUntil.current;
     if (until === 0) return;
-    pressRef.current.focusUntil = 0;
+    focusUntil.current = 0;
     if (until <= Date.now()) return;
     const node = button.current;
     if (node === null) return;
     node.focus({ preventScroll: true });
     focusIntent.mark(node, node.closest('[data-testid="chat-tile"]') ?? node);
-  }, [detailed, focusIntent, pressRef]);
+  }, [detailed, focusIntent]);
   return (
-    // Finger-sized on touch: the row gives a 24px button no slop of its own.
+    // Finger-sized on touch: a 24px button has no slop of its own.
     <span data-mobile-shell-touch-scope="" className="contents">
       <TooltipWrapper
         label={wordsText}
-        open={!roomy && tooltipOpen}
+        open={!roomy && (tooltipOpen || tapWords)}
         onOpenChange={setTooltipOpen}
         side="top"
         sideOffset={undefined}
@@ -222,24 +382,36 @@ function ViewEye(props: {
           aria-label={detailed ? "Leave detailed view" : "Detailed view"}
           aria-pressed={detailed}
           data-testid="courier-detailed-view-toggle"
+          onPointerDown={(event) => {
+            pressedBy.current = event.pointerType;
+          }}
           onClick={(event) => {
             const from = event.currentTarget;
-            pressRef.current.focusUntil =
+            focusUntil.current =
               from.ownerDocument.activeElement === from
-                ? Date.now() + VIEW_EYE_FOCUS_HANDOFF_MS
+                ? Date.now() + VIEW_EYE_FOCUS_HOLD_MS
                 : 0;
+            // A key press has no pointer down of its own: it shows no words.
+            const tapped =
+              event.detail > 0 &&
+              (pressedBy.current === "touch" || pressedBy.current === "pen");
+            pressedBy.current = "";
+            if (tapped) setTaps((n) => n + 1);
             onSwitch(!detailed);
           }}
         >
-          <Eye className="size-3.5" aria-hidden />
-          {/* A touch screen has no hover, and a tap's focus does not show:
-              there the eye stays an eye. */}
+          {detailed ? (
+            <Eye className="size-3.5" aria-hidden />
+          ) : (
+            <EyeClosed className="size-3.5" aria-hidden />
+          )}
           {roomy ? (
             <span
               aria-hidden
               data-testid="courier-detailed-view-words"
               className={cn(
                 "grid grid-cols-[0fr] overflow-hidden whitespace-nowrap group-hover/button:grid-cols-[1fr] group-focus-visible/button:grid-cols-[1fr]",
+                tapWords && "grid-cols-[1fr]",
                 motion &&
                   "transition-[grid-template-columns] duration-150 ease-out",
               )}

@@ -4,8 +4,6 @@ import type {
   LegacyImportRequest,
 } from "@traycer-clients/shared/legacy-import";
 import type {
-  DesktopOpeningDraftRequest,
-  OpeningDraftResult,
   DesktopStateAdmission,
   DesktopStateAwaitDurableRequest,
   DesktopStateAwaitDurableResult,
@@ -40,9 +38,6 @@ export interface DesktopStateBridge {
   /** The clear main had accepted when this document began; `0` if it declined. */
   readonly noticeFrom: number;
   currentClearRevision(): number;
-  openingDraft?(
-    request: DesktopOpeningDraftRequest,
-  ): Promise<OpeningDraftResult>;
   open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot>;
   setItem(
     request: DesktopStateSetItemRequest & DesktopStateWriteAdmission,
@@ -81,11 +76,6 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
     noticeFrom: readSyncNumber(RunnerHostSync.desktopStateNoticeFrom, 0),
     currentClearRevision: () =>
       readSyncNumber(RunnerHostSync.desktopStateNoticeFrom, -1),
-    openingDraft: (request) =>
-      invokeRunnerHost<OpeningDraftResult>(
-        RunnerHostInvoke.desktopStateOpeningDraft,
-        request,
-      ),
     open: (request) =>
       invokeRunnerHost<DesktopStateSnapshot>(
         RunnerHostInvoke.desktopStateOpen,

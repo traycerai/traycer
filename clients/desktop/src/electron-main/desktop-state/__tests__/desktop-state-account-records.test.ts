@@ -3,7 +3,10 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type SelectionAuthoritySnapshot,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type {
   DesktopStateEmailImport,
   DesktopStateImportReport,
@@ -625,7 +628,7 @@ function serviceHoldingSettingsReread(
 }
 
 function expectAccountPicksAbsent(loaded: DesktopStateAccountRecords): void {
-  expect(accountRoutes).toHaveLength(6);
+  expect(accountRoutes).toHaveLength(8);
   for (const route of accountRoutes) {
     expect(valueOf(loaded, route.key)).toBeNull();
   }
@@ -2598,10 +2601,9 @@ describe("worktree staging records", () => {
       effectiveHostId: string,
       revision: number,
     ): SelectionAuthoritySnapshot => ({
-      contractVersion: 1,
+      contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
       revision,
       effectiveHostId,
-      preferredHostId: effectiveHostId,
       targetHostId: effectiveHostId,
       servingPeer: null,
       noPeerPresentation: null,

@@ -33,7 +33,6 @@ import { queryKeys } from "@/lib/query-keys";
 
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
-  activeHostId: null as string | null,
   localRows: [] as LocalPickerRow[],
   answeredStatusHostIds: [] as string[],
   bindingHostId: null as string | null,
@@ -50,9 +49,6 @@ const harness = vi.hoisted(() => ({
 
 vi.mock("@/providers/use-runner-host", () => {
   const runnerHost = {
-    selectionAuthority: {
-      activate: () => Promise.resolve({ ok: true as const }),
-    },
     hostManagement: null,
   };
   return {
@@ -66,7 +62,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: harness.hosts,
-        activeHostId: harness.activeHostId,
         isLoading: harness.listLoading,
         listsResolved: harness.listsResolved,
         listsFailed: harness.listsFailed,
@@ -245,11 +240,6 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
     isEnabled: false,
   }),
 }));
-vi.mock("@/lib/analytics", () => ({
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
-  AnalyticsEvent: { HostSelected: "HostSelected" },
-}));
-
 let entryClient: HostClient<HostRpcRegistry>;
 
 import {
@@ -367,7 +357,6 @@ async function rejectEnvironmentStatus(
 
 function requestEntry(host: HostScopeOption) {
   harness.hosts = [host];
-  harness.activeHostId = "ambient";
   useSettingsEnvironmentPickStore.setState({
     pick: PERSONAL_PICK,
     defaultPick: PERSONAL_PICK,
@@ -437,7 +426,6 @@ afterEach(() => {
     defaultPick: PERSONAL_PICK,
   });
   harness.hosts = [];
-  harness.activeHostId = null;
   harness.localRows = [];
   harness.answeredStatusHostIds = [];
   harness.bindingHostId = null;
@@ -461,7 +449,6 @@ describe("Settings entry host resolution", () => {
       isActive: true,
     };
     harness.hosts = [target];
-    harness.activeHostId = target.hostId;
     mountTestSelectionAuthority({
       hosts: [
         {
@@ -471,7 +458,6 @@ describe("Settings entry host resolution", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: target.hostId,
       readyComputers: [target.hostId],
       pool: "disabled",
     });
@@ -747,7 +733,6 @@ describe("Settings entry host resolution", () => {
     const previous = targetOption("active-before-projection", "remote");
     const target = targetOption("placed-after-projection", "remote");
     harness.hosts = [previous, target];
-    harness.activeHostId = previous.hostId;
     harness.personalMembershipHostIds = [previous.hostId];
     harness.membershipState = "loading";
     useSettingsEnvironmentPickStore.setState({
@@ -867,7 +852,6 @@ describe("Settings entry host resolution", () => {
     const previousHost = targetOption("projected-previous-pin", "remote");
     const target = targetOption("returning-projected-target", "remote");
     harness.hosts = [previousHost, target];
-    harness.activeHostId = previousHost.hostId;
     harness.personalMembershipHostIds = [previousHost.hostId];
     useSettingsEnvironmentPickStore.setState({
       pick: PERSONAL_PICK,
@@ -915,7 +899,6 @@ describe("Settings entry host resolution", () => {
     entryClient = makeClient();
     const target = targetOption("resolved-refused-target", "remote");
     harness.hosts = [target];
-    harness.activeHostId = "ambient";
     harness.answeredStatusHostIds = [target.hostId];
     harness.resolvedBindingHostIds = [target.hostId];
     harness.personalMembershipHostIds = [target.hostId];
@@ -986,14 +969,13 @@ describe("Settings entry host resolution", () => {
     expect(rendered.result.current.shownFromRow).toBe(false);
   });
 
-  it("does not project the active host after the unresolved default resolves", () => {
+  it("keeps the serving computer out of the account row fallback when the Settings default resolves", () => {
     entryClient = makeClient();
     const target = {
       ...targetOption("resolved-default-target", "remote"),
       isActive: true,
     };
     harness.hosts = [target];
-    harness.activeHostId = target.hostId;
     harness.defaultPick = PERSONAL_PICK;
     mountTestSelectionAuthority({
       hosts: [
@@ -1004,7 +986,6 @@ describe("Settings entry host resolution", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: target.hostId,
       readyComputers: [target.hostId],
       pool: "disabled",
     });
@@ -1053,7 +1034,6 @@ describe("Settings entry host resolution", () => {
     const previousHost = targetOption("stale-return-previous", "remote");
     const target = targetOption("stale-return-target", "remote");
     harness.hosts = [previousHost, target];
-    harness.activeHostId = previousHost.hostId;
     harness.personalMembershipHostIds = [previousHost.hostId];
     useSettingsEnvironmentPickStore.setState({
       pick: PERSONAL_PICK,

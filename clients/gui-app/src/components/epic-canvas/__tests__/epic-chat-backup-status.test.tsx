@@ -1,8 +1,15 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { Profiler } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatBackupStatusResponse } from "@traycer/protocol/host/epic/chat-backup-status";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -10,6 +17,7 @@ import {
   resetAgentActivity,
 } from "@/__tests__/agent-activity-harness";
 import { useEpicChatBackupStatus } from "@/components/epic-canvas/panels/epic-chat-backup-status";
+import { useSampledNow } from "@/lib/relative-time";
 
 const EPIC_ID = "epic-a";
 const MINUTE_MS = 60_000;
@@ -78,9 +86,37 @@ describe("useEpicChatBackupStatus", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     __getOpenEpicRegistryForTests().disposeAll();
     resetAgentActivity();
   });
+
+  it.each(["no cloud task", "up-to-date backups"] as const)(
+    "does not redraw on a clock tick with %s",
+    (dormantCase) => {
+      vi.useFakeTimers();
+      if (dormantCase === "no cloud task") {
+        mocks.noCloudTask = true;
+        mocks.data = { chats: [statusRow({ chatId: "chat-local" })] };
+      } else {
+        mocks.data = { chats: [statusRow({ status: "current" })] };
+      }
+      const statusRenders = vi.fn();
+      const clock = renderHook(useSampledNow);
+      render(
+        <Profiler id="backup" onRender={statusRenders}>
+          <EpicBackupStatusIndicator epicId={EPIC_ID} />
+        </Profiler>,
+      );
+      const before = clock.result.current;
+      statusRenders.mockClear();
+      act(() => {
+        vi.advanceTimersByTime(MINUTE_MS);
+      });
+      expect(clock.result.current).not.toBe(before);
+      expect(statusRenders).not.toHaveBeenCalled();
+    },
+  );
 
   it("stays silent on a local-homed epic even while every chat reads behind", () => {
     // On a local home every chat is honestly `behind` forever - there is no
@@ -268,6 +304,24 @@ describe("useEpicChatBackupStatus", () => {
     expect(screen.getByRole("status").textContent).toBe("Backing up agents");
   });
 
+  it("refreshes the settling label when a quiet chat crosses the backup threshold", () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    registerEpicSession([
+      chatProjection("chat-settling", now - 44 * MINUTE_MS),
+    ]);
+    mocks.data = { chats: [statusRow({ chatId: "chat-settling" })] };
+    render(<EpicBackupStatusIndicator epicId={EPIC_ID} />);
+
+    expect(screen.getByRole("status").textContent).toBe("Backing up agents");
+    act(() => {
+      vi.advanceTimersByTime(MINUTE_MS);
+    });
+    expect(screen.getByRole("status").textContent).toContain(
+      "Agent backup behind",
+    );
+  });
+
   it("alarms once a behind chat has been idle past the threshold", () => {
     registerEpicSession([
       chatProjection("chat-stale", Date.now() - 90 * MINUTE_MS),
@@ -361,15 +415,6 @@ describe("useEpicChatBackupStatus", () => {
   });
 });
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /**
  * A live epic projection holding `chats`. This is where the indicator reads
  * per-chat last-activity from, so a test that wants a chat to look recently
@@ -380,15 +425,7 @@ function registerEpicSession(chats: readonly ChatProjection[]): void {
     openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       // Explicit: `null` means this suite never writes, so a write in
       // one that said so fails rather than resolving quietly.
       writeCommand: null,

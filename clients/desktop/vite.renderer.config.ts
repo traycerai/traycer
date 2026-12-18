@@ -3,10 +3,16 @@ import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { resolve } from "path";
-import { defineConfig, type HtmlTagDescriptor, type UserConfig } from "vite";
+import {
+  defineConfig,
+  normalizePath,
+  type HtmlTagDescriptor,
+  type UserConfig,
+} from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
+import { unicodeLicense } from "../gui-app/vite/unicode-license";
 import { reactCompilerPlugin } from "./scripts/react-compiler-plugin";
 import { CONTENT_SECURITY_POLICY } from "./src/shared/content-security-policy";
 
@@ -44,12 +50,31 @@ export default defineConfig((): UserConfig => {
     "packages",
     "html-source",
   );
-  const rendererApp = resolve(
-    __dirname,
-    "src",
-    "renderer-shell",
-    "renderer-app.tsx",
+  const rendererApp = normalizePath(
+    resolve(__dirname, "src", "renderer-shell", "renderer-app.tsx"),
   );
+  // Each root takes its static dependencies, except those already taken
+  // by a higher-priority root. Keeping those trees together avoids splitting
+  // cycles while giving Chromium several scripts to compile in parallel.
+  const startupRoots = [
+    [
+      "startup-markdown",
+      resolve(guiAppRoot, "src/markdown/traycer-markdown.tsx"),
+    ],
+    [
+      "startup-composer",
+      resolve(guiAppRoot, "src/components/chat/composer/chat-composer.tsx"),
+    ],
+    [
+      "startup-chat-tile",
+      resolve(guiAppRoot, "src/components/epic-canvas/renderers/chat-tile.tsx"),
+    ],
+    [
+      "startup-settings",
+      resolve(guiAppRoot, "src/components/settings/settings-modal-content.tsx"),
+    ],
+    ["renderer-app", rendererApp],
+  ] as const;
 
   return {
     root: resolve(__dirname, "src", "renderer-shell"),
@@ -84,7 +109,7 @@ export default defineConfig((): UserConfig => {
             const chunk = Object.values(bundle).find(
               (output) =>
                 output.type === "chunk" &&
-                output.facadeModuleId === rendererApp,
+                output.moduleIds.includes(rendererApp),
             );
             if (chunk === undefined) return [];
             // Fetch and parse alongside preference IPC. The dynamic import
@@ -116,6 +141,7 @@ export default defineConfig((): UserConfig => {
       tailwindcss(),
       pdfjsAssets(),
       sandboxAssets(),
+      unicodeLicense(),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),
@@ -163,6 +189,26 @@ export default defineConfig((): UserConfig => {
       emptyOutDir: true,
       outDir: resolve(__dirname, "dist", "renderer"),
       sourcemap: "hidden",
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              // The entry must open preferences before any persisted stores
+              // run. Give it first claim on every shared dependency.
+              {
+                name: "preferences",
+                tags: ["$initial"],
+                priority: startupRoots.length + 1,
+              },
+              ...startupRoots.map(([name, root], index) => ({
+                name,
+                test: (id: string) => id === normalizePath(root),
+                priority: startupRoots.length - index,
+              })),
+            ],
+          },
+        },
+      },
     },
     server: {
       host: "127.0.0.1",

@@ -4,7 +4,10 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import {
+  OpeningBotContext,
+  useIsCourierChat,
+} from "@/components/courier/use-courier-chat";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   chatProjection,
@@ -30,10 +33,9 @@ import {
   releaseOpenEpicSessionIfUnused,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-courier-view";
 const HOST = "host-a";
@@ -66,40 +68,6 @@ function viewOf(chat: Partial<ChatProjection>): string | null {
   return container.textContent;
 }
 
-const DONE: ChatMigrationResult = {
-  runId: 0,
-  quiet: false,
-  outcome: "done",
-  reason: null,
-  kindlessAreUpdating: false,
-  exemptChatIds: [],
-  uncheckedChatIds: [],
-  setAsideChatIds: [],
-  counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
-};
-
-/** The view a person's chat with no stated kind opens in, as the lane's host says `result`. */
-function viewOnLaneSaying(result: ChatMigrationResult): string | null {
-  warmEpic(EPIC_ID, [chatProjection(CHAT, { hostId: HOST })]);
-  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  handleHostIds.set(handle, HOST);
-  handle.store.setState({
-    chatMigration: {
-      generation: "generation-1",
-      seq: 1,
-      result,
-      lastFinished: null,
-    },
-  });
-  const { container } = render(
-    <EpicSessionContext value={handle}>
-      <Probe />
-    </EpicSessionContext>,
-  );
-  return container.textContent;
-}
-
 describe("useIsCourierChat", () => {
   it("opens a stated bot as a conversation", () => {
     expect(viewOf({ chatKind: "bot" })).toBe("conversation");
@@ -115,32 +83,7 @@ describe("useIsCourierChat", () => {
     expect(viewOf({})).toBe("conversation");
   });
 
-  it("opens a person's chat with no stated kind on the task's own team computer as a conversation once its host says it never sorts its chats", () => {
-    expect(viewOnLaneSaying({ ...DONE, sortsChats: false })).toBe(
-      "conversation",
-    );
-  });
-
-  it("keeps it classic while that host holds an update's state", () => {
-    expect(
-      viewOnLaneSaying({
-        ...DONE,
-        sortsChats: false,
-        kindlessAreUpdating: true,
-      }),
-    ).toBe("classic");
-  });
-
   describe("before the task lists the chat's record", () => {
-    const noopStreamFactory: EpicStreamClientFactory = () => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    });
-
     function mountWithoutRecord(options: {
       readonly epicId: string;
       readonly laneHostId: string;
@@ -259,10 +202,7 @@ describe("useIsCourierChat", () => {
       const handle = openStoreForTest({
         epicId: EPIC_ID,
         userId: "owner-1",
-        factories: {
-          streamClientFactory: noopStreamFactory,
-          laneSelection: null,
-        },
+        factories: silentLaneFactories(),
         writeCommand: null,
       });
       handleHostIds.set(handle, HOST);
@@ -288,6 +228,7 @@ describe("useIsCourierChat", () => {
               head: null,
               evicted: false,
               pendingMove: false,
+              ownerEpoch: 0,
               chatKind: "agent",
             },
           ],
@@ -314,10 +255,7 @@ describe("useIsCourierChat", () => {
           openStoreForTest({
             epicId: EPIC_ID,
             userId: "owner-1",
-            factories: {
-              streamClientFactory: noopStreamFactory,
-              laneSelection: null,
-            },
+            factories: silentLaneFactories(),
             writeCommand: null,
           }),
         );
@@ -357,10 +295,7 @@ describe("useIsCourierChat", () => {
         openStoreForTest({
           epicId: EPIC_ID,
           userId: "owner-1",
-          factories: {
-            streamClientFactory: noopStreamFactory,
-            laneSelection: null,
-          },
+          factories: silentLaneFactories(),
           writeCommand: null,
         }),
       );
@@ -412,5 +347,33 @@ describe("useIsCourierChat", () => {
         }).container.textContent,
       ).toBe("classic");
     });
+  });
+});
+
+describe("useIsCourierChat for a new task's first chat before its task opens", () => {
+  function openingView(chatId: string): string | null {
+    return render(
+      <OpeningBotContext value={{ chatId: CHAT, hostId: HOST }}>
+        <ProbeOf chatId={chatId} />
+      </OpeningBotContext>,
+    ).container.textContent;
+  }
+
+  function ProbeOf(props: { readonly chatId: string }): string {
+    return useIsCourierChat(props.chatId) ? "conversation" : "classic";
+  }
+
+  it("is a conversation for the opening chat with no task open", () => {
+    expect(openingView(CHAT)).toBe("conversation");
+  });
+
+  it("keeps another chat classic", () => {
+    expect(openingView("chat-other")).toBe("classic");
+  });
+
+  it("keeps it classic when its host runs an older Traycer", () => {
+    recordNegotiatedHostMethods(HOST, BASE_COMPUTER_METHODS);
+
+    expect(openingView(CHAT)).toBe("classic");
   });
 });

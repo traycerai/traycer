@@ -366,7 +366,6 @@ function pointWindowAt(
   // the provider resolving ∅ and every case asserting against no host at all.
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: hostId === null ? null : { kind: "computer", hostId },
@@ -1629,6 +1628,55 @@ describe("HostStreamProvider", () => {
     } finally {
       subscribeSpy.mockRestore();
       notifySpy.mockRestore();
+    }
+  });
+
+  it("sweeps a burst from its stream and another stream of the host once, once more at the window's end, and never again", async () => {
+    const subscribeSpy = vi.spyOn(
+      WsStreamClient.prototype,
+      "subscribeAvailabilityRecovered",
+    );
+    let stopListening: (() => void) | null = null;
+    try {
+      const { client } = mountLocalHost();
+      renderHook(() => useWsStreamClient(), { wrapper });
+      const sweeps: string[] = [];
+      stopListening = client.onChange((event) => {
+        if (event.reason === "availability-recovered") {
+          sweeps.push(event.currentHostId ?? "");
+        }
+      });
+      const reportFromStream = (): void => {
+        for (const [listener] of subscribeSpy.mock.calls) {
+          listener("reconnect");
+        }
+      };
+      const hostId = mockLocalHostEntry.hostId;
+      vi.useFakeTimers();
+
+      // Another stream of the same host, through the one HostClient, opens
+      // the window. This stream then reports twice inside it: a timer of its
+      // own would deliver the second report at 10.5s, after the trailing
+      // sweep, and owe a further sweep at 20s.
+      client.notifyHostAvailabilityRecovered(hostId, "reconnect");
+      await vi.advanceTimersByTimeAsync(500);
+      reportFromStream();
+      await vi.advanceTimersByTimeAsync(500);
+      reportFromStream();
+      expect(sweeps).toEqual([hostId]);
+
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(sweeps).toEqual([hostId, hostId]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(sweeps).toEqual([hostId, hostId]);
+
+      reportFromStream();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sweeps).toEqual([hostId, hostId, hostId]);
+    } finally {
+      vi.useRealTimers();
+      stopListening?.();
+      subscribeSpy.mockRestore();
     }
   });
 

@@ -57,6 +57,7 @@ import type {
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
   ToolCallSandboxCreated,
+  ToolCallSkillChange,
   ToolCallSandboxSetupProposalStamp,
   ChatRequestStamp,
   ToolCallArtifactStamp,
@@ -64,7 +65,10 @@ import type {
   ToolInputDetail,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  ConnectorProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -240,6 +244,7 @@ export interface ToolSegment {
   // A connector the host proposed on this call. Absent for every other call
   // and from an older host. The card reads the catalogue id and dismissal.
   readonly connectorProposal?: ConnectorProposalStamp;
+  readonly triggerProposal?: TriggerProposalStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.
@@ -248,10 +253,18 @@ export interface ToolSegment {
   // the agent's own call. Routes the block to the sandbox card. Absent for
   // every call the agent made.
   readonly sandbox?: ToolCallSandboxCreated;
+  // A skill an agent's skill tool changed, on the block the host writes for it
+  // (`chat.subscribe@1.61`). Routes the block to the skill card. Absent for
+  // every call the agent made.
+  readonly skillChange?: ToolCallSkillChange;
   // The person's message a send to them answers, as the host read it from the
   // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
   // every other call and from an older host.
   quotedPersonMessage?: ToolCallQuotedPersonMessage;
+  // The messages the person can send back with one click, on a send to them
+  // the host accepted (`chat.subscribe@1.59`). Absent for every other call,
+  // for a send that offers none, and from an older host.
+  readonly nextSteps?: readonly string[];
   // The bot's reaction to one of the person's messages, on the `traycer_react`
   // call the host accepted (`chat.subscribe@1.53`). Absent for every other
   // call and from an older host. Never a send: no reader of a bot's message to
@@ -477,6 +490,8 @@ export interface ArtifactOperationSegment {
   artifactId: string;
   title: string | null;
   change: ArtifactSegmentChange | null;
+  /** When the block last changed: its latest edit, for the day it is drawn in. */
+  changedAt: number;
 }
 
 /**
@@ -507,6 +522,12 @@ export type MessageSegment =
       kind: "text";
       markdown: string;
       externalReply?: ExternalReplyStamp;
+      /**
+       * The messages the person can send back with one click, on a bot's
+       * message to the person the Focused view draws from its send. Absent
+       * on every other text and on a message that offers none.
+       */
+      nextSteps?: readonly string[];
       /** The text block's own timestamp, so a later status does not move it. */
       sentAt?: number;
       browserSession?: BrowserSessionReference;
@@ -1081,6 +1102,13 @@ export interface ChatMessage {
   runState: ChatMessageRunState | null;
   sessionAnchor: ChatSessionAnchor | null;
   steerBadge: ChatMessageSteerBadge | null;
+  /**
+   * The host's queue item of a person's message that must wait for the
+   * running turn to end: held for the next turn, not steered into this one.
+   * Its bubble's "Waiting" is a button that offers to end the turn. Absent on
+   * every other row, including a steer on its way, whose "Waiting" is text.
+   */
+  waitingForTurn?: { readonly queueItemId: string };
 }
 
 /**

@@ -1,13 +1,29 @@
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import {
+  DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+  type ProviderCliState,
+} from "@traycer/protocol/host/provider-schemas";
 
 const HOST_ID = "host-1";
 const OTHER_HOST_ID = "host-2";
 
 const mocks = vi.hoisted(() => ({
   startTerminalLoginRequest: vi.fn(),
+  allocateLandingDraftId: vi.fn<() => string>(),
+  navigate: vi.fn(),
+  openLandingDraft: vi.fn(),
   // The host the transient client currently addresses. Mutable because the
   // composer's target host can move WHILE a request is in flight, which
   // re-points this client underneath the pending mutation.
@@ -18,9 +34,32 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => ({
     getActiveHostId: () => mocks.activeHostId.current,
     request: mocks.startTerminalLoginRequest,
+    requestWithOptions: (method: string, params: unknown) => {
+      mocks.startTerminalLoginRequest(method, params);
+      return Promise.resolve({
+        sessionId: "term-after-retry",
+        replacedSessionId: null,
+      });
+    },
   }),
 }));
+vi.mock("@/lib/persist/landing-sends-port", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/persist/landing-sends-port")>();
+  return { ...actual, allocateLandingDraftId: mocks.allocateLandingDraftId };
+});
+vi.mock("@/lib/drafts/open-landing-draft", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/drafts/open-landing-draft")>();
+  return { ...actual, openLandingDraft: mocks.openLandingDraft };
+});
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@tanstack/react-router")>();
+  return { ...actual, useNavigate: () => mocks.navigate };
+});
 
+import { LocalProviderSignInDialog } from "@/components/settings/panels/local-provider-sign-in-dialog";
 import { useLandingProviderStartTerminalLogin } from "@/hooks/providers/use-landing-provider-terminal-login";
 import {
   landingPanelLayoutFor,
@@ -86,11 +125,112 @@ describe("useLandingProviderStartTerminalLogin", () => {
       true,
     );
     mocks.startTerminalLoginRequest.mockReset();
+    mocks.allocateLandingDraftId.mockReset();
+    mocks.navigate.mockReset();
+    mocks.openLandingDraft.mockReset();
     mocks.activeHostId.current = HOST_ID;
   });
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("offers Retry after draft allocation throws and starts with the next draft id", async () => {
+    mocks.allocateLandingDraftId
+      .mockImplementationOnce(() => {
+        throw new Error("Draft id allocation failed");
+      })
+      .mockReturnValue("draft-after-retry");
+    mocks.startTerminalLoginRequest.mockResolvedValue({
+      sessionId: "term-after-retry",
+      replacedSessionId: null,
+    });
+    const { queryClient } = makeWrapper();
+    const state: ProviderCliState = {
+      providerId: "reasonix",
+      enabled: true,
+      disabledBy: null,
+      selected: { kind: "bundled" },
+      candidates: [],
+      auth: {
+        status: "unauthenticated",
+        badgeText: null,
+        label: null,
+        detail: null,
+      },
+      authPending: false,
+      checkedAt: null,
+      apiKey: { supported: false, configured: false, source: null },
+      terminalAgentArgs: "",
+      envOverrides: [],
+      loginCapability: {
+        oauthArgs: null,
+        token: null,
+        codePaste: null,
+        terminalLogin: {},
+        remoteSafe: null,
+        selfOpensBrowser: null,
+      },
+      availabilityPending: false,
+      profiles: [],
+      nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+      managedInstallState: null,
+      versionVisibility: null,
+      advisory: null,
+    };
+    const onClose = vi.fn();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <LocalProviderSignInDialog
+          state={state}
+          hostId={HOST_ID}
+          hostName="Studio"
+          mode="terminal"
+          canRetry
+          admitScopedStart={null}
+          beforeWrite={null}
+          onClose={onClose}
+        />
+      </QueryClientProvider>,
+    );
+
+    try {
+      const dialog = await screen.findByRole("dialog", {
+        name: "Sign in on Studio",
+      });
+      expect(
+        (await within(dialog).findByRole("alert")).textContent,
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      ).not.toHaveProperty("disabled", true);
+      expect(mocks.startTerminalLoginRequest).not.toHaveBeenCalled();
+
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      );
+      await waitFor(() => {
+        expect(mocks.allocateLandingDraftId).toHaveBeenCalledTimes(2);
+      });
+      await waitFor(() => {
+        expect(mocks.startTerminalLoginRequest).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.startTerminalLoginRequest).toHaveBeenCalledWith(
+        "providers.startTerminalLogin",
+        {
+          providerId: "reasonix",
+          scope: { kind: "independent" },
+          cols: 80,
+          rows: 24,
+        },
+      );
+      expect(mocks.openLandingDraft).toHaveBeenCalledWith(
+        mocks.navigate,
+        "draft-after-retry",
+      );
+    } finally {
+      view.unmount();
+    }
   });
 
   it("sends providers.startTerminalLogin with an independent scope and the fixed initial size", async () => {

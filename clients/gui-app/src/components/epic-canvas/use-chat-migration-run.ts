@@ -18,8 +18,7 @@ const runFirstSeenAt = new Map<string, number>();
 
 /**
  * The key of the run under way on the status lane's host, or `null`: none,
- * a quiet recheck of chats that could not be checked, or a host that never
- * sorts its chats. Unique across host processes and runs.
+ * a quiet recheck of chats that could not be checked. Unique across host processes and runs.
  */
 export function chatMigrationRunKey(
   laneHostId: string | null,
@@ -29,7 +28,7 @@ export function chatMigrationRunKey(
   if (laneHostId === null || slice.generation === null || running === null) {
     return null;
   }
-  if (running.quiet || running.sortsChats === false) return null;
+  if (running.quiet) return null;
   return `${laneHostId}\u0000${slice.generation}\u0000${String(running.runId)}`;
 }
 

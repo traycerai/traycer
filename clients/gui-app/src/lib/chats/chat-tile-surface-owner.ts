@@ -1,9 +1,4 @@
-import {
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
@@ -44,7 +39,8 @@ type ChatTileSurface =
   | {
       readonly kind: "live";
       readonly occurrence: ChatTileOccurrence;
-      readonly binding: MountedChatTileBinding;
+      readonly handle: ChatSessionStoreHandle;
+      readonly address: ChatSessionAddress;
       readonly connectionEpoch: number;
       readonly ownerUserId: string;
     }
@@ -68,22 +64,10 @@ interface ChatTileSurfaces {
   hidden: Extract<ChatTileSurface, { kind: "hidden" }> | null;
 }
 
-/** Captured when the standalone subscriber was prepared, before its first
- * snapshot. A later filing at the same address needs its own proof. */
-export interface ChatTileOpening {
-  readonly hostId: string;
-  readonly instanceId: string;
-  readonly ownerUserId: string;
-  readonly expectationToken: string | null;
-  readonly permits: () => boolean;
-  readonly canAct: () => boolean;
-}
-
 export interface MountedChatTileBinding {
   readonly occurrence: ChatTileOccurrence;
   readonly handle: ChatSessionStoreHandle;
   readonly address: ChatSessionAddress;
-  readonly opening: ChatTileOpening | undefined;
 }
 
 const mountedBindings = new Map<string, MountedChatTileBinding>();
@@ -151,10 +135,11 @@ function readSurface(surface: ChatTileSurface): string | null {
 function readLiveSurface(
   surface: Extract<ChatTileSurface, { kind: "live" }>,
 ): string | null {
-  const { occurrence, binding } = surface;
-  const { handle } = binding;
-  const heldToken = readChatOpenExpectation(occurrence)?.token ?? null;
-  const servingHostId = handle.servingHostId;
+  const { occurrence } = surface;
+  const { epicId, chatId, hostId } = occurrence;
+  const heldToken =
+    readChatOpenExpectation({ epicId, chatId, hostId })?.token ?? null;
+  const servingHostId = surface.handle.servingHostId;
   // The pool holds no lease: its proof is this session's own accepted
   // snapshot for the owner it was read for (below).
   const fromPool = servingHostId === POOL_HOST_ID;
@@ -163,15 +148,24 @@ function readLiveSurface(
     .leases.find((item) => item.hostId === servingHostId);
   if (
     (!fromPool && lease?.status !== "ready") ||
-    !mountedChatTileStillServes(binding, heldToken)
+    surface.handle.epicId !== epicId ||
+    surface.handle.chatId !== chatId ||
+    surface.handle.userId !== occurrence.viewerUserId ||
+    !chatTileSessionStillServes({
+      epicId,
+      address: surface.address,
+      hostId,
+      handle: surface.handle,
+      expectationToken: heldToken,
+    })
   ) {
     return null;
   }
-  const committed = committedLiveOwner(handle);
+  const committed = committedLiveOwner(surface.handle);
   return committed !== null &&
     committed.connectionEpoch === surface.connectionEpoch &&
     committed.ownerUserId === surface.ownerUserId &&
-    (!fromPool || poolReadProves(handle, committed.ownerUserId))
+    (!fromPool || poolReadProves(surface.handle, committed.ownerUserId))
     ? surface.ownerUserId
     : null;
 }
@@ -246,6 +240,7 @@ function unwatchHandle(instanceId: string): void {
  */
 function publishChatTileSurface(surface: ChatTileSurface): () => void {
   const { instanceId } = surface.occurrence;
+  const mountedBefore = surfaces.has(instanceId);
   const held = surfaces.get(instanceId) ?? {
     live: null,
     copy: null,
@@ -258,7 +253,7 @@ function publishChatTileSurface(surface: ChatTileSurface): () => void {
     held.live = surface;
     handleWatches.set(
       instanceId,
-      surface.binding.handle.store.subscribe(() => {
+      surface.handle.store.subscribe(() => {
         refresh([instanceId]);
       }),
     );
@@ -268,6 +263,7 @@ function publishChatTileSurface(surface: ChatTileSurface): () => void {
     held.hidden = surface;
   }
   refresh([instanceId]);
+  if (!mountedBefore) notify();
   return () => {
     if (surface.kind === "live") {
       if (held.live !== surface) return;
@@ -280,14 +276,19 @@ function publishChatTileSurface(surface: ChatTileSurface): () => void {
       if (held.hidden !== surface) return;
       held.hidden = null;
     }
+    let unmounted = false;
     if (held.live === null && held.copy === null && held.hidden === null) {
-      if (surfaces.get(instanceId) === held) surfaces.delete(instanceId);
+      if (surfaces.get(instanceId) === held) {
+        surfaces.delete(instanceId);
+        unmounted = true;
+      }
       if (surfaces.size === 0) {
         sourcesUnsubscribe?.();
         sourcesUnsubscribe = null;
       }
     }
     refresh([instanceId]);
+    if (unmounted) notify();
   };
 }
 
@@ -350,84 +351,18 @@ export function readMountedChatTileBinding(
   return binding;
 }
 
-/** A registry lease and an opening have different lifetimes. Only the
- * binding published by this mount can establish either one. */
-export function mountedChatTileStillServes(
-  binding: MountedChatTileBinding,
-  expectationToken: string | null,
-): boolean {
-  const { occurrence, handle, address, opening } = binding;
-  const { epicId, hostId, chatId, instanceId } = occurrence;
-  if (
-    readMountedChatTileBinding(instanceId) !== binding ||
-    handle.epicId !== epicId ||
-    handle.chatId !== chatId ||
-    handle.userId !== occurrence.viewerUserId
-  )
-    return false;
-  if (opening === undefined)
-    return chatTileSessionStillServes({
-      epicId,
-      hostId,
-      address,
-      handle,
-      expectationToken,
-    });
-  return (
-    opening.expectationToken === expectationToken &&
-    openingMatchesTile(binding, opening) &&
-    opening.permits()
-  );
+/**
+ * Whether a chat body is mounted for tile `instanceId` and has published what
+ * it shows, its owner established or not.
+ */
+export function readChatTileSurfaceMounted(instanceId: string): boolean {
+  return surfaces.has(instanceId);
 }
 
-function openingMatchesTile(
-  { occurrence, address, handle }: MountedChatTileBinding,
-  opening: ChatTileOpening,
-): boolean {
-  const { hostId, chatId, instanceId, ownerTag } = occurrence;
-  return (
-    typeof address !== "string" &&
-    address.tileInstanceId === instanceId &&
-    address.chatId === chatId &&
-    opening.instanceId === instanceId &&
-    opening.hostId === hostId &&
-    (handle.servingHostId === hostId ||
-      handle.servingHostId === POOL_HOST_ID) &&
-    (ownerTag === undefined || ownerTag === opening.ownerUserId) &&
-    handle.store.getState().access?.ownerUserId === opening.ownerUserId
-  );
-}
-
-/** Task-wide operations can inspect every independently admitted pane for
- * one named owner. A single pane's commands always use its own context. */
-export function readBoundChatSessions(query: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly ownerUserId: string | null;
-}) {
-  const sessions: {
-    handle: ChatSessionStoreHandle;
-    opening: ChatTileOpening;
-  }[] = [];
-  if (query.ownerUserId === null) return sessions;
-  for (const { live } of surfaces.values()) {
-    if (live === null) continue;
-    const { occurrence, binding } = live;
-    const { opening, handle } = binding;
-    if (
-      opening !== undefined &&
-      occurrence.epicId === query.epicId &&
-      occurrence.chatId === query.chatId &&
-      occurrence.hostId === query.hostId &&
-      readSurface(live) === query.ownerUserId
-    )
-      sessions.push({ handle, opening });
-  }
-  return sessions;
-}
-
-/** Called whenever any tile's {@link readChatTileSurfaceOwner} answer may have changed. */
+/**
+ * Called whenever any tile's {@link readChatTileSurfaceOwner} or
+ * {@link readChatTileSurfaceMounted} answer may have changed.
+ */
 export function subscribeChatTileSurface(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -469,24 +404,15 @@ export function useChatTileLiveSurface(input: {
   readonly ownerTag: string | undefined;
   readonly handle: ChatSessionStoreHandle | null;
   readonly address: ChatSessionAddress | null;
-  readonly opening?: ChatTileOpening;
 }): void {
-  const {
-    epicId,
-    chatId,
-    hostId,
-    instanceId,
-    ownerTag,
-    handle,
-    address,
-    opening,
-  } = input;
+  const { epicId, chatId, hostId, instanceId, ownerTag, handle, address } =
+    input;
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
-  const binding = useMemo<MountedChatTileBinding | null>(() => {
+  useLayoutEffect(() => {
     if (handle === null || address === null || viewerUserId === null) {
-      return null;
+      return undefined;
     }
-    return {
+    const binding: MountedChatTileBinding = {
       occurrence: {
         epicId,
         chatId,
@@ -497,7 +423,13 @@ export function useChatTileLiveSurface(input: {
       },
       handle,
       address,
-      opening,
+    };
+    mountedBindings.set(instanceId, binding);
+    notifyMountedBindings();
+    return () => {
+      if (mountedBindings.get(instanceId) !== binding) return;
+      mountedBindings.delete(instanceId);
+      notifyMountedBindings();
     };
   }, [
     epicId,
@@ -508,20 +440,7 @@ export function useChatTileLiveSurface(input: {
     viewerUserId,
     handle,
     address,
-    opening,
   ]);
-  useLayoutEffect(() => {
-    if (binding === null) return undefined;
-    mountedBindings.set(instanceId, binding);
-    notifyMountedBindings();
-    refresh([instanceId]);
-    return () => {
-      if (mountedBindings.get(instanceId) !== binding) return;
-      mountedBindings.delete(instanceId);
-      notifyMountedBindings();
-      refresh([instanceId]);
-    };
-  }, [binding, instanceId]);
   const subscribe = useCallback(
     (onChange: () => void) =>
       handle === null ? () => undefined : handle.store.subscribe(onChange),
@@ -533,18 +452,36 @@ export function useChatTileLiveSurface(input: {
     () => "",
   );
   useLayoutEffect(() => {
-    if (binding === null || committedKey === "") {
+    if (handle === null || address === null || committedKey === "") {
       return undefined;
     }
     const separator = committedKey.indexOf("\u0000");
     return publishChatTileSurface({
       kind: "live",
-      occurrence: binding.occurrence,
-      binding,
+      occurrence: {
+        epicId,
+        chatId,
+        hostId,
+        instanceId,
+        ownerTag,
+        viewerUserId,
+      },
+      handle,
+      address,
       connectionEpoch: Number(committedKey.slice(0, separator)),
       ownerUserId: committedKey.slice(separator + 1),
     });
-  }, [binding, committedKey]);
+  }, [
+    epicId,
+    chatId,
+    hostId,
+    instanceId,
+    ownerTag,
+    viewerUserId,
+    handle,
+    address,
+    committedKey,
+  ]);
 }
 
 /**

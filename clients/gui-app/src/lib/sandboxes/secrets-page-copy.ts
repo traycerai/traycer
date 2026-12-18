@@ -4,6 +4,7 @@
  * travels by.
  */
 
+import type { SandboxSecretAccessConflict } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   formatSettingsDate,
   onSettingsDate,
@@ -91,6 +92,9 @@ export function secretCustodySentence(personal: boolean, name: string): string {
 export const SECRET_REPLACE_STALE =
   "Changed somewhere else just now. Look again before you replace it.";
 
+/** Save's label once a replacement came back stale: it replaces the newer value. */
+export const SECRET_REPLACE_ANYWAY_LABEL = "Replace anyway";
+
 /** If a secret leaked: the order that closes it fastest. */
 export const SECRET_RECOVERY_TITLE = "If this secret leaked";
 
@@ -116,30 +120,64 @@ export function secretRemovePreview(input: {
 }
 
 /**
- * Remove's first line for a secret MCP servers use, around its "Connectors"
- * link to that page; `null` when no server uses it.
+ * The MCP servers that use a secret: "Used by Linear", "Used by Linear and
+ * Sentry"; `null` when none does.
  */
-export function secretUsedByLine(servers: readonly string[]): {
+export function secretUsedByPhrase(servers: readonly string[]): string | null {
+  const first = servers.at(0);
+  if (first === undefined) return null;
+  if (servers.length === 1) return `Used by ${first}`;
+  const second = servers.at(1) ?? "";
+  return servers.length === 2
+    ? `Used by ${first} and ${second}`
+    : `Used by ${first}, ${second} and ${servers.length - 2} more`;
+}
+
+export interface SecretUsedByLine {
   readonly before: string;
   readonly link: string;
   readonly after: string;
-} | null {
+}
+
+/**
+ * Remove's first line for a secret MCP servers use, around its "Connectors"
+ * link to that page; `null` when no server uses it.
+ */
+export function secretUsedByLine(
+  servers: readonly string[],
+): SecretUsedByLine | null {
+  const usedBy = secretUsedByPhrase(servers);
+  if (usedBy === null) return null;
+  const only = servers.length === 1 ? servers.at(0) : undefined;
+  const consequence =
+    only === undefined
+      ? "Removing it leaves them without a credential; any that need one stop working until you pick another secret on "
+      : `Removing it leaves ${only} without a credential; if the server needs one, it stops working until you pick another secret on `;
+  return {
+    before: `${usedBy}. ${consequence}`,
+    link: "Connectors",
+    after: ".",
+  };
+}
+
+/**
+ * Remove's one line, inside a key's row, for a key connectors use: "Hugging
+ * Face will lose this key. Pick another on Connectors." It states only the
+ * use the lookup found. Past one connector it names the first and counts the
+ * rest, so the line stays one line; `null` when none uses the key.
+ */
+export function secretRemoveConnectorsLine(
+  servers: readonly string[],
+): SecretUsedByLine | null {
   const first = servers.at(0);
   if (first === undefined) return null;
-  if (servers.length === 1) {
-    return {
-      before: `Used by ${first}. Removing it leaves ${first} without a credential; if the server needs one, it stops working until you pick another secret on `,
-      link: "Connectors",
-      after: ".",
-    };
-  }
-  const second = servers.at(1) ?? "";
-  const names =
-    servers.length === 2
-      ? `${first} and ${second}`
-      : `${first}, ${second} and ${servers.length - 2} more`;
+  const others = servers.length - 1;
+  const subject =
+    others === 0
+      ? first
+      : `${first} and ${others} more ${others === 1 ? "connector" : "connectors"}`;
   return {
-    before: `Used by ${names}. Removing it leaves them without a credential; any that need one stop working until you pick another secret on `,
+    before: `${subject} will lose this key. Pick another on `,
     link: "Connectors",
     after: ".",
   };
@@ -152,3 +190,108 @@ export function secretAddedClause(createdAt: number, byYou: boolean): string {
 
 export const SECRET_RECOVERY_FALLBACK =
   "If Traycer can't be reached, finish or stop running agent turns and shells before stopping the sandbox to end its sessions.";
+
+export const SECRETS_INLINE_ADD_LABEL = "Add secret";
+
+/** A create whose answer never arrived may still have been saved. */
+export function secretCreateUnconfirmedMessage(name: string): string {
+  return `Couldn't confirm ${name} was saved. Try again.`;
+}
+
+/** A replacement whose answer never arrived may still have been saved. */
+export const SECRET_REPLACE_UNCONFIRMED =
+  "Couldn't confirm the new value was saved. Try again.";
+
+/** A name the page already shows as a fixed key's row. */
+export function secretNameTakenByRowMessage(name: string): string {
+  return `${name} is already saved here. Use its row to replace or remove it.`;
+}
+
+/** A name in use by a key this page doesn't list. */
+export function secretNameTakenMessage(name: string): string {
+  return `${name} is already in use. Choose another name.`;
+}
+
+function domainPhrase(pattern: string): string {
+  return pattern.startsWith("*.")
+    ? `${pattern.slice(2)} and its subdomains`
+    : pattern;
+}
+
+/** A fixed key's own addresses: "Sent to router.huggingface.co". */
+export function secretSentToLine(destinations: readonly string[]): string {
+  return `Sent to ${destinations.join(", ")}`;
+}
+
+/** A row's audience and limit: "All sandboxes in Personal · Only api.stripe.com". */
+export function secretRowUsageLine(
+  environment: string,
+  patterns: readonly string[],
+): string {
+  const limit =
+    patterns.length === 0
+      ? `Any domain allowed by ${environment}`
+      : `Only ${patterns.map(domainPhrase).join(", ")}`;
+  return `All sandboxes in ${environment} · ${limit}`;
+}
+
+/**
+ * What Remove costs. An environment key reaches every sandbox in the
+ * environment; a fixed key only the sandboxes it was sent to.
+ */
+export function secretRemoveImpactLine(
+  environment: string,
+  mode: "environment" | "fixed",
+): string {
+  return mode === "environment"
+    ? `All sandboxes in ${environment} will lose access, and this can’t be undone.`
+    : "Sandboxes using this key will lose access, and this can’t be undone.";
+}
+
+/** Remove reached an older value, not the current one; the key stays. */
+export const SECRET_REMOVE_NOT_CURRENT =
+  "Only an older value was deleted. This key is still saved; remove it again.";
+
+/** A limits save answered by a newer state of the key, by its code. */
+export const SECRET_ACCESS_CONFLICT_MESSAGE: Readonly<
+  Record<SandboxSecretAccessConflict["code"], string>
+> = {
+  secret_access_stale:
+    "These limits changed somewhere else. Review them and save again.",
+  access_mode_fixed: "Domain limits don't apply to this key.",
+};
+
+/** A save or a limits edit while its push to running sandboxes is in flight. */
+export const SECRET_APPLYING_LABEL = "Applying";
+
+/** Some running sandboxes could not be handed the save; Retry hands it over again. */
+export const SECRET_DELIVERY_FAILED_LINE = "Some sandboxes not reached";
+
+/** A replace this row made was accepted. */
+export const SECRET_REPLACED_LABEL = "Replaced";
+
+/** Where Add secret sits for a viewer who cannot change the list. */
+export const SECRETS_READ_ONLY_LABEL = "Read only";
+
+/** The list's last row, over the removed keys still being cleaned up. */
+export function removedSecretsLabel(count: number): string {
+  return count === 1 ? "1 removed key" : `${count} removed keys`;
+}
+
+export const REMOVED_SECRETS_CLEANUP = "Cleanup in progress";
+
+/** A host said it couldn't delete its copy of a removed key. */
+export const REMOVED_SECRETS_NEEDS_RETRY = "Cleanup needs a retry";
+
+/** A removed key's copies still held: "Still on 2 sandboxes". */
+export function removedSecretCopiesLine(count: number): string {
+  return count === 1 ? "Still on 1 sandbox" : `Still on ${count} sandboxes`;
+}
+
+export const REMOVED_SECRET_RETRY_LABEL = "Retry cleanup";
+
+export function formatSecretUpdatedDate(updatedAtMs: number): string {
+  if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0) return "Recently";
+  if (Math.abs(Date.now() - updatedAtMs) < 60_000) return "Just now";
+  return formatSettingsDate(updatedAtMs, false);
+}

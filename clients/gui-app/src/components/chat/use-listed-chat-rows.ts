@@ -48,27 +48,41 @@ export function listedChatRows(
         : undefined,
       pendingMove:
         ref.pendingMove || projectionPendingMove(chatsById, ref.chatId),
+      listedHarnessId: ref.listedHarnessId,
     });
   }
   for (const record of treeRecords) {
     if (record.type !== "chat" || !Object.hasOwn(chatsById, record.id)) {
       continue;
     }
-    const ownerUserId = chatsById[record.id].userId;
-    const held =
-      ownerUserId === null
-        ? listedChatIds.has(record.id)
-        : Object.hasOwn(refs, chatRecordKey(ownerUserId, record.id));
-    if (held) continue;
+    const chat = chatsById[record.id];
+    const ownerUserId = chat.userId;
+    if (projectionChatHeldInRefs(refs, listedChatIds, chat)) continue;
     rows.push({
       record: { ...record, type: "chat" },
       ownerUserId,
       publicId: undefined,
       projectionOwnerUserId: ownerUserId,
       pendingMove: chatsById[record.id].pendingMove,
+      // This row IS the projection's chat, so its harness is that entry's.
+      listedHarnessId: chatsById[record.id].listedHarnessId ?? null,
     });
   }
   return rows;
+}
+
+function projectionChatHeldInRefs(
+  refs: Readonly<Record<string, ChatRecordRef>>,
+  listedChatIds: ReadonlySet<string>,
+  chat: ChatProjection,
+): boolean {
+  if (chat.userId === null) return listedChatIds.has(chat.id);
+  if (chat.hostId === null || chat.hostId.length === 0) {
+    return Object.values(refs).some(
+      (ref) => ref.chatId === chat.id && ref.ownerUserId === chat.userId,
+    );
+  }
+  return Object.hasOwn(refs, chatRecordKey(chat.userId, chat.hostId, chat.id));
 }
 
 /**
@@ -162,8 +176,7 @@ export function listedChatAtClick(input: {
 }
 
 /**
- * Whether the app's old combined lookup (chats by storage id and role claims
- * in one pool) names this chat for the text, read from the
+ * Whether the storage id lookup names this chat in the
  * store as it stands now. The unpinned open stands on it, so it is asked at
  * the open, never kept from the draw.
  */
@@ -171,19 +184,14 @@ export function legacyWinnerAt(input: {
   readonly state: OpenEpicState;
   readonly text: string;
   readonly chatId: string;
-  readonly roleClaimsEnabled: boolean;
 }): boolean {
   const { state } = input;
   const legacy = resolveLegacyAgentReference({
     referenceId: input.text,
     records: chatTreeRecordsOf(state),
-    roleClaimsByAgentId: input.roleClaimsEnabled
-      ? state.agentRoles.byAgentId
-      : {},
   });
   return (
     legacy !== null &&
-    legacy.roleClaim === null &&
     legacy.agent.id === input.chatId &&
     !listedOwnersOf(state, input.chatId).some((row) => row.pendingMove)
   );
@@ -199,16 +207,12 @@ export function listedChipStillNamedAt(input: {
   readonly text: string;
   readonly chatId: string;
   readonly ownerUserId: string | null;
-  readonly roleClaimsEnabled: boolean;
+  readonly hostId: string | null;
 }): boolean {
   const { state } = input;
   const records = chatTreeRecordsOf(state);
   const resolution = resolveAgentReference({
     referenceId: input.text,
-    records,
-    roleClaimsByAgentId: input.roleClaimsEnabled
-      ? state.agentRoles.byAgentId
-      : {},
     chats: listedChatRows(
       state.chatRecordRefs.byKey,
       state.chats.byId,
@@ -218,7 +222,8 @@ export function listedChipStillNamedAt(input: {
   return (
     resolution.kind === "listed-chat" &&
     resolution.chat.record.id === input.chatId &&
-    resolution.chat.ownerUserId === input.ownerUserId
+    resolution.chat.ownerUserId === input.ownerUserId &&
+    (input.hostId === null || resolution.chat.record.hostId === input.hostId)
   );
 }
 
@@ -265,7 +270,11 @@ export function listedOwnersOf(
   const held =
     chat.userId === null
       ? rows.length > 0
-      : rows.some((row) => row.ownerUserId === chat.userId);
+      : rows.some(
+          (row) =>
+            row.ownerUserId === chat.userId &&
+            (chat.hostId === null || row.hostId === chat.hostId),
+        );
   if (!held) {
     rows.push({
       ownerUserId: chat.userId,

@@ -3,9 +3,12 @@ import {
   HOST_KIND_WORDS,
   hostSandboxStateWord,
 } from "@traycer/protocol/host/host-status";
-import { isSandboxAsleep } from "@traycer-clients/shared/host-client/sandbox-control";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  isSandboxAsleep,
+  sandboxCapacityWait,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   formatPlatform,
   isUnenrolledSandboxOption,
@@ -15,6 +18,7 @@ import {
 import { formatSandboxTime } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   COMPUTER_ACTIVE,
+  WAITING_FOR_CAPACITY,
   computerOfflineLine,
   computerSubLine,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -31,13 +35,9 @@ import type {
  *   the header's usage popover). A host this client cannot dial is a legal
  *   pick: the surface then says why it is empty, and picking it is how you get
  *   back to it when it returns.
- * - `bind`: make it the host this window RUNS on — where new work lands (the
- *   composer, the shell's Select host dialog). A host this client cannot dial
- *   is not a legal answer there, so its row is inert rather than a click that
- *   could only fail.
- * - `pin`: scope this surface's RPCs; never rebinds the window (git-diff
- *   panel, file tree, new-terminal picker). Undialable rows stay inert, and
- *   there is no "Active" chip — same pick legality as `bind`, different write.
+ * - `bind`: choose where work starts, for example in a worktree picker.
+ * - `pin`: scope this surface's RPCs (git diff, files, new terminal).
+ *   Both `pin` and `bind` require a dialable host or a wakeable sandbox.
  *
  * All intents draw the SAME row. Which hosts exist, what they are called and
  * whether they can be reached is one answer everywhere; only the consequence of
@@ -105,12 +105,17 @@ export const AVAILABLE_HOST_ROW_SURFACE_STATE: HostRowSurfaceState = {
  * explanation, or explained but still clickable — which is exactly why the
  * surface state is an argument here and not a second `&&` at each container.
  */
+/** A host that is gone: removed from the registry or answered `destroyed`. */
+function isHostEnded(host: HostScopeOption): boolean {
+  return host.health.state === "removed" || host.sandbox?.state === "destroyed";
+}
+
 export function isHostOptionSelectable(
   host: HostScopeOption,
   intent: HostPickIntent,
   surfaceState: HostRowSurfaceState,
 ): boolean {
-  if (surfaceState.kind !== "available") return false;
+  if (surfaceState.kind !== "available" || isHostEnded(host)) return false;
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
   return host.connectable || isSleepingSandboxPick(host);
@@ -121,13 +126,14 @@ export function isHostOptionSelectable(
  * there) and not frozen. Picking it in a `pin` or `bind` picker is the user's next
  * action, which wakes it (`wakeSandboxOnPick`), so the row is offered
  * whatever its route says: a sleeping sandbox reads `offline`, and past the
- * relay fuse's grace it has no route at all. The pin or preference is stored
+ * relay fuse's grace it has no route at all. The pin is stored
  * at once; the surface resolves to its fallback while the sandbox's lease
  * reads dead, so nothing lands on it before it answers, and returns to it
  * when it does. A frozen sandbox is never offered: a wake would only refuse.
  */
 export function isSleepingSandboxPick(host: HostScopeOption): boolean {
   return (
+    host.health.state !== "removed" &&
     host.sandbox !== null &&
     !host.sandbox.frozen &&
     isSandboxAsleep(host.sandbox.state)
@@ -474,7 +480,20 @@ export function hostOptionKindLabel(host: HostScopeOption): string {
  * Frozen is a condition shown beside the lifecycle, never in its place.
  */
 export function sandboxStateWord(sandbox: HostScopeSandbox): string {
+  if (sandboxWaitingForCapacity(sandbox) !== null) return WAITING_FOR_CAPACITY;
   return hostSandboxStateWord(sandbox.state);
+}
+
+/**
+ * The summary of a sandbox waiting for capacity, only while the list row is
+ * the lifecycle's source: once the registry speaks for it, the row is older.
+ */
+export function sandboxWaitingForCapacity(
+  sandbox: HostScopeSandbox,
+): SandboxSummary | null {
+  const { summary } = sandbox;
+  if (summary === null || sandbox.lifecycleFromRegistry === true) return null;
+  return sandboxCapacityWait(summary) === null ? null : summary;
 }
 
 /**
@@ -482,7 +501,7 @@ export function sandboxStateWord(sandbox: HostScopeSandbox): string {
  *
  * - `personal`: the user's own machines, the list's first group.
  * - `team-computer`: a physical computer under its owning team.
- * - `sandbox`: a sandbox the user created, in a collapsible group below them.
+ * - `sandbox`: a personal or team sandbox a person can start work on.
  * - `agent-sandbox`: a burst sandbox an agent created for one task. Shown ONLY
  *   by the host list, in a collapsed sub-group; never offered by a picker,
  *   where starting work on it would outlive the task it was made for.
@@ -499,8 +518,7 @@ export function sandboxStateWord(sandbox: HostScopeSandbox): string {
  * burst, it might be, and a burst sandbox offered once is the leak.
  *
  * The server pool (`kind: "pool"`) is hidden from every list: it serves the
- * cloud's own read paths and is not a machine anyone picks, activates or
- * manages.
+ * cloud's own read paths and is not a machine anyone picks or manages.
  */
 export type HostPickerGroup =
   | "personal"
@@ -512,14 +530,8 @@ export type HostPickerGroup =
 export function hostOptionPickerGroup(
   host: HostScopeOption,
   listsAgentSandboxes: boolean,
-  /**
-   * The viewer a composer picker is scoped to, or `null` for every other
-   * list. A composer offers only the sandboxes the viewer started or kept;
-   * the mode adds that `hidden` arm and changes no other.
-   */
-  composerViewer: ComposerPickerViewer | null,
 ): HostPickerGroup {
-  if (host.entry?.kind === "pool") return "hidden";
+  if (isHostEnded(host) || host.entry?.kind === "pool") return "hidden";
   if (host.sandbox === null) {
     return hostOptionTeamOwner(host) === null ? "personal" : "team-computer";
   }
@@ -530,58 +542,8 @@ export function hostOptionPickerGroup(
   if (summary === null) return listsAgentSandboxes ? "sandbox" : "hidden";
   if (summary.kind === "automation") return "hidden";
   if (summary.burst) return listsAgentSandboxes ? "agent-sandbox" : "hidden";
-  if (
-    composerViewer !== null &&
-    !viewerStartedOrKept(host.sandbox, summary, composerViewer)
-  ) {
-    return "hidden";
-  }
   return "sandbox";
 }
-
-/** Who a composer picker lists sandboxes for. */
-export interface ComposerPickerViewer {
-  /** `null` while signed out: no team sandbox is then the viewer's. */
-  readonly userId: string | null;
-}
-
-/**
- * Whether the viewer started this sandbox or kept it. A personal sandbox is
- * its owner's (the control plane lists only the viewer's own), so it is
- * theirs; a team sandbox is theirs when they created it or kept it, so a
- * teammate's sandbox, kept or not, stays on the team's Sandboxes page.
- */
-function viewerStartedOrKept(
-  sandbox: HostScopeSandbox,
-  summary: SandboxSummary,
-  viewer: ComposerPickerViewer,
-): boolean {
-  if (!sandbox.teamOwned) return true;
-  if (viewer.userId === null) return false;
-  return (
-    summary.createdBy?.userId === viewer.userId ||
-    summary.keptBy?.userId === viewer.userId
-  );
-}
-
-/**
- * Whether Activate may be offered for this row: exactly the rows a full-host
- * picker offers. The host list keeps burst sandboxes and an unconfirmed
- * sandbox (`summary === null`) visible for management. Activating one would
- * route the window's new work to a task-owned sandbox, which every picker
- * hides for that reason. Asked
- * without the composer's viewer, so who started a sandbox never decides it.
- */
-export function hostOptionCanActivate(host: HostScopeOption): boolean {
-  return hostOptionPickerGroup(host, false, null) !== "hidden";
-}
-
-/**
- * Why a team's host is never this window's host. Shown on its disabled
- * Activate and as the refusal when a switch to one is asked for anyway.
- */
-export const TEAM_HOST_ACTIVATE_REASON =
-  "A team's machine can't be the app's default.";
 
 /**
  * One team's computers and sandboxes, with agent-created burst sandboxes
@@ -629,14 +591,12 @@ interface MutableTeamGroup {
 
 /**
  * Splits a list into its groups, in the list's own order. `keepHostId` is the
- * row the surface is pointed at: it is never dropped, because hiding the
- * current answer is not the same thing as not offering it (a composer fixed to
- * a burst sandbox's tab still shows that tab's host).
+ * current row, retained while the account can still see it (a composer fixed
+ * to a burst sandbox's tab still shows that tab's host).
  */
 export function groupHostOptions(
   hosts: readonly HostScopeOption[],
   listsAgentSandboxes: boolean,
-  composerViewer: ComposerPickerViewer | null,
   keepHostId: string | null,
 ): HostPickerGroups {
   const personal: HostScopeOption[] = [];
@@ -644,11 +604,7 @@ export function groupHostOptions(
   const agentSandboxes: HostScopeOption[] = [];
   const teams = new Map<string, MutableTeamGroup>();
   for (const host of hosts) {
-    const group = hostOptionPickerGroup(
-      host,
-      listsAgentSandboxes,
-      composerViewer,
-    );
+    const group = hostOptionPickerGroup(host, listsAgentSandboxes);
     const owner = hostOptionTeamOwner(host);
     let target = { computers: personal, sandboxes, agentSandboxes };
     if (owner !== null) {
@@ -666,7 +622,8 @@ export function groupHostOptions(
       target.computers.push(host);
     else if (group === "sandbox") target.sandboxes.push(host);
     else if (group === "agent-sandbox") target.agentSandboxes.push(host);
-    else if (host.hostId === keepHostId) target.sandboxes.push(host);
+    else if (host.hostId === keepHostId && !isHostEnded(host))
+      target.sandboxes.push(host);
   }
   return {
     personal,
@@ -688,45 +645,6 @@ export function groupHostOptions(
 }
 
 /**
- * A composer picker's host groups: `Yours` (the person's computers), team
- * computers under their team names, and `Sandboxes you started` (the viewer's own
- * and the team sandboxes they started or kept, never an agent's), in the
- * list's order. `keepHostId` is the row the composer is pointed at, which is
- * never dropped (see {@link groupHostOptions}).
- */
-export interface ComposerHostGroups {
-  readonly yours: readonly HostScopeOption[];
-  readonly started: readonly HostScopeOption[];
-  readonly teams: readonly HostTeamGroup[];
-}
-
-export function groupComposerHostOptions(
-  hosts: readonly HostScopeOption[],
-  viewer: ComposerPickerViewer,
-  keepHostId: string | null,
-): ComposerHostGroups {
-  const groups = groupHostOptions(hosts, false, viewer, keepHostId);
-  return {
-    yours: groups.personal,
-    started: [
-      ...groups.sandboxes,
-      ...groups.teams.flatMap((team) => team.sandboxes),
-    ],
-    teams: groups.teams.filter((team) => team.computers.length > 0),
-  };
-}
-
-/** `N awake` beside the collapsed `Sandboxes you started` count. */
-export function awakeSandboxCount(hosts: readonly HostScopeOption[]): number {
-  return hosts.filter(
-    (host) =>
-      host.sandbox !== null &&
-      !host.sandbox.frozen &&
-      host.sandbox.state === "awake",
-  ).length;
-}
-
-/**
  * {@link groupHostOptions} flattened for a surface that draws one flat list
  * (the browser sidebar, a sweep): personal hosts first, then the person's own
  * pickable sandboxes, then each team's in team order, never a burst one.
@@ -735,53 +653,10 @@ export function pickableHostOptions(
   hosts: readonly HostScopeOption[],
   keepHostId: string | null,
 ): readonly HostScopeOption[] {
-  const groups = groupHostOptions(hosts, false, null, keepHostId);
+  const groups = groupHostOptions(hosts, false, keepHostId);
   return [
     ...groups.personal,
     ...groups.sandboxes,
     ...groups.teams.flatMap((team) => [...team.computers, ...team.sandboxes]),
-  ];
-}
-
-/**
- * A team's physical computer other than the one this app runs on. The
- * selection authority never serves it as the app-wide host (`team-host`); a
- * member reaches it in a tab. The account menu leaves it out and Settings'
- * Activate is disabled for it.
- */
-export function isTeamComputerElsewhere(host: HostScopeOption): boolean {
-  return (
-    host.sandbox === null &&
-    hostOptionTeamOwner(host) !== null &&
-    !host.isLocalMachine
-  );
-}
-
-/**
- * The rows the app-wide host may be switched to (the account menu): personal
- * hosts, a team's computer only when it is the one this app runs on, then the
- * person's own pickable sandboxes. A team's computer elsewhere is never one:
- * the selection authority refuses it (`team-host`) and a member reaches it in
- * a tab, so offering it would be a pick that does nothing. Nor is a team's
- * sandbox - it serves its team's environment, and the authority refuses it.
- * A team sandbox whose registry row has not arrived lands in the own-sandbox
- * group (grouping reads the row's owner), so the directory's `teamOwned` fact
- * excludes it too. The row the app is on (`keepHostId`) always stays.
- */
-export function appWideHostOptions(
-  hosts: readonly HostScopeOption[],
-  keepHostId: string | null,
-): readonly HostScopeOption[] {
-  const groups = groupHostOptions(hosts, false, null, keepHostId);
-  return [
-    ...groups.personal,
-    ...groups.teams.flatMap((team) =>
-      team.computers.filter(
-        (host) => !isTeamComputerElsewhere(host) || host.hostId === keepHostId,
-      ),
-    ),
-    ...groups.sandboxes.filter(
-      (host) => host.sandbox === null || !host.sandbox.teamOwned,
-    ),
   ];
 }

@@ -44,11 +44,11 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   resolveArtifactCommentThreads,
   useEpicLaneCommentThreadsDroppedAt,
 } from "@/hooks/comments/use-lane-comment-threads";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 let clock = 1_000;
 function tick(by: number): number {
@@ -64,18 +64,10 @@ function makeHandle(initialStatus: StreamConnectionStatus): {
   // reads the shorthand as a method that could lose its `this`.
   readonly setStatus: (status: StreamConnectionStatus) => void;
 } {
-  const factory: EpicStreamClientFactory = () => ({
-    applyUpdate: () => undefined,
-    awareness: () => undefined,
-    applyArtifactRoomUpdate: () => undefined,
-    artifactRoomAwareness: () => undefined,
-    retryMigration: () => undefined,
-    close: () => undefined,
-  });
   const handle = openStoreForTest({
     epicId: "lane-drop-instant-timing",
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   liveHandles.push(handle);

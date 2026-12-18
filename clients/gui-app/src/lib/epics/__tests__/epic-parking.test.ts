@@ -26,8 +26,7 @@ import {
   resetAgentActivity,
 } from "@/__tests__/agent-activity-harness";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -73,7 +72,7 @@ import type {
   DesktopEpicVisibilityEntry,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
-import { createElement } from "react";
+import { createElement, useMemo } from "react";
 import {
   act as reactAct,
   cleanup as reactCleanup,
@@ -82,6 +81,7 @@ import {
 import { ChatTileErrorNoticeToasts } from "@/components/epic-canvas/renderers/chat-tile-error-notice-toasts";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 // Pins 9c/9d drive the REAL toast layer, which speaks through sonner; the
@@ -112,9 +112,15 @@ function HandoffAndToasts(props: {
     readonly epicId: string;
   };
 }) {
+  const chatId = props.handle.store.getState().chatId;
+  const draftTarget = useMemo(
+    () => plainRestoreTarget(props.handle.epicId, chatId),
+    [chatId, props.handle.epicId],
+  );
   useInitialChatHandoffDriver({
     handle: props.handle,
-    nodeId: props.handle.store.getState().chatId,
+    nodeId: chatId,
+    draftTarget,
     scope: props.scope,
     profileUserId: "user-1",
     // Never consulted here: this file registers no handoff, so the driver's
@@ -155,23 +161,11 @@ function closeEpicTab(tabId: string): void {
   __syncEpicParkingOpenTabsForTests();
 }
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function buildParkableEpicHandle(epicId: string, dirty: boolean) {
   const base = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   let disposed = false;
@@ -196,7 +190,6 @@ function buildParkableEpicHandle(epicId: string, dirty: boolean) {
         realDispose();
       },
       hotArtifactRoomIdsForTests: () => [],
-      ...INERT_ROOT_STATE_PORT,
     },
     get disposed() {
       return disposed;
@@ -228,6 +221,7 @@ function noopChatStreamClientFactory() {
     draftBlobBridgeSupported: () => true,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
     close: () => undefined,
   };
 }
@@ -341,10 +335,10 @@ const SEND_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-/** An outbound frame these tests read; `attention` carries no action id. */
+/** An outbound frame these tests read; `attention` and `retryHistoryBackfill` carry no action id. */
 type ChatOwnerFrame = Exclude<
   ChatSubscribeClientFrame,
-  { readonly kind: "attention" }
+  { readonly kind: "attention" } | { readonly kind: "retryHistoryBackfill" }
 >;
 
 /**
@@ -377,12 +371,18 @@ function buildTestChatHandleWithFrames(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (frame.kind !== "attention") sent.push(frame);
+          if (
+            frame.kind !== "attention" &&
+            frame.kind !== "retryHistoryBackfill"
+          ) {
+            sent.push(frame);
+          }
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -425,7 +425,6 @@ function emitOwnerChatSnapshot(
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks().onSnapshot({
     kind: "snapshot",
@@ -726,7 +725,6 @@ function emitOwnerChatSnapshotWithQueue(
     events: [...events],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks().onSnapshot({
     kind: "snapshot",
@@ -782,7 +780,6 @@ function emitOwnerWindowedChatSnapshot(
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
@@ -1225,6 +1222,7 @@ describe("epic-parking - B1: retention-pool / warm-session key", () => {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       }),
     });

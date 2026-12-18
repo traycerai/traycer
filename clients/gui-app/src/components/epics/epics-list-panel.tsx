@@ -111,7 +111,6 @@ import { MobileHistoryList } from "@/components/epics/mobile/mobile-history-list
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useChatHostFilterSupport } from "@/hooks/home/use-chat-host-filter-support";
 import type { HistoryMessageHitsInputs } from "@/components/epics/history-message-hits";
 import {
   HistoryScopedResults,
@@ -357,6 +356,7 @@ interface HistoryPanelView {
   readonly availableWorkspaces: ReadonlyArray<HistoryWorkspaceRef>;
   readonly facets: HistoryFacets | undefined;
   readonly completeness: ListTasksCompleteness | null;
+  readonly chatHostFilterUnsupported: boolean;
 }
 
 /** The panel's read of a possibly-absent fetch result, with the no-settled-page
@@ -372,6 +372,7 @@ function historyPanelView(
       availableWorkspaces: EMPTY_WORKSPACES,
       facets: undefined,
       completeness: null,
+      chatHostFilterUnsupported: false,
     };
   }
   return {
@@ -386,6 +387,7 @@ function historyPanelView(
     // that same coercion, so dropping it turned an omitted field into a render
     // crash.
     completeness: data.completeness ?? null,
+    chatHostFilterUnsupported: data.chatHostFilterUnsupported,
   };
 }
 
@@ -543,8 +545,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     chatIds: [],
     enabled: indicatorEpicIds.length > 0,
   });
-  const { chatHostFilterSupported, chatHostFilterUnsupported } =
-    useChatHostFilterGate(hostId, data);
+  const chatHostFilterUnsupported = view.chatHostFilterUnsupported;
   // `=== true` rather than a straight read, for the reason `historyPanelView`
   // spells out about `completeness`: this field is declared non-optional but
   // partial fixtures omit it, and an `undefined` must read as "not refused"
@@ -1268,7 +1269,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     search: search,
     onSearchChange: updateSearch,
     facets: facets,
-    chatHostFilterSupported: chatHostFilterSupported,
     refresh: { isFetching, hostId, onRefetch: refreshHistory },
   };
 
@@ -1395,28 +1395,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
 }
 
 /**
- * The two chat-host gate answers the panel needs, kept together because they
- * are two faces of one decision: whether to OFFER the filter, and whether the
- * rows in hand were withheld because it could not be applied.
- *
- * "unknown" (no handshake yet) stays OFFERABLE. The manifest fills in on the
- * first RPC to the host, and hiding the section until then would make it
- * flicker in on every cold open. A filter actually issued against a host that
- * turns out to be too old is caught by the fail-closed arm in
- * `useHistoryQuery`, which withholds rows rather than showing them unfiltered.
- */
-function useChatHostFilterGate(
-  hostId: string | null,
-  data: HistoryFetchResult | undefined,
-): { chatHostFilterSupported: boolean; chatHostFilterUnsupported: boolean } {
-  const support = useChatHostFilterSupport(hostId);
-  return {
-    chatHostFilterSupported: support !== "unsupported",
-    chatHostFilterUnsupported: data?.chatHostFilterUnsupported ?? false,
-  };
-}
-
-/**
  * Select all needs something to select, and every retained page reachable when
  * some are not loaded yet, and no page read in flight.
  */
@@ -1469,8 +1447,6 @@ function historyMatchingSetKey(search: HistorySearchState): string {
   return JSON.stringify({
     labelNames: search.labelNames ?? null,
     labelMode: search.labelMode ?? null,
-    groupIds: search.groupIds ?? null,
-    includeUngrouped: search.includeUngrouped ?? null,
     query: search.query,
     repos: search.repos,
     repoMode: search.repoMode,
@@ -1494,8 +1470,6 @@ function historyMatchingSetKey(search: HistorySearchState): string {
 function hasActiveHistoryTaskFilters(search: HistorySearchState): boolean {
   return (
     (search.labelNames?.length ?? 0) > 0 ||
-    (search.groupIds?.length ?? 0) > 0 ||
-    !!search.includeUngrouped ||
     search.repos.length > 0 ||
     search.workspaces.length > 0 ||
     search.chatHosts.length > 0 ||

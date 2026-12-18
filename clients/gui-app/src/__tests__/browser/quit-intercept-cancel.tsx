@@ -2,8 +2,8 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
 
 /**
@@ -30,15 +30,6 @@ import "@/index.css";
  */
 const EPIC_ID = "epic-quit-cancel";
 const QUIT_REQUEST_ID = "quit-probe-1";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 interface QuitRequestPayload {
   readonly requestId: string;
@@ -74,34 +65,21 @@ function seedRetainedBuffer(): void {
   const outgoing = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
   });
-  outgoing.doc.getMap("epic").set("title", "Rewrite the onboarding");
-  outgoing.store.setState({ isDirty: true, unsyncedQueueSize: 3 });
+  outgoing.store.setState((state) => ({
+    epic: { ...state.epic, title: "Rewrite the onboarding" },
+    isDirty: true,
+    unsyncedQueueSize: 3,
+  }));
   registry.acquireMounted(EPIC_ID, () => outgoing);
   const incoming = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
@@ -111,7 +89,6 @@ function seedRetainedBuffer(): void {
   registry.replaceMounted(EPIC_ID, outgoing, incoming, {
     hostStamp: "host-a",
     ownerIdentityKey: "key-a",
-    editsTransferredToReplacement: false,
   });
 }
 

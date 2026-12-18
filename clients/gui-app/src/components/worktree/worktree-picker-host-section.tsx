@@ -5,7 +5,7 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
-import { useHostBinding } from "@/lib/host";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 
 /**
  * Host block shared by the worktree picker popovers (git diff panel,
@@ -35,9 +35,7 @@ export function WorktreePickerHostSection(
     props.surfaceKey,
     props.defaultHostId ?? null,
   );
-  const binding = useHostBinding();
-  const directory = binding === null ? null : binding.directory;
-  useRefreshHostDirectoryOnOpen(true, directory);
+  useRefreshHostDirectoryOnOpen(true);
 
   return (
     <div className="border-b border-border/60 p-2.5">
@@ -45,7 +43,17 @@ export function WorktreePickerHostSection(
         heading="Host"
         hosts={options.hosts}
         activeHostId={pin.resolvedHostId}
-        onSelect={pin.setSelection}
+        historyKey={props.surfaceKey}
+        readHosts={options.readHosts}
+        onSelect={(hostId) => {
+          pin.setSelection(hostId);
+          if (
+            useSurfaceHostSelectionStore.getState().selections[
+              props.surfaceKey
+            ] === hostId
+          )
+            return true;
+        }}
         refusalByHostId={NO_HOST_OPTION_REFUSALS}
         inertExceptHostId={null}
         disabled={false}

@@ -80,6 +80,18 @@ interface Allowed {
 
 const ALLOWED: readonly Allowed[] = [
   {
+    file: "gui-app/src/components/settings/skill-store/skill-list-tab.tsx",
+    text: "This environment has its own version. Traycer's updates wait for approval.",
+    closedBy:
+      "the owner approved the Skills page from its prototype (2026-12-17): a built-in an environment changed reads Customized, with this tooltip",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skill-dialog-words.ts",
+    text: "This environment has its own version. Traycer's updates wait for approval.",
+    closedBy:
+      "the owner approved the Customized mark's tooltip with the Skills page (2026-12-17, skills round 2 part 7)",
+  },
+  {
     file: "gui-app/src/lib/settings-sections.ts",
     text: "Environment",
     closedBy:
@@ -110,43 +122,28 @@ const ALLOWED: readonly Allowed[] = [
       "the owner approved the sandbox presence row on canvas Profile row · presence states (2026-11-10, task732222ed)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    text: "Environments: All",
+    file: "gui-app/src/components/layout/tabs/side-strip/task-list-header.tsx",
+    text: "Environment",
     closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+      "the owner ruled the task list's Group by names this choice Environment (Sidebar UX, 2026-12-16)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "Environments:  ",
+    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
+    text: "Search environments, tasks and bots",
     closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
   },
   {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "Environments:   environments",
-    closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
-  },
-  {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    text: "All environments",
-    closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
-  },
-  {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-grouping.ts",
-    // The scanner joins a template's literal parts with a space.
-    text: "  environments",
-    closedBy:
-      "the owner ruled the switcher draws the bare count and says it in full in its tooltip and accessible name (2026-12-14)",
-  },
-  {
-    file: "gui-app/src/components/layout/tabs/side-strip/task-list-environment-switcher.tsx",
+    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
     text: "Environments",
     closedBy:
-      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-sidebar-count.tsx",
+    text: "Changes waiting for you to decide, in every environment.",
+    closedBy:
+      "the owner approved the Skills page with this tooltip on the sidebar entry's count (2026-12-16, 3b87f2c3)",
   },
 ];
 

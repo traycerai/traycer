@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
@@ -15,6 +17,7 @@ import type {
   PrDetailCore,
   PrFilesSection,
   PrLiveness,
+  PrOwnerRef,
   PrSourceNotice,
   PrSourceStatus,
   PrSubscribeDetailServerFrame,
@@ -23,6 +26,19 @@ import { MockWsStreamClient as SharedMockWsStreamClient } from "@/components/epi
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
+import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
+import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { usePrDetailViewStore } from "@/stores/epics/pr-detail-view-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * `PrDetailBody` component-level tests - (b) GHES/unknown-host cache-only
@@ -38,13 +54,9 @@ import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-stor
  * need a `HostRuntimeContext` provider in production; their return values
  * are discarded since `useHostStreamClientFor` ignores its args here.
  *
- * `PrDetailSidebar` renders `PrOwnerLabel`, which calls `useChatById`.
- * That reads `useEpicStore()` -> `useOpenEpicHandle()`, which throws
- * outside `<EpicSessionProvider>`. That per-Epic projection chain is unrelated
- * to PR-detail behavior under test here (every fixture's `owners` is empty),
- * so it is stubbed the same way `pr-panel-body.test.tsx` stubs it for
- * `PrListRow`'s identical dependency - `importActual` keeps every other
- * selector in the module real.
+ * The body reads the task's chats (who it can send to, its owners' labels)
+ * from the open task, so every render mounts inside a real open-task store
+ * holding the chats the case gives it. Only opening a tile is stubbed.
  */
 
 const wsStreamClientRef = vi.hoisted(() => ({
@@ -78,31 +90,8 @@ vi.mock("@/lib/host", () => ({
   useHostRuntimeClient: () => null,
 }));
 
-vi.mock("@/lib/epic-selectors", async (importActual) => ({
-  ...(await importActual<typeof import("@/lib/epic-selectors")>()),
-  useChatById: () => null,
-  // The quote-target picker enumerates the epic's chats. The selector reaches
-  // the same `useOpenEpicHandle()` chain `useChatById` does, so it is stubbed
-  // for the same reason: that per-epic projection is unrelated to the
-  // PR-detail behaviour under test.
-  useEpicChatRecords: () => chatRecordsRef.value,
-}));
-
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigationMock,
-}));
-
-/**
- * Per-test chat fixtures. Hoisted and mutable because the selector mock is
- * module-level, and the default has to stay EMPTY: most tests here assert on a
- * PR with no owners, where having nothing to send to is the honest state.
- */
-const chatRecordsRef = vi.hoisted(() => ({
-  value: [] as ReadonlyArray<{
-    readonly id: string;
-    readonly title: string;
-    readonly updatedAt: number;
-  }>,
 }));
 
 /**
@@ -293,53 +282,128 @@ function buildPrDetailSubscriptionData(
   };
 }
 
+/**
+ * A task's chats, in the order the task panel lists its bots: the retired bot
+ * was added first, so a send that took "the first bot" without skipping
+ * archived ones would land there.
+ */
+const RETIRED_BOT = chatProjection("bot-retired", {
+  title: "Retired bot",
+  chatKind: "bot",
+  createdAt: 1,
+  archivedAt: 9,
+});
+const RELEASE_HELPER = chatProjection("bot-release", {
+  title: "Release helper",
+  chatKind: "bot",
+  createdAt: 2,
+});
+const DESIGNER = chatProjection("bot-designer", {
+  title: "Designer",
+  chatKind: "bot",
+  createdAt: 3,
+});
+const CHANGELOG_THREAD = chatProjection("thread-changelog", {
+  title: "Changelog thread",
+  chatKind: "thread",
+  threadOf: RELEASE_HELPER.id,
+  createdAt: 4,
+});
+/** A worker of the Designer bot: a chat with no message box. */
+const TEST_FIXER = chatProjection("worker-fixer", {
+  title: "Test fixer",
+  chatKind: "agent",
+  parentId: DESIGNER.id,
+  createdAt: 5,
+});
+
+const FAILING_CHECK: PrChecksSection["contexts"][number] = {
+  name: "pre-commit",
+  workflowName: "Run Pre-commit",
+  event: "pull_request",
+  appName: "GitHub Actions",
+  appLogoUrl: null,
+  description: null,
+  status: "completed",
+  conclusion: "failure",
+  detailsUrl: "https://ci/pre-commit",
+};
+
+const CHANGES_REQUESTED_REVIEW: PrActivitySection["items"][number] = {
+  kind: "review",
+  id: "review-1",
+  author: { login: "coderabbitai", avatarUrl: null },
+  body: "Actionable comments posted: 1",
+  state: "changes_requested",
+  createdAt: 2_000,
+};
+
+/**
+ * The COMPOSED check name, exactly as the Checks tab shows it. `pre-commit`
+ * alone is the job name, which a reusable workflow reports identically for
+ * every job it runs.
+ */
+const FAILING_CHECK_NAME = "Run Pre-commit / pre-commit (pull_request)";
+const FAILING_CHECK_QUOTE = `check ${FAILING_CHECK_NAME}`;
+
+/** What the two attention rows say they are about, in the order they list. */
+const QUEUE_ROW_HEADLINES = [FAILING_CHECK_NAME, CHANGES_REQUESTED_REVIEW.body];
+
+function ownedBy(chat: ChatProjection): PrOwnerRef {
+  return { ownerId: chat.id, ownerKind: "chat" };
+}
+
+function draftText(epicId: string, chat: ChatProjection): string {
+  return JSON.stringify(
+    readComposerDraftSnapshot({ epicId, chatId: chat.id }).content,
+  );
+}
+
+/**
+ * An attention row, found by its headline: every row's Send to button names
+ * the same recipient, so the row's name is the only way to tell them apart.
+ */
+function queueRow(index: number): HTMLElement {
+  return screen.getByRole("group", { name: QUEUE_ROW_HEADLINES[index] });
+}
+
+/** A Send to button's main part: "Send to", the recipient's mark, its name. */
+function sendToButtonName(recipientTitle: string): RegExp {
+  return new RegExp(`^Send to\\s*${recipientTitle}$`, "u");
+}
+
+function pickFromRowArrow(rowIndex: number, recipient: ChatProjection): void {
+  fireEvent.pointerDown(
+    within(queueRow(rowIndex)).getByRole("button", {
+      name: "Choose who to send to",
+    }),
+    { button: 0, ctrlKey: false },
+  );
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: new RegExp(recipient.title, "u") }),
+  );
+}
+
 describe("PrDetailBody", () => {
   let queryClient: QueryClient;
   let mockWsStreamClient: MockWsStreamClient;
 
-  const renderBody = (props: {
-    epicId: string;
-    githubHost: string;
-    owner: string;
-    repo: string;
-    prNumber: number;
-    isActive: boolean;
-  }) => {
-    return render(
-      <QueryClientProvider client={queryClient}>
-        <TabHostProvider hostId="host1">
-          <PrDetailBody
-            epicId={props.epicId}
-            viewTabId="tab-1"
-            githubHost={props.githubHost}
-            owner={props.owner}
-            repo={props.repo}
-            prNumber={props.prNumber}
-            isActive={props.isActive}
-          />
-        </TabHostProvider>
-      </QueryClientProvider>,
-    );
-  };
+  interface RenderProps {
+    readonly epicId: string;
+    readonly githubHost: string;
+    readonly owner: string;
+    readonly repo: string;
+    readonly prNumber: number;
+    readonly isActive: boolean;
+    /** The chats of the open task the body is mounted in. */
+    readonly chats: ReadonlyArray<ChatProjection>;
+  }
 
-  const renderBodyWithVisibleList = (props: {
-    epicId: string;
-    githubHost: string;
-    owner: string;
-    repo: string;
-    prNumber: number;
-    isActive: boolean;
-  }) => {
-    return render(
+  const renderBody = (props: RenderProps): OpenEpicStoreHandle => {
+    const task = warmSendToTask(props.epicId, props.chats);
+    render(
       <QueryClientProvider client={queryClient}>
-        <StreamRuntimeContext.Provider
-          value={{
-            wsStreamClient: mockWsStreamClient,
-            hostId: "host1",
-            retain: null,
-          }}
-        >
-          <VisiblePrListSubscription epicId={props.epicId} />
+        <MarkTask handle={task}>
           <TabHostProvider hostId="host1">
             <PrDetailBody
               epicId={props.epicId}
@@ -351,6 +415,37 @@ describe("PrDetailBody", () => {
               isActive={props.isActive}
             />
           </TabHostProvider>
+        </MarkTask>
+      </QueryClientProvider>,
+    );
+    return task;
+  };
+
+  const renderBodyWithVisibleList = (props: RenderProps): void => {
+    const task = warmSendToTask(props.epicId, props.chats);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <StreamRuntimeContext.Provider
+          value={{
+            wsStreamClient: mockWsStreamClient,
+            hostId: "host1",
+            retain: null,
+          }}
+        >
+          <MarkTask handle={task}>
+            <VisiblePrListSubscription epicId={props.epicId} />
+            <TabHostProvider hostId="host1">
+              <PrDetailBody
+                epicId={props.epicId}
+                viewTabId="tab-1"
+                githubHost={props.githubHost}
+                owner={props.owner}
+                repo={props.repo}
+                prNumber={props.prNumber}
+                isActive={props.isActive}
+              />
+            </TabHostProvider>
+          </MarkTask>
         </StreamRuntimeContext.Provider>
       </QueryClientProvider>,
     );
@@ -368,12 +463,15 @@ describe("PrDetailBody", () => {
 
   afterEach(() => {
     cleanup();
+    coolAllEpics();
     __resetPrDetailSubscriptionsForTesting();
     __resetPrListSubscriptionsForTesting();
     queryClient.clear();
     wsStreamClientRef.value = null;
-    chatRecordsRef.value = [];
     tileNavigationMock.openTile.mockClear();
+    useNewConversationModalOpenStore.getState().close();
+    useLastFocusedChatStore.setState({ chatIdByEpicId: {} });
+    usePrDetailViewStore.setState(usePrDetailViewStore.getInitialState(), true);
   });
 
   it("sends only one detail refresh frame while a PR list is visible", async () => {
@@ -384,6 +482,7 @@ describe("PrDetailBody", () => {
       repo: "widgets",
       prNumber: 7,
       isActive: true,
+      chats: [],
     });
 
     await waitFor(() => {
@@ -425,6 +524,7 @@ describe("PrDetailBody", () => {
       repo: "widgets",
       prNumber: 7,
       isActive: true,
+      chats: [],
     });
 
     await waitFor(() => {
@@ -505,6 +605,7 @@ describe("PrDetailBody", () => {
       repo: "widgets",
       prNumber: 42,
       isActive: true,
+      chats: [],
     });
 
     // First paint must already show the warm data - assert synchronously
@@ -533,6 +634,7 @@ describe("PrDetailBody", () => {
       repo: "widgets",
       prNumber: 9,
       isActive: true,
+      chats: [],
     });
     await waitFor(() => {
       expect(mockWsStreamClient.subscribeCallCount).toBe(1);
@@ -629,6 +731,7 @@ describe("PrDetailBody", () => {
       repo: "widgets",
       prNumber: 21,
       isActive: true,
+      chats: [],
     });
     await waitFor(() => {
       expect(mockWsStreamClient.subscribeCallCount).toBe(1);
@@ -677,6 +780,7 @@ describe("PrDetailBody", () => {
       repo: "widgets",
       prNumber: 11,
       isActive: true,
+      chats: [],
     });
     await waitFor(() => {
       expect(mockWsStreamClient.subscribeCallCount).toBe(1);
@@ -746,6 +850,7 @@ describe("PrDetailBody", () => {
       repo: "widgets",
       prNumber: 31,
       isActive: true,
+      chats: [],
     });
     await waitFor(() => {
       expect(mockWsStreamClient.subscribeCallCount).toBe(1);
@@ -783,6 +888,7 @@ describe("PrDetailBody", () => {
       repo: "widgets",
       prNumber: 41,
       isActive: true,
+      chats: [],
     });
     await waitFor(() => {
       expect(mockWsStreamClient.subscribeCallCount).toBe(1);
@@ -824,133 +930,343 @@ describe("PrDetailBody", () => {
     ).toBe(filesPanel.id);
   });
 
-  it("Fix in chat quotes the failing CHECK, not the generic PR overview", async () => {
-    // The queue keys check rows on `prCheckContextKey(context, index)`, which
-    // is the details URL when there is one. Matching on `entry.name` instead
-    // never hit, so every "Fix in chat" silently pasted the overview quote and
-    // the reader lost the one fact they asked for - which check failed.
-    chatRecordsRef.value = [
-      { id: "chat-9", title: "Technical Support Inquiry", updatedAt: 5_000 },
-    ];
-    renderBody({
-      epicId: "epic-9",
-      githubHost: "github.com",
-      owner: "acme",
-      repo: "widgets",
-      prNumber: 21,
-      isActive: true,
-    });
-    await waitFor(() => {
-      expect(mockWsStreamClient.subscribeCallCount).toBe(1);
-    });
-    const session = mockWsStreamClient.getSession("pr.subscribeDetail", {
-      epicId: "epic-9",
-      githubHost: "github.com",
-      owner: "acme",
-      repo: "widgets",
-      prNumber: 21,
-    });
-    expect(session).toBeDefined();
-    if (session === undefined) return;
+  describe("Send to", () => {
+    /**
+     * Opens the pull request in a task holding `chats`, with a failing check
+     * and a changes-requested review as its two attention rows, a file, and
+     * `owners` as the chats whose worktrees made the branch.
+     */
+    async function openPullRequest(args: {
+      readonly epicId: string;
+      readonly chats: ReadonlyArray<ChatProjection>;
+      readonly owners: ReadonlyArray<PrOwnerRef>;
+    }): Promise<OpenEpicStoreHandle> {
+      const task = renderBody({
+        epicId: args.epicId,
+        githubHost: "github.com",
+        owner: "acme",
+        repo: "widgets",
+        prNumber: 21,
+        isActive: true,
+        chats: args.chats,
+      });
+      await waitFor(() => {
+        expect(mockWsStreamClient.subscribeCallCount).toBe(1);
+      });
+      const session = mockWsStreamClient.getSession("pr.subscribeDetail", {
+        epicId: args.epicId,
+        githubHost: "github.com",
+        owner: "acme",
+        repo: "widgets",
+        prNumber: 21,
+      });
+      if (session === undefined) throw new Error("no detail stream opened");
+      session.emitFrame(
+        buildPrDetailFrame({
+          core: {
+            base: { owner: "acme", repo: "widgets", prNumber: 21 },
+            owners: [...args.owners],
+          },
+          checks: { contexts: [FAILING_CHECK] },
+          activity: { items: [CHANGES_REQUESTED_REVIEW] },
+          files: {
+            files: [
+              {
+                path: "src/app.ts",
+                additions: 4,
+                deletions: 1,
+                changeType: "modified",
+              },
+            ],
+            totalCount: 1,
+          },
+        }),
+      );
+      await screen.findByTestId("pr-detail-queue");
+      return task;
+    }
 
-    session.emitFrame(
-      buildPrDetailFrame({
-        core: { base: { owner: "acme", repo: "widgets", prNumber: 21 } },
-        checks: {
-          contexts: [
-            {
-              name: "pre-commit",
-              workflowName: "Run Pre-commit",
-              event: "pull_request",
-              appName: "GitHub Actions",
-              appLogoUrl: null,
-              description: null,
-              status: "completed",
-              conclusion: "failure",
-              detailsUrl: "https://ci/pre-commit",
-            },
+    it("quotes the failing CHECK, not the generic PR overview", async () => {
+      // The queue keys check rows on `prCheckContextKey(context, index)`, which
+      // is the details URL when there is one. Matching on `entry.name` instead
+      // never hit, so every send silently pasted the overview quote and the
+      // reader lost the one fact they asked for - which check failed.
+      await openPullRequest({
+        epicId: "epic-send-check",
+        chats: [RELEASE_HELPER],
+        owners: [],
+      });
+
+      fireEvent.click(
+        within(queueRow(0)).getByRole("button", {
+          name: sendToButtonName("Release helper"),
+        }),
+      );
+
+      const draft = draftText("epic-send-check", RELEASE_HELPER);
+      expect(draft).toContain(FAILING_CHECK_QUOTE);
+      expect(draft).toContain("https://ci/pre-commit");
+    });
+
+    it("sends a worker's pull request to the bot behind the worker, and opens that bot's chat", async () => {
+      // The Designer is the SECOND bot: naming the worker, or the first bot,
+      // would both be wrong here.
+      const epicId = "epic-send-worker";
+      await openPullRequest({
+        epicId,
+        chats: [RELEASE_HELPER, DESIGNER, TEST_FIXER],
+        owners: [ownedBy(TEST_FIXER)],
+      });
+
+      fireEvent.click(
+        within(queueRow(0)).getByRole("button", {
+          name: sendToButtonName("Designer"),
+        }),
+      );
+
+      expect(draftText(epicId, DESIGNER)).toContain("pre-commit");
+      expect(draftText(epicId, RELEASE_HELPER)).not.toContain("pre-commit");
+      expect(draftText(epicId, TEST_FIXER)).not.toContain("pre-commit");
+      // Writing to a draft whose tab is not the visible one would look exactly
+      // like a dead button, so the row finishes by showing the chat.
+      expect(tileNavigationMock.openTile).toHaveBeenCalledTimes(1);
+      const [intent] = tileNavigationMock.openTile.mock.calls[0];
+      expect(intent.target).toEqual({ tabId: "tab-1" });
+      expect(intent.node.id).toBe(DESIGNER.id);
+      expect(intent.node.type).toBe("chat");
+    });
+
+    it.each([
+      ["a bot", DESIGNER],
+      ["a thread", CHANGELOG_THREAD],
+    ])(
+      "names the chat that made the branch when it is %s",
+      async (_kind, owner) => {
+        await openPullRequest({
+          epicId: "epic-send-owner",
+          chats: [RELEASE_HELPER, DESIGNER, CHANGELOG_THREAD],
+          owners: [ownedBy(owner)],
+        });
+
+        expect(
+          within(queueRow(0)).getByRole("button", {
+            name: sendToButtonName(owner.title),
+          }),
+        ).toBeTruthy();
+      },
+    );
+
+    it.each([
+      ["the recipient used last", DESIGNER, "Designer"],
+      // The archived bot was the last used: it is never named, so the first
+      // bot of the task is.
+      ["the first bot", RETIRED_BOT, "Release helper"],
+    ])(
+      "falls to %s when the chat that made the branch is archived or gone",
+      async (_fallback, lastUsed, named) => {
+        const epicId = "epic-send-fallback";
+        useLastFocusedChatStore
+          .getState()
+          .recordFocusedChat(epicId, lastUsed.id);
+        await openPullRequest({
+          epicId,
+          chats: [RETIRED_BOT, RELEASE_HELPER, DESIGNER],
+          owners: [
+            ownedBy(RETIRED_BOT),
+            { ownerId: "deleted", ownerKind: "chat" },
           ],
-        },
-      }),
+        });
+
+        expect(
+          within(queueRow(0)).getByRole("button", {
+            name: sendToButtonName(named),
+          }),
+        ).toBeTruthy();
+      },
     );
-    await screen.findByTestId("pr-detail-queue");
 
-    fireEvent.click(screen.getByTestId("pr-detail-queue-send"));
+    it("sends a row to the recipient picked from its arrow, and every row and quote button names it from then on", async () => {
+      const epicId = "epic-send-pick";
+      await openPullRequest({
+        epicId,
+        chats: [RELEASE_HELPER, DESIGNER],
+        owners: [],
+      });
+      expect(
+        within(queueRow(1)).getByRole("button", {
+          name: sendToButtonName("Release helper"),
+        }),
+      ).toBeTruthy();
 
-    const draft = JSON.stringify(
-      readComposerDraftSnapshot({ epicId: "epic-9", chatId: "chat-9" }).content,
-    );
-    // The COMPOSED name, exactly as the Checks tab shows it. `pre-commit`
-    // alone is the job name, which a reusable workflow reports identically
-    // for every job it runs - the agent receiving this quote would have no
-    // way to tell which of them failed.
-    expect(draft).toContain("check Run Pre-commit / pre-commit (pull_request)");
-    expect(draft).toContain("https://ci/pre-commit");
-  });
+      pickFromRowArrow(0, DESIGNER);
 
-  it("Fix in chat reveals the chat it wrote the quote into, so a correct send cannot look like a dead button", async () => {
-    chatRecordsRef.value = [
-      { id: "chat-7", title: "Technical Support Inquiry", updatedAt: 5_000 },
-    ];
-    renderBody({
-      epicId: "epic-6",
-      githubHost: "github.com",
-      owner: "acme",
-      repo: "widgets",
-      prNumber: 13,
-      isActive: true,
+      expect(draftText(epicId, DESIGNER)).toContain("pre-commit");
+      expect(draftText(epicId, RELEASE_HELPER)).not.toContain("pre-commit");
+      expect(tileNavigationMock.openTile).toHaveBeenCalledTimes(1);
+      const [intent] = tileNavigationMock.openTile.mock.calls[0];
+      expect(intent.node.id).toBe(DESIGNER.id);
+      expect(
+        within(queueRow(1)).getByRole("button", {
+          name: sendToButtonName("Designer"),
+        }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", {
+          name: "Quote the description to Designer",
+        }),
+      ).toBeTruthy();
     });
-    await waitFor(() => {
-      expect(mockWsStreamClient.subscribeCallCount).toBe(1);
-    });
-    const session = mockWsStreamClient.getSession("pr.subscribeDetail", {
-      epicId: "epic-6",
-      githubHost: "github.com",
-      owner: "acme",
-      repo: "widgets",
-      prNumber: 13,
-    });
-    expect(session).toBeDefined();
-    if (session === undefined) return;
 
-    session.emitFrame(
-      buildPrDetailFrame({
-        core: { base: { owner: "acme", repo: "widgets", prNumber: 13 } },
-        checks: {
-          contexts: [
-            {
-              name: "pre-commit",
-              workflowName: "Run Pre-commit",
-              event: "pull_request",
-              appName: "GitHub Actions",
-              appLogoUrl: null,
-              description: null,
-              status: "completed",
-              conclusion: "failure",
-              detailsUrl: "https://ci/pre-commit",
+    it("keeps naming the recipient a row's main part sent to, after another bot's message box is used", async () => {
+      const epicId = "epic-send-main-part";
+      useLastFocusedChatStore.getState().recordFocusedChat(epicId, DESIGNER.id);
+      await openPullRequest({
+        epicId,
+        chats: [RELEASE_HELPER, DESIGNER],
+        owners: [],
+      });
+
+      fireEvent.click(
+        within(queueRow(0)).getByRole("button", {
+          name: sendToButtonName("Designer"),
+        }),
+      );
+      act(() => {
+        useLastFocusedChatStore
+          .getState()
+          .recordFocusedChat(epicId, RELEASE_HELPER.id);
+      });
+
+      expect(
+        within(queueRow(1)).getByRole("button", {
+          name: sendToButtonName("Designer"),
+        }),
+      ).toBeTruthy();
+    });
+
+    it("stops naming a picked recipient once it is archived", async () => {
+      // The pick is kept as an id and read back through the task's
+      // recipients, so a chat that leaves them cannot stay the target.
+      const epicId = "epic-send-pick-archived";
+      const task = await openPullRequest({
+        epicId,
+        chats: [RELEASE_HELPER, DESIGNER],
+        owners: [],
+      });
+      pickFromRowArrow(0, DESIGNER);
+      expect(
+        within(queueRow(0)).getByRole("button", {
+          name: sendToButtonName("Designer"),
+        }),
+      ).toBeTruthy();
+
+      act(() => {
+        task.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: {
+              ...state.chats.byId,
+              [DESIGNER.id]: { ...DESIGNER, archivedAt: 9 },
             },
-          ],
-        },
-      }),
-    );
-    await screen.findByTestId("pr-detail-queue");
+          },
+        }));
+      });
 
-    const fix = screen.getByTestId("pr-detail-queue-send");
-    // The reported symptom was "the button is disabled". It never was - it
-    // wrote to a composer draft the reader could not see.
-    expect(fix.hasAttribute("disabled")).toBe(false);
+      expect(
+        within(queueRow(0)).getByRole("button", {
+          name: sendToButtonName("Release helper"),
+        }),
+      ).toBeTruthy();
+    });
 
-    fireEvent.click(fix);
-    expect(tileNavigationMock.openTile).toHaveBeenCalledTimes(1);
-    const [intent] = tileNavigationMock.openTile.mock.calls[0];
-    expect(intent.target).toEqual({ tabId: "tab-1" });
-    expect(intent.node.id).toBe("chat-7");
-    expect(intent.node.type).toBe("chat");
+    it("reads New bot on a task with no recipient, and takes the quote to the new-conversation draft", async () => {
+      // The task's only bot is archived and its only other chat is a worker:
+      // neither is somewhere to send.
+      const epicId = "epic-send-no-recipient";
+      await openPullRequest({
+        epicId,
+        chats: [RETIRED_BOT, { ...TEST_FIXER, parentId: RETIRED_BOT.id }],
+        owners: [ownedBy(TEST_FIXER)],
+      });
 
-    // The passive quote glyphs must NOT navigate - they are for stacking
-    // context before you go, and yanking the tab away mid-collection is its
-    // own bug.
-    fireEvent.click(screen.getByTestId("pr-detail-description-quote"));
-    expect(tileNavigationMock.openTile).toHaveBeenCalledTimes(1);
+      fireEvent.click(
+        within(queueRow(1)).getByRole("button", { name: "New bot" }),
+      );
+
+      expect(useNewConversationModalOpenStore.getState().request).toEqual({
+        epicId,
+        tabId: "tab-1",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      });
+      // The second row's own item, not the first row's.
+      const draft = JSON.stringify(
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+          ?.content,
+      );
+      expect(draft).toContain(CHANGES_REQUESTED_REVIEW.body);
+      expect(draft).not.toContain(FAILING_CHECK_QUOTE);
+      expect(tileNavigationMock.openTile).not.toHaveBeenCalled();
+    });
+
+    it("quotes from the small buttons into the named recipient's draft, without opening its chat", async () => {
+      const epicId = "epic-send-quote";
+      await openPullRequest({
+        epicId,
+        chats: [RELEASE_HELPER, DESIGNER],
+        owners: [ownedBy(DESIGNER)],
+      });
+
+      const quoteDescription = screen.getByRole("button", {
+        name: "Quote the description to Designer",
+      });
+      // The chat stays closed, so the hover hint is where a sighted person
+      // learns which bot the quote went to.
+      expect(tooltipTextFor(quoteDescription)).toBe(
+        "Quote the description to Designer",
+      );
+      fireEvent.click(quoteDescription);
+      fireEvent.click(screen.getByRole("tab", { name: /Feedback/ }));
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Quote coderabbitai's review to Designer",
+        }),
+      );
+      fireEvent.click(screen.getByRole("tab", { name: /Files/ }));
+      const quoteFile = screen.getByRole("button", {
+        name: "Quote src/app.ts to Designer",
+      });
+      expect(tooltipTextFor(quoteFile)).toBe("Quote src/app.ts to Designer");
+      fireEvent.click(quoteFile);
+
+      const draft = draftText(epicId, DESIGNER);
+      expect(draft).toContain("Some description");
+      expect(draft).toContain("Actionable comments posted: 1");
+      expect(draft).toContain("src/app.ts");
+      expect(draftText(epicId, RELEASE_HELPER)).not.toContain("src/app.ts");
+      // These are for stacking context before going: yanking the tab away
+      // mid-collection would be its own bug.
+      expect(tileNavigationMock.openTile).not.toHaveBeenCalled();
+    });
+
+    it("disables the description's quote button and hides the file's while the task has no recipient", async () => {
+      await openPullRequest({
+        epicId: "epic-send-quote-none",
+        chats: [],
+        owners: [],
+      });
+
+      expect(
+        screen
+          .getByRole<HTMLButtonElement>("button", {
+            name: "Quote the description",
+          })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      fireEvent.click(screen.getByRole("tab", { name: /Files/ }));
+      expect(screen.getByText("src/app.ts")).toBeTruthy();
+      expect(screen.queryByTestId("pr-detail-file-quote")).toBeNull();
+    });
   });
 });

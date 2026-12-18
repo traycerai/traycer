@@ -8,16 +8,21 @@ import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-p
 import { PromotableModalFrame } from "@/components/layout/dialogs/promotable-modal-frame";
 import "@/components/home/home-touch-targets.css";
 import {
+  useSystemModalPromotion,
   useSystemTabModalController,
   useSystemTabModalRefreshGuard,
-  useSettingsPageBecomesModal,
+  useSystemPageBecomesModal,
   type SystemModalActive,
 } from "@/stores/tabs/use-system-tab-modal";
 import {
-  setSettingsModalAvailable,
+  setSystemModalsAvailable,
   setSystemTabModalApi,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useDefaultHostGateOpen } from "@/components/layout/use-default-host-gate-open";
+import { useRouterState } from "@tanstack/react-router";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { isSettingsPath } from "@/stores/tabs/kinds/settings";
+import { isHistoryPath } from "@/lib/history-search";
 import {
   overlayConsumesEscape,
   overlayMeta,
@@ -35,25 +40,47 @@ import { useRulesEditLifetime } from "@/components/settings/panels/permissions/r
  * hook, drives a single `<Dialog>`, and renders the kind-specific
  * content. Mounted in `__root.tsx` next to `<DesktopDialogHost />`.
  *
- * The modal adds a thin title bar (Close, and History's "Open as tab")
- * and the centered floating frame around the kind's body. Settings has
- * no "Open as tab": on a wide window it is only ever this modal.
+ * The modal adds a thin title bar (Close, and "Open as tab") and
+ * the centered floating frame around the kind's body. On a wide window
+ * Settings and History open as this modal unless the person moved one into
+ * a tab, which then stands in for it (`systemTabHeldAsTab`).
  */
 export function SystemTabModalHost(): ReactNode {
   const modal = useSystemTabModalController();
+  const promoteToTab = useSystemModalPromotion(modal.active);
   useSystemTabModalRefreshGuard();
   // Mounted on Settings' routed page too, which the readiness gate lets
-  // through while it holds the rest of the app: Settings becomes the modal
-  // only once the gate would let an ordinary route through.
+  // through while it holds the rest of the app: Settings and History become
+  // modals only once the gate would let an ordinary route through.
   const gateOpen = useDefaultHostGateOpen();
   useEffect(() => {
-    setSettingsModalAvailable(gateOpen);
+    setSystemModalsAvailable(gateOpen);
     return () => {
-      setSettingsModalAvailable(false);
+      setSystemModalsAvailable(false);
     };
   }, [gateOpen]);
-  useSettingsPageBecomesModal();
-  const open = modal.active !== null;
+  useSystemPageBecomesModal();
+  // A modal flag the URL carries while the gate is closed (this host mounted
+  // only for Settings' routed page) is not drawn: the modals open over the
+  // running app, and History needs a host the gate is still waiting for. It
+  // shows once the gate opens. Nor is one drawn over a Settings or History
+  // page on a wide window: that page is about to become its own modal
+  // (`useSystemPageBecomesModal`), which replaces the flag. A tab the person
+  // opened from the modal is no such page.
+  const isMobile = useIsMobileViewport();
+  const settingsHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.settings?.openedAsTab === true,
+  );
+  const historyHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.history?.openedAsTab === true,
+  );
+  const onSystemPage = useRouterState({
+    select: (state) =>
+      (isSettingsPath(state.location.pathname) && !settingsHeldAsTab) ||
+      (isHistoryPath(state.location.pathname) && !historyHeldAsTab),
+  });
+  const shown = gateOpen && (isMobile || !onSystemPage) ? modal.active : null;
+  const open = shown !== null;
   const editingTheme = useThemeLibraryStore((state) => state.draft !== null);
   // The one observer of this window's Settings opening and closing, which is
   // what ends Settings ▸ Rules' unsaved edit: always mounted, so it sees the
@@ -63,7 +90,7 @@ export function SystemTabModalHost(): ReactNode {
     (state) => state.systemTabs.settings !== null,
   );
   useRulesEditLifetime(
-    modal.active?.kind === "settings" || settingsTabOpen,
+    shown?.kind === "settings" || settingsTabOpen,
     settingsTabOpen,
   );
 
@@ -86,12 +113,12 @@ export function SystemTabModalHost(): ReactNode {
         if (!next && !editingTheme) modal.close();
       }}
     >
-      {modal.active === null ? null : (
+      {shown === null ? null : (
         <ModalHostSurface
-          active={modal.active}
+          active={shown}
           editingTheme={editingTheme}
           onClose={modal.close}
-          onPromote={modal.promoteToTab}
+          onPromote={promoteToTab}
         />
       )}
     </DialogPrimitive.Root>
@@ -119,8 +146,11 @@ export interface SystemTabModalSurfaceProps {
   readonly active: SystemModalActive;
   readonly editingTheme: boolean;
   readonly onClose: () => void;
-  /** `onRejected` runs when the tab navigation refuses the promotion. */
-  readonly onPromote: (onRejected: () => void) => void;
+  /**
+   * Moves the open modal into its tab; `onRejected` runs when the tab
+   * navigation refuses it. `null` draws no "Open as tab".
+   */
+  readonly onPromote: ((onRejected: () => void) => void) | null;
 }
 
 export function SystemTabModalSurface(
@@ -153,7 +183,7 @@ export function SystemTabModalSurface(
         ) : null
       }
       promote={
-        promotion === null
+        promotion === null || onPromote === null
           ? null
           : {
               ariaLabel: `Open ${meta.label} as a tab`,

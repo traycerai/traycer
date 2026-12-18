@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { TestRouterProvider } from "@/__tests__/with-test-router";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import {
   DEFAULT_ARRANGEMENT,
@@ -30,7 +25,6 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
-import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { resetTileSurfaceEnvironmentRegistryForTesting } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
@@ -39,6 +33,14 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { pane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { epicStatusSubscribeServerFrameSchemaV13 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
 // This window's claim on a tab, which the desktop grants. Absent unless a case
@@ -58,12 +60,13 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: () => <input aria-label="Restored draft" />,
 }));
 
-const chatPrewarmMount = vi.hoisted(() => vi.fn());
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
-  ChatStreamPrewarm: () => {
-    chatPrewarmMount();
-    return null;
-  },
+  ChatStreamPrewarm: (props: { readonly snapshotLoaded: boolean }) => (
+    <div
+      data-testid="chat-stream-prewarm"
+      data-snapshot-loaded={String(props.snapshotLoaded)}
+    />
+  ),
 }));
 
 const hostClient = {
@@ -143,15 +146,11 @@ vi.mock(
       readonly epicId: string;
       readonly tabId: string;
     }) => {
-      const { snapshotLoaded } = useSnapshotLoading();
       const tiles = useEpicCanvasStore(
         (state) => state.canvasByTabId[props.tabId]?.tilesByInstanceId ?? null,
       );
       return (
-        <div
-          data-testid="tile-canvas-stub"
-          data-snapshot-loaded={String(snapshotLoaded)}
-        >
+        <div data-testid="tile-canvas-stub">
           {Object.values(tiles ?? {}).map((node) => {
             if (node === undefined) return null;
             return (
@@ -180,62 +179,8 @@ vi.mock("@/providers/resources-stream-mount", () => ({
   ),
 }));
 
-interface ControlledStream {
-  readonly callbacks: EpicStreamCallbacks;
-  closeCount: number;
-}
-
 const EPIC_ID = "epic-shell";
 const TAB_ID = "epic-shell-tab";
-
-function buildMeta(
-  title: string,
-  permissionRole: PermissionRole | null,
-): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight:
-      permissionRole === null
-        ? null
-        : {
-            id: EPIC_ID,
-            title,
-            initialUserPrompt: "",
-            ticketCount: 0,
-            specCount: 0,
-            storyCount: 0,
-            reviewCount: 0,
-            status: "open",
-            createdAt: 0,
-            updatedAt: 0,
-            createdBy: "u",
-            version: "1",
-          },
-    permissionRole,
-    repos: [
-      {
-        task: null,
-        repoIdentifier: { owner: "traycer", repo: "cached-repo" },
-        createdAt: 0,
-        createdBy: "u",
-      },
-    ],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-function buildSnapshot(title: string): Uint8Array {
-  const donor = new Y.Doc();
-  const epic = donor.getMap("epic");
-  epic.set("title", title);
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", new Y.Map<unknown>());
-  return Y.encodeStateAsUpdate(donor);
-}
 
 /**
  * What was installed before this suite's worker, so `afterEach` can put it
@@ -246,49 +191,68 @@ function buildSnapshot(title: string): Uint8Array {
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
 /**
- * The suite's stream, one seam over.
- *
- * The factory itself is unchanged - the same callbacks, the same `closeCount`.
- * What changed is where it is installed: a stream factory built on MAIN cannot
- * cross `postMessage` to a runtime that lives in the worker, so it is supplied
- * to the worker's own composition instead, through the shared in-process helper
- * `openStoreForTest` also uses.
+ * Installs a worker whose status and records lanes the test serves. A FRESH
+ * composition per spawn: one instance owns one bridge pair, so a shared one
+ * would hand a re-acquired session a pipe its predecessor severed.
  */
-function installControlledFactory(): {
-  readonly streams: () => ReadonlyArray<ControlledStream>;
-} {
-  const streams: ControlledStream[] = [];
+function installControlledFactory(): LaneSessionDriver {
   previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
-  // A FRESH helper per spawn. One instance owns one bridge pair and one
-  // composition, so a shared one would hand two sessions the same runtime -
-  // and would hand a re-acquired session a pipe its predecessor's
-  // `terminate()` already severed. Constructing per call is also what the
-  // deleted stream override did: the provider called it once per session.
+  const driver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext({
+      ...emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Live Epic",
+        permissionRole: "editor",
+      }),
+      repos: [
+        {
+          task: null,
+          repoIdentifier: { owner: "traycer", repo: "cached-repo" },
+          createdAt: 0,
+          createdBy: "u",
+        },
+      ],
+    }),
+    onLanesOpened: null,
+  });
   __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: (_epicId, callbacks) => {
-        const stream: ControlledStream = {
-          callbacks,
-          closeCount: 0,
-        };
-        streams.push(stream);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            stream.closeCount += 1;
-          },
-        };
-      },
-      laneSelection: null,
-    }).createWorker(),
+    createInProcessEpicRuntimeWorker(driver.factories).createWorker(),
   );
-  return {
-    streams: () => streams,
-  };
+  return driver;
+}
+
+/** Serves the task once the session has opened both lanes. */
+async function serveEpic(
+  controlled: LaneSessionDriver,
+  title: string,
+): Promise<void> {
+  await waitFor(() => {
+    controlled.statusCallbacks();
+    controlled.stateCallbacks();
+  });
+  act(() => {
+    controlled.serve(laneTask({ title }));
+  });
+}
+
+/** The host revokes the viewer's access on the status lane. */
+function revokeAccess(controlled: LaneSessionDriver): void {
+  const frame = epicStatusSubscribeServerFrameSchemaV13.parse({
+    kind: "permissionChanged",
+    hasBinaryPayload: false,
+    authorityEpoch: "epoch-1",
+    securityEpoch: 2,
+    permissionRole: null,
+  });
+  if (frame.kind !== "permissionChanged") {
+    throw new Error("expected a permission change");
+  }
+  act(() => controlled.statusCallbacks().onTransition(frame, true));
+  // The explicit revocation, not only the security reset that clears the role:
+  // the session reports its access lost.
+  expect(
+    __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store.getState().accessLost,
+  ).toBe(true);
 }
 
 function renderShell(queryClient: QueryClient) {
@@ -319,17 +283,15 @@ function renderShellWithPresentation(
   presentation: EpicSessionPresentation,
 ) {
   return render(
-    <TestRouterProvider>
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-            <EpicSessionPresentationContext.Provider value={presentation}>
-              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
-            </EpicSessionPresentationContext.Provider>
-          </TestEpicSessionTab>
-        </TooltipProvider>
-      </QueryClientProvider>
-    </TestRouterProvider>,
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+          <EpicSessionPresentationContext.Provider value={presentation}>
+            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+          </EpicSessionPresentationContext.Provider>
+        </TestEpicSessionTab>
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -383,7 +345,6 @@ function canvasFrame(): HTMLElement {
 describe("<EpicShell />", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    chatPrewarmMount.mockClear();
     __getOpenEpicRegistryForTests().disposeAll();
     useLayoutStore.setState({ arrangement: DEFAULT_ARRANGEMENT });
   });
@@ -430,7 +391,6 @@ describe("<EpicShell />", () => {
     expect(canvas.className).not.toMatch(/\bborder\b/);
     expect(screen.queryByTestId("epic-session-loading")).toBeNull();
     expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
-    expect(chatPrewarmMount).not.toHaveBeenCalled();
   });
 
   it("starts the canvas at the top of its column, with no row above it", () => {
@@ -445,23 +405,12 @@ describe("<EpicShell />", () => {
     const controlled = installControlledFactory();
     renderShell(new QueryClient());
     await waitForSessionReady();
-    act(() => {
-      controlled
-        .streams()[0]
-        .callbacks.onConnectionStatus("open", null, true, null);
-      controlled
-        .streams()[0]
-        .callbacks.onSnapshot(
-          buildMeta("Live Epic", "editor"),
-          buildSnapshot("Live Epic"),
-        );
-    });
+    await serveEpic(controlled, "Live Epic");
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
-    expect(chatPrewarmMount).not.toHaveBeenCalled();
 
     expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
     const frame = screen
@@ -492,22 +441,13 @@ describe("<EpicShell />", () => {
 
     renderShell(queryClient);
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Live Epic", "editor"),
-        buildSnapshot("Live Epic"),
-      );
+    await serveEpic(controlled, "Live Epic");
 
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
-    expect(chatPrewarmMount).not.toHaveBeenCalled();
     expect(screen.queryByTestId("epic-shell-title")).toBeNull();
     expect(screen.queryByText("Live Epic")).toBeNull();
 
@@ -542,7 +482,7 @@ describe("<EpicShell />", () => {
     queryClient.clear();
   });
 
-  it("keeps the shell body mounted through the snapshot without chat stream prewarm", async () => {
+  it("keeps chat stream prewarm mounted through the snapshot for tile handoff", async () => {
     const controlled = installControlledFactory();
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -557,27 +497,18 @@ describe("<EpicShell />", () => {
     renderShell(queryClient);
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("false");
     });
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Prewarmed Epic", "editor"),
-        buildSnapshot("Prewarmed Epic"),
-      );
+    await serveEpic(controlled, "Prewarmed Epic");
 
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
     expect(screen.getByTestId("tile-canvas-stub")).not.toBeNull();
-    expect(chatPrewarmMount).not.toHaveBeenCalled();
 
     queryClient.clear();
   });
@@ -596,19 +527,11 @@ describe("<EpicShell />", () => {
 
     renderShell(queryClient);
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Epic With Folder", "editor"),
-        buildSnapshot("Epic With Folder"),
-      );
+    await serveEpic(controlled, "Epic With Folder");
 
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
     expect(screen.queryByTestId("epic-open-button")).toBeNull();
@@ -630,22 +553,14 @@ describe("<EpicShell />", () => {
 
     renderShell(queryClient);
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Hidden Epic", "editor"),
-        buildSnapshot("Hidden Epic"),
-      );
+    await serveEpic(controlled, "Hidden Epic");
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
 
-    controlled.streams()[0].callbacks.onPermissionChanged(null);
+    revokeAccess(controlled);
 
     // The shell does not swap in a banner/pill on revoke anymore -
     // EpicAccessCoordinator (mounted app-level, not in this isolated test)
@@ -1033,19 +948,11 @@ describe("<EpicShell />", () => {
       </QueryClientProvider>,
     );
 
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled
-      .streams()[0]
-      .callbacks.onSnapshot(
-        buildMeta("Live Epic", "editor"),
-        buildSnapshot("Live Epic"),
-      );
+    await serveEpic(controlled, "Live Epic");
     await waitForSessionReady();
     expect(closeSpy).not.toHaveBeenCalled();
 
-    controlled.streams()[0].callbacks.onPermissionChanged(null);
+    revokeAccess(controlled);
     await waitFor(() => {
       expect(closeSpy).toHaveBeenCalledTimes(1);
     });

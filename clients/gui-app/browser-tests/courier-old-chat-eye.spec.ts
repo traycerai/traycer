@@ -9,19 +9,6 @@ import { fixture } from "./support/fixtures.ts";
 // view, so the chat offers no switch; her first message folds it and the eye
 // comes. Each step keeps a full screenshot in the test's output.
 
-declare global {
-  interface Window {
-    __eyeProbe?: {
-      readonly ready: boolean;
-      readonly hostRecordsSend: (text: string) => void;
-      readonly chooseView: (detailed: boolean) => void;
-      readonly beginLayoutSession: () => void;
-      readonly endLayoutSession: () => void;
-      readonly setTileHidden: (hidden: boolean) => void;
-    };
-  }
-}
-
 test.use({
   colorScheme: "light",
   deviceScaleFactor: 1,
@@ -34,7 +21,7 @@ const CHAT_ID = "chat-old-chat-eye";
 
 async function openOldChat(
   page: Page,
-  history: "unfolded" | "folded" | "none",
+  history: "new" | "unfolded" | "folded" | "none",
   waitFor: string | null,
   extra: string,
 ): Promise<void> {
@@ -104,10 +91,11 @@ function paneTopPadding(page: Page): Promise<number> {
     .evaluate((pane) => Number.parseFloat(getComputedStyle(pane).paddingTop));
 }
 
-test("unfolded: no eye, and the pane keeps no top inset for it", async ({
+test("unfolded in Focused view: no eye, and the pane keeps no top inset for it", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
+  await page.evaluate(() => window.__eyeProbe?.chooseView(false));
 
   await expect(eye(page)).toHaveCount(0);
   await expect.poll(() => paneTopPadding(page)).toBe(0);
@@ -118,6 +106,7 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
+  await page.evaluate(() => window.__eyeProbe?.chooseView(false));
   await expect(eye(page)).toHaveCount(0);
 
   await page.evaluate(() =>
@@ -136,14 +125,26 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   await eye(page).click();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
   await expect(page.getByText(NEW_ROW, { exact: true })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const container = document.querySelector<HTMLElement>(
+          '[data-testid="chat-transcript-container"]',
+        );
+        if (container === null) return -1;
+        return container
+          .getAnimations()
+          .filter((animation) => animation.playState === "running").length;
+      }),
+    )
+    .toBe(0);
   await shot(page, testInfo, "after-send-back-in-bots-view");
 });
 
-test("unfolded and kept in Detailed view: the pill is there, and leaving it drops the eye", async ({
+test("unfolded opens in Detailed view by default: the pill is there, and leaving it drops the eye", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
-  await page.evaluate(() => window.__eyeProbe?.chooseView(true));
 
   await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
   await expectDrawn(page, OLD_ROW);
@@ -157,15 +158,20 @@ test("unfolded and kept in Detailed view: the pill is there, and leaving it drop
   await shot(page, testInfo, "stored-detailed-left");
 });
 
-test("folded: the eye is there", async ({ page }, testInfo) => {
+test("folded: opens in Detailed view with the eye, and leaving it shows the folded conversation", async ({
+  page,
+}, testInfo) => {
   await openOldChat(page, "folded", NEW_ROW, "");
 
+  await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
+  await expectDrawn(page, OLD_ROW);
+  await eye(page).click();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
   await expect(page.getByText("Noted: Now add a tag to it")).toBeVisible();
   await shot(page, testInfo, "folded-default");
 });
 
-test("folded, in the tile the phone's header is for: the eye is in the footer row and there is no top inset", async ({
+test("folded, in the tile the phone's header is for: the eye floats over the conversation and there is no top inset", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "folded", NEW_ROW, "&header=bot");
@@ -235,7 +241,7 @@ test.describe("the phone drawer's Detailed view row, read from the tile's own se
   test("a new bot with nothing in it offers the Detailed view row: choosing it sets the chat and the default, and once it has a message the row switches only the chat", async ({
     page,
   }, testInfo) => {
-    await openOldChat(page, "folded", null, MENU);
+    await openOldChat(page, "new", null, MENU);
     await expect(page.getByTestId("chat-tile")).toBeVisible();
     await expect(item(page, "Detailed view")).toBeVisible();
     await expect
@@ -274,7 +280,7 @@ test.describe("the phone drawer's Detailed view row, read from the tile's own se
   test("a new bot kept in Detailed view still offers the way out", async ({
     page,
   }) => {
-    await openOldChat(page, "folded", null, MENU);
+    await openOldChat(page, "new", null, MENU);
     await page.evaluate(() => window.__eyeProbe?.chooseView(true));
 
     await expect(item(page, "Leave detailed view")).toBeVisible();

@@ -1,14 +1,15 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { hostNameFromLabel } from "@/lib/host/host-name";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
 import { toast } from "sonner";
-import { HOST_FROZEN_WORD } from "@traycer/protocol/host/host-status";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import { useBrowserSessionInventoryForHost } from "@/components/epic-canvas/renderers/use-browser-sessions";
 import type { BrowserSessionsState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   browserTabHostname,
@@ -19,13 +20,8 @@ import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for
 import { useTabSurfaceKey } from "@/hooks/host/use-surface-host-pin";
 import { useActiveEpicSurfaceHostPin } from "@/lib/commands/sources/open/use-active-epic-surface-host-pin";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
-import {
-  AVAILABLE_HOST_ROW_SURFACE_STATE,
-  hostOptionStatusWord,
-  isHostOptionSelectable,
-  pickableHostOptions,
-} from "@/components/settings/host-scope/host-option-model";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import { useBrowserLinkHostChoices } from "@/components/epic-canvas/sidebar/browser-link-host-choices";
+import { projectHostChoices } from "@/components/settings/host-scope/host-choice-model";
 import { openTileIntoTargetGroup } from "@/lib/commands/actions";
 import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import {
@@ -43,14 +39,7 @@ import type {
   CommandSubpage,
 } from "@/lib/commands/types";
 
-function hostChoiceStatus(
-  selected: boolean,
-  active: boolean,
-  status: string | null,
-): string | undefined {
-  if (selected) return status === null ? "Selected" : `Selected · ${status}`;
-  return status ?? (active ? "Active" : undefined);
-}
+const NO_TASK_HOST_IDS: ReadonlySet<string> = new Set();
 
 function useBrowserHostItems(
   surfaceKey: string,
@@ -58,8 +47,12 @@ function useBrowserHostItems(
 ): ReadonlyArray<CommandItem> {
   const options = useHostOptions();
   const hostPin = useActiveEpicSurfaceHostPin(surfaceKey, epicId);
+  const picker = useBrowserLinkHostChoices(options, hostPin, NO_TASK_HOST_IDS, {
+    surfaceKey,
+    epicId,
+  });
   const followingHostName =
-    options.hosts.find((host) => host.hostId === hostPin.followingHostId)
+    picker.choices.find((host) => host.hostId === hostPin.followingHostId)
       ?.name ?? "Task host";
   const followTask = {
     ...openerActionLeaf({
@@ -68,45 +61,60 @@ function useBrowserHostItems(
       keywords: ["browser", "host", "task", followingHostName],
       run: () => hostPin.setSelection(null),
     }),
+    browserHostGestureKey: JSON.stringify([
+      "follow-task",
+      surfaceKey,
+      epicId,
+      hostPin.followingHostId,
+      followingHostName,
+    ]),
     statusBadge:
       hostPin.selection === null
         ? `Selected · ${followingHostName}`
         : followingHostName,
   };
-  // A picker: no burst sandbox and no Automations pod (see
-  // `pickableHostOptions`); the pinned host always keeps its row.
-  const hosts = pickableHostOptions(options.hosts, hostPin.selection).map(
-    (host) => {
-      const state = hostOptionStatusWord(
-        host,
-        AVAILABLE_HOST_ROW_SURFACE_STATE,
-      );
-      const status = hostChoiceStatus(
-        hostPin.selection === host.hostId,
-        host.isActive,
-        state !== null && host.sandbox?.frozen
-          ? `${state} · ${HOST_FROZEN_WORD}`
-          : state,
-      );
-      const item = {
-        ...openerActionLeaf({
-          id: `open:browser:host:${host.hostId}`,
-          label: host.name,
-          keywords: ["browser", "host", host.name],
-          run: () => {
-            wakeSandboxOnPick(host, null);
-            hostPin.setSelection(host.hostId);
-          },
-        }),
-        disabled: !isHostOptionSelectable(
-          host,
-          "pin",
-          AVAILABLE_HOST_ROW_SURFACE_STATE,
-        ),
-      };
-      return status === undefined ? item : { ...item, statusBadge: status };
-    },
-  );
+  const { rows } = projectHostChoices({
+    choices: picker.choices,
+    selectedId: hostPin.selection,
+    recentIds: picker.recentIds,
+    search: "",
+    browse: true,
+    filter: "all",
+    ownerKey: null,
+  });
+  const hosts = rows.map((choice) => {
+    const detail = [choice.detail, choice.consequence]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      ...openerActionLeaf({
+        id: `open:browser:host:${choice.hostId}`,
+        label: choice.name,
+        keywords: ["browser", "host", choice.name, choice.ownerLabel, detail],
+        run: () => {
+          picker.choose(choice);
+        },
+      }),
+      description: detail || null,
+      browserHostGestureKey: JSON.stringify([
+        surfaceKey,
+        epicId,
+        choice.hostId,
+        choice.name,
+        choice.ownerKey,
+        choice.disabled,
+        choice.immediate,
+        choice.wakeTermsKey,
+        choice.detail,
+        choice.consequence,
+      ]),
+      disabled: choice.disabled,
+      readDisabled: () => picker.readDisabled(choice),
+      ...(hostPin.selection === choice.hostId
+        ? { statusBadge: "Selected" }
+        : {}),
+    };
+  });
   const loading = options.isLoading
     ? [
         {
@@ -143,7 +151,7 @@ function useBrowserHostItems(
 function makeBrowserHostSubpage(surfaceKey: string): CommandSubpage {
   return {
     id: "open:browser:host",
-    title: "Show browsers from",
+    title: "Open links on",
     useItems: (ctx) => useBrowserHostItems(surfaceKey, ctx.activeEpicId),
   };
 }
@@ -216,11 +224,10 @@ export function useBrowserOpenerItems(
   const readRetryDisabled = (): boolean =>
     readPoolComputerUnavailable(targetHostId);
 
-  const directoryLabel = hostEntry?.label.trim() ?? "";
   const hostLabel =
-    directoryLabel.length > 0
-      ? directoryLabel
-      : (targetHostId ?? "Current host");
+    targetHostId === null
+      ? "Current host"
+      : hostNameFromLabel(hostEntry?.label.trim() ?? null, targetHostId);
   const changeHost = {
     ...openerSubpageLeaf({
       id: "open:browser:host",
@@ -238,8 +245,7 @@ export function useBrowserOpenerItems(
       return;
     }
     const hostId = inventory.hostId;
-    void inventory
-      .openTab(null, url)
+    void openBrowserTabFromSessions(inventory, null, url)
       .then((opened) => {
         openTileIntoTargetGroup({
           tabId: ctx.activeTabId,

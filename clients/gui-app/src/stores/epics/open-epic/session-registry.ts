@@ -758,26 +758,12 @@ function toWireEntry(row: UnsyncedRow): UnsyncedEditsEntry {
   };
 }
 
-/**
- * A dirty session preserved across a host re-point (F10).
- *
- * Below protocol `@1.2` the host sends no `roomId`, so the cross-host document
- * merge is unreachable and `replaceMounted` would otherwise destroy the
- * outgoing handle's unsynced edits outright. Retaining it keeps the user's work
- * addressable until they are actually offered a decision about it.
- *
- * The handle here has had `detachTransport()` called on it: it holds a live
- * `Y.Doc` and no socket. Its store is frozen at retention time, which is why
- * `queueSize` is captured on the record rather than read back through the
- * store - a merge has to be able to sum it.
- */
+/** A detached handle that still owns work the person may recover or discard. */
 interface RetainedUnsyncedBuffer {
   readonly epicId: string;
   /**
    * The construction stamp of the handle that was retained - the host it was
-   * built for. Never substituted: a retention whose stamp is unknown is kept
-   * separate rather than given a placeholder, because the merge decision keys
-   * on this and a placeholder would merge two different hosts' buffers.
+   * built for. An unknown stamp stays unknown.
    */
   readonly hostStamp: string | null;
   /**
@@ -792,8 +778,7 @@ interface RetainedUnsyncedBuffer {
   readonly keepsBodyCarrySource: boolean;
   /** Coverage of released bodies that this retained source can still offer. */
   readonly coveredBodyWork: Map<string, OwedBodyWork>;
-  /** Summed on merge; frozen otherwise. */
-  queueSize: number;
+  readonly queueSize: number;
 }
 
 /**
@@ -811,29 +796,6 @@ export interface RetainedHandleIdentity {
   readonly keepsBodyCarrySource?: true;
 }
 
-/**
- * What `replaceMounted` needs to know about the handle it is displacing: who
- * it was (for the retention's merge rules) and whether its edits ALREADY
- * reached the replacement.
- *
- * The second half exists because retention and the same-room document merge
- * are two answers to the same question, and only one of them can be right per
- * re-point. When both snapshots name the same room, `EpicSessionProvider`
- * applies the outgoing `Y.Doc` into the replacement under `LOCAL_ORIGIN`
- * FIRST, which makes those edits syncable again through the new handle's
- * transport. Retaining the outgoing handle as well leaves a second buffer
- * holding the same edits with no socket - one that can never observe the
- * acknowledgements the replacement is about to receive. `isDirty` on that
- * corpse never clears, so the epic is reported unsyncable forever and the
- * quit and update-install prompts keep naming work that synced long ago,
- * until the tab is closed or the buffer is explicitly discarded.
- *
- * So a transfer is a disposal, not a retention: the edits are not lost, they
- * are in the replacement. Retention stays the answer for the case it was
- * written for (F10) - a room swap, or a host below `@1.2` that sends no
- * `roomId` at all, where nothing was transferred and destroying the handle
- * would destroy the only copy.
- */
 export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
@@ -843,7 +805,6 @@ export interface HeldArtifactBody {
 }
 
 export interface ReplacedHandleDisposition extends RetainedHandleIdentity {
-  readonly editsTransferredToReplacement: boolean;
   readonly heldBodies?: readonly HeldArtifactBody[];
   readonly poolRecovery?: true;
   /** The outgoing session's pending chat creations, read before the swap. */
@@ -874,38 +835,6 @@ function carryIntoSuccessor(
   }
   const shown = previous.store.getState();
   successorState.carryProvisionalRecords(shown.chats, shown.recordStandIns);
-}
-
-/**
- * The existing retention a new one should merge into, or `null` for none.
- *
- * **A merge requires positive proof on all three axes.** Same epic and same
- * host is not enough: an owner-identity rotation is only ever reachable on a
- * single host (the identity comparison returns "stable" whenever the reading
- * describes a different host), so two retentions straddling a rotation share
- * an epic and a stamp while belonging to different identities. Merging those
- * produces one buffer with no owner it can honestly flush to.
- *
- * A `null` on either side is absence of proof, not a match - including
- * `null === null`, which is why this cannot be a plain equality check. That
- * also keeps two retentions whose identity reading had not landed yet from
- * colliding on a shared "unknown" key. Costing an extra inert retention is the
- * safe direction; a wrong merge is not recoverable.
- */
-function findMergeTarget(
-  bucket: readonly RetainedUnsyncedBuffer[],
-  identity: RetainedHandleIdentity,
-): RetainedUnsyncedBuffer | null {
-  if (identity.hostStamp === null) return null;
-  if (identity.ownerIdentityKey === null) return null;
-  return (
-    bucket.find(
-      (buffer) =>
-        !buffer.keepsBodyCarrySource &&
-        buffer.hostStamp === identity.hostStamp &&
-        buffer.ownerIdentityKey === identity.ownerIdentityKey,
-    ) ?? null
-  );
 }
 
 /**
@@ -1047,34 +976,13 @@ export class OpenEpicSessionRegistry {
   private retainedCount: number = 0;
   private retainedSoftCapLogged: boolean = false;
   private nextRetentionSeq: number = 0;
-  /**
-   * Bumped by `disposeAll` — the sign-out / user-switch boundary.
-   *
-   * A merge in flight (see {@link mergeRetainedThenDispose}) holds its source
-   * in NEITHER collection: it has left `sessions`, and it is not in `retained`
-   * because the whole point of the merge is that its edits went into the
-   * target. So neither teardown walk can see it, and a merge that fails after
-   * the walk would re-append a previous identity's handle into the registry
-   * that walk just cleared. These two counters are how the async tail learns
-   * that the world it was retaining into is gone.
-   */
+  /** The sign-out or viewer-change boundary. */
   private disposalGeneration: number = 0;
 
   /** Moves each time `disposeAll` ends the world its caller was reading. */
   getDisposalGeneration(): number {
     return this.disposalGeneration;
   }
-  /**
-   * The per-epic twin, bumped by `disposeRetainedForEpic` — tab close and the
-   * user's explicit discard.
-   *
-   * Separate from the global counter rather than folded into it, because the
-   * two have different blast radii and collapsing them would make a discard on
-   * one epic destroy an unrelated epic's in-flight edits. `disposeAll` is a
-   * security boundary and fences everything; a discard is one decision about
-   * one task and fences only that task.
-   */
-  private readonly epicDisposalGeneration = new Map<string, number>();
 
   constructor(options: OpenEpicSessionRegistryOptions) {
     this.heldBodyJournal = options.heldBodyJournal ?? null;
@@ -2256,9 +2164,7 @@ export class OpenEpicSessionRegistry {
    * WARM - the worst answer for this case, since the next surface to open the
    * epic would adopt the corpse. `release(…, "keep", …)` would offer to retain
    * its unsynced edits, and there is nothing to retain: those edits live in a
-   * worker that is not answering, so `encodeRootState` would hang on a bridge
-   * with nothing behind it and the retention would be an empty buffer competing
-   * with the replacement. `replaceMounted` needs a successor, and this path has
+   * worker that is no longer answering. `replaceMounted` needs a successor, and this path has
    * none - the caller's factory builds it a line later.
    *
    * A surviving surface's mounted REFERENCE goes with the entry, and that is
@@ -2426,8 +2332,7 @@ export class OpenEpicSessionRegistry {
     return (
       disposition.keepsBodyCarrySource === true ||
       (disposition.heldBodies?.length ?? 0) > 0 ||
-      (!disposition.editsTransferredToReplacement &&
-        liveHandleHasUnsyncedEdits(handle.store.getState()))
+      liveHandleHasUnsyncedEdits(handle.store.getState())
     );
   }
 
@@ -2452,19 +2357,8 @@ export class OpenEpicSessionRegistry {
       if (entry === null || entry.session.handle !== previousHandle) {
         return false;
       }
-      // The one disposal path that used to ignore the rule `prune()` already
-      // follows: never destroy a session holding unsynced edits. Below `@1.2`
-      // the cross-host merge is unreachable, so this dispose WAS the data loss
-      // (F10). Only edits held by the outgoing handle require retaining it.
-      // A previous retention already has its own holder, and the transport
-      // being down says nothing about whether there are edits to keep.
-      //
-      // `editsTransferredToReplacement` is the second half of that rule and has
-      // to be checked as well: a transferred handle is still dirty (its own
-      // store never saw an acknowledgement and never will), so the dirty test
-      // alone cannot tell "the only copy" apart from "a duplicate of what the
-      // replacement now holds" - and retaining the duplicate is what pins the
-      // epic as permanently unsyncable. See `ReplacedHandleDisposition`.
+      // An outgoing dirty handle stays available until its work is covered
+      // or explicitly discarded.
       const heldBodies = previousDisposition.heldBodies ?? [];
       entry.session.pendingRetention = this.needsReplacementRetention(
         previousHandle,
@@ -2581,113 +2475,6 @@ export class OpenEpicSessionRegistry {
   }
 
   /**
-   * Transfers a merged-from handle's root state into its target, and disposes
-   * it ONLY once the target has affirmatively taken the update.
-   *
-   * ## Why an affirmative answer, and not `finally`
-   *
-   * `applyRootUpdate` returns a boolean that is a DATA-LOSS GUARD, and its own
-   * implementation says so: "a torn-down session answers `false`: nothing was
-   * applied, and the caller must not retire its source on the strength of it."
-   * This chain used to `.catch(() => false).finally(dispose)`, which discarded
-   * that answer and disposed in every outcome - so a `false` from a worker that
-   * had begun teardown destroyed the only copy of the source's unsynced edits
-   * while the target's `queueSize` had already been credited as if the transfer
-   * had happened. Credited-but-not-transferred is its own lie, so the failure
-   * path reverses it.
-   *
-   * `false` is reachable two ways and neither is exotic: a `BridgeDisposedError`
-   * resolves to `null` and becomes `false`, and the worker can answer
-   * `applied: false` outright. Both are teardown races, which is exactly when a
-   * window is closing and unsynced edits matter most.
-   *
-   * ## What the old `finally` argument got right, and where it stopped
-   *
-   * It reasoned about REJECTION - "a rejected apply still has to dispose the
-   * source, because leaving it alive is a handle with no transport that nothing
-   * will ever retire" - and that is a true statement about LEAVING IT ALIVE.
-   * The refusal case then rode the same branch silently, because a resolved
-   * `false` and a thrown error both reach a `finally`. They are different
-   * facts: one says "I could not ask", the other says "I asked and was told no".
-   *
-   * Retaining is not leaving it alive. The failure path hands the source to the
-   * retention, which is the mechanism that owns exactly this - a detached
-   * handle holding edits nothing else has - and which retires it on
-   * `disposeRetainedForEpic`. So the orphan the old argument feared cannot
-   * happen on either branch now, and neither branch has to trade the edits away
-   * to prevent it.
-   *
-   * NO GUARD against a second merge for the same source, because there is no
-   * second merge to guard against. `onBeforeDispose` nulls `pendingRetention`
-   * BEFORE calling here, and the session has left the registry by then - so a
-   * source is merged exactly once, structurally. A guard was written here and
-   * removed: it read as protection while its condition was excluded, which is
-   * the same defect as the `reparentArtifact` catch this change deleted.
-   *
-   * ## The disposal fence is NOT that guard
-   *
-   * `keepSourceAsItsOwnBuffer` does check two generation counters, and the
-   * paragraph above is not an argument against it - the excluded condition
-   * there is "the same source merges twice", which is still excluded. This one
-   * is "the registry was torn down while I was awaiting", which is not
-   * excluded by anything, and is reachable precisely BECAUSE of the property
-   * the paragraph above relies on: the source has left `sessions` and is not
-   * in `retained`, so it is invisible to both teardown walks. Being unreachable
-   * by a second merge and being unreachable by `disposeAll` are different
-   * claims, and only the first one was true.
-   */
-  private mergeRetainedThenDispose(
-    source: EpicRegistrySession,
-    identity: RetainedHandleIdentity,
-    target: RetainedUnsyncedBuffer,
-    creditedQueueSize: number,
-  ): void {
-    // Captured BEFORE the first await, so the comparison below is against the
-    // world this merge was started in.
-    const startedAtDisposal = this.disposalGeneration;
-    const startedAtEpicDisposal =
-      this.epicDisposalGeneration.get(source.epicId) ?? 0;
-    const keepSourceAsItsOwnBuffer = (): void => {
-      if (
-        this.disposalGeneration !== startedAtDisposal ||
-        (this.epicDisposalGeneration.get(source.epicId) ?? 0) !==
-          startedAtEpicDisposal
-      ) {
-        // The registry we would retain into has been torn down since. Both
-        // teardown walks missed this source (it was in neither collection), so
-        // re-appending it now is how a previous identity's Y.Doc and its
-        // unsynced row get back in AFTER a sign-out — the one thing
-        // `disposeAll` exists to make impossible. Dispose instead.
-        //
-        // The edits are lost, and that is the policy already applied on both
-        // teardown paths: `disposeAll` discards a dirty live session's edits
-        // for the same reason, and a discard is the user having said so. The
-        // target keeps its optimistic credit rather than having it reverted —
-        // the credit is bookkeeping for a `target` that no longer exists.
-        this.disposeHandle(source.handle);
-        return;
-      }
-      // The credit named a transfer that did not happen.
-      target.queueSize -= creditedQueueSize;
-      this.appendRetainedBuffer(source, identity, creditedQueueSize);
-    };
-    void source.handle
-      .encodeRootState()
-      .then((update) => target.handle.applyRootUpdate(update, false))
-      .then((applied) => {
-        if (!applied) {
-          keepSourceAsItsOwnBuffer();
-          return;
-        }
-        this.disposeHandle(source.handle);
-      })
-      .catch(() => {
-        // "I could not ask." The edits are still only here.
-        keepSourceAsItsOwnBuffer();
-      });
-  }
-
-  /**
    * Move a dirty handle out of the registry and into the retention, transport
    * first. The caller has already installed the replacement, or is closing the
    * tab, so this is only ever an outgoing handle the registry no longer tracks.
@@ -2702,40 +2489,9 @@ export class OpenEpicSessionRegistry {
     session.handle.detachTransport();
 
     const queueSize = session.handle.store.getState().unsyncedQueueSize;
-    const bucket = this.retained.get(session.epicId) ?? [];
-    // The legacy merge moves root bytes only. A carry source keeps its body
-    // replica and is retired separately after the successor covers it.
-    const mergeTarget = identity.keepsBodyCarrySource
-      ? null
-      : findMergeTarget(bucket, identity);
-    if (mergeTarget !== null) {
-      // Same epic, same host, same proven owner identity - so the same room,
-      // which is what makes this legal with no `roomId` and therefore legal
-      // below `@1.2`. Merge rather than append; a second slot for one room
-      // would show the user two rows for one task.
-      // Credited OPTIMISTICALLY, and reverted by the merge's own failure path.
-      // The credit has to happen here because the verdict this method serves is
-      // synchronous, and it has to be reversible because the transfer is not.
-      mergeTarget.queueSize += queueSize;
-      // Through the PORT, and asynchronously. The verdict this method serves is
-      // synchronous - its caller returns `"retain"` immediately - so the async
-      // tail owns exactly one thing: deciding what becomes of the merged-from
-      // handle once the transfer has settled. Nothing waits on a promise to
-      // decide anything.
-      //
-      // The window this opens is real and named: between here and the
-      // settlement, the source handle is DETACHED (line above), MERGED-FROM,
-      // and NOT YET DISPOSED. Its transport is already gone, so it cannot dial
-      // or claim anything; what it must not do is accept a second merge, which
-      // the guard below refuses.
-      this.mergeRetainedThenDispose(session, identity, mergeTarget, queueSize);
-      return;
-    }
-
     this.appendRetainedBuffer(session, identity, queueSize);
   }
 
-  /** The retention's one growth point, so the merge's failure path reuses it. */
   private appendRetainedBuffer(
     session: EpicRegistrySession,
     identity: RetainedHandleIdentity,
@@ -3045,14 +2801,6 @@ export class OpenEpicSessionRegistry {
   }
 
   private disposeRetainedForEpic(epicId: string): void {
-    // Bumped BEFORE the early return: a merge can be in flight for an epic
-    // whose bucket is momentarily absent, and that source is exactly the one
-    // this fence is for. Returning without bumping would let it re-append
-    // after the discard.
-    this.epicDisposalGeneration.set(
-      epicId,
-      (this.epicDisposalGeneration.get(epicId) ?? 0) + 1,
-    );
     for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
       const held = room.heldBody;
       room.heldBody = null;

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import {
   matchQuery,
   useQueryClient,
@@ -7,11 +8,15 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  onWritePress,
+  failedOnPress,
+  pressEndedError,
+  sendOnPress,
   useWritePress,
+  writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
@@ -22,15 +27,29 @@ import {
   skillStoreQueryKeys,
 } from "@/lib/query-keys";
 import {
+  appliesToReason,
+  appliesToWire,
+  createPlaces,
+  type AppliesTo,
+} from "@/lib/skill-store/skill-applies-to";
+import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
+import {
+  isNewSkill,
   skillName,
   type ListedSkill,
-  type SkillWidening,
-  type SkillWithCopy,
+  type SkillInUse,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { writeSkillStore } from "@/lib/skill-store/skill-store-call";
-import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
+import {
+  writeSkillStore,
+  type SkillStoreCaller,
+  type SkillStoreWriteAnswer,
+} from "@/lib/skill-store/skill-store-call";
+import {
+  RESET_TO_TRAYCERS,
+  sayChangedWhileLooking,
+} from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
   useSkillStoreViewer,
@@ -42,41 +61,64 @@ import {
  * removed, restored or changed the skill first) and nothing was written.
  */
 export type SkillWriteResult =
-  | { readonly kind: "written"; readonly notice: string }
+  | {
+      readonly kind: "written";
+      readonly notice: string;
+      readonly answer: SkillWritten;
+      readonly settles: readonly string[] | null;
+    }
   | { readonly kind: "stale" };
+
+export interface SkillWriteCaller extends SkillStoreCaller {
+  readonly write: (operation: object) => Promise<SkillStoreWriteAnswer>;
+}
 
 interface SkillWrite {
   /** Sent as the store's operation, with the fixed reason it records. */
   readonly operation: object;
-  /** The failure notice's first line. */
-  readonly failure: string;
   /** What the app says once it is written; null for an answer this write cannot give. */
   readonly notice: (answer: SkillWritten) => string | null;
-}
-
-/** A decision: it settles exactly the waiting versions its operation names as replaced. */
-interface SettlingWrite extends SkillWrite {
-  readonly settles: readonly string[];
+  readonly settles?: readonly string[];
 }
 
 /**
- * Every action on the page goes through here, so each says that it worked or
+ * Ordinary store actions go through here, so each says that it worked or
  * why it failed in the same notices, and none of the components that offer
- * one raises a notice of its own. A write stays pending until the list,
- * Deleted and History are read again, so whatever the person sees next is
- * the server's. One that got no answer may still have been delivered, so it
+ * one raises a notice of its own. A write stays pending until every skill
+ * list shown, Deleted and History are read again, so whatever the person sees
+ * next is the server's: a skill of another environment that a write takes off
+ * this page's list goes while the write is pending, not as someone else's
+ * change. One that got no answer may still have been delivered, so it
  * is read again too and is not sent a second time. A transport failure of
- * that read leaves what was already shown. A control that closes something
- * when its write ends passes that to `mutate` itself: a call's own callbacks
- * reach only a control still drawn.
+ * that read leaves what was already shown. The onWritten and onFailed
+ * callbacks run before refresh while the initiating control is still mounted.
  */
 
-function useSkillStoreWrite<TVariables>(
+export function useSkillStoreWrite<TVariables>(
   environmentId: string,
   skillId: string,
   mutationKey: MutationKey,
-  describe: (variables: TVariables) => SkillWrite | SettlingWrite,
+  options: {
+    readonly failure: (variables: TVariables) => string;
+    readonly prepare: (
+      caller: SkillWriteCaller,
+      variables: TVariables,
+    ) => SkillWrite | null | Promise<SkillWrite | null>;
+    readonly otherSkillId: string | null;
+    readonly onWritten:
+      | ((variables: TVariables, answer: SkillWritten) => void)
+      | null;
+    readonly onFailed?: (variables: TVariables) => void;
+  },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
+  const { prepare, failure, otherSkillId } = options;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const press = useWritePress();
@@ -88,75 +130,78 @@ function useSkillStoreWrite<TVariables>(
   >(press, {
     mutationKey,
     mutationFn: (variables: TVariables, write: WritePress) => {
-      const described = describe(variables);
-      return onWritePress(
+      return failedOnPress(
         write,
         "skills.write",
         null,
         async (): Promise<SkillWriteResult> => {
+          if (writePressEnded(write))
+            throw pressEndedError(write, "skills.write", null, null);
           if (auth === null || userId === null)
             throw new Error("Sign in again.");
-          const result = await writeSkillStore(
-            { auth, environmentId, userId },
-            described.operation,
-          );
+          const caller = { auth, environmentId, userId };
+          const send = (operation: object): Promise<SkillStoreWriteAnswer> =>
+            sendOnPress(write, "skills.write", null, () =>
+              writeSkillStore(caller, operation),
+            );
+          const prepared = prepare({ ...caller, write: send }, variables);
+          const described =
+            prepared instanceof Promise ? await prepared : prepared;
+          if (described === null) return { kind: "stale" };
+          const result = await send(described.operation);
           if (result.kind === "stale") return result;
           const notice = described.notice(result.answer);
           if (notice === null) throw new Error();
-          return { kind: "written", notice };
+          // A preparer can adopt a copy, so keep the versions sent instead
+          // of running that preparer again after the write.
+          return {
+            kind: "written",
+            notice,
+            answer: result.answer,
+            settles: described.settles ?? null,
+          };
         },
       );
     },
-    onSuccess: (result) => {
-      if (result.kind === "stale") sayChangedWhileLooking();
-      else toast.success(result.notice);
+    onSuccess: (result, variables) => {
+      if (result.kind === "stale") {
+        sayChangedWhileLooking();
+        if (mounted.current) options.onFailed?.(variables);
+      } else {
+        toast.success(result.notice);
+        if (mounted.current) options.onWritten?.(variables, result.answer);
+      }
     },
     onError: (error, variables) => {
+      if (mounted.current) options.onFailed?.(variables);
       // The account changed before an answer. Nothing here is this write's
       // failure, and the write is not sent again.
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, describe(variables).failure);
+      toastFromAuthError(error, failure(variables));
     },
-    // Mutation-level, so it runs for the press that sent the write even when
-    // the control that sent it, a review, has closed. A press runs with its
-    // own options (`usePressCapturedMutation`), so `describe` here is the one
-    // that built the operation sent.
-    onSettled: async (result, _error, variables) => {
+    onSettled: async (result) => {
       const isList = (query: Query): boolean =>
         isSkillListOf(userId, query.queryKey);
-      // A list read already on its way left before the write and may still
-      // hold what the write changed. It is dropped, so none answers after it.
       await queryClient.cancelQueries({ predicate: isList });
-      // A decision's versions leave every list this person holds at once,
-      // so the bell's item and the strip's line go now, whatever reads next.
-      const described = describe(variables);
-      if (result?.kind === "written" && "settles" in described)
+      if (result?.kind === "written" && result.settles !== null) {
+        const settled = result.settles;
         changeSkillListsLocally(queryClient, userId, (list) =>
-          withoutSettled(list, skillId, described.settles),
+          withoutSettled(list, skillId, settled),
         );
-      // The write may have landed even when nothing came back. Read again;
-      // do not send it a second time. A transport failure of this read
-      // leaves what was already shown. The write waits for this
-      // configuration's reads alone.
+      }
       const changing = skillStoreQueryKeys.changing(userId, environmentId);
-      const reread = queryClient.invalidateQueries({ queryKey: changing });
-      // Every other list a screen shows is read again too, since the drop may
-      // have taken the read one was waiting on, without holding the write.
-      void queryClient.invalidateQueries({
-        predicate: (query) =>
-          isList(query) && !matchQuery({ queryKey: changing }, query),
-      });
-      // The bell's items come from every configuration's list, and the same
-      // change shows in a team's list and in Personal: a new round reads them
-      // all, joining the reads just started here. A round already on its way
-      // may count a read this write dropped as done, and an invalidation
-      // joins a first round rather than restarting it, so it is cancelled
-      // first.
+      const reread = Promise.all([
+        queryClient.invalidateQueries({ queryKey: changing }),
+        queryClient.invalidateQueries({
+          predicate: (query) =>
+            isList(query) && !matchQuery({ queryKey: changing }, query),
+        }),
+      ]);
       const rounds = skillStoreQueryKeys.reviewRounds(userId);
       void queryClient
         .cancelQueries({ queryKey: rounds })
         .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
-      return reread;
+      await reread;
     },
   });
   // The control's disabled state arrives on the next paint. A second press
@@ -170,7 +215,11 @@ function useSkillStoreWrite<TVariables>(
     if (
       queryClient.isMutating({
         mutationKey: skillStoreMutationKeys.onSkill(skillId),
-      }) !== 0
+      }) !== 0 ||
+      (otherSkillId !== null &&
+        queryClient.isMutating({
+          mutationKey: skillStoreMutationKeys.onSkill(otherSkillId),
+        }) !== 0)
     )
       return;
     written.mutate(variables, options);
@@ -191,6 +240,25 @@ export function useSkillWriteOnItsWay(skillId: string | null): boolean {
   );
 }
 
+function changedNotice(
+  done: "Removed" | "Restored",
+): (answer: SkillWritten) => string | null {
+  return (answer) => {
+    switch (answer.outcome) {
+      case "live":
+        return done;
+      case "live_here":
+        return `${done}. Sent for approval.`;
+      case "waiting":
+        return "Sent for approval";
+      case "frozen":
+      case "unfrozen":
+      case "adopted":
+        return null;
+    }
+  };
+}
+
 /** Frozen on (`true`) or off. Offered to the skill's reviewer, also while a change waits. */
 export function useSkillFreeze(
   environmentId: string,
@@ -201,19 +269,33 @@ export function useSkillFreeze(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "freeze"),
-    (frozen: boolean) => ({
-      operation: {
-        kind: "freeze",
-        skillId: skill.skillId,
-        frozen,
-        reason: frozen ? "Frozen" : "Unfrozen",
-      },
-      failure: frozen
-        ? `Couldn't freeze ${name}.`
-        : `Couldn't unfreeze ${name}.`,
-      notice: frozen ? frozenNotice : unfrozenNotice,
-    }),
+    {
+      failure: (frozen: boolean) => freezeFailure(name, frozen),
+      prepare: (_caller, frozen: boolean) => freezeWrite(skill.skillId, frozen),
+      otherSkillId: null,
+      onWritten: null,
+    },
   );
+}
+
+export function freezeWrite(skillId: string, frozen: boolean): SkillWrite {
+  return {
+    operation: {
+      kind: "freeze",
+      skillId,
+      frozen,
+      reason: frozen ? "Frozen" : "Unfrozen",
+    },
+    notice: frozen ? frozenNotice : unfrozenNotice,
+  };
+}
+
+export function freezeFailure(name: string, frozen: boolean): string {
+  return frozen ? `Couldn't freeze ${name}.` : `Couldn't unfreeze ${name}.`;
+}
+
+export function removeFailure(name: string): string {
+  return `Couldn't remove ${name}.`;
 }
 
 /** A freeze takes out of use each change that was in use where it was made. */
@@ -235,12 +317,8 @@ function unfrozenNotice(answer: SkillWritten): string | null {
 }
 
 /**
- * A skill anyone admitted may change by Remove or Restore this version, as
- * they could through an agent; the store decides whether the change waits.
- * Neither is offered while a change this person can see waits: the reviewer
- * settles it first with Review (design ruling 9.1), and a member has View.
- * `base` is the version the store starts the change from, as the list on
- * screen names it, so whatever changed since is answered as stale.
+ * The base a removal or restore quotes. A reviewer acts on the shared copy;
+ * a member removing a built-in acts on the version in use here.
  */
 export interface ChangeableSkill {
   readonly skillId: string;
@@ -249,72 +327,61 @@ export interface ChangeableSkill {
 }
 
 /**
- * The skill as Remove, Restore this version and Widen take it, or null when
- * those controls are unavailable. The reviewer acts on shared. Anyone else
- * starts from the version their environment holds, which is the copy in use
- * there. On a frozen skill that copy is the shared one, so an environment
- * holding its own version with the same content is answered as stale, and
- * nothing is written.
+ * The skill as Remove, Reset, Applies to and Restore this version take it, or
+ * null where there is no version for them to build on. A change waiting on
+ * the skill also stops them; the caller asks that of the skill, and says so.
  */
-export function changeableSkill(skill: SkillWithCopy): ChangeableSkill | null {
-  const base = skill.reviewer ? skill.shared : skill.inUse.version;
-  if (base === null || skill.waiting.length > 0) return null;
-  return { skillId: skill.skillId, name: skillName(skill), base };
-}
-
-/**
- * Remove's and Restore's notice: what the store did with the change, which
- * the confirmation could only expect. `live_here` took effect on these
- * computers and waits for the others.
- */
-function changedNotice(
-  done: "Removed" | "Restored",
-): (answer: SkillWritten) => string | null {
-  return (answer) => {
-    switch (answer.outcome) {
-      case "live":
-        return done;
-      case "live_here":
-        return `${done}. Sent for approval.`;
-      case "waiting":
-        return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
-      case "adopted":
-        return null;
-    }
+export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
+  const base = skill.reviewer ? skill.shared : (skill.inUse?.version ?? null);
+  if (base === null) return null;
+  return {
+    skillId: skill.skillId,
+    name: skillName(skill),
+    base,
   };
 }
 
-/**
- * Remove, on top of `base`: agents here stop using the skill, at once or once
- * an admin accepts. The base is sent as the caller asked, not read at send.
- */
+/** Remove now, or submit a built-in's removal for review. */
 export function useSkillRemove(
   environmentId: string,
-  skill: { readonly skillId: string; readonly name: string },
+  skill: ChangeableSkill,
+  onWritten: ((outcome: SkillWritten["outcome"]) => void) | null,
 ): UseMutationResult<SkillWriteResult, Error, string> {
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "remove"),
-    (base: string) => ({
-      operation: {
-        kind: "delete",
-        skillId: skill.skillId,
-        base,
-        reason: "Removed",
-      },
-      failure: `Couldn't remove ${skill.name}.`,
-      notice: changedNotice("Removed"),
-    }),
+    {
+      failure: () => removeFailure(skill.name),
+      prepare: (_caller, base: string) => removeWrite({ ...skill, base }),
+      otherSkillId: null,
+      onWritten:
+        onWritten === null
+          ? null
+          : (_base, answer) => onWritten(answer.outcome),
+    },
   );
+}
+
+export function removeWrite(skill: {
+  readonly skillId: string;
+  readonly base: string;
+}): SkillWrite {
+  return {
+    operation: {
+      kind: "delete",
+      skillId: skill.skillId,
+      base: skill.base,
+      reason: "Removed",
+    },
+    notice: changedNotice("Removed"),
+  };
 }
 
 /**
  * A restore: `version`'s content becomes a new version on top of `base`.
- * History restores an old version on top of the changeable skill's base;
- * Deleted brings a removed skill back on top of its removal.
+ * History restores an old version on top of the shared copy; Deleted brings a
+ * removed skill back on top of its removal.
  */
 export interface SkillRestore {
   readonly base: string;
@@ -325,28 +392,74 @@ export interface SkillRestore {
 export function useSkillRestore(
   environmentId: string,
   skill: { readonly skillId: string; readonly name: string },
+  onWritten: ((restore: SkillRestore) => void) | null,
 ): UseMutationResult<SkillWriteResult, Error, SkillRestore> {
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "restore"),
-    (restore: SkillRestore) => ({
-      operation: {
-        kind: "restore",
-        skillId: skill.skillId,
-        base: restore.base,
-        version: restore.version,
-        reason: "Restored",
-      },
-      failure: `Couldn't restore ${skill.name}.`,
-      notice: changedNotice("Restored"),
-    }),
+    {
+      failure: () => `Couldn't restore ${skill.name}.`,
+      prepare: (_caller, restore: SkillRestore) => ({
+        operation: {
+          kind: "restore",
+          skillId: skill.skillId,
+          base: restore.base,
+          version: restore.version,
+          reason: "Restored",
+        },
+        notice: changedNotice("Restored"),
+      }),
+      otherSkillId: null,
+      onWritten,
+    },
   );
 }
 
-/** The reviewer's choice on a waiting change. */
+/**
+ * Reset a customized built-in to Traycer's text: a restore of the version it
+ * last settled against, offered only to its reviewer, so it is never held for
+ * approval.
+ */
+export function useSkillReset(
+  environmentId: string,
+  skill: ChangeableSkill,
+  onWritten: () => void,
+): UseMutationResult<SkillWriteResult, Error, string> {
+  return useSkillStoreWrite(
+    environmentId,
+    skill.skillId,
+    skillStoreMutationKeys.write(skill.skillId, "restore"),
+    {
+      failure: () => `Couldn't reset ${skill.name}.`,
+      prepare: (_caller, traycersVersion: string) => ({
+        operation: {
+          kind: "restore",
+          skillId: skill.skillId,
+          base: skill.base,
+          version: traycersVersion,
+          reason: RESET_TO_TRAYCERS,
+        },
+        notice: (answer) =>
+          answer.outcome === "live" ? RESET_TO_TRAYCERS : null,
+      }),
+      otherSkillId: null,
+      onWritten: () => onWritten(),
+    },
+  );
+}
+
+/**
+ * The reviewer's choice on a waiting change. Accepting a new skill also sets
+ * its lock, as its review's "Once accepted" says; null keeps the lock of any
+ * other skill.
+ */
 export type SkillSettlement =
-  | { readonly choice: "accept"; readonly change: WaitingChange }
+  | {
+      readonly choice: "accept";
+      readonly change: WaitingChange;
+      readonly frozen: boolean | null;
+    }
   | { readonly choice: "decline" };
 
 /**
@@ -362,33 +475,58 @@ export function useSkillSettle(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "settle"),
-    (settlement: SkillSettlement) => {
-      const accept = settlement.choice === "accept";
-      const replaced = skill.waiting.map((waiting) => waiting.version);
-      return {
-        settles: replaced,
-        operation: {
-          kind: "reconcile",
-          skillId: skill.skillId,
-          base: skill.shared,
-          replaced,
-          result: settledResult(skill, settlement),
-          reason: accept ? "Accepted" : "Declined",
-        },
-        failure: accept
+    {
+      failure: (settlement: SkillSettlement) =>
+        settlement.choice === "accept"
           ? "Couldn't accept the change."
           : "Couldn't decline the change.",
-        // A settling takes effect everywhere at once: `live` is its one success.
-        notice: (answer) => {
-          if (answer.outcome !== "live") return null;
-          return accept ? "Accepted" : "Declined";
-        },
-      };
+      prepare: (_caller, settlement: SkillSettlement) => {
+        const accept = settlement.choice === "accept";
+        const replaced = skill.waiting.map((waiting) => waiting.version);
+        return {
+          settles: replaced,
+          operation: {
+            kind: "reconcile",
+            skillId: skill.skillId,
+            base: skill.shared,
+            replaced,
+            result: settledResult(skill, settlement),
+            reason: accept ? "Accepted" : "Declined",
+            frozen: accept ? settlement.frozen : null,
+          },
+          notice: (answer: SkillWritten) => {
+            if (answer.outcome !== "live") return null;
+            return settledNotice(skill, settlement);
+          },
+        };
+      },
+      otherSkillId: null,
+      onWritten: null,
     },
   );
 }
 
-/** `list` without the settled versions of `skillId`'s waiting changes; another version on it still waits. */
+/** A new skill's settling says what agents now have; any other change's, only the choice. */
+function settledNotice(
+  skill: ListedSkill,
+  settlement: SkillSettlement,
+): string {
+  if (!isNewSkill(skill))
+    return settlement.choice === "accept" ? "Accepted" : "Declined";
+  return settlement.choice === "accept"
+    ? `Accepted. Agents can use ${settlement.change.name} now.`
+    : `Declined. ${skillName(skill)} is not added.`;
+}
+
+function settledResult(
+  skill: ListedSkill,
+  settlement: SkillSettlement,
+): object {
+  if (settlement.choice === "accept")
+    return { version: settlement.change.version };
+  return skill.shared === null ? { gone: true } : { version: skill.shared };
+}
+
 function withoutSettled(
   list: SkillListAnswer | undefined,
   skillId: string,
@@ -403,7 +541,7 @@ function withoutSettled(
         (change) => !settled.includes(change.version),
       );
       if (skill.inUse !== null) return [{ ...skill, waiting }];
-      // A new skill that only waited is not listed once nothing waits on it.
+      if (skill.builtIn !== null) return [{ ...skill, waiting }];
       const [first, ...rest] = waiting;
       return waiting.length === 0
         ? []
@@ -412,65 +550,121 @@ function withoutSettled(
   };
 }
 
-function settledResult(
-  skill: ListedSkill,
-  settlement: SkillSettlement,
-): object {
-  if (settlement.choice === "accept")
-    return { version: settlement.change.version };
-  return skill.shared === null ? { gone: true } : { version: skill.shared };
+/**
+ * What a place write or an add says once written: `done` where it took
+ * effect, and "Sent for approval" where it waits for an admin anywhere.
+ */
+function liveOrSentNotice(
+  done: "Applied" | "Added",
+): (answer: SkillWritten) => string | null {
+  return (answer) => {
+    switch (answer.outcome) {
+      case "live":
+        return done;
+      case "live_here":
+      case "waiting":
+        return "Sent for approval";
+      case "frozen":
+      case "unfrozen":
+      case "adopted":
+        return null;
+    }
+  };
 }
 
-/** The reason a widening from the Skills page records, which History shows. */
-const WIDENED_REASON = "Widened";
+export function appliesToFailure(name: string): string {
+  return `Couldn't change where ${name} applies.`;
+}
 
 /**
- * One widening as it is sent: the destination and the base, both taken when
- * the person chose it, so a newer base read meanwhile answers stale rather
- * than being widened unseen.
+ * "Applies to" sends the places the person chose on top of `base`. The server
+ * resolves unopenable places against that base. History's reason uses the
+ * places shown when the person opened the panel.
  */
-export interface SkillWidenWrite {
-  readonly to: SkillWidening;
-  readonly base: string;
+export function appliesToWrite(
+  skill: { readonly skillId: string; readonly base: string },
+  appliesTo: AppliesTo,
+  openedPlaces: SkillInUse["places"],
+  environment: string,
+): SkillWrite {
+  return {
+    operation: {
+      kind: "place",
+      skillId: skill.skillId,
+      base: skill.base,
+      appliesTo: appliesToWire(appliesTo),
+      reason: appliesToReason(appliesTo, openedPlaces, environment),
+    },
+    notice: liveOrSentNotice("Applied"),
+  };
 }
 
-/** Widen: the skill applies at `to`, which replaces the narrower places it covers. */
-export function useSkillWiden(
-  environmentId: string,
+export interface SkillAppliesToWrite {
+  readonly appliesTo: AppliesTo;
+  readonly base: string;
+  readonly places: SkillInUse["places"];
+}
+
+/** "Applies to" on a skill with a copy in use, from its own environment. */
+export function useSkillAppliesTo(
+  environment: { readonly environmentId: string; readonly name: string },
   skill: { readonly skillId: string; readonly name: string },
-): UseMutationResult<SkillWriteResult, Error, SkillWidenWrite> {
+): UseMutationResult<SkillWriteResult, Error, SkillAppliesToWrite> {
   return useSkillStoreWrite(
-    environmentId,
+    environment.environmentId,
     skill.skillId,
-    skillStoreMutationKeys.write(skill.skillId, "widen"),
-    ({ to, base }: SkillWidenWrite) => ({
-      operation: {
-        kind: "place",
-        skillId: skill.skillId,
-        base,
-        to:
-          to.kind === "factory"
-            ? { kind: "factory", taskId: to.taskId }
-            : { kind: to.kind },
-        reason: WIDENED_REASON,
-      },
-      failure: `Couldn't widen ${skill.name}.`,
-      notice: widenedNotice,
-    }),
+    skillStoreMutationKeys.write(skill.skillId, "applies-to"),
+    {
+      failure: () => appliesToFailure(skill.name),
+      prepare: (_caller, { appliesTo, base, places }: SkillAppliesToWrite) =>
+        appliesToWrite(
+          { skillId: skill.skillId, base },
+          appliesTo,
+          places,
+          environment.name,
+        ),
+      otherSkillId: null,
+      onWritten: null,
+    },
   );
 }
 
-/** A widening that waits for the reviewer anywhere was sent for approval. */
-function widenedNotice(answer: SkillWritten): string | null {
-  switch (answer.outcome) {
-    case "live":
-      return "Widened";
-    case "live_here":
-    case "waiting":
-      return "Sent for approval";
-    case "frozen":
-    case "unfrozen":
-    case "adopted":
-      return null;
-  }
+/** A skill read from what Add skill was given, and where it starts out applying. */
+export interface SkillAdd {
+  readonly skill: DroppedSkill;
+  readonly appliesTo: AppliesTo;
+}
+
+/**
+ * Add a skill by hand into `environmentId`: its first version, made by the
+ * person. The answer names the new skill.
+ */
+export function useSkillAdd(
+  environmentId: string,
+): UseMutationResult<SkillWriteResult, Error, SkillAdd> {
+  // A new skill has no id until the store answers, so the environment stands
+  // in for it: one add at a time there.
+  const adding = `add:${environmentId}`;
+  return useSkillStoreWrite(
+    environmentId,
+    adding,
+    skillStoreMutationKeys.write(adding, "add"),
+    {
+      failure: ({ skill }: SkillAdd) => `Couldn't add ${skill.name}.`,
+      prepare: (_caller, { skill, appliesTo }: SkillAdd) => ({
+        operation: {
+          kind: "create",
+          places: createPlaces(appliesTo, environmentId),
+          files: skill.files.map((file) => ({
+            path: file.path,
+            content: encodeBase64(file.bytes),
+          })),
+          reason: "Added",
+        },
+        notice: liveOrSentNotice("Added"),
+      }),
+      otherSkillId: null,
+      onWritten: null,
+    },
+  );
 }

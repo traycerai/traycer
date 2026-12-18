@@ -208,6 +208,7 @@ function createConsumerHarness(): ConsumerHarness {
         requestTranscriptRange: (request) =>
           streamClient.requestTranscriptRange(request),
         requestResnapshot: () => streamClient.requestResnapshot(),
+        heldRecordsLine: () => null,
         interviewSettlementActionsProtocolSupported: () =>
           streamClient.interviewSettlementActionsProtocolSupported(),
         close: () => streamClient.close(),
@@ -247,7 +248,6 @@ function windowedSnapshotEnvelope(): StreamFrameEnvelope {
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
@@ -480,7 +480,6 @@ function capturedLegacySnapshotEnvelope(): StreamFrameEnvelope {
         ],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: "owner-1", canAct: true },
       queue: { status: "idle", items: [] },

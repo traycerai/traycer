@@ -30,6 +30,10 @@ export function DeleteBotDialog(props: {
   readonly onDeleted: () => void;
   /** The button that opened the confirmation, which closing returns focus to. */
   readonly returnFocusTo: HTMLElement | null;
+  /** Called once focus is back on `returnFocusTo` after the confirm closed. */
+  readonly onFocusReturnComplete: (() => void) | undefined;
+  /** Called when the confirm is presented on screen. */
+  readonly onPresent: (() => void) | undefined;
 }): ReactNode {
   const { epicId, bot } = props;
   const botName = displayTitle(bot.title, "bot");
@@ -71,6 +75,8 @@ export function DeleteBotDialog(props: {
     <ConfirmDestructiveDialog
       open
       returnFocusTo={props.returnFocusTo}
+      onFocusReturnComplete={props.onFocusReturnComplete}
+      onPresent={props.onPresent}
       onOpenChange={(open) => {
         if (!open) deletion.mutation.reset();
         props.onOpenChange(open);
@@ -99,7 +105,7 @@ export function DeleteBotDialog(props: {
 /**
  * The bot's own check before each delete: the chats not deleted yet are
  * still exactly the bot's own, each still there and still the viewer's.
- * The task keeping a bot and nothing working are checked for every delete
+ * No bot under another and nothing working are checked for every delete
  * already (`agentSubtreeDeleteBlockedReason`).
  */
 function recheckBotDelete(

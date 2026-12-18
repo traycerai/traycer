@@ -4,7 +4,7 @@ import {
   dialogState,
   EPIC_ID,
   KEY,
-  openDialog,
+  openDialogAtTab,
   OWNER_ID,
   saveButton,
   setupDialogChannelsHooks,
@@ -106,6 +106,12 @@ async function cancelAndOpen(user: UserEvent, botId: string): Promise<void> {
   });
 }
 
+async function selectTriggers(user: UserEvent): Promise<HTMLElement> {
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
+  return within(dialog).findByRole("region", { name: "Triggers" });
+}
+
 it("keeps the issued webhook copy controls through readback only in the creating dialog", async () => {
   const user = userEvent.setup();
   const writeText = mockClipboard();
@@ -114,12 +120,9 @@ it("keeps the issued webhook copy controls through readback only in the creating
     nextWebhook: FIRST_WEBHOOK,
     options: [],
   });
-  openDialog(server, OWNER_ID, false);
+  openDialogAtTab(server, OWNER_ID, false, "triggers");
 
-  const create = await screen.findByRole("button", {
-    name: "Create",
-    description: "Create takes effect immediately. The key is shown only once.",
-  });
+  const create = await screen.findByTestId("bot-webhook-create");
   expect(
     screen.queryByText("Copy the key before closing. You won’t see it again."),
   ).toBeNull();
@@ -149,6 +152,7 @@ it("keeps the issued webhook copy controls through readback only in the creating
   ]);
 
   await cancelAndOpen(user, BOT_ID);
+  await selectTriggers(user);
   await waitForInstalledWebhook(server, FIRST_WEBHOOK.installKey);
   expect(
     screen.queryByText("Copy the key before closing. You won’t see it again."),
@@ -227,7 +231,7 @@ it.each(["bindingsFailure", "descriptorsFailure"] as const)(
       nextWebhook: FIRST_WEBHOOK,
       options: [],
     });
-    openDialog(server, OWNER_ID, false);
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const create = await screen.findByTestId("bot-webhook-create");
     server.state[read] = { kind: "unavailable" };
@@ -267,7 +271,7 @@ it.each(["unavailable", "forbidden"] as const)(
       nextWebhook: FIRST_WEBHOOK,
       options: [],
     });
-    openDialog(server, OWNER_ID, false);
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
     await waitForInstalledWebhook(server, "previous");
 
     const descriptors = deferred();
@@ -321,7 +325,7 @@ it.each(["Cancel", "withdrawal", "denial"] as const)(
       nextWebhook: FIRST_WEBHOOK,
       options: [],
     });
-    openDialog(server, OWNER_ID, false);
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
     await waitForInstalledWebhook(server, "previous");
     server.state.descriptorsFailure = { kind: "unavailable" };
     await user.click(screen.getByTestId("bot-webhook-create"));
@@ -334,6 +338,7 @@ it.each(["Cancel", "withdrawal", "denial"] as const)(
     const installed = server.state.descriptors;
     if (change === "Cancel") {
       await cancelAndOpen(user, BOT_ID);
+      await selectTriggers(user);
       await screen.findByTestId("bot-webhook-url");
     } else {
       server.state.descriptorsFailure =
@@ -341,7 +346,7 @@ it.each(["Cancel", "withdrawal", "denial"] as const)(
       if (change === "withdrawal") server.state.descriptors = [];
       await user.click(retry);
       await waitFor(() =>
-        expect(screen.queryByTestId("bot-triggers")).toBeNull(),
+        expect(screen.queryByTestId("bot-trigger-service-webhook")).toBeNull(),
       );
     }
     expect(saveButton().disabled).toBe(false);
@@ -369,7 +374,7 @@ it("retires the issued key when bindings are forbidden during a descriptor outag
     nextWebhook: FIRST_WEBHOOK,
     options: [],
   });
-  openDialog(server, OWNER_ID, false);
+  openDialogAtTab(server, OWNER_ID, false, "triggers");
 
   await user.click(await screen.findByTestId("bot-webhook-create"));
   await waitForInstalledWebhook(server, FIRST_WEBHOOK.installKey);
@@ -428,7 +433,7 @@ it("manages an installed webhook with a stored binding only through the endpoint
     options: [],
   });
   const user = userEvent.setup();
-  openDialog(server, OWNER_ID, false);
+  openDialogAtTab(server, OWNER_ID, false, "triggers");
 
   await waitForInstalledWebhook(server, address.installKey);
   const card = within(screen.getByTestId("bot-trigger-service-webhook"));
@@ -459,7 +464,7 @@ it("blocks Save only for the issuing bot and keeps a late key out of a reopened 
     webhookWriteGate: gate.promise,
   });
   dialogState.secondBot = true;
-  openDialog(server, OWNER_ID, false);
+  openDialogAtTab(server, OWNER_ID, false, "triggers");
 
   await user.click(await screen.findByTestId("bot-webhook-create"));
   await screen.findByTestId("bot-webhook-pending");

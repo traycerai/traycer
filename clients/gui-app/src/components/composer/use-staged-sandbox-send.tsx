@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   SandboxSummary,
   SandboxVerbGesture,
@@ -46,6 +47,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   priceClause,
   stageBalanceMc,
+  stageNeedsCredits,
   stagePrice,
   stageProviderForShape,
   stageSmallestShape,
@@ -70,6 +72,7 @@ import type {
   LocalCredentialRemovalFact,
 } from "@/lib/auth/auth-service";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
+import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   accountWriteLifetimeCurrent,
@@ -80,6 +83,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
+  isWindowComposerSurfaceKey,
   stagedSandboxPinSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -87,8 +91,11 @@ import {
   attachHandoffOwnerClaimant,
   handoffOwnerLive,
   holdHandoffOwner,
+  isTerminalRequestRetiring,
   wakeHandoffOwner,
   markStagedSandboxInUse,
+  preparingDraft,
+  retireTerminalRequest,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedSandboxLineage,
@@ -120,6 +127,11 @@ export function stagedSandboxFallbackName(text: string): string {
 }
 
 export interface StagedSandboxSend {
+  /** Prepare a quoted sandbox without capturing a message or opening a terminal. */
+  readonly preparation: {
+    readonly run: (fresh: boolean) => void;
+    readonly costLine: string;
+  } | null;
   /**
    * Called first by a terminal's start. `true` when the stage took it (phase
    * 1 started, or is already running): the surface starts nothing. `false`
@@ -266,6 +278,41 @@ export function startStagedTerminal(
 }
 
 /**
+ * Whether pressing Open terminal on `surfaceKey` should anchor `stage` to the
+ * active `draftId`. On the shared window surface, a pick moves to the draft
+ * shown unless its key is still saved (and not being retired) under its prior
+ * draft.
+ */
+function shouldAnchorLandingTerminalToDraft(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+  draftId: string | null,
+): boolean {
+  if (
+    draftId === null ||
+    stage === null ||
+    stage.phase === "handoff" ||
+    stage.target.kind !== "new"
+  )
+    return false;
+  if (stage.ownerId === null) return true;
+  if (
+    !isWindowComposerSurfaceKey(surfaceKey) ||
+    stage.phase !== "staged" ||
+    stage.sendTaken ||
+    stage.ownerId === draftId
+  )
+    return false;
+  const userId = signedInUserId();
+  return !(
+    stage.clientRequestId !== null &&
+    readTerminalRequest(userId, stage.ownerId)?.clientRequestId ===
+      stage.clientRequestId &&
+    !isTerminalRequestRetiring(userId, stage.ownerId, stage.clientRequestId)
+  );
+}
+
+/**
  * A terminal asked for on the landing composer's stage: the panel's `+` and
  * the staged block's `Open terminal instead`. The stage takes it as its first
  * action, and the start page's terminal panel opens it on the sandbox once it
@@ -282,9 +329,7 @@ export function openLandingStagedTerminal(
   const stage = readStagedSandbox(surfaceKey);
   if (
     draftId !== null &&
-    stage?.ownerId === null &&
-    stage.phase !== "handoff" &&
-    stage.target.kind === "new"
+    shouldAnchorLandingTerminalToDraft(surfaceKey, stage, draftId)
   ) {
     useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
   }
@@ -295,6 +340,8 @@ export function openLandingStagedTerminal(
     }),
   );
   if (ask.kind === "awake") {
+    // The terminal opens on the sandbox now: its saved request is done.
+    retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
     markStagedSandboxInUse(surfaceKey, ask.hostId);
     const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, ask.hostId);
@@ -387,7 +434,7 @@ export function useStagedSandboxSend(input: {
           ownerId,
           sendTaken:
             (current.sendTaken && (current.chatLaunch ?? null) === null) ||
-            (claimsSend && !current.openTerminal),
+            (claimsSend && !current.openTerminal && !preparingDraft(current)),
         });
       }
       run(fresh);
@@ -485,10 +532,10 @@ export function useStagedSandboxSend(input: {
   const stop = useCallback((): void => {
     if (surfaceKey === null || stage === null) return;
     const clearCurrentStage = (): void => {
-      if (
-        readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId
-      )
-        useStagedSandboxStore.getState().clear(surfaceKey);
+      const current = readStagedSandbox(surfaceKey);
+      if (current?.clientRequestId !== stage.clientRequestId) return;
+      retireTerminalRequest(surfaceKey, current);
+      useStagedSandboxStore.getState().clear(surfaceKey);
     };
     if (stage.createdSandboxId === null) clearCurrentStage();
     else verb.mutate("stop", { onSuccess: clearCurrentStage });
@@ -530,7 +577,11 @@ export function useStagedSandboxSend(input: {
       </>
     );
 
-  return { intercept, line };
+  return {
+    intercept,
+    line,
+    preparation: facts?.canPrepare ? { run, costLine: facts.costLine } : null,
+  };
 }
 
 /**
@@ -553,6 +604,31 @@ function stopOffered(
   return row?.state === "awake" && !waking;
 }
 
+function stagedCapacityWaitSummary(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | undefined,
+  listFailed: boolean,
+): SandboxSummary | undefined {
+  if (
+    stage?.phase !== "creating" ||
+    stage.failure !== null ||
+    listFailed ||
+    row === undefined ||
+    sandboxCapacityWait(row) === null
+  )
+    return undefined;
+  const hostId =
+    stage.createdHostId ??
+    (stage.target.kind === "existing" ? stage.target.hostId : null);
+  if (row.hostId !== hostId) return undefined;
+  if (
+    typeof stage.wakeOperationId === "string" &&
+    stage.wakeOperationId !== row.wakeOperationId
+  )
+    return undefined;
+  return row;
+}
+
 /**
  * The facts the setup line reads beyond its stage: the cost line, and for the
  * shape refusal the region, the shape and whether a smaller one is affordable.
@@ -560,7 +636,7 @@ function stopOffered(
  */
 export function useSetupLineFacts(
   stage: StagedSandbox | null,
-): SandboxSetupLineFacts | null {
+): (SandboxSetupLineFacts & { readonly canPrepare: boolean }) | null {
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
   const catalogue = useSandboxCatalogue(stage !== null).data ?? null;
@@ -580,6 +656,11 @@ export function useSetupLineFacts(
   const sandboxResting =
     stageRow?.state === "suspended" || stageRow?.state === "stopped";
   const sandboxWakeRefusalMessage = stagedWakeRefusalMessage(stage, stageRow);
+  const capacityWaitSummary = stagedCapacityWaitSummary(
+    stage,
+    stageRow,
+    sandboxList.isError,
+  );
   const operation = useSandboxOperation(stageSandboxId ?? "");
   const sandboxStoppable = stopOffered(
     stage,
@@ -606,6 +687,7 @@ export function useSetupLineFacts(
     if (stage === null) return null;
     if (stage.target.kind === "existing" || catalogue === null) {
       return {
+        canPrepare: false,
         costLine: priceClause({
           configuration: stage.target.configuration,
           price: existingPrice,
@@ -622,6 +704,7 @@ export function useSetupLineFacts(
         sandboxStoppable,
         sandboxResting,
         sandboxWakeRefusalMessage,
+        capacityWaitSummary,
       };
     }
     const { shape, configuration } = stage.target;
@@ -632,6 +715,13 @@ export function useSetupLineFacts(
         (candidate) => candidate.id === shape.region,
       ) ?? null;
     return {
+      canPrepare:
+        configuration.kind === "personal" &&
+        price !== null &&
+        !stageNeedsCredits(
+          stageBalanceMc(user, configuration, teamBalanceMc),
+          price,
+        ),
       costLine: priceClause({
         configuration,
         price,
@@ -658,6 +748,7 @@ export function useSetupLineFacts(
       sandboxStoppable,
       sandboxResting,
       sandboxWakeRefusalMessage,
+      capacityWaitSummary,
     };
   }, [
     catalogue,
@@ -667,6 +758,7 @@ export function useSetupLineFacts(
     sandboxResting,
     sandboxStoppable,
     sandboxWakeRefusalMessage,
+    capacityWaitSummary,
     stage,
     teamBalanceMc,
     user,
@@ -1269,6 +1361,16 @@ function handoffLaunch(
   return { kind: "scope", scope: launchScope };
 }
 
+/** A modal prepares synchronously. A landing draft may still be binding its workspace. */
+function finishDraftPreparation(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  prepared: boolean | void,
+): void {
+  if (prepared === false || readStagedSandbox(surfaceKey) !== stage) return;
+  useStagedSandboxStore.getState().clear(surfaceKey);
+}
+
 /** Record the surface's preparation for the new host while its stage still owns this lineage. */
 function recordHandoffPreparation(
   pass: HandoffPass,
@@ -1527,6 +1629,15 @@ export function useStagedSandboxHandoff(input: {
     if (gate.kind === "stop") {
       if (gate.forget) handedOffRef.current = null;
       return gate.release;
+    }
+    if (preparingDraft(current)) {
+      // A draft start only prepares the workspace. Send remains explicit.
+      finishDraftPreparation(
+        surfaceKey,
+        current,
+        prepareHandoff(preparedHostId),
+      );
+      return;
     }
     const retryAuthority = gate.retryAuthority;
     const launch = handoffLaunch(

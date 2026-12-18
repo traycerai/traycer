@@ -6,7 +6,7 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -163,7 +163,7 @@ async function openWithReaction(
   detailed: boolean,
 ): Promise<void> {
   setCourierDetailedView(CHAT_ARTIFACT.id, detailed);
-  await openTile(undefined, PLAIN);
+  await openTile({ version: 1, state: "new" }, PLAIN);
   emitMessages([
     greetingInstruction(),
     botTurn("greeted", 2, null),

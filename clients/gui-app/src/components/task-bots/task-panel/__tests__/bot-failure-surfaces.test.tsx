@@ -588,7 +588,7 @@ describe("the phone's open-tabs menu reads a failure as the panel's summary does
     ["Waiting", [], [BOT_ID]],
     ["at rest", [], []],
   ] as const)(
-    "shows Failed for a bot on host A whose only failure is on an untitled thread nobody wrote in, while %s",
+    "shows Failed for a bot on host A whose only failure is on a thread with an empty title, while %s",
     async (_name, turn, background) => {
       const threadId = "c-untitled-thread";
       warmEpic(EPIC_ID, [
@@ -610,15 +610,13 @@ describe("the phone's open-tabs menu reads a failure as the panel's summary does
       hostReportsFailure(HOST_A, threadId);
       hostReportsActivity(HOST_A, turn, background);
 
-      // The panel's own row reads the failure, though the thread it sits on
-      // is not listed.
+      // The panel's own row reads the failure.
       const tabId = openTaskWithChatTile(HOST_A);
       render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
         wrapper: Providers,
       });
       const row = screen.getByTestId("task-panel-bot-row");
       expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
-      expect(screen.queryByTestId("task-panel-thread-row")).toBeNull();
       cleanup();
 
       renderMenu(openTaskWithChatTile(HOST_A));

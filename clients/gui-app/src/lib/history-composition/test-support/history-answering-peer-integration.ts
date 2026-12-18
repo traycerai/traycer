@@ -8,7 +8,6 @@ import {
   within,
 } from "@testing-library/react";
 import { createElement, Fragment, type ReactNode } from "react";
-import * as Y from "yjs";
 import {
   onlineManager,
   QueryClient,
@@ -105,7 +104,6 @@ import {
   settledPoolPageAt16,
   taskContextsAt14,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
-import { type SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
   useWorktreeDeleteStreamTransportFactory: () => () => () => {
@@ -170,7 +168,7 @@ function localProcessSnapshot(hostId: string | null): LocalHostSnapshot | null {
   };
 }
 
-async function mountServingPeer(
+function mountServingPeer(
   peer:
     | { readonly kind: "pool" }
     | { readonly kind: "computer"; readonly hostId: string },
@@ -188,21 +186,9 @@ async function mountServingPeer(
     })),
     localHostId,
     readyComputers,
-    savedPick:
-      peer.kind === "computer" && peer.hostId !== localHostId
-        ? peer.hostId
-        : null,
   });
-  if (peer.kind === "computer") {
-    authority.connectComputer(peer.hostId);
-    expect(await authority.activate(peer.hostId)).toEqual({ ok: true });
-  }
-  const expected =
-    peer.kind === "pool"
-      ? { kind: "pool" as const }
-      : { kind: "computer" as const, hostId: peer.hostId };
-  expect(authority.snapshot().servingPeer).toEqual(expected);
-  return authority;
+  expect(authority.snapshot().servingPeer).toEqual(peer);
+  return Promise.resolve(authority);
 }
 
 function makeWrapper(
@@ -365,7 +351,7 @@ function historyRenameMessenger(
 function stageHistoryRenameMethods(hostIds: ReadonlyArray<string>): void {
   for (const hostId of hostIds) {
     recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.updateTitle": { major: 1, minor: 0 },
     });
@@ -680,64 +666,6 @@ function targetedPinWriteError(
   );
   markTargetAnswer(error);
   return error;
-}
-
-function artifactTreeSnapshotMeta(epicId: string): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: epicId,
-      title: "Artifact projection fixture",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-function artifactTreeEntry(
-  id: string,
-  kind: string,
-  title: string,
-  parentId: string | null,
-): Y.Map<unknown> {
-  const entry = new Y.Map<unknown>();
-  entry.set("id", id);
-  entry.set("kind", kind);
-  entry.set("title", title);
-  entry.set("parentId", parentId);
-  entry.set("createdAt", 1);
-  entry.set("updatedAt", 1);
-  entry.set("folderName", id);
-  entry.set("createdManually", true);
-  if (kind === "canvas") {
-    entry.set("head", {
-      files: {
-        "index.html": {
-          sha256: "a".repeat(64),
-          byteLength: 1,
-          mediaType: "text/html",
-          status: "published",
-        },
-      },
-      capturedAt: 1,
-    });
-  }
-  return entry;
 }
 
 function mixedHistoryMessenger(
@@ -1078,8 +1006,6 @@ export {
   invokeHistoryLoader,
   type Deferred,
   deferred,
-  artifactTreeSnapshotMeta,
-  artifactTreeEntry,
   personalHost,
   teamHost,
   MIXED_HISTORY_IDS,

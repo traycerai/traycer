@@ -18,9 +18,10 @@ import type {
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
   ToolCallSandboxCreated,
+  ToolCallSkillChange,
   ToolCallArtifactStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import { openWithTranscriptJump } from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
@@ -73,11 +74,16 @@ import { ImageGenerationCard } from "./image-generation-card";
 import { ManagedCommandRestartSegment } from "./managed-command-restart-segment";
 import { ManagedCommandStartSegment } from "./managed-command-start-segment";
 import { SandboxCreatedSegment } from "./sandbox-created-segment";
+import { SkillChangeCard } from "./skill-change-card";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ConnectorProposalLive } from "./connector-proposal-live";
-import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { TriggerProposalLive } from "./trigger-proposal-live";
+import type {
+  ConnectorProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
@@ -134,9 +140,16 @@ interface ToolSegmentProps {
   // A connector the host proposed on this call. Routes the call to that card.
   // Absent for every other call and from an older host.
   connectorProposal?: ConnectorProposalStamp;
+  triggerProposal?: TriggerProposalStamp;
   // The sandbox of a block the host wrote for one (null otherwise). Routes
   // the block to the sandbox card.
   sandbox: ToolCallSandboxCreated | null;
+  // The skill change of a block the host wrote for one (null otherwise).
+  // Routes the block to the skill card.
+  skillChange: ToolCallSkillChange | null;
+  // The next steps a message to the person offers, drawn under its text in
+  // the Detailed view. Absent for every other call.
+  personNextSteps?: ReactNode;
   variant: "card" | "row";
   headerFindUnitId: string | null;
 }
@@ -298,6 +311,14 @@ function renderToolStreamingFooter(props: {
 }
 
 export function ToolSegment(props: ToolSegmentProps) {
+  if (props.triggerProposal !== undefined) {
+    return (
+      <TriggerProposalLive
+        blockId={props.id}
+        proposal={props.triggerProposal}
+      />
+    );
+  }
   if (props.connectorProposal !== undefined) {
     return (
       <ConnectorProposalLive
@@ -371,6 +392,16 @@ export function ToolSegment(props: ToolSegmentProps) {
       <SandboxCreatedSegment
         sandbox={props.sandbox}
         startedAt={props.startedAt}
+      />
+    );
+  }
+  // Keyed off the stamp, which only the host's own block for a changed skill
+  // carries: the agent's own call of the tool is not drawn at all.
+  if (props.skillChange !== null) {
+    return (
+      <SkillChangeCard
+        change={props.skillChange}
+        findUnitId={props.headerFindUnitId}
       />
     );
   }
@@ -855,23 +886,28 @@ function useA2ASendReceiver(
     sentMessageOrigin(receipt),
   );
   const openPeer = useOpenA2AMessagePeer();
+  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
   const receiverName = receiver?.title ?? shortAgentName(send.receiverAgentId);
   const openReceiverTab = () => {
     if (receiver === null) return;
-    // The receipt names the receiver's delivered row. Carry it through
-    // placement before the tile can expose an older reading position.
-    const messageId =
-      receiver.surface === "gui" &&
-      receipt?.receiverAgentId === receiver.agentId
-        ? receipt.messageId
-        : undefined;
-    const open = () => openPeer(receiver, receiverName);
-    if (messageId === undefined) return open();
-    openWithTranscriptJump(
-      { hostId: receiver.hostId, chatId: receiver.agentId, tileId: undefined },
-      { kind: "message", messageId },
-      open,
-    );
+    openPeer(receiver, receiverName);
+    // Same mechanism the communication graph uses for its receiver-side
+    // anchor: park a jump for the receiver's tile, which picks it up whether
+    // it is already mounted or is being opened by the call above. The receipt
+    // is the receiver's own transcript message id, so this lands on the exact
+    // row the message was delivered as. A send without one (a terminal receiver, or
+    // a block persisted before the host carried receipts) just opens the tile.
+    if (
+      receipt === null ||
+      receiver.surface !== "gui" ||
+      receipt.receiverAgentId !== receiver.agentId
+    ) {
+      return;
+    }
+    requestJump(receiver.hostId, receiver.agentId, {
+      kind: "message",
+      messageId: receipt.messageId,
+    });
   };
 
   return {
@@ -1101,6 +1137,7 @@ function PersonMessageSegment(
         refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />
       }
       fault={showsFault ? error : null}
+      nextSteps={props.personNextSteps ?? null}
       reactions={
         <CourierPersonReactionLines
           own={reactions.own}
@@ -1161,6 +1198,8 @@ function PersonMessageText(props: {
   readonly deliveryNote: ReactNode;
   readonly refusalLine: ReactNode;
   readonly fault: string | null;
+  /** The next steps the message offers the person, right under its text. */
+  readonly nextSteps: ReactNode;
   /** The people's reactions to the message, one plain line each. */
   readonly reactions: ReactNode;
 }): ReactNode {
@@ -1187,6 +1226,7 @@ function PersonMessageText(props: {
           components={null}
         />
       </div>
+      {props.nextSteps}
       {statusLine}
       {props.deliveryNote}
       {props.refusalLine}

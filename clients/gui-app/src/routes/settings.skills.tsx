@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { SkillsSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 
 export const Route = createFileRoute("/settings/skills")({
-  component: SkillsSettingsPanel,
+  component: SkillsSettingsPage,
 });

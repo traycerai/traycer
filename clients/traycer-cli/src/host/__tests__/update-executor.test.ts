@@ -4163,7 +4163,6 @@ const AUTHORIZED_EXECUTOR_COMMANDS = [
   "commands/host-activation-handoff.ts",
   "commands/host-apply.ts",
   "commands/host-download.ts",
-  "commands/host-install.ts",
   "commands/host-update-verify.ts",
   "commands/host-update.ts",
 ];

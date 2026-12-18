@@ -77,19 +77,15 @@ import {
 } from "@traycer/protocol/host/agent/profiles";
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
-import { worktreeDeleteByPathServerFrameSchemaV13 } from "@traycer/protocol/host/worktree-delete-stream";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV110,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
   hostNotificationsSubscribeServerFrameSchemaV111,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
-  simulatorStreamServerFrameSchemaV11,
+  simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
-import {
-  artifactSubscribeServerFrameSchemaV15,
-  artifactSubscribeV17,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -563,6 +559,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // A case that times out under fake timers never reaches its own restore.
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   const home = testHome.path;
@@ -574,7 +572,7 @@ describe("agent command capability", () => {
   it("sends the supplied capability through a unary command without normal auth", async () => {
     const capability = "00000000-0000-4000-8000-000000000011";
     agentEnvironment.capability = capability;
-    requestMock.mockResolvedValue({ responseId: null });
+    requestMock.mockResolvedValue({ responseId: null, screening: null });
 
     const result = await agentSendCommand();
 
@@ -646,7 +644,7 @@ describe("agent command capability", () => {
   });
 
   it("uses ordinary sign-in auth for the same command outside an agent session", async () => {
-    requestMock.mockResolvedValue({ responseId: null });
+    requestMock.mockResolvedValue({ responseId: null, screening: null });
 
     const result = await agentSendCommand();
 
@@ -1325,6 +1323,38 @@ describe("callHostRpc", () => {
     });
   });
 
+  it.each([
+    ["E_FACTORY_METRIC_NOT_FOUND", CLI_ERROR_CODES.FACTORY_METRIC_NOT_FOUND],
+    ["E_FACTORY_METRIC_CONFLICT", CLI_ERROR_CODES.FACTORY_METRIC_CONFLICT],
+    [
+      "E_FACTORY_METRICS_NOT_OFFERED",
+      CLI_ERROR_CODES.FACTORY_METRICS_NOT_OFFERED,
+    ],
+  ] as const)(
+    "maps the host's %s refusal of a metrics publish to the same-named CLI code",
+    async (hostCode, cliCode) => {
+      expect(cliCode).toBe(hostCode);
+      expect(EXPECTED_CLI_ERROR_CODES.has(cliCode)).toBe(true);
+      await expect(
+        toAgentCliError(
+          Promise.reject(
+            new HostRpcError({
+              code: hostCode,
+              message: "The metric is not defined for this task.",
+              requestId: "r1",
+              method: "host.factory.metrics.publish",
+              fatalDetails: null,
+            }),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        code: cliCode,
+        message: "traycer: The metric is not defined for this task.",
+        details: null,
+      });
+    },
+  );
+
   it("maps oversized agent messages to invalid argument", async () => {
     await expect(
       toAgentCliError(
@@ -1517,6 +1547,16 @@ describe("callHostRpc", () => {
     {
       wire: "CHAT_NOT_CHECKED" as const,
       message: "We couldn't finish checking this chat. It's read-only for now.",
+    },
+    {
+      wire: "CHAT_KIND_CONFLICT" as const,
+      message:
+        "This chat's kind conflicts with the cloud record. It's read-only until resolved.",
+    },
+    {
+      wire: "CHAT_ACCESS_UNAVAILABLE" as const,
+      message:
+        "We couldn't verify access to this chat right now. It's read-only for now.",
     },
   ])(
     "maps the host's $wire refusal of a person's message to E_CHAT_READ_ONLY with its sentence",
@@ -2083,27 +2123,13 @@ describe("the pre-work gate's budget", () => {
   const BUDGET_MS = 300;
 
   /**
-   * A held token that ran out, a mint refused with 401, and the gate's adopting
-   * read of the store held past the call's budget. The hold is a test seam for
-   * ordering, not a production wait: in production the adopting read takes no
-   * lock (`adoptStoredSignIn` -> `read()`, two lock-free file reads), so it
-   * lands at once. What the call does must not depend on when it lands.
+   * One call for `agent.list` on host `d1` with a `BUDGET_MS` budget, settled
+   * with its error, if any. Its request, once written, is answered with no
+   * agents.
    */
-  async function callWithTheGateReadHeldPastTheBudget(held: boolean): Promise<{
-    readonly error: unknown;
-    readonly requestsBeforeTheReadLanded: number;
-  }> {
-    let readReached = (): void => undefined;
-    const gateRead = new Promise<void>((resolve) => {
-      readReached = resolve;
-    });
-    let release = (): void => undefined;
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    if (held) readHold.current = { reached: readReached, release: released };
+  function callWithTheBudget(): Promise<{ readonly error: unknown }> {
     requestMock.mockResolvedValue({ agents: [] });
-    const settled = callHostRpcAtResolvedEndpoint(
+    return callHostRpcAtResolvedEndpoint(
       METHOD,
       { epicId: "e", senderAgentId: "agent-1", scope: "user" },
       { hostId: "d1", websocketUrl: "ws://127.0.0.1:9/rpc" },
@@ -2124,6 +2150,29 @@ describe("the pre-work gate's budget", () => {
       (): { readonly error: unknown } => ({ error: null }),
       (error: unknown): { readonly error: unknown } => ({ error }),
     );
+  }
+
+  /**
+   * A held token that ran out, a mint refused with 401, and the gate's adopting
+   * read of the store held past the call's budget. The hold is a test seam for
+   * ordering, not a production wait: in production the adopting read takes no
+   * lock (`adoptStoredSignIn` -> `read()`, two lock-free file reads), so it
+   * lands at once. What the call does must not depend on when it lands.
+   */
+  async function callWithTheGateReadHeldPastTheBudget(held: boolean): Promise<{
+    readonly error: unknown;
+    readonly requestsBeforeTheReadLanded: number;
+  }> {
+    let readReached = (): void => undefined;
+    const gateRead = new Promise<void>((resolve) => {
+      readReached = resolve;
+    });
+    let release = (): void => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    if (held) readHold.current = { reached: readReached, release: released };
+    const settled = callWithTheBudget();
     try {
       let callEnded = false;
       void settled.then(() => {
@@ -2221,13 +2270,21 @@ describe("the pre-work gate's budget", () => {
       rejection: null,
       diskPressure: "clear",
     });
+    // The mint is answered within the call's budget, which is what this case
+    // names. With the budget's timer faked it never fires, so a slow machine
+    // cannot pass the budget first: the call would then go with the held token
+    // and the abandoned mint's verdict would ask the gate.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const outcome = await callWithTheBudget();
 
-    const outcome = await callWithTheGateReadHeldPastTheBudget(false);
-
-    expect(outcome.error).toBeNull();
-    expect(gateHooks.refusalEnding.calls).toBe(0);
-    expect(requestMock).toHaveBeenCalledTimes(1);
-    expect(blockedCallsLogged()).toBe(0);
+      expect(outcome.error).toBeNull();
+      expect(gateHooks.refusalEnding.calls).toBe(0);
+      expect(requestMock).toHaveBeenCalledTimes(1);
+      expect(blockedCallsLogged()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("goes with what is held, ends with no blocked-call ending and logs none, when a host refusal arrives after the clock passed the budget and the budget timer has not fired", async () => {
@@ -2744,31 +2801,16 @@ describe("parseCanonicalHostResponse", () => {
   });
 });
 
-describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
-  it("worktreeDeleteByPathServerFrameSchemaV13 is the canonical serverFrameSchema for worktree.deleteByPath", () => {
-    expect(
-      latestStreamServerFrameSchema(
-        hostStreamRpcRegistry["worktree.deleteByPath"],
-      ),
-    ).toBe(worktreeDeleteByPathServerFrameSchemaV13);
-  });
-
-  // The v1.0 -> v1.1 diff on this method is an OPTIONAL field
-  // (`worktreeBusyHoldersWireFieldSchema` is `.optional().catch(undefined)`)
-  // added to one arm of a discriminated union, not a new required field on
-  // the whole response. A `ZodType<...>` compile-time constraint would not
-  // reject the v1.0 schema in that shape, so this identity check (mirroring
-  // `canonicalResponseSchemaFor`'s unary-registry traversal, but over
-  // `hostStreamRpcRegistry`) is the only thing that would have caught this
-  // specific skew.
-  it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage outside the negotiated-dispatch allowlist", () => {
-    // `worktree-delete.ts` names `worktreeDeleteByPathServerFrameSchemaV13`
-    // explicitly, verified canonical by the assertion above.
-    const ALLOWLIST = new Set(["worktree-delete.ts"]);
+describe("versioned stream frame schemas in commands", () => {
+  // A hand-picked `*ServerFrameSchemaV<N>` can fall behind the registry's
+  // canonical latest and silently strip a later minor's optional fields, which
+  // a `ZodType<...>` compile-time constraint would not reject. A command that
+  // needs one pairs it with an identity assertion like the suites below.
+  it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage", () => {
     const versionedFrameSchemaPattern = /[A-Za-z]+ServerFrameSchemaV\d+/;
     const offenders: string[] = [];
     for (const file of readdirSync(COMMANDS_DIR)) {
-      if (!file.endsWith(".ts") || ALLOWLIST.has(file)) continue;
+      if (!file.endsWith(".ts")) continue;
       const source = readFileSync(join(COMMANDS_DIR, file), "utf8");
       if (versionedFrameSchemaPattern.test(source)) offenders.push(file);
     }
@@ -2776,15 +2818,14 @@ describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
       offenders,
       `${offenders.join(", ")} reference a versioned *ServerFrameSchemaV<N> ` +
         "directly. Confirm it is the registry's canonical latest for that " +
-        "stream method (see the identity assertion above) or justify the " +
-        "addition in this allowlist.",
+        "stream method with an identity assertion in this file.",
     ).toEqual([]);
   });
 });
 
 describe("canonical stream frame pairing (simulator streams)", () => {
   // The shared `simulator-*-stream-client.ts` wrappers parse with these two
-  // explicit versioned schemas (sessions and stream `V11`); a later minor
+  // explicit versioned schemas (sessions `V11`, stream `V10`); a later minor
   // that leaves them behind would silently strip its new keys
   // (`protocol/README.md`, "Opening a new minor on a stream"), so the pin is
   // held here by identity.
@@ -2796,30 +2837,20 @@ describe("canonical stream frame pairing (simulator streams)", () => {
     ).toBe(simulatorSessionsServerFrameSchemaV11);
   });
 
-  it("simulatorStreamServerFrameSchemaV11 is the canonical serverFrameSchema for simulator.stream", () => {
+  it("simulatorStreamServerFrameSchemaV10 is the canonical serverFrameSchema for simulator.stream", () => {
     expect(
       latestStreamServerFrameSchema(hostStreamRpcRegistry["simulator.stream"]),
-    ).toBe(simulatorStreamServerFrameSchemaV11);
+    ).toBe(simulatorStreamServerFrameSchemaV10);
   });
 });
 
 describe("canonical stream frame pairing (artifact stream)", () => {
-  it("keeps the V15 server frame for minors 5 and 6", () => {
-    const versions = hostStreamRpcRegistry["artifact.subscribe"][1].versions;
-    expect(versions[5]?.contract.serverFrameSchema).toBe(
-      artifactSubscribeServerFrameSchemaV15,
-    );
-    expect(versions[6]?.contract.serverFrameSchema).toBe(
-      artifactSubscribeServerFrameSchemaV15,
-    );
-  });
-
-  it("artifactSubscribeV17.serverFrameSchema is canonical for latest artifact.subscribe", () => {
+  it("artifactSubscribeServerFrameSchemaV15 is the canonical serverFrameSchema for artifact.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
-    ).toBe(artifactSubscribeV17.serverFrameSchema);
+    ).toBe(artifactSubscribeServerFrameSchemaV15);
   });
 });
 
@@ -2832,11 +2863,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV110 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV112 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV110);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV112);
   });
 });

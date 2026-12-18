@@ -57,6 +57,7 @@ import {
   listSandboxesViaHttp,
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
+  cancelSandboxWakeViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
@@ -67,6 +68,7 @@ import {
   type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
+  type SandboxCancelWakeFetchResult,
   type SandboxLifecycleVerbFetchResult,
   type SandboxVerbFetchResult,
   type SandboxVersionPolicyFetchResult,
@@ -91,7 +93,6 @@ import {
   type VoiceTrayAction,
 } from "../voice-sessions";
 import {
-  decideSecretRequestViaHttp,
   replaceEnvironmentApiKeyViaHttp,
   type EnvironmentApiKeyReplaceRequest,
   type EnvironmentApiKeyReplaceResult,
@@ -101,9 +102,7 @@ import {
   type EnvironmentProvidersFetchResult,
   type SandboxGrantsFetchResult,
   type TeamEnvironmentFetchResult,
-  type SecretRequestDecideFetchResult,
 } from "../sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -194,8 +193,6 @@ import {
   inertLocalHostOutageSignal,
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
-  type InProcessSelectionAuthority,
 } from "../../host-selection/in-process-selection-authority";
 import {
   createIncrementingIncarnationIds,
@@ -366,9 +363,6 @@ export class MockRunnerHost implements IRunnerHost {
     hosts: [],
   });
   readonly selectionIdentity = new InMemoryAuthorityIdentitySource(null);
-  /** Identity-scoped preferred-host persistence for the in-window authority. */
-  readonly selectionPreferredStore = new InMemoryPreferredHostStore();
-  private readonly selectionAuthorityMount: InProcessSelectionAuthority;
   readonly selectionAuthority: SelectionAuthorityClient;
   private retainedStepUpCredential: RetainedStepUpCredential | null = null;
 
@@ -482,7 +476,7 @@ export class MockRunnerHost implements IRunnerHost {
     // changes here - one reporter, the engine's own allocator, the same
     // claim and atomic-inventory semantics - which is what keeps the two
     // bindings from drifting.
-    this.selectionAuthorityMount = createInProcessSelectionAuthority({
+    this.selectionAuthority = createInProcessSelectionAuthority({
       fleet: this.selectionFleet,
       identity: this.selectionIdentity,
       // MIRRORS `createDesktopLocalHostEnsurePort`. When this shell has host
@@ -517,13 +511,11 @@ export class MockRunnerHost implements IRunnerHost {
           Promise.resolve().then(() => this.ensureLocalHostReady()),
       },
       localOutage: inertLocalHostOutageSignal,
-      preferredStore: this.selectionPreferredStore,
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentAuthorityLog,
       poolConfigured: this.poolBaseUrl.length > 0,
-    });
-    this.selectionAuthority = this.selectionAuthorityMount.client;
+    }).client;
     this.publishSelectionFleet();
     this.workspaceFolderPickerPaths =
       options.workspaceFolderPickerPaths === undefined
@@ -1014,6 +1006,7 @@ export class MockRunnerHost implements IRunnerHost {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return destroySandboxViaHttp(
       this.serverBaseUrl,
@@ -1021,6 +1014,7 @@ export class MockRunnerHost implements IRunnerHost {
       null,
       sandboxId,
       onlyIfIdle,
+      answerOnceRecorded,
     );
   }
 
@@ -1065,6 +1059,8 @@ export class MockRunnerHost implements IRunnerHost {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
@@ -1074,6 +1070,27 @@ export class MockRunnerHost implements IRunnerHost {
       verb,
       gesture,
       timeoutMs,
+      waitForCapacity,
+      answerOnceRecorded,
+    );
+  }
+
+  supportsCapacityWait(): boolean {
+    return true;
+  }
+
+  cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult> {
+    return cancelSandboxWakeViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+      operationId,
+      null,
     );
   }
 
@@ -1140,21 +1157,6 @@ export class MockRunnerHost implements IRunnerHost {
       this.authnBaseUrl,
       bearerToken,
       environmentId,
-    );
-  }
-
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult> {
-    return decideSecretRequestViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      environmentId,
-      requestId,
-      decision,
     );
   }
 

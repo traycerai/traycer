@@ -1,11 +1,10 @@
-import { use, useState } from "react";
+import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type {
   BrowserReopenTabHereRefusalReason,
   BrowserTabNativePlacement,
 } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserReopenTabHere } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
-import { BrowserNativeHandoffContext } from "./browser-tile-placement-context";
 import { isMobileApp } from "@/lib/mobile-app";
 import { browserMutationKeys } from "@/lib/query-keys";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -49,8 +48,8 @@ function refusalMessage(reason: BrowserReopenTabHereRefusalReason): string {
  * on phone" in the phone app, "Continue here" elsewhere. It asks first,
  * because the page reloads and does not go back by itself.
  *
- * The selected pane retires its media subscriber on a confirmed native move.
- * Other tiles re-render from the session's new runtime. `onFailure` is told `null` when a
+ * Success needs no handling here: the host moves the session, and the tile
+ * re-renders from the session's new runtime. `onFailure` is told `null` when a
  * request starts and the reader's message when one fails: a refusal names
  * its reason, and anything else is the stream going away, which only a
  * reconnect answers. These are the surface's own words, not a host error's.
@@ -65,7 +64,6 @@ export function BrowserContinueHereButton(props: {
   readonly onFailure: (message: string | null) => void;
 }) {
   const { sessionId, tabId, targetWindowId, reopenTabHere, onFailure } = props;
-  const onHandoff = use(BrowserNativeHandoffContext);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const actionLabel = isMobileApp() ? "Continue on phone" : "Continue here";
   const reopen = useMutation({
@@ -73,8 +71,7 @@ export function BrowserContinueHereButton(props: {
     retry: false,
     mutationFn: () => reopenTabHere(sessionId, tabId, targetWindowId),
     onSuccess: (outcome) => {
-      if (outcome.ok) onHandoff?.(outcome);
-      else onFailure(refusalMessage(outcome.reason));
+      if (!outcome.ok) onFailure(refusalMessage(outcome.reason));
     },
     onError: () => {
       onFailure("Connection lost. Try again once reconnected.");

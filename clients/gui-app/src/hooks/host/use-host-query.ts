@@ -24,6 +24,15 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
+import {
+  beginModelCatalogRead,
+  shareModelCatalogResult,
+} from "@/lib/query/model-catalog-evidence";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   callEnvironmentIdOf,
@@ -283,7 +292,7 @@ function useHostQueryEntry<
 } {
   const readiness = useReactiveHostReadiness(args.client);
   const effectiveHostId = useEffectiveHostId();
-  const serving = useAppServingDecision();
+  const serving = useAppServingDecision(args.method);
   const computerNeeded = useComputerNeededFor(readiness.hostId, args.method);
   return {
     ...hostQueryEntry<Registry, Method>({
@@ -595,6 +604,14 @@ export function useHostQueryWithResponseMap<
           throw new HostRequestControlFlowError("authority-superseded");
         }
         const responseTimeoutMs = args.responseTimeoutMs;
+        const acceptModelCatalog = beginModelCatalogRead({
+          method,
+          client,
+          hostId: servingHostId,
+          queryClient,
+          queryKey,
+          signal,
+        });
         let response: ResponseOfMethod<Registry, Method>;
         if (
           responseTimeoutMs !== undefined ||
@@ -618,7 +635,7 @@ export function useHostQueryWithResponseMap<
           response = await client.requestWithSignal(method, payload, signal);
         }
         return await mapResponse({
-          response,
+          response: acceptModelCatalog(response),
           queryClient,
           queryKey,
           requestContext,
@@ -637,6 +654,10 @@ export function useHostQueryWithResponseMap<
   const finalOptions = queryOptions<TData, HostRpcError, TSelected>({
     ...queryOptionsWithoutReservedFields,
     ...tablePollingOptions,
+    ...(method === "agent.gui.listModels" &&
+    baseOptions.structuralSharing === undefined
+      ? { structuralSharing: shareModelCatalogResult }
+      : {}),
     // The refusal is lasting until a computer serves, which moves the key.
     ...(computerNeeded ? { retry: false } : {}),
     // With a `select`, TanStack shares the selected value through this
@@ -780,6 +801,13 @@ export interface UseHostMutationOptions<
    * way to have a command applied twice under one name.
    */
   readonly idempotencyKey?: (variables: TVariables) => string | null;
+  /** Keep a refused write pending on its original press, before any settlement. */
+  readonly sendPending?: (
+    client: HostRequester<Registry>,
+    request: RequestOfMethod<Registry, Method>,
+    send: () => Promise<ResponseOfMethod<Registry, Method>>,
+    signal: AbortSignal | undefined,
+  ) => Promise<ResponseOfMethod<Registry, Method>>;
   /**
    * Substitutes the response the rest of the mutation sees, with the ability to
    * SEND AGAIN first.
@@ -835,7 +863,18 @@ export interface UseHostMutationOptions<
   readonly dispatchSignalFor?:
     | ((variables: TVariables) => AbortSignal | undefined)
     | null;
+  /** A verified authority held until the request leaves the queue and settles. */
+  readonly admitDispatch?: HostDispatchAdmissionFor<TVariables> | undefined;
 }
+
+export interface HostDispatchAdmission {
+  readonly signal: AbortSignal;
+  readonly release: () => void;
+}
+
+export type HostDispatchAdmissionFor<TVariables> = (
+  variables: TVariables,
+) => Promise<HostDispatchAdmission>;
 
 type FollowSettingsSave<
   Registry extends VersionedRpcRegistry,
@@ -999,9 +1038,19 @@ function dispatchOnPress<
     const requirement = args.requiredHostMethodVersion?.(variables) ?? null;
     const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
     // A keyed dispatch carries both retry identity and version floor.
-    const dispatch = (): Promise<ResponseOfMethod<Registry, Method>> => {
+    const dispatchWithAdmission = (
+      admission: AbortSignal | undefined,
+    ): Promise<ResponseOfMethod<Registry, Method>> => {
       const signal = args.signalFor?.(variables) ?? undefined;
-      const dispatchSignal = args.dispatchSignalFor?.(variables) ?? undefined;
+      const queued = args.dispatchSignalFor?.(variables) ?? undefined;
+      let dispatchSignal = queued ?? admission;
+      if (queued !== undefined && admission !== undefined) {
+        dispatchSignal = guardHostDispatch(
+          anyAbortSignal([queued, admission]),
+          () =>
+            hostDispatchIsCurrent(queued) && hostDispatchIsCurrent(admission),
+        );
+      }
       signal?.throwIfAborted();
       if (idempotencyKey !== null || dispatchSignal !== undefined) {
         return client.requestWithOptions(args.method, params, {
@@ -1027,6 +1076,21 @@ function dispatchOnPress<
         ? client.request(args.method, params)
         : client.requestWithSignal(args.method, params, signal);
     };
+    const admitDispatch = args.admitDispatch;
+    const dispatch =
+      admitDispatch === undefined
+        ? () => dispatchWithAdmission(undefined)
+        : async () => {
+            const admission = await admitDispatch(variables);
+            try {
+              admission.signal.throwIfAborted();
+              const response = await dispatchWithAdmission(admission.signal);
+              admission.signal.throwIfAborted();
+              return response;
+            } finally {
+              admission.release();
+            }
+          };
     const mapDispatchError = args.mapDispatchError;
     // `.catch` directly on the dispatch, never chained after a `.then`: a
     // catch downstream of a success arm also catches what that arm throws,
@@ -1041,23 +1105,32 @@ function dispatchOnPress<
             });
     const send = (): Promise<ResponseOfMethod<Registry, Method>> =>
       sendOnPress(write, args.method, null, mappedDispatch);
-    const dispatched =
-      settings === null
-        ? await send()
-        : await sendFollowedSave(
-            pendingOnPress(
-              write,
-              await settings.follow.follow(params, client, settings.origin),
-            ),
+    let dispatched: ResponseOfMethod<Registry, Method>;
+    if (settings !== null) {
+      dispatched = await sendFollowedSave(
+        pendingOnPress(
+          write,
+          await settings.follow.follow(params, client, settings.origin),
+        ),
+        send,
+        (saved) =>
+          settings.follow.answerSaved({
+            request: params,
+            client,
+            saved,
             send,
-            (saved) =>
-              settings.follow.answerSaved({
-                request: params,
-                client,
-                saved,
-                send,
-              }),
-          );
+          }),
+      );
+    } else if (args.sendPending !== undefined) {
+      dispatched = await args.sendPending(
+        client,
+        params,
+        send,
+        args.signalFor?.(variables),
+      );
+    } else {
+      dispatched = await send();
+    }
     // Between the dispatch and `onResponse`, so a substituted response is
     // what every arm below sees - including the caller's `onSuccess` and
     // whatever `mutateAsync` resolves with.
@@ -1084,8 +1157,7 @@ function dispatchOnPress<
  * waits on any more is aborted (`HostRequestCoordinator.attachWaiter`), so a
  * later wait for the same params is a request of its own rather than a share
  * of that one's answer. `null` for a caller with nothing to cancel: its call
- * stays on `requestWithResponseTimeout`, the entry point the local
- * maintenance fallback client intercepts.
+ * stays on `requestWithResponseTimeout`.
  *
  * `idempotencyKey` and `requiredHostMethodVersion` are honoured here as they
  * are on {@link useHostMutation}: a dispatch that names either, or a signal,

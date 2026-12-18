@@ -43,8 +43,8 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -173,6 +173,8 @@ function surfaceProps(
       canAct: true,
       readOnlyNotice: null,
       messageInput: false,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: "running",
@@ -218,10 +220,6 @@ function surfaceProps(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "running", items: [QUEUED_EARLIER] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: sampleNoop,
       onCancel: (item) => {
         cancelled.push(item.queueItemId);
@@ -232,6 +230,7 @@ function surfaceProps(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: sampleNoop,
+      onLegacyResume: null,
       onSteerNow: sampleNoop,
     },
     composer: {
@@ -308,22 +307,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);

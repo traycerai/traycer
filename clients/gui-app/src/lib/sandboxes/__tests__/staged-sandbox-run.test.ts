@@ -1,15 +1,36 @@
 import { createElement, type ReactElement } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
 import { createAppQueryClient } from "@/lib/query-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { createPendingStageStorage } from "@/lib/sandboxes/pending-stage-storage";
-import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import {
+  createPendingStageStorage,
+  readTerminalRequest,
+  swapTerminalRequest,
+} from "@/lib/sandboxes/pending-stage-storage";
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "@/lib/persist/test-support/fake-web-locks";
+import {
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 import { useStagedSandboxSend } from "@/components/composer/use-staged-sandbox-send";
-import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
+import {
+  useLandingReturnedSandbox,
+  useTaskTerminalRequest,
+} from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
@@ -47,6 +68,7 @@ import {
 import {
   composerSurfaceKey,
   landingDraftOwnSurfaceKey,
+  tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
@@ -78,15 +100,21 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
   authQueryKeys,
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
+import { openLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
+import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import * as pendingStageAuthority from "@/lib/sandboxes/pending-stage-authority";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -1579,6 +1607,34 @@ describe("runStagedSandbox settling", () => {
     );
   });
 
+  it("hands a draft-started boot to the new host with nothing sent and no terminal, while its draft holds the stage", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore
+      .getState()
+      .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
+    onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
+    const { deps } = harness({}, true);
+
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      deps,
+    );
+
+    expect(stageOf()).toMatchObject({
+      phase: "handoff",
+      createdHostId: NEW_HOST_ID,
+      ownerId: "draft-1",
+      sendTaken: false,
+      openTerminal: false,
+    });
+    expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
+      NEW_HOST_ID,
+    );
+  });
+
   it("keeps polling until the host is dialable, then hands off", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { directory, deps, clock } = harness(
@@ -1700,6 +1756,58 @@ describe("runStagedSandbox settling", () => {
 
       expect(stageOf().phase).toBe("handoff");
       expect(stageOf().failure).toBeNull();
+    });
+
+    it("waits for the current revision even when every item receipt is applied", async () => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { deps, clock } = harness({}, true);
+      const oldReceipt = {
+        ...statusOf(5, [item("variable", "REGION", "applied")]),
+        sandboxSettingsOperationId: "settings-op",
+        desiredRevision: 6,
+        receivedRevision: 6,
+      };
+      let reads = 0;
+
+      await run(false, {
+        ...deps,
+        readSettings: () =>
+          Promise.resolve(
+            reads++ === 0
+              ? oldReceipt
+              : {
+                  ...oldReceipt,
+                  appliedRevision: 6,
+                },
+          ),
+      });
+
+      expect(clock.sleeps).toBe(1);
+      expect(stageOf().phase).toBe("handoff");
+    });
+
+    it("fails a failed applying setup immediately despite old applied item receipts", async () => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { deps, clock } = harness({}, true);
+      const failedSetup = {
+        ...statusOf(5, [item("variable", "REGION", "applied")]),
+        sandboxSettingsOperationId: "settings-op",
+        desiredRevision: 6,
+        setup: { stage: "applying", state: "failed" },
+      };
+
+      await run(false, {
+        ...deps,
+        readSettings: () => Promise.resolve(failedSetup),
+      });
+
+      expect(clock.sleeps).toBe(0);
+      expect(stageOf().failure).toEqual({
+        kind: "settings",
+        code: "SBX-0520",
+        steps: { applied: [], notApplied: ["Sandbox setup"] },
+      });
+      expect(stageOf().phase).toBe("creating");
     });
 
     it.each([
@@ -2135,6 +2243,8 @@ describe("runStagedSandbox on a resting sandbox", () => {
   });
 
   describe("a run resumed after a reload", () => {
+    const WAIT_OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
+    const REPLACEMENT_OPERATION_ID = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
     const RESTING_ROW = (state: SandboxSummary["state"]) =>
       row({
         id: "sbx_resting",
@@ -2207,6 +2317,113 @@ describe("runStagedSandbox on a resting sandbox", () => {
         failure: { kind: "rested" },
       });
     });
+
+    it.each([true, false])(
+      "renews a rehydrated queue beyond the budget only with support (%s)",
+      async (supported) => {
+        stageWoken("booting");
+        const waitingRow = {
+          ...RESTING_ROW("resuming"),
+          capacityWait: {
+            operationId: WAIT_OPERATION_ID,
+            since: 1_000_000,
+          },
+          wakeOperationId: WAIT_OPERATION_ID,
+          capacityWaitSupported: true as const,
+        } satisfies SandboxSummary;
+        const { wake, deps, auth } = harness(
+          {
+            lists: [
+              listOf(waitingRow),
+              listOf(waitingRow),
+              listOf(RESTING_ROW("awake")),
+            ],
+            entries: [{ ...DIALABLE, hostId: "host-resting" }],
+          },
+          true,
+        );
+
+        vi.spyOn(auth, "supportsCapacityWait").mockReturnValue(supported);
+        await runWith(true, {
+          ...deps,
+          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS / 2 + 1),
+        });
+
+        expect(wake).not.toHaveBeenCalled();
+        if (supported) expect(stageOf().phase).toBe("handoff");
+        else expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
+      },
+    );
+
+    it("does not hand off after a queued wake is replaced, even if the row then reads awake", async () => {
+      stageWoken("booting");
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        wakeOperationId: WAIT_OPERATION_ID,
+      });
+      const replacedWait = {
+        ...RESTING_ROW("resuming"),
+        capacityWait: {
+          operationId: REPLACEMENT_OPERATION_ID,
+          since: 1_000_000,
+        },
+        wakeOperationId: REPLACEMENT_OPERATION_ID,
+        capacityWaitSupported: true as const,
+      } satisfies SandboxSummary;
+      const { wake, deps } = harness(
+        {
+          lists: [listOf(replacedWait), listOf(RESTING_ROW("awake"))],
+          entries: [{ ...DIALABLE, hostId: "host-resting" }],
+        },
+        true,
+      );
+
+      await runWith(true, deps);
+
+      expect(wake).not.toHaveBeenCalled();
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: { kind: "failed", code: "wake" },
+      });
+    });
+
+    it.each([
+      { name: "without operation enrichment", operation: null },
+      {
+        name: "with operation enrichment",
+        operation: sandboxOperationFixture({
+          fromState: "resuming",
+          state: "stopped",
+          outcomeCause: "failure",
+          outcomeDetail: "capacity-wait-cancelled",
+        }),
+      },
+    ])(
+      "treats a rehydrated capacity-wait cancellation as a rest $name",
+      async ({ operation }) => {
+        stageWoken("booting");
+        const { wake, deps } = harness(
+          {
+            lists: [
+              listOf({
+                ...RESTING_ROW("stopped"),
+                failureCode: "capacity-wait-cancelled",
+                operation,
+              }),
+            ],
+            entries: [{ ...DIALABLE, hostId: "host-resting" }],
+          },
+          true,
+        );
+
+        await runWith(true, deps);
+
+        expect(wake).not.toHaveBeenCalled();
+        expect(stageOf()).toMatchObject({
+          phase: "creating",
+          failure: { kind: "rested" },
+        });
+      },
+    );
 
     it("carries on to the handoff, waking nothing, when a wake that landed before the reload reads resuming and then awake", async () => {
       stageWoken("booting");
@@ -2401,6 +2618,566 @@ describe("runStagedSandbox guards", () => {
     });
   });
 });
+
+describe("terminal create keys across a restart", () => {
+  function installActiveTerminalDraft(id: string): void {
+    const previousDrafts = useLandingDraftStore.getState();
+    previousDrafts.createDraftWithId(id, null);
+    onTestFinished(() => {
+      useLandingDraftStore.setState({
+        drafts: previousDrafts.drafts,
+        activeDraftId: previousDrafts.activeDraftId,
+      });
+    });
+  }
+
+  function installLocks(): FakeWebLocks {
+    const locks = installFakeWebLocks();
+    onTestFinished(() => {
+      locks.releaseAll();
+      locks.restore();
+    });
+    return locks;
+  }
+
+  function restoreTaskTerminal(key: string): void {
+    const restored = renderHook(() => useTaskTerminalRequest(key));
+    onTestFinished(() => restored.unmount());
+  }
+
+  it("reuses the active landing draft's saved key on the next explicit terminal open", async () => {
+    const draftId = "draft-terminal-retry";
+    const target = { ...PERSONAL_NEW, name: "terminal-retry" };
+    signInTerminalFixture();
+    installLocks();
+    installActiveTerminalDraft(draftId);
+    let savedAtCreate = false;
+    let keptOffTheDraft = false;
+    const { auth, deps } = harness(
+      {
+        createSandbox: (request) => {
+          savedAtCreate =
+            request.clientRequestId !== null &&
+            readTerminalRequest("user-a", draftId)?.clientRequestId ===
+              request.clientRequestId;
+          keptOffTheDraft =
+            useLandingDraftStore
+              .getState()
+              .drafts.find((draft) => draft.id === draftId)?.returnedSandbox ===
+              null &&
+            !(
+              localStorage
+                .getItem(persistKey(STORE_KEYS.landingDraft))
+                ?.includes(request.clientRequestId ?? "") ?? false
+            );
+          return { kind: "network-error", detail: "reply lost" };
+        },
+      },
+      true,
+    );
+    const signedInDeps = { ...deps, userId: "user-a" };
+    useStagedSandboxStore.getState().stage(surfaceKey, target);
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      openTerminal: true,
+      ownerId: draftId,
+    });
+
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      signedInDeps,
+    );
+
+    const firstKey = auth.requests[0]?.clientRequestId;
+    if (!firstKey) throw new Error("expected a terminal create key");
+    expect(savedAtCreate).toBe(true);
+    expect(keptOffTheDraft).toBe(true);
+    expect(readTerminalRequest("user-a", draftId)).toMatchObject({
+      target,
+      clientRequestId: firstKey,
+      userId: "user-a",
+    });
+
+    useStagedSandboxStore.getState().clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    await useLandingDraftStore.persist.rehydrate();
+    const composer = renderHook(() =>
+      useLandingReturnedSandbox(surfaceKey, draftId, true),
+    );
+    onTestFinished(() => composer.unmount());
+    const retry = harness({}, true);
+
+    await act(async () => {
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        openTerminal: true,
+        ownerId: draftId,
+      });
+      await runStagedSandbox(
+        surfaceKey,
+        false,
+        { taskId: null, resume: false },
+        { ...retry.deps, userId: "user-a" },
+      );
+    });
+
+    expect(retry.auth.requests).toHaveLength(1);
+    expect(retry.auth.requests[0]?.clientRequestId).toBe(firstKey);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.returnedSandbox,
+    ).toBeNull();
+    expect(readTerminalRequest("user-a", draftId)).toBeNull();
+  });
+
+  it("restores a task terminal's persisted create stage inert under its tab key", async () => {
+    const taskId = "task-terminal-retry";
+    const target = { ...PERSONAL_NEW, name: "terminal-retry" };
+    const terminalKey = tabSurfaceKey("new-terminal", "tab-terminal-retry");
+    signInTerminalFixture();
+    const locks = installLocks();
+    const first = harness(
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "reply lost" }),
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(terminalKey, target);
+    useStagedSandboxStore.getState().report(terminalKey, { sendTaken: true });
+
+    await runStagedSandbox(
+      terminalKey,
+      false,
+      { taskId, resume: false },
+      { ...first.deps, userId: "user-a" },
+    );
+
+    const firstKey = first.auth.requests[0]?.clientRequestId;
+    if (!firstKey) throw new Error("expected a terminal create key");
+    useStagedSandboxStore.getState().clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    restoreTaskTerminal(terminalKey);
+
+    expect(readStagedSandbox(terminalKey)).toMatchObject({
+      phase: "staged",
+      target,
+      clientRequestId: firstKey,
+      sendTaken: false,
+      startedAt: null,
+    });
+    expect(first.auth.requests).toHaveLength(1);
+
+    const replay = harness(
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "reply lost" }),
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().report(terminalKey, { sendTaken: true });
+    await runStagedSandbox(
+      terminalKey,
+      false,
+      { taskId, resume: false },
+      { ...replay.deps, userId: "user-a" },
+    );
+    expect(replay.auth.requests[0]?.clientRequestId).toBe(firstKey);
+
+    // As the app does on an account switch: every stage goes, and each
+    // account's picker restores its own saved request.
+    const switchTo = (userId: string): void => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId, username: userId },
+      });
+      useStagedSandboxStore.getState().clearAll();
+      restoreTaskTerminal(terminalKey);
+    };
+    switchTo("user-b");
+    expect(readStagedSandbox(terminalKey)).toBeNull();
+    switchTo("user-a");
+    expect(readStagedSandbox(terminalKey)?.clientRequestId).toBe(firstKey);
+
+    useStagedSandboxStore.getState().cancel(terminalKey);
+    // Cancel keeps a key the run inherited: the saved request outlives it.
+    await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
+    expect(readTerminalRequest("user-a", terminalKey)?.clientRequestId).toBe(
+      firstKey,
+    );
+    useStagedSandboxStore.getState().clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    restoreTaskTerminal(terminalKey);
+    expect(readStagedSandbox(terminalKey)?.clientRequestId).toBe(firstKey);
+    const replacement = { ...target, name: "terminal-replacement" };
+    await useStagedSandboxStore.getState().pick(terminalKey, replacement, null);
+    await vi.waitFor(() =>
+      expect(readTerminalRequest("user-a", terminalKey)).toBeNull(),
+    );
+    useStagedSandboxStore.getState().report(terminalKey, { sendTaken: true });
+    const next = harness(
+      { createSandbox: () => refusal(502, "provider_failed") },
+      true,
+    );
+    await runStagedSandbox(
+      terminalKey,
+      false,
+      { taskId, resume: false },
+      { ...next.deps, userId: "user-a" },
+    );
+    expect(next.auth.requests).toHaveLength(1);
+    expect(next.auth.requests[0]?.clientRequestId).not.toBe(firstKey);
+    expect(readStagedSandbox(terminalKey)?.failure).toMatchObject({
+      kind: "refused",
+    });
+  });
+
+  function openTerminal(deps: StagedSandboxRunDeps): Promise<void> {
+    let run = Promise.resolve();
+    const ask = openLandingStagedTerminal(
+      surfaceKey,
+      WINDOW_SURFACE_KEY,
+      (key, fresh, request) => {
+        run = runStagedSandbox(key, fresh, request, deps);
+      },
+    );
+    expect(ask.kind).toBe("taken");
+    return run;
+  }
+
+  it.each([
+    ["draft", "in flight"],
+    ["task", "in flight"],
+    ["draft", "accepted"],
+    ["task", "accepted"],
+  ] as const)(
+    "saves the same key when a %s terminal resumes a create after Cancel (%s)",
+    async (kind, state) => {
+      signInTerminalFixture();
+      installLocks();
+      const draftId = `terminal-rejoin-${state}`;
+      const task = kind === "task";
+      const key = task
+        ? tabSurfaceKey("new-terminal", `tab-terminal-cancel-${state}`)
+        : surfaceKey;
+      if (!task) installActiveTerminalDraft(draftId);
+      const response = Promise.withResolvers<SandboxCreateFetchResult>();
+      onTestFinished(() =>
+        response.resolve({ kind: "network-error", detail: "reply lost" }),
+      );
+      const { auth, deps } = harness(
+        { createSandbox: () => response.promise },
+        true,
+      );
+      const store = useStagedSandboxStore.getState();
+      store.stage(key, PERSONAL_NEW);
+      const press = (): Promise<void> => {
+        if (!task) return openTerminal(deps);
+        store.report(key, { sendTaken: true });
+        return runStagedSandbox(
+          key,
+          false,
+          { taskId: "task-terminal-cancel", resume: false },
+          deps,
+        );
+      };
+      const first = press();
+      await vi.waitFor(() => expect(auth.requests).toHaveLength(1));
+      const requestId = auth.requests[0].clientRequestId;
+      const anchor = task ? key : draftId;
+      store.cancel(key);
+      // Cancel retires the request this press saved; the next press saves it again.
+      await vi.waitFor(() =>
+        expect(readTerminalRequest("user-a", anchor)).toBeNull(),
+      );
+      if (state === "accepted") {
+        response.resolve(created);
+        await first;
+        expect(readStagedSandbox(key)?.createdSandboxId).toBe(SANDBOX_ID);
+        const held = Promise.withResolvers<SandboxListFetchResult>();
+        const list = vi
+          .spyOn(auth, "listSandboxes")
+          .mockImplementationOnce(() => held.promise);
+        const second = press();
+        try {
+          await vi.waitFor(() => expect(list).toHaveBeenCalled());
+          store.clearAll();
+        } finally {
+          held.resolve(listOf(row({ state: "awake" })));
+          await second;
+        }
+      } else {
+        await press();
+        response.resolve({ kind: "network-error", detail: "reply lost" });
+        await first;
+        store.clearAll();
+      }
+      expect(auth.requests).toHaveLength(1);
+      await useStagedSandboxStore.persist.rehydrate();
+      await useLandingDraftStore.persist.rehydrate();
+      if (task) {
+        restoreTaskTerminal(key);
+        expect(readStagedSandbox(key)).toMatchObject({
+          clientRequestId: requestId,
+          phase: "staged",
+        });
+      } else {
+        expect(readTerminalRequest("user-a", draftId)?.clientRequestId).toBe(
+          requestId,
+        );
+      }
+    },
+  );
+
+  it("ends task terminal recovery at handoff even when the tab stays open", async () => {
+    signInTerminalFixture();
+    installLocks();
+    const key = tabSurfaceKey("new-terminal", "tab-terminal-handoff");
+    const taskId = "task-terminal-handoff";
+    const lost = harness(
+      {
+        createSandbox: () => ({ kind: "network-error", detail: "reply lost" }),
+      },
+      true,
+    );
+    const store = useStagedSandboxStore.getState();
+    store.stage(key, PERSONAL_NEW);
+    store.report(key, { sendTaken: true });
+    await runStagedSandbox(key, false, { taskId, resume: false }, lost.deps);
+    const lostKey = lost.auth.requests[0]?.clientRequestId;
+    store.clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    const open = renderHook(() => useTaskTerminalRequest(key));
+    onTestFinished(() => open.unmount());
+    expect(readStagedSandbox(key)?.phase).toBe("staged");
+
+    const handoff = harness({}, true);
+    store.report(key, { sendTaken: true });
+    await runStagedSandbox(
+      key,
+      false,
+      { taskId, resume: false },
+      { ...handoff.deps, userId: "user-a" },
+    );
+    expect(handoff.auth.requests).toHaveLength(1);
+    expect(handoff.auth.requests[0]?.clientRequestId).toBe(lostKey);
+    await vi.waitFor(() =>
+      expect(readTerminalRequest("user-a", key)).toBeNull(),
+    );
+
+    store.clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    open.unmount();
+    restoreTaskTerminal(key);
+    expect(readStagedSandbox(key)).toBeNull();
+  });
+
+  it.each(["inherited", "new"] as const)(
+    "keeps only an inherited key on terminal Cancel, then Send uses the right key (%s)",
+    async (kind) => {
+      const draftId = "terminal-cancel-then-send";
+      const target = { ...PERSONAL_NEW, name: "cancel-then-send" };
+      signInTerminalFixture();
+      installLocks();
+      installActiveTerminalDraft(draftId);
+      if (kind === "inherited")
+        useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, {
+          target,
+          clientRequestId: "returned-key",
+        });
+      else useStagedSandboxStore.getState().stage(surfaceKey, target);
+      const composer = renderHook(() =>
+        useLandingReturnedSandbox(surfaceKey, draftId, true),
+      );
+      onTestFinished(() => composer.unmount());
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => ({
+            kind: "network-error",
+            detail: "reply lost",
+          }),
+        },
+        true,
+      );
+      const observed: string[] = [];
+      const writeLocal = localStorage.setItem.bind(localStorage);
+      const writeSession = sessionStorage.setItem.bind(sessionStorage);
+      const savedKey = recordMapStorageKey(
+        persistKey(STORE_KEYS.stagedSandboxSend),
+        `terminal-request:user-a:${draftId}`,
+      );
+      // Cancel the moment the saved request is written, before the create.
+      const cancel = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (
+          this: Storage,
+          key: string,
+          value: string,
+        ) {
+          if (this !== localStorage) {
+            writeSession(key, value);
+            return;
+          }
+          writeLocal(key, value);
+          if (key === savedKey && observed.length === 0) {
+            const requestId = readTerminalRequest(
+              "user-a",
+              draftId,
+            )?.clientRequestId;
+            if (requestId) {
+              observed.push(requestId);
+              useStagedSandboxStore.getState().cancel(surfaceKey);
+            }
+          }
+        });
+      try {
+        await act(async () => {
+          await openTerminal(deps);
+        });
+      } finally {
+        cancel.mockRestore();
+      }
+      expect(observed).toHaveLength(1);
+      expect(auth.requests).toHaveLength(0);
+      // The stage keeps its key through Cancel; the draft keeps only a key it
+      // was given.
+      expect(stageOf().clientRequestId).toBe(observed[0]);
+      expect(
+        useLandingDraftStore.getState().drafts.find((row) => row.id === draftId)
+          ?.returnedSandbox?.clientRequestId ?? null,
+      ).toBe(kind === "inherited" ? "returned-key" : null);
+      // A key this press made leaves the saved request with Cancel.
+      if (kind === "new")
+        await vi.waitFor(() =>
+          expect(readTerminalRequest("user-a", draftId)).toBeNull(),
+        );
+
+      const { epicId, request, content, text, settings } = pendingSend({});
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: surfaceKey,
+        expectedStage: stageOf(),
+        epicId,
+        request,
+        content,
+        text,
+        settings,
+        epicConfirmed: true,
+        now: 1_000,
+      });
+      if (!id) throw new Error("Send did not take the staged draft");
+      const key = pendingSendSurfaceKey(id);
+      const ownership = holdPendingSandboxSendOwnership(id);
+      onTestFinished(() => {
+        ownership.release();
+        usePendingSandboxSendStore.setState({ sends: {} });
+      });
+      await ownership.ready;
+      await runStagedSandbox(
+        key,
+        false,
+        { taskId: epicId, resume: false },
+        deps,
+      );
+      expect(auth.requests).toHaveLength(1);
+      const sent = auth.requests[0].clientRequestId;
+      expect(sent).toBeTruthy();
+      expect(sent).toBe(observed[0]);
+    },
+  );
+
+  it("does not create until the draft's generated key is saved as a terminal request", async () => {
+    const draftId = "draft-terminal-save-refused";
+    const target = { ...PERSONAL_NEW, name: "terminal-save-refused" };
+    signInTerminalFixture();
+    installLocks();
+    installActiveTerminalDraft(draftId);
+    const storageKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      `terminal-request:user-a:${draftId}`,
+    );
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ): void {
+        if (key === storageKey) throw new Error("storage refused");
+        originalSetItem.call(this, key, value);
+      });
+    onTestFinished(() => {
+      write.mockRestore();
+    });
+    const { auth, deps } = harness({}, true);
+    useStagedSandboxStore.getState().stage(surfaceKey, target);
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      openTerminal: true,
+      ownerId: draftId,
+    });
+
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      { ...deps, userId: "user-a" },
+    );
+    write.mockRestore();
+
+    expect(auth.requests).toEqual([]);
+  });
+  describe("with another request saved for the same tab", () => {
+    const taskId = "task-saved-elsewhere";
+    const saved = {
+      target: { ...PERSONAL_NEW, name: "saved-elsewhere" },
+      clientRequestId: "key-saved-elsewhere",
+      userId: "user-a",
+    };
+
+    async function tabWithSavedRequest(name: string) {
+      signInTerminalFixture();
+      installLocks();
+      const key = tabSurfaceKey("new-terminal", name);
+      expect(await swapTerminalRequest("user-a", key, null, saved)).toBe(true);
+      const { auth, deps } = harness({}, true);
+      const press = (): Promise<void> => {
+        useStagedSandboxStore.getState().report(key, { sendTaken: true });
+        return runStagedSandbox(
+          key,
+          false,
+          { taskId, resume: false },
+          { ...deps, userId: "user-a" },
+        );
+      };
+      return { key, auth, press };
+    }
+
+    it("adopts the saved key for a keyless pick of exactly the same target", async () => {
+      const { key, auth, press } = await tabWithSavedRequest("tab-adopted");
+      useStagedSandboxStore.getState().stage(key, saved.target);
+
+      await press();
+
+      expect(auth.requests.map((request) => request.clientRequestId)).toEqual([
+        saved.clientRequestId,
+      ]);
+    });
+  });
+});
+
+function signInTerminalFixture(): void {
+  const previous = useAuthStore.getState();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-a", username: "A" },
+  });
+  onTestFinished(() =>
+    useAuthStore.setState({
+      status: previous.status,
+      profile: previous.profile,
+      contextMetadata: previous.contextMetadata,
+    }),
+  );
+}
 
 describe("runStagedSandbox for a pending send that holds a durable Stop", () => {
   let SEND = "";
@@ -2903,6 +3680,79 @@ describe("retained create attempt", () => {
       budgetMs: 600_000,
       startedAt: 1_000_000,
     });
+  });
+
+  describe("a retained New sandbox whose capacity wait is observed after the reload", () => {
+    const WAIT_OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
+    const queued = row({
+      state: "starting",
+      capacityWait: { operationId: WAIT_OPERATION_ID, since: 1_000_000 },
+      wakeOperationId: WAIT_OPERATION_ID,
+      capacityWaitSupported: true,
+    });
+
+    it("records a rest, and wakes, creates and hands off nothing, when the queue it saw is cancelled", async () => {
+      retainStartedAttempt(STAGED_CREATE_BUDGET_MS);
+      useStagedSandboxStore.getState().report(surfaceKey, { step: "creating" });
+      const { wake, auth, deps } = harness(
+        {
+          lists: [
+            listOf(queued),
+            listOf(
+              row({
+                state: "stopped",
+                failureCode: "capacity-wait-cancelled",
+                wakeOperationId: WAIT_OPERATION_ID,
+                capacityWaitSupported: true,
+              }),
+            ),
+          ],
+        },
+        true,
+      );
+      vi.spyOn(auth, "supportsCapacityWait").mockReturnValue(true);
+
+      await resumeRetained(deps);
+
+      expect(wake).not.toHaveBeenCalled();
+      expect(auth.requests).toEqual([]);
+      expect(auth.verbs).toEqual([]);
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: { kind: "rested" },
+      });
+    });
+
+    it.each([true, false])(
+      "keeps an active queue past the budget only with support (%s), then hands off once awake",
+      async (supported) => {
+        retainStartedAttempt(STAGED_CREATE_BUDGET_MS);
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          wakeOperationId: WAIT_OPERATION_ID,
+        });
+        const { wake, auth, deps } = harness(
+          {
+            lists: [
+              listOf(queued),
+              listOf(queued),
+              listOf(row({ state: "awake", guestConfigured: true })),
+            ],
+          },
+          true,
+        );
+        vi.spyOn(auth, "supportsCapacityWait").mockReturnValue(supported);
+
+        await resumeRetained({
+          ...deps,
+          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS / 2 + 1),
+        });
+
+        expect(wake).not.toHaveBeenCalled();
+        expect(auth.requests).toEqual([]);
+        if (supported) expect(stageOf().phase).toBe("handoff");
+        else expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
+      },
+    );
   });
 });
 
@@ -3707,5 +4557,124 @@ describe("a setup draft's own stage once its draft is gone", () => {
       useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
     ).toBe(NEW_HOST_ID);
     expect(auth.verbs).toEqual([]);
+  });
+});
+
+describe("waking an existing sandbox for a pending send", () => {
+  /** The signed-in owner's pending send, staged on an existing resting sandbox. */
+  function pendingOnRestingSandbox(id: string): Promise<boolean> {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
+    surfaceKey = pendingSendSurfaceKey(id);
+    usePendingSandboxSendStore.getState().add(pendingSend({ id }));
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ sends: {} });
+    });
+    useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+    const ownership = holdPendingSandboxSendOwnership(id);
+    onTestFinished(ownership.release);
+    return ownership.ready;
+  }
+
+  function restingHarness() {
+    return harness(
+      {
+        lists: [
+          listOf(
+            row({
+              id: "sbx_resting",
+              hostId: "host-resting",
+              state: "awake",
+              guestConfigured: true,
+            }),
+          ),
+        ],
+        entries: [{ ...DIALABLE, hostId: "host-resting" }],
+      },
+      true,
+    );
+  }
+
+  it("makes no wake call and records no created sandbox on a first held observation, then wakes once when a resumed run is ready", async () => {
+    expect(await pendingOnRestingSandbox("send-held-wake")).toBe(true);
+    const hold = vi
+      .spyOn(pendingStageAuthority, "holdPendingSandboxStageObservation")
+      .mockReturnValueOnce(null);
+    onTestFinished(() => hold.mockRestore());
+    const { wake, deps } = restingHarness();
+
+    await run(false, deps);
+
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(hold).toHaveBeenCalledWith(surfaceKey);
+    expect(wake).not.toHaveBeenCalled();
+    expect(stageOf()).toMatchObject({
+      phase: "creating",
+      createdSandboxId: null,
+      createdHostId: null,
+    });
+
+    await resumeRetained(deps);
+
+    expect(hold).toHaveBeenCalledTimes(2);
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(wake).toHaveBeenCalledWith("host-resting", "send");
+  });
+
+  it("makes no wake call when the stage is cancelled as the existing sandbox reports booting", async () => {
+    expect(await pendingOnRestingSandbox("send-cancel-at-boot")).toBe(true);
+    const { wake, deps } = restingHarness();
+    let cancellations = 0;
+    const unsubscribe = useStagedSandboxStore.subscribe((state) => {
+      const stage = state.bySurface[surfaceKey];
+      if (stage?.phase !== "creating" || stage.step !== "booting") return;
+      unsubscribe();
+      cancellations += 1;
+      useStagedSandboxStore.getState().cancel(surfaceKey);
+    });
+    onTestFinished(unsubscribe);
+
+    await run(false, deps);
+
+    expect(cancellations).toBe(1);
+    expect(wake).not.toHaveBeenCalled();
+    expect(stageOf().phase).toBe("staged");
+  });
+
+  it("records a capacity-wait cancellation as a failed wake carrying its code, without consuming the pending message", async () => {
+    const id = "send-capacity-wait-cancelled";
+    expect(await pendingOnRestingSandbox(id)).toBe(true);
+    const { auth, deps: baseDeps } = restingHarness();
+    const wake = vi.fn<StagedSandboxRunDeps["wake"]>().mockResolvedValue({
+      kind: "stopped",
+      detail: "capacity-wait-cancelled",
+    });
+
+    await run(false, { ...baseDeps, wake });
+
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(auth.requests).toEqual([]);
+    expect(stageOf()).toMatchObject({
+      phase: "creating",
+      target: RESTING,
+      failure: {
+        kind: "failed",
+        code: "wake",
+        failureCode: "capacity-wait-cancelled",
+      },
+    });
+    expect(stageOf().failure).not.toMatchObject({ kind: "rested" });
+    expect(usePendingSandboxSendStore.getState().sends[id]?.text).toBe(
+      "fix the login bug",
+    );
+    expect(
+      usePendingSandboxSendStore.getState().sends[id]?.delivery,
+    ).toBeNull();
   });
 });

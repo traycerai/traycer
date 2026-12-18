@@ -55,7 +55,7 @@ import type { ArtifactAttachmentReadClient } from "@/lib/attachments/artifact-at
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import {
   resetArtifactAttachmentHostSupport,
-  resetEpicImageFetcherArmAbort,
+  resetEpicImageFetcherIdentity,
 } from "@/lib/attachments/use-attachment-blob-src";
 import { IMAGE_UNAVAILABLE_GRACE_MS } from "@/lib/attachments/use-image-blob-url";
 import {
@@ -167,18 +167,6 @@ vi.mock("../use-artifact-doc-title-follow", () => ({
 vi.mock("../use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
 }));
-vi.mock("../artifact-quote/artifact-quote-popover", () => ({
-  ArtifactQuotePopover: () => null,
-}));
-vi.mock("../artifact-quote/use-artifact-quote-surface", () => ({
-  useArtifactQuoteSurface: () => ({
-    isOpen: false,
-    snapshot: null,
-    action: null,
-    actions: { quoteToChat: () => undefined, quoteToNewChat: () => undefined },
-    dismiss: () => undefined,
-  }),
-}));
 vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
   useArtifactImagePaste: () => ({ supported: false, paste: {} }),
 }));
@@ -246,7 +234,6 @@ function stateEpochChangedSnapshot(
     epicMeta: { revision: 0, meta: { title: "Epic Title", updatedAt: 1000 } },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
     hasBinaryPayload: false,
   });
@@ -330,9 +317,6 @@ function createBodyRig(): BodyRig {
     epicId: EPIC_ID,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -660,7 +644,7 @@ describe("a ticket image on its own computer, through the real tile", () => {
     donors.clear();
     hostClientRef.current = null;
     imageBlobCache.clear();
-    resetEpicImageFetcherArmAbort();
+    resetEpicImageFetcherIdentity();
     vi.useRealTimers();
     if (originalCreate === undefined) {
       Reflect.deleteProperty(URL, "createObjectURL");

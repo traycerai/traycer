@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo } from "react";
+import type { OwnerPrItem } from "@/hooks/pr/use-owner-pr-references";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
@@ -15,6 +16,7 @@ import type {
 import {
   chatDockSection,
   type ChatDockSection,
+  type ChatDockPanel,
 } from "@/lib/chat/chat-dock-sections";
 import { CHAT_DOCK_FAILURE_PULSE_PREFIX } from "@/components/chat/chat-dock-compact-chip";
 import {
@@ -41,14 +43,14 @@ import {
 } from "@/lib/sandboxes/chat-agent-sandboxes";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
-import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useCourierLine } from "@/components/courier/courier-skin-context";
 import { useArrangementValue, useRegionValues } from "@/lib/layout-overrides";
 
 export interface ChatDockChrome {
   /** Sections standing as a pill right now, for the dock and for the spacing. */
   readonly folded: ReadonlySet<ChatDockSection>;
   /** The one pill whose panel is attached above the composer, or `null`. */
-  readonly openSection: ChatDockSection | null;
+  readonly openSection: ChatDockPanel | null;
   readonly strip: ChatDockCompactStripValue;
   /** The vertical order of the dock's members. */
   readonly dockOrder: ReadonlyArray<ChatDockSection>;
@@ -57,6 +59,7 @@ export interface ChatDockChrome {
 }
 
 interface ChatDockChromeInput {
+  readonly pullRequests?: readonly OwnerPrItem[] | null;
   readonly snapshotLoaded: boolean;
   readonly epicId: string;
   readonly chatId: string;
@@ -142,7 +145,7 @@ function managedCommandFailed(status: ManagedCommandStatus): boolean {
  * per-tile reveal exists to avoid.
  */
 export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
-  const courierSkin = useCourierSkin();
+  const courierLine = useCourierLine();
   const dockRegionOrder = useArrangementValue("dock");
   const changedFilesValues = useRegionValues("changedFiles");
   const runningAgentsValues = useRegionValues("runningAgents");
@@ -164,7 +167,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   );
   const closeOpenSection = useChatDockOpenStore((state) => state.closeSection);
   const onToggle = useCallback(
-    (section: ChatDockSection) => {
+    (section: ChatDockPanel) => {
       toggleOpenSection(chatKey, section);
     },
     [toggleOpenSection, chatKey],
@@ -208,28 +211,22 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     regionId: "todo",
     instanceId: input.chatId,
   });
-  // The root agent counts as running too when it is itself active, exactly as
-  // `ActiveAgentsPanel`'s own header counts it.
-  const agentsRunningCount =
-    input.selfAgent === null
-      ? 0
-      : input.activeAgents.length +
-        (input.selfAgent.activity === false ? 0 : 1);
+  // The chat's workers at work, in a turn or in the background: the number a
+  // bot's Workers segment shows too, and the one `ActiveAgentsPanel`'s header
+  // says. The chat itself is not one of its workers.
+  const workersWorkingCount =
+    input.selfAgent === null ? 0 : input.activeAgents.length;
   // Gated on `selfAgent` exactly as the count is, so the two never disagree.
   //
-  // Mid-turn is the only tier that lights the chip. An agent kept alive by
+  // Mid-turn is the only tier that lights the chip. A worker kept alive by
   // background work alone is counted, but nothing is being written on its
   // behalf right now, and the sidebar's own row draws that tier at rest too.
   const agentsWorking =
     input.selfAgent !== null &&
-    (input.selfAgent.activity === "turn" ||
-      input.activeAgents.some((agent) => agent.activity === "turn"));
+    input.activeAgents.some((agent) => agent.activity === "turn");
   const selfAgent = input.selfAgent;
   const agentsRoster = useMemo(
-    () =>
-      selfAgent === null
-        ? null
-        : agentRoster([selfAgent, ...input.activeAgents]),
+    () => (selfAgent === null ? null : agentRoster(input.activeAgents)),
     [selfAgent, input.activeAgents],
   );
   const backgroundItems = input.backgroundItems ?? NO_BACKGROUND_ITEMS;
@@ -292,10 +289,10 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // Agents only. Replies other agents sent are queued messages, and the queue
   // is never a pill (G1-G2, staging round 4): the dock is handed the whole
   // queue, so counting them here too would be a second surface for one row.
-  // Suppressed in the bots skin, where the working line's own worker chips
-  // stand in its place.
+  // Suppressed in a bot's chat, in either view, where the line's own worker
+  // segments stand in its place.
   const agentsChip =
-    !courierSkin &&
+    !courierLine &&
     dockMemberFolded({
       values: runningAgentsValues,
       ghost: activeAgentsHotspot.ghost,
@@ -343,7 +340,9 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     hasContent: todoHasContent,
   });
 
-  const chipPresent: Readonly<Record<ChatDockSection, boolean>> = {
+  const pullRequests = input.pullRequests;
+  const chipPresent: Readonly<Record<ChatDockPanel, boolean>> = {
+    pullRequests: Boolean(pullRequests?.length),
     filesChanged: filesChip,
     activeAgents: agentsChip,
     background: backgroundChip,
@@ -359,19 +358,23 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // A section that EMPTIES while the chat is loaded is a real close, and the
   // memory goes with it: the user reverts every change, the pill goes away,
   // and the next turn's changes must not re-open a panel nobody asked for.
-  // `activeAgents` hidden by the bots skin clears immediately even before the
+  // `activeAgents` hidden in a bot's chat clears immediately even before the
   // snapshot settles, so it never holds the open slot while hidden.
-  const activeAgentsHiddenBySkin =
-    courierSkin && storedOpenSection === "activeAgents";
+  const activeAgentsHiddenInBotChat =
+    courierLine && storedOpenSection === "activeAgents";
+  // The PR stream may still be loading after the chat snapshot arrives.
+  const waitingForPrs =
+    storedOpenSection === "pullRequests" && pullRequests === null;
   useEffect(() => {
-    if (storedOpenSection === null) return;
-    if (!input.snapshotLoaded && !activeAgentsHiddenBySkin) return;
+    if (storedOpenSection === null || waitingForPrs) return;
+    if (!input.snapshotLoaded && !activeAgentsHiddenInBotChat) return;
     if (openSectionPillPresent) return;
     closeOpenSection(chatKey);
   }, [
     storedOpenSection,
+    waitingForPrs,
     input.snapshotLoaded,
-    activeAgentsHiddenBySkin,
+    activeAgentsHiddenInBotChat,
     openSectionPillPresent,
     closeOpenSection,
     chatKey,
@@ -430,20 +433,20 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         working: agentsWorking,
         lineDeltas: null,
         awake: false,
-        text: `${agentsRunningCount}`,
+        text: `${workersWorkingCount}`,
         // The roster is the panel's row list folded into the sentence: the
         // chip is the only door to that list while the row is away, so its
         // tooltip has to say WHO is running, not just how many.
-        label: `Active agents. ${agentsRunningCount} running.${agentsRoster === null ? "" : ` ${agentsRoster}.`}`,
+        label: `Workers. ${workersWorkingCount} working.${agentsRoster === null ? "" : ` ${agentsRoster}.`}`,
         // Counts, not the roster: the sentence above names who is running for
         // a screen reader, and a tooltip that listed three agents and "and 2
         // more" under a heading would stop being the small block L-153 asks
         // for. The panel one click away is where the roster belongs.
-        detail: `${agentsRunningCount} running`,
+        detail: `${workersWorkingCount} working`,
         // Only the first agent starting is worth an eye-flick - which is the
         // moment this chip appears; a count moving between two non-zero values
         // is the same fact, updated.
-        pulseToken: agentsRunningCount > 0 ? "running" : null,
+        pulseToken: workersWorkingCount > 0 ? "running" : null,
       });
     }
     if (backgroundChip) {
@@ -516,11 +519,37 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         pulseToken: "todo",
       });
     }
-    return dockOrder.flatMap((section) =>
-      models.filter((model) => model.section === section),
-    );
+    return dockOrder.flatMap((section) => {
+      const chips = models.filter((model) => model.section === section);
+      if (
+        section === "filesChanged" &&
+        pullRequests &&
+        pullRequests.length > 0
+      ) {
+        const count = pullRequests.length;
+        const failing = pullRequests.some(
+          (pr) => (pr.checksRollup?.failure ?? 0) > 0,
+        );
+        const detail = `${count} pull request${count === 1 ? "" : "s"}${failing ? ", checks failing" : ""}`;
+        chips.push({
+          section: "pullRequests",
+          glyph: "pullRequests",
+          hotspotRef: null,
+          working: false,
+          tone: failing ? "failure" : "default",
+          text: String(count),
+          lineDeltas: null,
+          awake: false,
+          label: detail,
+          detail,
+          pulseToken: null,
+        });
+      }
+      return chips;
+    });
   }, [
     dockOrder,
+    pullRequests,
     filesChip,
     agentsChip,
     backgroundChip,
@@ -533,7 +562,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     backgroundSummary,
     changeTotals,
     changedFileCount,
-    agentsRunningCount,
+    workersWorkingCount,
     agentsWorking,
     agentsRoster,
     backgroundWorking,

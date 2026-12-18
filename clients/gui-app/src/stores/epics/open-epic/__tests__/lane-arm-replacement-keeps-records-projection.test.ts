@@ -138,7 +138,6 @@ function stateSnapshot(
     artifactRecords,
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Lane epic", updatedAt: 1000 },
@@ -184,11 +183,6 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     epicId: EPIC_ID,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error(
-          "the legacy stream must not open: this suite is the LANE arm",
-        );
-      },
       laneSelection,
     },
     writeCommand: null,

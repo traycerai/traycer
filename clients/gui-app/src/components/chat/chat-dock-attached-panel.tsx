@@ -13,7 +13,10 @@ import {
 import { createPortal } from "react-dom";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
-import { ChatDockCompactStripContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockCompactStripContext,
+  ChatDockPhoneLineContext,
+} from "@/components/chat/chat-dock-compact-context";
 import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
@@ -21,7 +24,7 @@ import {
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   CHAT_DOCK_SECTION_NAME,
-  type ChatDockSection,
+  type ChatDockPanel,
 } from "@/lib/chat/chat-dock-sections";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -82,7 +85,7 @@ const ChatDockPanelLeavingContext = createContext(false);
  * third state nobody asked for.
  */
 function ChatDockAttachedPanelSection(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly leaving: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -306,7 +309,7 @@ type PanelMove = "ease" | "instant";
  * that matters goes instant.
  */
 interface PanelEaseState {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly height: number;
   readonly armed: boolean;
   /**
@@ -342,7 +345,7 @@ interface PanelEaseState {
  * second region or a second drag with it.
  */
 export function ChatDockAttachedPanelBody(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly testId: string;
   readonly children: ReactNode;
 }): ReactNode {
@@ -392,7 +395,7 @@ export function ChatDockAttachedPanelBody(props: {
  * apart without waiting on a frame.
  */
 function ChatDockAttachedPanelContent(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly motionEnabled: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -427,7 +430,7 @@ function ChatDockAttachedPanelContent(props: {
  * motion the new value, and an effect would spend a second commit to say so.
  */
 function usePanelEase(
-  section: ChatDockSection,
+  section: ChatDockPanel,
   height: number,
   motionEnabled: boolean,
 ): { readonly applied: PanelMove; readonly lastMove: PanelMove } {
@@ -453,6 +456,27 @@ function usePanelEase(
     });
   }
   return { applied, lastMove: heightChanged ? applied : eased.lastMove };
+}
+
+/**
+ * How the open panel is named: by its section's name, or, under the phone's
+ * switcher, as the panel of the switcher's selected tab.
+ */
+function panelNaming(
+  tab: string | null,
+  sectionName: string,
+): {
+  readonly role: "region" | "tabpanel";
+  readonly "aria-label": string | undefined;
+  readonly "aria-labelledby": string | undefined;
+} {
+  return tab === null
+    ? {
+        role: "region",
+        "aria-label": sectionName,
+        "aria-labelledby": undefined,
+      }
+    : { role: "tabpanel", "aria-label": undefined, "aria-labelledby": tab };
 }
 
 /**
@@ -487,7 +511,7 @@ function usePanelEase(
  * already ruled out by name.
  */
 export function ChatDockAttachedPanelSlot(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly panelId: string;
   /**
    * A full dock row follows this panel inside the frame, so the panel draws
@@ -690,6 +714,9 @@ export function ChatDockAttachedPanelSlot(props: {
   }, [present, onEscape]);
 
   const sectionName = CHAT_DOCK_SECTION_NAME[props.section];
+  // Under the phone's switcher the list is its selected tab's panel, named by
+  // that tab.
+  const tab = useContext(ChatDockPhoneLineContext)?.tab ?? null;
   // Spelled out rather than keyed by `CHAT_DOCK_PANEL_HEIGHT_PROPERTY`, the
   // same way the class below spells it: a computed key is a style object the
   // design linter cannot read, and `chat-dock-panel-pane-height.test.tsx`
@@ -703,10 +730,12 @@ export function ChatDockAttachedPanelSlot(props: {
     <m.div
       ref={slotRef}
       id={props.panelId}
-      role="region"
-      aria-label={sectionName}
+      {...panelNaming(tab, sectionName)}
       data-testid="chat-dock-attached-panel-slot"
       data-panel-leaving={present ? undefined : "true"}
+      // A panel collapsing away is out of reach as a whole, its resize handle
+      // included: what is closing is neither a stop nor a region.
+      inert={!present}
       // The two decisions this component makes about motion, drawn where a
       // test can read them: jsdom lays nothing out, so the transition objects
       // themselves are invisible, but the choices behind them are the whole

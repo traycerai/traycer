@@ -11,6 +11,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   CommandPaletteShell,
   type PaletteRootListProps,
@@ -42,11 +43,20 @@ import {
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import type { BrowserSessionsState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { BROWSERS_UNSUPPORTED_MESSAGE } from "@traycer-clients/shared/platform/browser-view";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  hostScopeOptionFixture,
+  teamComputerOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import {
+  sandboxHostEntryFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  wakeSandboxOnPick,
+  wakeSandboxOnPickWithOutcome,
+} from "@/lib/sandboxes/sandbox-wake";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-into-target";
@@ -76,6 +86,7 @@ const spies = vi.hoisted(() => ({
         url: string,
       ) => Promise<{ readonly sessionId: string; readonly tabId: string }>
     >(),
+  openBrowserTabOnWindow: vi.fn<BrowserSessionsState["openTabOnWindow"]>(),
   retryBrowserSessions: vi.fn(),
   retryTerminalBindings: vi.fn(),
   setBrowserPinSelection: vi.fn(),
@@ -90,6 +101,7 @@ vi.mock("@/hooks/terminal/use-task-home-directory", () => ({
 }));
 vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
   wakeSandboxOnPick: vi.fn(),
+  wakeSandboxOnPickWithOutcome: vi.fn().mockResolvedValue({ kind: "awake" }),
 }));
 vi.mock("sonner", () => ({
   toast: Object.assign(spies.toast, {
@@ -160,6 +172,9 @@ const browserLifecycleMock = vi.hoisted<{
 const browserInventoryReadyMock = vi.hoisted<{ current: boolean }>(() => ({
   current: true,
 }));
+const browserAcceptanceMock = vi.hoisted<{
+  current: BrowserSessionsState["remoteDesktopAcceptance"];
+}>(() => ({ current: null }));
 
 function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
   const openTab: BrowserSessionsState["openTab"] = (sessionId, url) =>
@@ -175,10 +190,11 @@ function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
     lifecycle: browserLifecycleMock.current,
     inventoryReady: browserInventoryReadyMock.current,
     canMaterializeElectron: false,
-    remoteDesktopAcceptance: null,
+    remoteDesktopAcceptance: browserAcceptanceMock.current,
     remoteDesktopPlacementPending: false,
     reopenTabHere: null,
-    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    openTabOnWindow: (sessionId, tabId, url, desktopWindowId) =>
+      spies.openBrowserTabOnWindow(sessionId, tabId, url, desktopWindowId),
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");
     },
@@ -470,17 +486,6 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
     data: { flatRows: collaboratorsMock.current },
   }),
 }));
-// Whether the cloud list states each row's kind; off, an unlabelled row has
-// no role and stays an unclassified chat.
-vi.mock(
-  "@/lib/bots-in-tasks/unlabelled-cloud-chat",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
-    >()),
-    useCloudChatRowsStateKinds: () => false,
-  }),
-);
 const activityMock = vi.hoisted<{
   current: {
     working: ReadonlySet<string>;
@@ -564,6 +569,7 @@ function cloudChat(args: {
   readonly title: string | null;
   readonly publishedAt: number | null;
   readonly creatorUserId?: string | null;
+  readonly parentChatId?: string | null;
   readonly chatKind?: ChatKind;
   readonly threadOf?: string;
   readonly createdAt?: number;
@@ -579,7 +585,7 @@ function cloudChat(args: {
     visibility: "task",
     title: args.title,
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId: args.parentChatId ?? null,
     isArchived: false,
     runSettingsSummary: null,
     metadataUpdatedAt: 1,
@@ -651,8 +657,8 @@ vi.mock("@/hooks/host/use-surface-host-pin", () => ({
   },
 }));
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
-  useHostOptions: () => ({
-    hosts: [
+  useHostOptions: () => {
+    const hosts = [
       hostScopeOptionFixture({
         hostId: "default-host",
         name: "Default Mac",
@@ -684,12 +690,15 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
         kind: null,
       }),
       ...extraHostsMock.options,
-    ],
-    activeHostId: "default-host",
-    isLoading: false,
-    listsFailed: false,
-    retryLists: spies.retryBrowserHosts,
-  }),
+    ];
+    return {
+      hosts,
+      readHosts: () => [...hosts.slice(0, 2), ...extraHostsMock.options],
+      isLoading: false,
+      listsFailed: false,
+      retryLists: spies.retryBrowserHosts,
+    };
+  },
 }));
 vi.mock("@/components/epic-canvas/renderers/use-browser-sessions", () => ({
   useBrowserSessionsForHost: (args: { readonly hostId: string | null }) =>
@@ -907,14 +916,14 @@ function OpenRootList(props: PaletteRootListProps) {
   });
 }
 
-function renderOpenPalette(category: "Terminals" | "Browser"): void {
+function renderOpenPalette(category: "Terminals" | "Browser") {
   useCommandPaletteStore.setState({
     open: true,
     query: "",
     pinnedIds: [],
     recentIds: [],
   });
-  render(
+  const view = render(
     createElement(
       TooltipProvider,
       null,
@@ -922,6 +931,7 @@ function renderOpenPalette(category: "Terminals" | "Browser"): void {
     ),
   );
   fireEvent.click(screen.getByText(category, { exact: true }));
+  return view;
 }
 
 function pressDisabledPaletteOption(label: string, query: string): void {
@@ -948,7 +958,6 @@ const DEFAULT_COMPUTER = {
 function mountDefaultComputer() {
   return mountTestSelectionAuthority({
     hosts: [DEFAULT_COMPUTER],
-    savedPick: DEFAULT_COMPUTER.hostId,
     readyComputers: [DEFAULT_COMPUTER.hostId],
   });
 }
@@ -958,6 +967,27 @@ function setColdPool(): void {
 }
 
 describe("rendered Open palette on a cold pool", () => {
+  it("renders the Threads opener category with the thread spool glyph", () => {
+    useCommandPaletteStore.setState({
+      open: true,
+      query: "",
+      pinnedIds: [],
+      recentIds: [],
+    });
+    render(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(CommandPaletteShell, {
+          ctx: CTX,
+          RootList: OpenRootList,
+        }),
+      ),
+    );
+    const threads = screen.getByRole("option", { name: "Threads" });
+    expect(threads.querySelector(".lucide-thread-spool")).not.toBeNull();
+  });
+
   it("ignores click and Enter on Create new terminal with no ready or wakeable owner", () => {
     extraHostsMock.options = [];
     setColdPool();
@@ -1097,6 +1127,7 @@ afterEach(() => {
   });
   vi.clearAllMocks();
   spies.openBrowserTab.mockReset();
+  spies.openBrowserTabOnWindow.mockReset();
   cloudChatsMock.current = [];
   cloudListMock.current = {
     isEnabled: true,
@@ -1122,6 +1153,7 @@ afterEach(() => {
   hostEntryOverride.current = null;
   browserLifecycleMock.current = "live";
   browserInventoryReadyMock.current = true;
+  browserAcceptanceMock.current = null;
   remoteHostAvailableMock.current = true;
   extraHostsMock.directory = [];
   extraHostsMock.options = [];
@@ -2048,12 +2080,13 @@ describe("Workers opener sub-page", () => {
     expect(lastTileOpen().ref.name.length).toBeGreaterThan(0);
   });
 
-  it("keeps cloud rows with no stated kind in Workers as legacy chats, and a stated worker as a worker", () => {
+  it("keeps unlabelled cloud rows under an artifact in Workers as legacy chats, and a stated worker as a worker", () => {
     cloudChatsMock.current = [
       cloudChat({
         chatId: "unlabelled",
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 1,
       }),
@@ -2129,6 +2162,7 @@ describe("Workers opener sub-page", () => {
         chatId: "remote-unstated",
         ownerUserId: "user-test",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 8,
       }),
@@ -2178,6 +2212,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "user-test",
         ownerHostId: "chat-host",
         title: null,
+        chatKind: "agent",
         publishedAt: 10,
       }),
       // Folds into local `c1` by chatId: not a second row.
@@ -2193,6 +2228,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-2",
         ownerHostId: "default-host",
         title: "Tied b",
+        chatKind: "agent",
         publishedAt: 20,
       }),
       cloudChat({
@@ -2200,6 +2236,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
         title: "Remote chat",
+        chatKind: "agent",
         publishedAt: 20,
       }),
     ];
@@ -2216,7 +2253,7 @@ describe("Workers opener sub-page", () => {
       idsOf(renderItems(useBotsOpenerItems)).filter((id) => id.endsWith(":c1")),
     ).toEqual(["open:chats:c1"]);
     const olderItem = itemOf(items, older);
-    expect(olderItem.label).toBe("Untitled chat");
+    expect(olderItem.label).toBe("Untitled worker");
     expect(olderItem.hostBadge).toBe("Other Mac");
     expect(olderItem.agentTreeRow).toMatchObject({
       nodeId: "cloud:user-test:older-remote",
@@ -2272,6 +2309,7 @@ describe("Workers opener sub-page", () => {
         creatorUserId: "user-test",
         ownerHostId: owner.hostId,
         title: "Creator chat",
+        chatKind: "agent",
         publishedAt: 10,
       }),
     ];
@@ -2302,6 +2340,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "gone-host",
         title: "Gone chat",
+        chatKind: "agent",
         publishedAt: 5,
       }),
     ];
@@ -2660,7 +2699,7 @@ describe("Terminals opener sub-page", () => {
 
   it.each([false, true])(
     "wakes a named sleeping sandbox from its workspace page with pool=%s",
-    (onPool) => {
+    async (onPool) => {
       if (onPool) {
         const authority = mountTestSelectionAuthority({
           hosts: [
@@ -2680,6 +2719,7 @@ describe("Terminals opener sub-page", () => {
         isLocalMachine: false,
         isActive: false,
         connectable: false,
+        entry: sandboxHostEntryFixture("sleeping-host", "suspended", false),
         kind: "sandbox",
         sandbox: {
           state: "suspended",
@@ -2716,11 +2756,20 @@ describe("Terminals opener sub-page", () => {
       if (hostPage === undefined || hostPage.subpage === null) {
         throw new Error("expected the sleeping host's page");
       }
+      const [wake] = renderItems(hostPage.subpage.useItems);
       expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+      expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
 
-      renderItems(hostPage.subpage.useItems);
+      await act(async () => {
+        await wake.run(CTX);
+      });
 
-      expect(wakeSandboxOnPick).toHaveBeenCalledWith(sleeping, "open-terminal");
+      expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledWith(
+        sleeping,
+        "open-terminal",
+      );
     },
   );
 
@@ -3243,7 +3292,27 @@ describe("Terminals opener sub-page", () => {
 });
 
 describe("Browser opener sub-page", () => {
-  it("appends the frozen condition to the lifecycle word in a pinned host row", () => {
+  function teamSleepingBrowserHost(): HostScopeOption {
+    const team = teamComputerOptionFixture("team-browser-sandbox", false);
+    return {
+      ...team,
+      name: "Alpha sandbox",
+      kind: "sandbox",
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        summary: sandboxSummaryFixture({
+          hostId: "team-browser-sandbox",
+          state: "suspended",
+          priceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
+        }),
+        ownerKind: "team",
+        teamOwned: true,
+      },
+    };
+  }
+
+  it("keeps the selected badge separate from frozen host details", () => {
     browserPinSelectionMock.current = "frozen-host";
     extraHostsMock.options = [
       hostScopeOptionFixture({
@@ -3270,9 +3339,258 @@ describe("Browser opener sub-page", () => {
     const subpage = items[0].subpage;
     if (subpage === null) throw new Error("Expected browser host subpage");
     const hostItems = renderHook(() => subpage.useItems(CTX)).result.current;
+    const frozen = hostItems.find((item) => item.label === "Frozen box");
+    expect(frozen?.statusBadge).toBe("Selected");
+    expect(frozen?.description).toContain("Suspended");
+    expect(frozen?.description).toContain("Out of credits");
+  });
+
+  it("shows the payer and rate in the palette row and wakes a selected sandbox once", () => {
+    const sleeping = teamSleepingBrowserHost();
+    extraHostsMock.options = [sleeping];
+    const items = renderBrowserItems([]);
+    const subpage = items[0].subpage;
+    if (subpage === null) throw new Error("Expected browser host subpage");
+    const hostItems = renderHook(() => subpage.useItems(CTX)).result.current;
+    const sandbox = hostItems.find((item) => item.label === "Alpha sandbox");
+    if (sandbox === undefined) throw new Error("Expected the eligible sandbox");
+    expect(sandbox.description).toContain(
+      "Wakes on selection · $0.12 an hour while awake · uses Alpha's credits",
+    );
+    expect(sandbox.statusBadge).toBeUndefined();
+
+    act(() => {
+      void sandbox.run(CTX);
+    });
+
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(wakeSandboxOnPick).toHaveBeenCalledWith(sleeping, null);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledWith(
+      "team-browser-sandbox",
+    );
+  });
+
+  it("does not accept a palette pick after its paid wake terms change", () => {
+    const sleeping = teamSleepingBrowserHost();
+    extraHostsMock.options = [sleeping];
+    const items = renderBrowserItems([]);
+    const subpage = items[0].subpage;
+    if (subpage === null) throw new Error("Expected browser host subpage");
+    const hostItems = renderHook(() => subpage.useItems(CTX)).result.current;
+    const sandbox = hostItems.find((item) => item.label === "Alpha sandbox");
+    if (sandbox === undefined) throw new Error("Expected the eligible sandbox");
+    const sandboxState = sleeping.sandbox;
+    if (sandboxState === null || sandboxState.summary === null)
+      throw new Error("Expected sandbox pricing");
+    extraHostsMock.options = [
+      {
+        ...sleeping,
+        sandbox: {
+          ...sandboxState,
+          summary: {
+            ...sandboxState.summary,
+            priceMcPerHour: {
+              awakeMc: 150,
+              suspendedMc: 4,
+              stoppedMc: 2,
+            },
+          },
+        },
+      },
+    ];
+
+    expect(sandbox.readDisabled?.()).toBe(true);
+    act(() => {
+      void sandbox.run(CTX);
+    });
+
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+  });
+
+  it("blocks bare Enter on a searched paid host and accepts deliberate arrow navigation", async () => {
+    const sleeping = teamSleepingBrowserHost();
+    extraHostsMock.options = [sleeping];
+    const user = userEvent.setup();
+    renderOpenPalette("Browser");
+    await user.click(screen.getByRole("option", { name: /Change host/ }));
+    const search = screen.getByRole("combobox", { name: "Search commands" });
+    await user.type(search, "Alpha sandbox");
+    const option = await screen.findByRole("option", { name: /Alpha sandbox/ });
+    expect(option.textContent).toContain("$0.12 an hour while awake");
+    expect(option.textContent).toContain("uses Alpha's credits");
+
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{Enter}");
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledWith(
+      "team-browser-sandbox",
+    );
+  });
+
+  it("accepts a deliberate click on a searched paid palette host", async () => {
+    const sleeping = teamSleepingBrowserHost();
+    extraHostsMock.options = [sleeping];
+    const user = userEvent.setup();
+    renderOpenPalette("Browser");
+    await user.click(screen.getByRole("option", { name: /Change host/ }));
+    const search = screen.getByRole("combobox", { name: "Search commands" });
+    await user.type(search, "Alpha sandbox");
+    await user.click(
+      await screen.findByRole("option", { name: /Alpha sandbox/ }),
+    );
+
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(wakeSandboxOnPick).toHaveBeenCalledWith(sleeping, null);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledWith(
+      "team-browser-sandbox",
+    );
+  });
+
+  it("requires a new palette navigation after paid terms refresh", async () => {
+    const sleeping = teamSleepingBrowserHost();
+    extraHostsMock.options = [sleeping];
+    const user = userEvent.setup();
+    const view = renderOpenPalette("Browser");
+    await user.click(screen.getByRole("option", { name: /Change host/ }));
+    const search = screen.getByRole("combobox", { name: "Search commands" });
+    await user.type(search, "Alpha sandbox");
+    await screen.findByRole("option", { name: /Alpha sandbox/ });
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{ArrowDown}");
+    const currentSandbox = sleeping.sandbox;
+    if (currentSandbox === null || currentSandbox.summary === null)
+      throw new Error("Expected the sandbox summary");
+    const refreshedSleeping = {
+      ...sleeping,
+      sandbox: {
+        ...currentSandbox,
+        summary: {
+          ...currentSandbox.summary,
+          priceMcPerHour: {
+            awakeMc: 150,
+            suspendedMc: 4,
+            stoppedMc: 2,
+          },
+        },
+      },
+    };
+    extraHostsMock.options = [refreshedSleeping];
+    view.rerender(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(CommandPaletteShell, {
+          ctx: CTX,
+          RootList: OpenRootList,
+        }),
+      ),
+    );
+    const refreshedSearch = screen.getByRole("combobox", {
+      name: "Search commands",
+    });
+    expect(document.activeElement).toBe(refreshedSearch);
+    await user.keyboard("{Enter}");
+
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(wakeSandboxOnPick).toHaveBeenCalledWith(refreshedSleeping, null);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledTimes(1);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledWith(
+      "team-browser-sandbox",
+    );
+  });
+
+  it("does not let Enter on an exact disabled Linux row fall through to Linux runner", async () => {
+    browserPinSelectionMock.current = "linux-exact";
+    extraHostsMock.options = [
+      hostScopeOptionFixture({
+        hostId: "linux-exact",
+        name: "Linux",
+        isLocalMachine: false,
+        isActive: false,
+        connectable: true,
+        kind: "sandbox",
+        sandbox: {
+          state: "suspended",
+          frozen: true,
+          summary: sandboxSummaryFixture({
+            hostId: "linux-exact",
+            state: "suspended",
+            frozen: true,
+          }),
+          ownerKind: "user",
+          teamOwned: false,
+        },
+      }),
+      hostScopeOptionFixture({
+        hostId: "linux-runner",
+        name: "Linux runner",
+        isLocalMachine: false,
+        isActive: false,
+        connectable: true,
+      }),
+    ];
+    const user = userEvent.setup();
+    renderOpenPalette("Browser");
+    await user.click(screen.getByRole("option", { name: /Change host/ }));
+    const search = screen.getByRole("combobox", { name: "Search commands" });
+    await user.type(search, "Linux");
+    const linuxRows = await screen.findAllByRole("option", { name: /Linux/ });
+    const exact = linuxRows.find((row) =>
+      row.textContent.includes("Personal · Sandbox"),
+    );
+    if (exact === undefined)
+      throw new Error("Expected the exact Linux sandbox");
+    expect(exact.getAttribute("aria-disabled")).toBe("true");
     expect(
-      hostItems.find((item) => item.label === "Frozen box")?.statusBadge,
-    ).toBe("Selected · Suspended · Out of credits");
+      screen
+        .getByRole("option", { name: /Linux runner/ })
+        .getAttribute("aria-disabled"),
+    ).toBe("false");
+
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{Enter}");
+
+    expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+
+    await user.clear(search);
+    await user.type(search, "Linux runner");
+    const runner = await screen.findByRole("option", { name: /Linux runner/ });
+    expect(runner.getAttribute("aria-disabled")).toBe("false");
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledTimes(1);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledWith("linux-runner");
+  });
+
+  it("requires deliberate navigation to use Follow task host in the palette", async () => {
+    browserPinSelectionMock.current = "browser-host";
+    const user = userEvent.setup();
+    renderOpenPalette("Browser");
+    await user.click(screen.getByRole("option", { name: /Change host/ }));
+    const search = screen.getByRole("combobox", { name: "Search commands" });
+    await user.type(search, "Follow task host");
+    await screen.findByRole("option", { name: /Follow task host/ });
+
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{Enter}");
+    expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledWith(null);
   });
 
   it("lists an already-open tab from the Browser surface's host and opens its session pointer", () => {
@@ -3309,11 +3627,17 @@ describe("Browser opener sub-page", () => {
     if (hostSubpage === null) throw new Error("expected host subpage");
     const hostItems = renderHook(() => hostSubpage.useItems(CTX)).result
       .current;
-    expect(hostItems.map((item) => [item.label, item.statusBadge])).toEqual([
-      ["Follow task host", "Default Mac"],
-      ["Default Mac", "Active"],
-      ["Browser Mac", "Selected"],
+    expect(hostItems.map((item) => item.label)).toEqual([
+      "Follow task host",
+      "Browser Mac",
+      "Default Mac",
     ]);
+    expect(hostItems.map((item) => item.statusBadge)).toEqual([
+      "Default Mac",
+      "Selected",
+      undefined,
+    ]);
+    expect(hostItems[1]?.description).toContain("Remote computer");
     runById(hostItems, "open:browser:host:default-host");
     expect(spies.setBrowserPinSelection).toHaveBeenCalledWith("default-host");
 
@@ -3391,7 +3715,6 @@ describe("Browser opener sub-page", () => {
             route: "relay" as const,
           },
         ],
-        savedPick: "browser-host",
         readyComputers: ["browser-host"],
       });
       authority.goCold("browser-host");
@@ -3464,6 +3787,7 @@ describe("Browser opener sub-page", () => {
       null,
       DEFAULT_BROWSER_TILE_URL,
     );
+    expect(spies.openBrowserTabOnWindow).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
     });
@@ -3476,6 +3800,41 @@ describe("Browser opener sub-page", () => {
       sessionId: "session-new",
       tabId: "tab-new",
       viewportPreset: DEFAULT_BROWSER_VIEWPORT_PRESET,
+    });
+  });
+
+  it("opens New browser on the accepted remote desktop window and places the tab it returns", async () => {
+    browserAcceptanceMock.current = {
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    };
+    spies.openBrowserTabOnWindow.mockResolvedValueOnce({
+      ok: true,
+      placement: "placed",
+      sessionId: "session-window",
+      tabId: "tab-window",
+      handoffToken: null,
+    });
+    const items = renderBrowserItems([]);
+
+    act(() => runById(items, "open:browser:new"));
+
+    expect(spies.openBrowserTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      DEFAULT_BROWSER_TILE_URL,
+      "win-1",
+    );
+    expect(spies.openBrowserTab).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
+    });
+    expect(lastTileOpen().ref).toMatchObject({
+      type: "browser-session",
+      hostId: "default-host",
+      sessionId: "session-window",
+      tabId: "tab-window",
     });
   });
 
@@ -3602,10 +3961,15 @@ describe("Browser opener sub-page", () => {
     if (hostSubpage === null) throw new Error("expected host subpage");
     const hostItems = renderHook(() => hostSubpage.useItems(CTX)).result
       .current;
-    expect(hostItems.map((item) => [item.label, item.statusBadge])).toEqual([
-      ["Follow task host", "Selected · Browser Mac"],
-      ["Default Mac", "Active"],
-      ["Browser Mac", undefined],
+    expect(hostItems.map((item) => item.label)).toEqual([
+      "Follow task host",
+      "Browser Mac",
+      "Default Mac",
+    ]);
+    expect(hostItems.map((item) => item.statusBadge)).toEqual([
+      "Selected · Browser Mac",
+      undefined,
+      undefined,
     ]);
 
     act(() => runById(items, "open:browser:new"));

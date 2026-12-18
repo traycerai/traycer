@@ -10,6 +10,7 @@ import {
   isManagedCliAuth,
   isManagedSignIn,
   managedSignInRefusal,
+  managedAnswerLate,
   managedHostStopped,
   managedWaiting,
   managedUnavailable,
@@ -70,7 +71,10 @@ import {
   NO_RETRY_TRANSPORT_POLICY,
   type TransportRetryPolicy,
 } from "../../../shared/host-transport/retrying-messenger";
-import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
+import {
+  DEFAULT_DIAL_TIMEOUT_MS,
+  isResponseTimeoutMessage,
+} from "../../../shared/host-transport/transport-config";
 import {
   HostCapabilityMissingError,
   HostRpcError,
@@ -104,7 +108,12 @@ import {
   readHostPidMetadata,
 } from "../host/pid-metadata";
 import { resolveHostAuth, type HostAuth } from "./host-auth";
-import { cliError, CLI_ERROR_CODES, CliError } from "../runner/errors";
+import {
+  cliError,
+  CLI_ERROR_CODES,
+  CliError,
+  type CliErrorCode,
+} from "../runner/errors";
 import {
   clientCompatibilityRecoveryHint,
   compatRecoveryHint,
@@ -1054,6 +1063,14 @@ async function requestWithManagedHostAuth<
       if (refusal.fatalDetails?.retryable === true)
         throw managedUnavailable(true);
     }
+    // The door answered the open, so the account was confirmed; only the
+    // answer to the request itself is late.
+    if (
+      refusal instanceof HostTransportFailureError &&
+      mayHaveReachedHost(refusal) &&
+      isResponseTimeoutMessage(refusal.message)
+    )
+      throw managedAnswerLate(method);
     if (refusal instanceof HostTransportFailureError)
       throw managedUnavailable(true);
     if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
@@ -1623,6 +1640,16 @@ export function releasedSignInRefusalCliError(reason: string): CliError {
  *     keeps the raw stack out of the NDJSON envelope; the host's own message
  *     is preserved so the user still sees what went wrong.
  */
+/** `host.factory.metrics.publish` refusals, by the host's typed code. */
+const FACTORY_METRIC_REFUSALS: ReadonlyMap<string, CliErrorCode> = new Map([
+  ["E_FACTORY_METRIC_NOT_FOUND", CLI_ERROR_CODES.FACTORY_METRIC_NOT_FOUND],
+  ["E_FACTORY_METRIC_CONFLICT", CLI_ERROR_CODES.FACTORY_METRIC_CONFLICT],
+  [
+    "E_FACTORY_METRICS_NOT_OFFERED",
+    CLI_ERROR_CODES.FACTORY_METRICS_NOT_OFFERED,
+  ],
+]);
+
 function mapHostRpcError(err: HostRpcError): CliError {
   const rejection = rejectionOfRefusal.get(err) ?? null;
   // A released host refused this person's sign-in: its own sentence, as the
@@ -1769,12 +1796,15 @@ function mapHostRpcError(err: HostRpcError): CliError {
     });
   }
   // A person's message refused by the chat it was sent to: an agent's chat,
-  // or one its host is still updating or could not check. The host's
-  // sentence says which; it is the person's answer, not a CLI defect.
+  // one its host is still updating, could not check, has a kind conflict on, or
+  // could not load access facts for. The host's sentence says which; it is the
+  // person's answer, not a CLI defect.
   if (
     err.code === "AGENT_CHAT_READ_ONLY" ||
     err.code === "CHAT_BEING_UPDATED" ||
-    err.code === "CHAT_NOT_CHECKED"
+    err.code === "CHAT_NOT_CHECKED" ||
+    err.code === "CHAT_KIND_CONFLICT" ||
+    err.code === "CHAT_ACCESS_UNAVAILABLE"
   ) {
     return cliError({
       code: CLI_ERROR_CODES.CHAT_READ_ONLY,
@@ -1880,6 +1910,15 @@ function mapHostRpcError(err: HostRpcError): CliError {
   ) {
     return cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `traycer: ${err.message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  const metricRefusal = FACTORY_METRIC_REFUSALS.get(err.code);
+  if (metricRefusal !== undefined) {
+    return cliError({
+      code: metricRefusal,
       message: `traycer: ${err.message}`,
       details: null,
       exitCode: 1,

@@ -41,6 +41,8 @@ import {
 import {
   decideChatSharingMenuEntry,
   shouldShowSharedWithTaskIndicator,
+  taskHasCollaborators,
+  taskSharesOnlyWithTeam,
   type ChatSharingMenuDecision,
 } from "@/lib/chats/chat-sharing-ux";
 
@@ -64,7 +66,10 @@ import {
   type RefObject,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
 import {
   useEpicArchiveChat,
   useEpicDeleteChat,
@@ -89,12 +94,11 @@ import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-in
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { botDeleteBlock } from "@/lib/task-bots/bot-delete-guard";
-import { leavingBotIds } from "@/stores/task-bots/bot-leaving-store";
 import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
 import { useCloudChatVisibilitySupport } from "@/hooks/epic/use-chat-sharing-support";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
-import { taskHasCollaborators } from "@/lib/chats/chat-sharing-ux";
+
 import {
   useEpicChatIds,
   useEpicChatPublicationRedirectRevision,
@@ -146,7 +150,7 @@ const NO_CLOUD_CHATS: readonly CloudChatSummary[] = [];
  * already holds.
  */
 export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
-  const visibilitySupport = useCloudChatVisibilitySupport();
+  const hostVisibilitySupport = useCloudChatVisibilitySupport();
   const sessionHostClient = useEpicSessionHostClient();
   // A cloud read waits on a verdict; while there is none the task reads as
   // solo, so the shared glyph stays hidden rather than claiming anything.
@@ -159,9 +163,12 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
     poll: undefined,
     staleTime: undefined,
   });
-  const hasCollaborators = taskHasCollaborators(collaboratorsQuery.data);
+  const teamOnly = taskSharesOnlyWithTeam(collaboratorsQuery.data);
+  const visibilitySupport = teamOnly ? "hidden" : hostVisibilitySupport;
+  const hasCollaborators =
+    !teamOnly && taskHasCollaborators(collaboratorsQuery.data);
   const localChatIds = useEpicChatIds();
-  const recordListStore = useOpenEpicHandle().store;
+  const recordListStore = useMaybeOpenEpicHandle()?.store ?? null;
   const publicationRedirectRevision = useEpicChatPublicationRedirectRevision();
   const publicationRedirectRevisionSupported =
     useEpicChatPublicationRedirectRevisionSupported();
@@ -920,7 +927,7 @@ export function useChatRowManage(args: {
   );
   const deleteRoute = useChatWriteRoute(isChat, nodeId, "epic.deleteChat");
   // A bot the task cannot lose is not deleted from here either.
-  const botDeleteReason = useBotRowDeleteReason(epicId, nodeId);
+  const botDeleteReason = useBotRowDeleteReason(nodeId);
   const writeRoutes = useMemo<ChatRowWriteRoutes>(
     () => ({ rename: renameRoute, archive: archiveRoute, delete: deleteRoute }),
     [archiveRoute, deleteRoute, renameRoute],
@@ -1063,8 +1070,8 @@ export function useChatRowManage(args: {
     if (!canMutate || artifactType !== "chat") return;
     const now = epicHandle.store.getState();
     if (isProvisionalRecordRow(now, nodeId)) return;
-    // A bot this deletes is leaving from here on, so no other bot's archive
-    // or delete counts on it.
+    // A bot this deletes is leaving from here on, so no other delete or
+    // archive of it starts meanwhile.
     const leavingBots = beginBotsDelete(epicId, now, [nodeId]);
     if (leavingBots === null) return;
     const settleBots = (deleted: boolean): void => {
@@ -1072,7 +1079,7 @@ export function useChatRowManage(args: {
         settleBotDelete(epicId, botId, epicHandle.store, deleted);
       }
     };
-    if (botDeleteBlock(now, [nodeId], leavingBotIds(epicId)) !== null) {
+    if (botDeleteBlock(now, [nodeId]) !== null) {
       settleBots(false);
       return;
     }

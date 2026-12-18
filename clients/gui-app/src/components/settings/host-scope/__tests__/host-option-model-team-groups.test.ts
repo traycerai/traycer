@@ -5,10 +5,7 @@ import type {
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
-  appWideHostOptions,
-  groupComposerHostOptions,
   groupHostOptions,
-  hostOptionCanActivate,
   hostOptionPickerGroup,
   hostOptionTeamOwner,
   pickableHostOptions,
@@ -115,16 +112,14 @@ function ids(rows: readonly HostScopeOption[]): readonly string[] {
 describe("groupHostOptions teams", () => {
   it("assigns a physical team host to its owner group while keeping its sandbox facts null", () => {
     const machine = physicalTeamRow("team-machine", TEAM_A);
-    const groups = groupHostOptions([machine], true, null, null);
+    const groups = groupHostOptions([machine], true, null);
 
     expect(machine.sandbox).toBeNull();
     expect(hostOptionTeamOwner(machine)).toEqual({
       teamId: "team-a",
       teamName: "Alpha",
     });
-    expect(hostOptionPickerGroup(machine, false, null)).toBe("team-computer");
-    expect(hostOptionCanActivate(machine)).toBe(true);
-    expect(appWideHostOptions([machine], null)).toEqual([]);
+    expect(hostOptionPickerGroup(machine, false)).toBe("team-computer");
     expect(groups.personal).toEqual([]);
     expect(
       groups.teams.map(({ teamId, teamName }) => [teamId, teamName]),
@@ -133,23 +128,6 @@ describe("groupHostOptions teams", () => {
     expect(
       pickableHostOptions([machine], null).map((host) => host.hostId),
     ).toEqual(["team-machine"]);
-    const composer = groupComposerHostOptions(
-      [machine],
-      { userId: "user-me" },
-      null,
-    );
-    expect(
-      composer.teams.map(({ teamId, teamName }) => [teamId, teamName]),
-    ).toEqual([["team-a", "Alpha"]]);
-    expect(ids(composer.teams[0].computers)).toEqual(["team-machine"]);
-  });
-
-  it("keeps the current team computer in the app-wide menu when it is remote", () => {
-    const teamElsewhere = physicalTeamRow("team-elsewhere", TEAM_A);
-
-    expect(appWideHostOptions([teamElsewhere], teamElsewhere.hostId)).toEqual([
-      teamElsewhere,
-    ]);
   });
 
   it("is an empty list when no row is team-owned", () => {
@@ -161,7 +139,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(groups.teams).toEqual([]);
   });
@@ -170,7 +147,6 @@ describe("groupHostOptions teams", () => {
     const groups = groupHostOptions(
       [sandboxRow("own-1", ME, {}), sandboxRow("team-a-1", TEAM_A, {})],
       true,
-      null,
       null,
     );
     expect(ids(groups.sandboxes)).toEqual(["own-1"]);
@@ -190,7 +166,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(ids(groups.agentSandboxes)).toEqual([]);
     expect(ids(groups.sandboxes)).toEqual([]);
@@ -205,7 +180,6 @@ describe("groupHostOptions teams", () => {
         sandboxRow("team-a-burst", TEAM_A, { burst: true }),
       ],
       false,
-      null,
       null,
     );
     const everywhere = [
@@ -229,7 +203,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(ids(groups.sandboxes)).toEqual([]);
     expect(ids(groups.teams[0].sandboxes)).toEqual(["team-a-1"]);
@@ -240,7 +213,7 @@ describe("groupHostOptions teams", () => {
       sandboxRow("team-a-1", TEAM_A, {}),
       sandboxRow("team-a-pod", TEAM_A, { kind: "automation" }),
     ];
-    const picker = groupHostOptions(rows, false, null, null);
+    const picker = groupHostOptions(rows, false, null);
     expect(ids(picker.teams[0].sandboxes)).toEqual(["team-a-1"]);
     expect(ids(picker.sandboxes)).toEqual([]);
   });
@@ -256,7 +229,6 @@ describe("groupHostOptions teams", () => {
         sandboxRow("alpha-2", TEAM_A, {}),
       ],
       true,
-      null,
       null,
     );
     expect(groups.teams.map((team) => team.teamName)).toEqual([
@@ -278,7 +250,6 @@ describe("groupHostOptions teams", () => {
         sandboxRow("early", { kind: "team", id: "team-1", name: "Same" }, {}),
       ],
       true,
-      null,
       null,
     );
     expect(groups.teams.map((team) => team.teamId)).toEqual([
@@ -328,7 +299,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(groups.teams).toEqual([]);
     expect(ids(groups.sandboxes)).toEqual(["no-owner", "no-item"]);
@@ -346,7 +316,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(groups.teams).toEqual([]);
     expect(ids(groups.sandboxes)).toEqual(["mine"]);
@@ -359,20 +328,18 @@ describe("groupHostOptions teams", () => {
       [teamComputer, personalRow("p-me", ME)],
       true,
       null,
-      null,
     );
     expect(ids(groups.personal)).toEqual(["p-me"]);
     expect(ids(groups.teams[0].computers)).toEqual(["p-team"]);
-    expect(hostOptionCanActivate(teamComputer)).toBe(true);
   });
 
   it("lists a team row that has not answered (summary null) on the host list, and hides it from a picker", () => {
     const rows = [sandboxRow("team-a-unconfirmed", TEAM_A, null)];
-    const hostList = groupHostOptions(rows, true, null, null);
+    const hostList = groupHostOptions(rows, true, null);
     expect(ids(hostList.teams[0].sandboxes)).toEqual(["team-a-unconfirmed"]);
     expect(ids(hostList.sandboxes)).toEqual([]);
 
-    const picker = groupHostOptions(rows, false, null, null);
+    const picker = groupHostOptions(rows, false, null);
     expect(picker.teams.flatMap((team) => ids(team.sandboxes))).toEqual([]);
     expect(picker.teams.flatMap((team) => ids(team.agentSandboxes))).toEqual(
       [],
@@ -385,13 +352,13 @@ describe("groupHostOptions teams", () => {
       sandboxRow("team-a-1", TEAM_A, {}),
       sandboxRow("team-a-burst", TEAM_A, { burst: true }),
     ];
-    const kept = groupHostOptions(rows, false, null, "team-a-burst");
+    const kept = groupHostOptions(rows, false, "team-a-burst");
     expect(kept.teams).toHaveLength(1);
     expect(ids(kept.teams[0].sandboxes)).toEqual(["team-a-1", "team-a-burst"]);
     expect(ids(kept.teams[0].agentSandboxes)).toEqual([]);
     expect(ids(kept.sandboxes)).toEqual([]);
 
-    const notKept = groupHostOptions(rows, false, null, "someone-else");
+    const notKept = groupHostOptions(rows, false, "someone-else");
     expect(ids(notKept.teams[0].sandboxes)).toEqual(["team-a-1"]);
   });
 });

@@ -11,15 +11,18 @@ import {
 } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
-import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
+import { useMenuAnchorHold } from "@/components/ui/overlay-anchor-hold";
 
 /** Keep an untouched row's trigger accessible without mounting a Radix root. */
 export function SidebarRowMoreMenu(props: {
   readonly nodeId: string;
   readonly label: string;
   readonly className: string;
-  /** `rowControlSize`'s answer for the row. */
-  readonly size: "icon-xs-row" | "icon-xs";
+  /**
+   * `rowControlSize`'s answer for the row, or `icon-sm-touch` for a row tall
+   * enough to hold a finger-sized control of its own in the phone layout.
+   */
+  readonly size: "icon-xs-row" | "icon-xs" | "icon-sm-touch";
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
   const {
@@ -32,7 +35,7 @@ export function SidebarRowMoreMenu(props: {
     onKeyDown,
     onClick,
   } = useSidebarRowDropdownMount(false);
-  useOverlayAnchorHold(open);
+  const onCloseAutoFocus = useMenuAnchorHold(open);
   const placement = useColumnOverlayPlacement("row");
   const trigger = (
     <Button
@@ -72,6 +75,7 @@ export function SidebarRowMoreMenu(props: {
         side={placement?.side}
         align={placement?.align ?? "end"}
         className="w-max"
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <SidebarDropdownMenuItems entries={props.entries} />
       </DropdownMenuContent>

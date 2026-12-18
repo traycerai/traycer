@@ -1,4 +1,3 @@
-import { noteHistoryStep } from "@/lib/perf/task-open";
 import {
   createHistory,
   type HistoryLocation,
@@ -6,6 +5,11 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { clearHistorySearchParams, isHistoryPath } from "@/lib/history-search";
+import {
+  captureAccountWriteLifetime,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
 
 /**
  * `ParsedHistoryState` is not exported from `@tanstack/react-router`, so we
@@ -145,8 +149,13 @@ const MAX_ENTRIES = 100;
 type LocationState = HistoryLocation["state"];
 
 interface PersistedState {
+  /** The stack as seeded: History filters stripped. */
   readonly entries: ReadonlyArray<string>;
   readonly index: number;
+  /** The account whose History filters the saved stack holds. */
+  readonly account: string | null;
+  /** The saved entries as they were, filters and all. */
+  readonly saved: ReadonlyArray<string>;
 }
 
 function buildStorageKey(windowId: string): string {
@@ -186,7 +195,15 @@ function loadPersistedState(windowId: string | null): PersistedState | null {
       Math.max(parsed.index, 0),
       parsed.entries.length - 1,
     );
-    return { entries: parsed.entries, index: safeIndex };
+    return {
+      entries: parsed.entries.map(sharedHistoryHref),
+      index: safeIndex,
+      account:
+        "account" in parsed && typeof parsed.account === "string"
+          ? parsed.account
+          : null,
+      saved: parsed.entries,
+    };
   } catch (error) {
     appLogger.warn("[history] persisted route state load failed", {
       windowId,
@@ -222,7 +239,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isPersistedState(value: unknown): value is PersistedState {
+function isPersistedState(
+  value: unknown,
+): value is Pick<PersistedState, "entries" | "index"> {
   if (!isRecord(value)) return false;
   const entries = value.entries;
   if (!Array.isArray(entries)) return false;
@@ -236,10 +255,22 @@ function isPersistedState(value: unknown): value is PersistedState {
   return true;
 }
 
+// Window history outlives its account. Only the live stack may retain filters.
+function sharedHistoryHref(href: string): string {
+  const query = href.indexOf("?");
+  if (query < 0 || !isHistoryPath(href.slice(0, query))) return href;
+  const url = new URL(href, "https://history.invalid");
+  const keep = clearHistorySearchParams(Object.fromEntries(url.searchParams));
+  for (const key of [...url.searchParams.keys()])
+    if (!Object.hasOwn(keep, key)) url.searchParams.delete(key);
+  return url.pathname + url.search + url.hash;
+}
+
 function persistState(
   windowId: string | null,
   entries: ReadonlyArray<string>,
   index: number,
+  account: string | null,
 ): void {
   if (typeof window === "undefined") return;
   if (windowId === null) return;
@@ -256,13 +287,17 @@ function persistState(
   if (entries[index] === "/when-you-quit") return;
   try {
     // The in-memory stack is already bounded to MAX_ENTRIES by `capStackInPlace`
-    // (applied at every push and at seed), so persistence mirrors it verbatim.
+    // (applied at every push and at seed), so persistence keeps its positions.
     // Capping HERE instead would re-introduce a cursor/window mismatch: slicing
     // from the tail while clamping the index independently can drop the current
     // entry when the cursor sits outside the retained window.
     window.localStorage.setItem(
       buildStorageKey(windowId),
-      JSON.stringify({ entries, index }),
+      JSON.stringify(
+        account === null
+          ? { entries: entries.map(sharedHistoryHref), index }
+          : { entries, index, account },
+      ),
     );
   } catch (error) {
     appLogger.warn("[history] persisted route state write failed", {
@@ -415,11 +450,12 @@ interface PruneSurvivor {
  */
 function collapseAdjacentDuplicates(
   survivors: ReadonlyArray<PruneSurvivor>,
+  effectiveHref: (entry: PruneSurvivor) => string,
 ): PruneSurvivor[] {
   return survivors.reduce<PruneSurvivor[]>((collapsed, entry) => {
     if (collapsed.length === 0) return [entry];
     const previous = collapsed[collapsed.length - 1];
-    if (previous.href !== entry.href) {
+    if (effectiveHref(previous) !== effectiveHref(entry)) {
       return [...collapsed, entry];
     }
     if (entry.wasCurrent) {
@@ -456,18 +492,49 @@ function collapseAdjacentDuplicates(
  *   and point the cursor at it. Back history up to the previous current entry
  *   survives.
  */
+function stateEntryKey(entryState: LocationState): string | null {
+  if (typeof entryState.__TSR_key === "string") {
+    return entryState.__TSR_key;
+  }
+  return typeof entryState.key === "string" ? entryState.key : null;
+}
+
+function applyCollapsedInPlace(
+  entries: string[],
+  states: LocationState[],
+  collapsed: ReadonlyArray<PruneSurvivor>,
+): number | null {
+  if (collapsed.length === entries.length) return null;
+  const nextIndex = collapsed.findIndex((entry) => entry.wasCurrent);
+  entries.splice(0, entries.length, ...collapsed.map((entry) => entry.href));
+  states.splice(0, states.length, ...collapsed.map((entry) => entry.state));
+  restampIndices(states);
+  return nextIndex;
+}
+
 function computeSeededStack(
   persisted: PersistedState | null,
   shellOverride: string | null,
-): { entries: string[]; index: number } {
+): { entries: string[]; index: number; persistedCount: number } {
   if (shellOverride === null) {
-    if (persisted === null) return { entries: ["/"], index: 0 };
-    return { entries: [...persisted.entries], index: persisted.index };
+    if (persisted === null)
+      return { entries: ["/"], index: 0, persistedCount: 0 };
+    return {
+      entries: [...persisted.entries],
+      index: persisted.index,
+      persistedCount: persisted.entries.length,
+    };
   }
-  if (shellOverride === "/") return { entries: ["/"], index: 0 };
-  if (persisted === null) return { entries: [shellOverride], index: 0 };
+  if (shellOverride === "/")
+    return { entries: ["/"], index: 0, persistedCount: 0 };
+  if (persisted === null)
+    return { entries: [shellOverride], index: 0, persistedCount: 0 };
   if (persisted.entries[persisted.index] === shellOverride) {
-    return { entries: [...persisted.entries], index: persisted.index };
+    return {
+      entries: [...persisted.entries],
+      index: persisted.index,
+      persistedCount: persisted.entries.length,
+    };
   }
   return {
     entries: [
@@ -475,6 +542,7 @@ function computeSeededStack(
       shellOverride,
     ],
     index: persisted.index + 1,
+    persistedCount: persisted.index + 1,
   };
 }
 
@@ -501,11 +569,36 @@ function computeSeededStack(
  * The browser web app uses neither - it has a URL bar and its own back button,
  * so TanStack's default browser history is correct there.
  */
+function seedEntryOwnership(
+  persisted: PersistedState | null,
+  persistedCount: number,
+  states: ReadonlyArray<LocationState>,
+): {
+  readonly heldByKey: Map<string, string>;
+  readonly ownedKeys: Set<string>;
+} {
+  const heldByKey = new Map<string, string>();
+  const ownedKeys = new Set<string>();
+  for (let i = 0; i < persistedCount; i += 1) {
+    const key = stateEntryKey(states[i]);
+    if (key === null) continue;
+    ownedKeys.add(key);
+    if (
+      persisted !== null &&
+      persisted.account !== null &&
+      persisted.saved[i] !== persisted.entries[i]
+    ) {
+      heldByKey.set(key, persisted.saved[i]);
+    }
+  }
+  return { heldByKey, ownedKeys };
+}
+
 export function createPersistentMemoryHistory(
   initialRoute: string | null,
   windowId: string | null,
 ): PersistentRouterHistory {
-  const persisted = loadPersistedState(windowId);
+  let persisted = loadPersistedState(windowId);
   const shellOverride = consumeShellOverride(initialRoute, windowId);
   if (shellOverride === "/") {
     // A bare-`/` shell override is the deliberate "start at the landing" signal:
@@ -516,6 +609,7 @@ export function createPersistentMemoryHistory(
     // to write a `/` current entry, so the immediate persist below leaves
     // localStorage cleared.
     clearPersistedState(windowId);
+    persisted = null;
   }
 
   const seed = computeSeededStack(persisted, shellOverride);
@@ -523,9 +617,22 @@ export function createPersistentMemoryHistory(
   const states: LocationState[] = entries.map((_entry, i) =>
     makeInitialState(i),
   );
-  let index = seed.index;
+  const { heldByKey, ownedKeys } = seedEntryOwnership(
+    persisted,
+    seed.persistedCount,
+    states,
+  );
   // Bound a legacy/oversized seed before anything reads the stack.
-  index = capStackInPlace(entries, states, index);
+  let index = capStackInPlace(entries, states, seed.index);
+
+  // The account whose History filters the live stack holds. The saved
+  // stack's filters wait in `heldByKey` until the window's account is known: a
+  // marked stack on disk is not overwritten before then.
+  let mark = persisted?.account ?? null;
+  let waitingForAccount = heldByKey.size > 0;
+  const save = (): void => {
+    if (!waitingForAccount) persistState(windowId, entries, index, mark);
+  };
 
   let blockers: Parameters<
     NonNullable<Parameters<typeof createHistory>[0]["setBlockers"]>
@@ -539,7 +646,14 @@ export function createPersistentMemoryHistory(
     controllerSubscribers.forEach((cb) => cb());
   };
 
-  persistState(windowId, entries, index);
+  save();
+
+  let resolvedAccount: string | null = null;
+  const noteOwnedState = (state: ParsedHistoryState): void => {
+    if (resolvedAccount === null) return;
+    const key = stateEntryKey(state);
+    if (key !== null) ownedKeys.add(key);
+  };
 
   const history = createHistory({
     getLocation: () =>
@@ -549,6 +663,7 @@ export function createPersistentMemoryHistory(
       ),
     getLength: () => entries.length,
     pushState: (path: string, state: ParsedHistoryState) => {
+      noteOwnedState(state);
       if (index < entries.length - 1) {
         entries.splice(index + 1);
         states.splice(index + 1);
@@ -562,7 +677,7 @@ export function createPersistentMemoryHistory(
       if (entries[index] === path) {
         states[index] = state;
         restampIndices(states);
-        persistState(windowId, entries, index);
+        save();
         notifyController();
         return;
       }
@@ -577,10 +692,11 @@ export function createPersistentMemoryHistory(
       // `history.notify()`) may have left stale. Re-stamping keeps the stack's
       // `__TSR_index` contiguous regardless of that cache.
       restampIndices(states);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     replaceState: (path: string, state: ParsedHistoryState) => {
+      noteOwnedState(state);
       entries[index] = path;
       states[index] = state;
       // Collapse an adjacent byte-identical entry created by an in-place
@@ -617,25 +733,22 @@ export function createPersistentMemoryHistory(
       // non-collapsing replace stores the stale index and an array position
       // diverges from its stamp until the next structural mutation.
       restampIndices(states);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     back: () => {
-      noteHistoryStep();
       index = Math.max(index - 1, 0);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     forward: () => {
-      noteHistoryStep();
       index = Math.min(index + 1, entries.length - 1);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     go: (n) => {
-      noteHistoryStep();
       index = Math.min(Math.max(index + n, 0), entries.length - 1);
-      persistState(windowId, entries, index);
+      save();
       notifyController();
     },
     createHref: (path) => path,
@@ -643,17 +756,71 @@ export function createPersistentMemoryHistory(
     setBlockers: (newBlockers) => {
       blockers = newBlockers;
     },
+    destroy: () => {
+      stopListening?.();
+    },
   });
+  // Once per account the window takes: the account that saved the held
+  // filters gets them back; an account that follows another's stack gets it
+  // without them. Both change the entries in place, so each entry keeps its
+  // state and key. A stack nobody owns yet passes to the first account as it is.
+  const resolveAccount = (): void => {
+    const { accountId } = captureAccountWriteLifetime();
+    if (accountId === null || accountId === resolvedAccount) return;
+    resolvedAccount = accountId;
+    const restored = mark === accountId ? heldByKey : null;
+    const strip = mark !== null && mark !== accountId;
+    const before = [...entries];
+    const beforeIndex = index;
+    entries.forEach((href, i) => {
+      const key = stateEntryKey(states[i]);
+      const saved = key === null ? undefined : restored?.get(key);
+      if (saved !== undefined && sharedHistoryHref(saved) === href) {
+        entries[i] = saved;
+      } else if (strip && (key === null || ownedKeys.has(key))) {
+        entries[i] = sharedHistoryHref(href);
+      }
+    });
+    heldByKey.clear();
+    waitingForAccount = false;
+    const collapsedIndex = applyCollapsedInPlace(
+      entries,
+      states,
+      collapseAdjacentDuplicates(
+        entries.map((href, i) => ({
+          href,
+          state: states[i],
+          wasCurrent: i === index,
+        })),
+        (entry) => entry.href,
+      ),
+    );
+    if (collapsedIndex !== null) index = collapsedIndex;
+    mark = accountId;
+    ownedKeys.clear();
+    for (const entryState of states) {
+      const key = stateEntryKey(entryState);
+      if (key !== null) ownedKeys.add(key);
+    }
+    save();
+    const stackChanged =
+      collapsedIndex !== null ||
+      index !== beforeIndex ||
+      entries.some((href, i) => href !== before[i]);
+    if (stackChanged) {
+      notifyController();
+      history.notify({ type: "REPLACE" });
+    }
+  };
+  let stopListening: (() => void) | null = null;
+  if (windowId !== null) {
+    resolveAccount();
+    stopListening = subscribeAccountPreferences(resolveAccount);
+  }
 
   const controller: PersistentHistoryController = {
     getEntries: () => [...entries],
-    getEntryKeys: () =>
-      states.map((entryState) => {
-        if (typeof entryState.__TSR_key === "string") {
-          return entryState.__TSR_key;
-        }
-        return typeof entryState.key === "string" ? entryState.key : null;
-      }),
+    getEntryKeys: () => states.map(stateEntryKey),
     getIndex: () => index,
     canGoBack: () => index > 0,
     canGoForward: () => index < entries.length - 1,
@@ -673,29 +840,23 @@ export function createPersistentMemoryHistory(
       // Collapse any adjacent byte-identical entries the dead-entry removal
       // left behind (or that were already present), so the stack never ends
       // up with two neighbouring entries that render the same location - a
-      // dead back/forward step.
-      const collapsed = collapseAdjacentDuplicates(survivors);
-
-      // Current is never pruned, and a collapse never drops the sole
-      // surviving current marker, so an unchanged length means nothing
-      // changed at all (neither dead-entry removal nor collapse).
-      if (collapsed.length === entries.length) return false;
-
-      const nextIndex = collapsed.findIndex((entry) => entry.wasCurrent);
-      // Mutate the closed-over arrays in place so `getLocation` keeps reading the
-      // same references the history was created with, then re-stamp `__TSR_index`
-      // contiguously so the next real `go(n)` lands on a location whose `state`
-      // index matches its array position.
-      entries.splice(
-        0,
-        entries.length,
-        ...collapsed.map((entry) => entry.href),
+      // dead back/forward step. While filters are still held for an account
+      // that has not resolved yet, compare each entry's held href so two
+      // distinct filtered History entries do not collapse onto `/epics`.
+      const effectivePruneHref = (entry: PruneSurvivor): string => {
+        if (heldByKey.size === 0) return entry.href;
+        const key = stateEntryKey(entry.state);
+        return (key === null ? undefined : heldByKey.get(key)) ?? entry.href;
+      };
+      const nextIndex = applyCollapsedInPlace(
+        entries,
+        states,
+        collapseAdjacentDuplicates(survivors, effectivePruneHref),
       );
-      states.splice(0, states.length, ...collapsed.map((entry) => entry.state));
-      restampIndices(states);
+      if (nextIndex === null) return false;
       index = nextIndex;
 
-      persistState(windowId, entries, index);
+      save();
       notifyController();
       return true;
     },

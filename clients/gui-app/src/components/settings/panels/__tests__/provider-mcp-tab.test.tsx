@@ -783,12 +783,12 @@ describe("<ProviderMcpTab />", () => {
     expect(scopeTriggerText()).toContain("Global");
   });
 
-  it("files an added folder under the DISPATCH host, not the active one", async () => {
+  it("files an added folder under the host captured when the picker opened", async () => {
     // The race this guards: `pickAndPrepareFolders` captures the host at
     // dispatch and re-validates it across every await, and `browseForWorkspace`
     // must stamp the folder with THAT id rather than re-reading the client
     // after the picker returns. Discriminating only because the mocked result
-    // names a different host than the active one ("host-1" everywhere in this
+    // names a different host from the serving computer ("host-1" everywhere in this
     // file) - with both the same, a re-read would produce an identical store
     // and the assertion would hold for the wrong reason.
     useWorkspaceFoldersStore.setState({

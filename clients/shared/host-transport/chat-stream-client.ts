@@ -1,9 +1,4 @@
 import {
-  openViewConfirmationSchema,
-  type OpenViewConfirmation,
-} from "@traycer/protocol/host/open-view";
-import type { OpenViewClient } from "./open-view-client";
-import {
   chatSubscribeFullSnapshotSchemaVersion,
   chatSubscribeServerFrameSchema,
   chatSubscribeSnapshotServerFrameShallowSchema,
@@ -14,6 +9,12 @@ import {
   type OpenChatSubscribeWindowedServerFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
+import { CHAT_SUBSCRIBE_HISTORY_FACT_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  chatSubscribeSupportsAccessPublication,
+  type ChatSubscribeAccessPublicationChangedServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatOpenExpectation,
@@ -53,7 +54,8 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
-  readonly onOpeningConfirmed?: (frame: OpenViewConfirmation) => void;
+  /** Local observation only. The store decides which snapshot was accepted. */
+  readonly onOpenStream?: ((stream: IStreamSession) => void) | undefined;
   readonly onSnapshot: (
     frame: Extract<ChatSubscribeServerFrame, { readonly kind: "snapshot" }>,
   ) => void;
@@ -222,6 +224,19 @@ export interface ChatStreamCallbacks {
       { readonly kind: "personWriteChanged" }
     >,
   ) => void;
+  readonly onAccessPublicationChanged: (
+    frame: ChatSubscribeAccessPublicationChangedServerFrame,
+  ) => void;
+  /**
+   * The chat's revisioned history fact moved (`chat.subscribe@1.64`). A host
+   * below `1.64` never sends it, and its snapshot omits `history`.
+   */
+  readonly onChatHistoryChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "chatHistoryChanged" }
+    >,
+  ) => void;
   /**
    * `retryCause` is the host's reason for a retryable close, on the
    * `reconnecting` transition it causes, and `null` otherwise (see
@@ -339,10 +354,9 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
 function openChatSubscribeSession(
   client: IStreamClient<HostStreamRpcRegistry>,
   pinned: boolean,
-  bound: boolean,
   paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, "chat.subscribe">,
 ): IStreamSession {
-  if (!pinned && !bound) {
+  if (!pinned) {
     return client.subscribeWithParamsProvider("chat.subscribe", paramsProvider);
   }
   if (client.subscribeWithParamsProviderAtVersion === undefined) {
@@ -350,7 +364,7 @@ function openChatSubscribeSession(
   }
   return client.subscribeWithParamsProviderAtVersion(
     "chat.subscribe",
-    { major: 1, minor: bound ? 59 : CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+    { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
     paramsProvider,
   );
 }
@@ -381,7 +395,6 @@ export type ChatStreamClientOptions = {
   readonly epicId: string;
   readonly chatId: string;
   readonly callbacks: ChatStreamCallbacks;
-  readonly opening?: OpenViewClient;
 } & (
   | ChatStreamOpenExpectation
   | {
@@ -436,7 +449,6 @@ export class PoolChatHandshakeChanged extends Error {}
 export class ChatStreamClient {
   private readonly session: IStreamSession;
   private readonly callbacks: ChatStreamCallbacks;
-  private readonly opening: OpenViewClient | undefined;
   private readonly epicId: string;
   private readonly chatId: string;
   private closed: boolean;
@@ -460,10 +472,6 @@ export class ChatStreamClient {
         throw new PoolChatHandshakeChanged();
       }
     }
-    const { opening } = options;
-    this.opening = opening;
-    const binding = opening?.binding;
-    if (opening && !binding) throw new Error("Missing opening reservation");
     this.callbacks = options.callbacks;
     this.epicId = options.epicId;
     this.chatId = options.chatId;
@@ -477,51 +485,22 @@ export class ChatStreamClient {
     const paramsProvider = (onWireVersion: SchemaVersion | null) => ({
       epicId: options.epicId,
       chatId: options.chatId,
-      ...(binding ? { opening: binding } : {}),
-      resume:
-        !binding && carriesSkeletonResume(onWireVersion)
-          ? this.callbacks.readSkeletonResume()
-          : null,
+      resume: carriesSkeletonResume(onWireVersion)
+        ? this.callbacks.readSkeletonResume()
+        : null,
       expected: expectation.expected,
     });
     const { pinned } = expectation;
     this.session = openChatSubscribeSession(
       options.wsStreamClient,
       pinned,
-      Boolean(binding),
       paramsProvider,
     );
+    options.callbacks.onOpenStream?.(this.session);
     // The serving peer checks the expectation before it sends anything, so a
     // pinned session's first frame is the acceptance.
     let acceptanceReported = !pinned;
     this.session.onServerFrame((envelope, binaryPayload) => {
-      if (opening) {
-        const version = this.session.getNegotiatedSchemaVersion();
-        if (this.closed || !opening.permits()) return;
-        if (
-          version?.major !== 1 ||
-          version.minor !== 59 ||
-          binaryPayload !== null ||
-          ("chatId" in envelope && envelope.chatId !== this.chatId) ||
-          ("epicId" in envelope && envelope.epicId !== this.epicId)
-        )
-          return opening.close();
-        if (envelope.kind === "openViewConfirmed") {
-          const parsed = openViewConfirmationSchema.safeParse(envelope);
-          if (
-            !parsed.success ||
-            parsed.data.readId !== null ||
-            parsed.data.binding.attemptId !== binding?.attemptId ||
-            parsed.data.binding.viewId !== binding.viewId
-          )
-            return opening.close();
-          opening.confirmApplied(
-            parsed.data,
-            this.callbacks.onOpeningConfirmed,
-          );
-          return;
-        }
-      }
       if (!acceptanceReported) {
         acceptanceReported = true;
         expectation.onChecked();
@@ -530,10 +509,6 @@ export class ChatStreamClient {
     });
     let awaitingRecoveryOpen = requiredPoolStreamHandshake !== undefined;
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
-      if (opening && (status === "closed" || status === "reconnecting")) {
-        opening.disconnected(reason, "chat.subscribe");
-        this.close();
-      }
       const handshake = this.session.getPoolStreamHandshake?.();
       if (handshake !== null && handshake !== undefined) {
         this.callbacks.onPoolStreamHandshake?.(handshake);
@@ -560,13 +535,7 @@ export class ChatStreamClient {
    * exactly what a pre-`1.7` peer receives.
    */
   sendAction(frame: ChatSubscribeClientFrame): void {
-    const opening = this.opening;
-    if (
-      this.closed ||
-      !hostDispatchIsCurrent(frame) ||
-      (opening && !opening.canAct())
-    )
-      return;
+    if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
       projected = projectChatClientFrameForVersion(
@@ -577,15 +546,9 @@ export class ChatStreamClient {
       return;
     }
     this.session.sendClientFrame(
-      opening
-        ? guardHostDispatch(
-            { ...projected },
-            () =>
-              !this.closed && opening.canAct() && hostDispatchIsCurrent(frame),
-          )
-        : projected === frame
-          ? projected
-          : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+      projected === frame
+        ? projected
+        : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
       null,
     );
   }
@@ -647,6 +610,30 @@ export class ChatStreamClient {
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_REQUEST_MINOR
     );
+  }
+
+  /**
+   * The negotiated minor when THIS session's line carries held records
+   * (`chat.subscribe@1.60`), or `null` below it. A caller keeps the records it
+   * may declare apart per line, because a later line can serve a record in a
+   * shape an earlier one did not.
+   */
+  heldRecordsLine(): number | null {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return version !== null && chatSubscribeSupportsHeldRecords(version)
+      ? version.minor
+      : null;
+  }
+
+  /**
+   * Whether THIS session's negotiated line states `chatRole`, `accessVerdict`
+   * and `publication` (`chat.subscribe@1.63`), or `null` while the handshake has
+   * not yet reported a negotiated version.
+   */
+  accessPublicationProtocolSupported(): boolean | null {
+    const version = this.session.getNegotiatedSchemaVersion();
+    if (version === null) return null;
+    return chatSubscribeSupportsAccessPublication(version);
   }
 
   /** Whether THIS session's host can materialize hash-only draft images at send. */
@@ -720,6 +707,20 @@ export class ChatStreamClient {
   }
 
   /**
+   * Whether THIS session's negotiated line carries revisioned live history
+   * facts, `chatHistoryChanged`, and `retryHistoryBackfill`
+   * (`chat.subscribe@1.64`).
+   */
+  historyFactProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_HISTORY_FACT_MINOR
+    );
+  }
+
+  /**
    * Ask for a span of bodies. No-op off the windowed line.
    *
    * A READ, so it deliberately does not go through `sendAction`: it carries no
@@ -728,24 +729,15 @@ export class ChatStreamClient {
    * looking at.
    */
   requestTranscriptRange(request: ChatLoadRangeRequest): void {
-    if (
-      this.closed ||
-      (this.opening && !this.opening.permits()) ||
-      !this.isOnWindowedLine()
-    )
-      return;
-    const frame = {
-      kind: "loadRange",
-      hasBinaryPayload: false,
-      epicId: this.epicId,
-      chatId: this.chatId,
-      request,
-    } as const;
-    const opening = this.opening;
+    if (this.closed || !this.isOnWindowedLine()) return;
     this.session.sendClientFrame(
-      opening
-        ? guardHostDispatch(frame, () => !this.closed && opening.permits())
-        : frame,
+      {
+        kind: "loadRange",
+        hasBinaryPayload: false,
+        epicId: this.epicId,
+        chatId: this.chatId,
+        request,
+      },
       null,
     );
   }
@@ -760,23 +752,14 @@ export class ChatStreamClient {
    * against a coordinate space the client has already left.
    */
   requestResnapshot(): void {
-    if (
-      this.closed ||
-      (this.opening && !this.opening.permits()) ||
-      !this.isOnWindowedLine()
-    )
-      return;
-    const frame = {
-      kind: "resnapshot",
-      hasBinaryPayload: false,
-      epicId: this.epicId,
-      chatId: this.chatId,
-    } as const;
-    const opening = this.opening;
+    if (this.closed || !this.isOnWindowedLine()) return;
     this.session.sendClientFrame(
-      opening
-        ? guardHostDispatch(frame, () => !this.closed && opening.permits())
-        : frame,
+      {
+        kind: "resnapshot",
+        hasBinaryPayload: false,
+        epicId: this.epicId,
+        chatId: this.chatId,
+      },
       null,
     );
   }
@@ -846,7 +829,6 @@ export class ChatStreamClient {
       // frame, but it is unvalidated wire data and this reporter's whole rule
       // is that nothing off the envelope reaches the log - the issue paths
       // identify the frame shape without taking that trade.
-      this.opening?.close();
       warnDroppedFrame("windowed frame", parsed.error.issues);
       return;
     }
@@ -972,6 +954,14 @@ export class ChatStreamClient {
       }
       case "personWriteChanged": {
         this.callbacks.onPersonWriteChanged(frame);
+        return;
+      }
+      case "accessPublicationChanged": {
+        this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
+      case "chatHistoryChanged": {
+        this.callbacks.onChatHistoryChanged(frame);
         return;
       }
       case "pong": {
@@ -1244,12 +1234,19 @@ export class ChatStreamClient {
         this.callbacks.onPersonWriteChanged(frame);
         return;
       }
+      case "accessPublicationChanged": {
+        this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
+      case "chatHistoryChanged": {
+        this.callbacks.onChatHistoryChanged(frame);
+        return;
+      }
       case "pong": {
         return;
       }
       default: {
-        // Exhaustiveness check, matching `epic-stream-client`: adding a new
-        // ChatSubscribeServerFrame kind to the Zod schema without wiring it
+        // Adding a new ChatSubscribeServerFrame kind to the schema without wiring it
         // here is a compile-time error rather than a silent no-op that leaves
         // the renderer stale with no diagnostic. `heldUpdatesChanged` was added
         // without this arm present, so nothing would have caught the omission.

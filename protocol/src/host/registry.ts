@@ -1,11 +1,15 @@
-import { epicOpenViewV10 } from "./open-view";
-import { chatBoundAtRestV10 } from "./chat/bound-at-rest";
-import { hostTaskAccessWatchStream } from "./task-access-watch";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+  CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
+import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
+import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
+import { epicCreateIntentSubscribeV10 } from "./epic/create-intent-subscribe";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
   hostPreviousAccountReadV10,
@@ -15,29 +19,24 @@ import {
   epicCreateV14,
   epicCreateUpgradeV13ToV14,
   epicCreateV15,
+  epicCreateV16,
+  epicCreateV17,
+  epicCreateUpgradeV15ToV16,
+  epicCreateUpgradeV16ToV17,
   epicCreateUpgradeV14ToV15,
   epicCreateChatV14,
   epicCreateChatUpgradeV13ToV14,
   epicCreateChatV15,
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
+  epicCreateChatV17,
+  epicCreateChatV18,
+  epicCreateChatUpgradeV16ToV17,
+  epicCreateChatUpgradeV17ToV18,
   epicCreateChatUpgradeV15ToV16,
-  epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
-  epicUpdateChatRunSettingsUpgradeV11ToV12,
-  epicUpdateChatRunSettingsUpgradeV12ToV13,
-  epicGetChatRunSettingsV41,
   epicGetChatRunSettingsV42,
-  epicGetChatRunSettingsUpgradeV40ToV41,
-  epicGetChatRunSettingsUpgradeV41ToV42,
-  epicGetChatRunSettingsDowngradeV42ToV10,
-  epicGetChatRunSettingsDowngradeV42ToV20,
-  epicGetChatRunSettingsDowngradeV42ToV30,
-  epicGetChatRunSettingsBatchV21,
   epicGetChatRunSettingsBatchV22,
-  epicGetChatRunSettingsBatchUpgradeV20ToV21,
-  epicGetChatRunSettingsBatchUpgradeV21ToV22,
-  epicGetChatRunSettingsBatchDowngradeV22ToV10,
 } from "./epic/contracts";
 import {
   chatSubscribeV141,
@@ -59,12 +58,16 @@ import {
   chatSubscribeV157,
   chatSubscribeV158,
   chatSubscribeV159,
+  chatSubscribeV160,
+  chatSubscribeV161,
+  chatSubscribeV162,
+  chatSubscribeV163,
+  chatSubscribeV164,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
 import { chatDraftPrestartSubscribeV10 } from "./agent/gui/draft-prestart";
 import { courierLastSendsV10 } from "./courier/last-sends";
-import { PROFILE_SYNC_LINK_RPC_METHODS } from "./profile-sync-link-contracts";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
 import type {
   NativeListResult,
@@ -203,7 +206,9 @@ import {
   agentListV101,
   agentListV102,
   agentListV103,
+  agentListV104,
   agentListUpgradeV102ToV103,
+  agentListUpgradeV103ToV104,
   agentListUpgradeV101ToV102,
   agentSelectionGuideV10,
   agentSelectionGuideGlobalGetV10,
@@ -214,6 +219,8 @@ import {
   agentSendMessageV10,
   agentSendMessageV11,
   agentSendMessageUpgradeV11ToV12,
+  agentSendMessageV13,
+  agentSendMessageUpgradeV12ToV13,
   agentSendMessageV12,
   agentStopV10,
   agentForkV10,
@@ -335,13 +342,15 @@ import {
   agentListProviderProfilesV50,
   agentListProviderProfilesV60,
   agentListProviderProfilesV70,
+  agentListProviderProfilesV71,
+  agentListProviderProfilesUpgradeV70ToV71,
   agentListProviderProfilesUpgradeV60ToV70,
-  agentListProviderProfilesDowngradeV70ToV60,
-  agentListProviderProfilesDowngradeV70ToV50,
-  agentListProviderProfilesDowngradeV70ToV40,
-  agentListProviderProfilesDowngradeV70ToV30,
-  agentListProviderProfilesDowngradeV70ToV20,
-  agentListProviderProfilesDowngradeV70ToV10,
+  agentListProviderProfilesDowngradeV71ToV60,
+  agentListProviderProfilesDowngradeV71ToV50,
+  agentListProviderProfilesDowngradeV71ToV40,
+  agentListProviderProfilesDowngradeV71ToV30,
+  agentListProviderProfilesDowngradeV71ToV20,
+  agentListProviderProfilesDowngradeV71ToV10,
   agentListProviderProfilesUpgradeV10ToV20,
   agentListProviderProfilesUpgradeV20ToV30,
   agentListProviderProfilesUpgradeV30ToV40,
@@ -361,15 +370,6 @@ import {
   agentActivitySubscribeV13,
   agentActivitySubscribeV14,
 } from "@traycer/protocol/host/agent/activity";
-import {
-  agentRolesClaimUpgradeV10ToV11,
-  agentRolesClaimV10,
-  agentRolesClaimV11,
-  agentRolesListV10,
-  agentRolesRelinquishUpgradeV10ToV11,
-  agentRolesRelinquishV10,
-  agentRolesRelinquishV11,
-} from "@traycer/protocol/host/agent/roles";
 import {
   agentGuiGetPlanV10,
   agentGuiListCommandsV10,
@@ -675,8 +675,6 @@ import {
   configWorktreesSetUpgradeV10ToV11,
   configWorktreesSetV10,
   configWorktreesSetV11,
-  configVisualizationGetV10,
-  configVisualizationSetV10,
   configSessionNamesGetV10,
   configSessionNamesSetV10,
   configCatalogGetV10,
@@ -713,17 +711,10 @@ import {
   managedCommandStopV11,
   managedCommandSubscribeOutputV10,
   managedCommandSubscribeOutputV11,
-  managedCommandSubscribeOutputV12,
   managedCommandViewV10,
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
-  hostAgentCreateFromRemoteSenderV10,
-  hostAgentCreateFromRemoteSenderV11,
-  hostAgentCreateFromRemoteSenderV12,
   hostAgentCreateFromRemoteSenderV13,
-  hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
-  hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
-  hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -746,7 +737,6 @@ import {
   portForwardListForHostV10,
   portForwardStopV10,
 } from "@traycer/protocol/host/port-forward";
-import { hostGetRuntimeCapabilitiesV10 } from "@traycer/protocol/host/runtime-capabilities/contracts";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
 import {
@@ -755,20 +745,16 @@ import {
   chatSearchV11,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
+  a2aReviewDecideV10,
+  a2aReviewListV10,
+  a2aReviewReadV10,
+  a2aReviewScreeningStatusV10,
+} from "@traycer/protocol/host/a2a-review/contracts";
+import {
   chatContinueHereV11,
   chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
-import {
-  botListChangedV10,
-  botSubscribeV10,
-  botSubscribeV11,
-  botSubscribeV12,
-  botSubscribeV13,
-  botSubscribeV14,
-  botSubscribeV15,
-  botSubscribeV16,
-} from "@traycer/protocol/host/bot/contracts";
 import {
   draftsDeleteV10,
   draftsListV10,
@@ -815,6 +801,16 @@ import {
   hostUsageSummaryV20,
   hostUsageSummaryV30,
 } from "@traycer/protocol/host/usage-analytics/contracts";
+import {
+  hostFactoryDashboardGetV10,
+  hostFactoryDashboardResetV10,
+  hostFactoryMetricsCustomV10,
+  hostFactoryMetricsPublishV10,
+  hostFactoryMetricsV10,
+  hostWorkItemsAttentionV10,
+  hostWorkItemsListV10,
+  hostWorkItemsReadV10,
+} from "@traycer/protocol/host/factory-dashboard/contracts";
 import {
   hostGetRateLimitUsageV10,
   hostGetRateLimitUsageV11,
@@ -872,7 +868,6 @@ import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/fil
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import {
   chatMcpAppCallToolV10,
-  chatMcpAppDescribeToolV10,
   chatMcpAppReadResourceV10,
   chatMcpAppUpdateModelContextV10,
 } from "@traycer/protocol/host/chat/mcp-app";
@@ -881,6 +876,7 @@ import {
   chatFeedbackDraftPreviewV10,
 } from "@traycer/protocol/host/chat/feedback-draft";
 import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
+import { chatTriggerProposalV10 } from "@traycer/protocol/host/chat/trigger-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
   epicBatchDeleteV10,
@@ -929,17 +925,7 @@ import {
   epicEditCommentV11,
   epicEditCommentUpgradeV10ToV11,
   epicFinishArtifactImageV10,
-  epicGetTaskContextsV10,
-  epicGetTaskContextsV11,
-  epicGetTaskContextsV12,
-  epicGetTaskContextsV13,
-  epicGetTaskContextsV14,
   epicGetTaskContextsV15,
-  epicGetTaskContextsUpgradeV10ToV11,
-  epicGetTaskContextsUpgradeV11ToV12,
-  epicGetTaskContextsUpgradeV12ToV13,
-  epicGetTaskContextsUpgradeV13ToV14,
-  epicGetTaskContextsUpgradeV14ToV15,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -951,39 +937,21 @@ import {
   epicListChatRecordsUpgradeV18ToV19,
   epicListChatRecordsUpgradeV17ToV18,
   epicHydrateChatV10,
-  epicFetchArtifactAttachmentV10,
   epicFetchArtifactAttachmentV11,
-  epicFetchArtifactAttachmentUpgradeV10ToV11,
   epicListChatRecordsUpgradeV19ToV110,
   epicListChatRecordsV110,
   epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsV112,
+  epicListChatRecordsUpgradeV112ToV113,
+  epicListChatRecordsV113,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
-  epicGetChatRunSettingsDowngradeV20ToV10,
-  epicGetChatRunSettingsDowngradeV30ToV10,
-  epicGetChatRunSettingsDowngradeV30ToV20,
-  epicGetChatRunSettingsUpgradeV10ToV20,
-  epicGetChatRunSettingsUpgradeV20ToV30,
-  epicGetChatRunSettingsV10,
-  epicGetChatRunSettingsV20,
-  epicGetChatRunSettingsV30,
-  epicGetChatRunSettingsV40,
-  epicGetChatRunSettingsUpgradeV30ToV40,
-  epicGetChatRunSettingsBatchV10,
-  epicGetChatRunSettingsBatchV20,
-  epicGetChatRunSettingsBatchUpgradeV10ToV20,
+  epicReadThreadStartsV10,
   epicListChatPublicationTargetsV10,
   epicListCloudChatPayloadsV10,
-  epicListCloudChatsV10,
-  epicListCloudChatsV11,
-  epicListCloudChatsV12,
-  epicListCloudChatsUpgradeV11ToV12,
   epicListCloudChatsV13,
-  epicListCloudChatsUpgradeV12ToV13,
-  epicListCloudChatsUpgradeV10ToV11,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1001,35 +969,11 @@ import {
   epicReadChatFileV10,
   epicReadCloudChatPartV10,
   epicReadCloudChatPayloadV10,
-  epicResolveCloudChatHeadV10,
-  epicResolveCloudChatHeadV11,
   epicResolveCloudChatHeadV12,
-  epicResolveCloudChatHeadUpgradeV11ToV12,
-  epicResolveCloudChatHeadUpgradeV10ToV11,
+  epicResolveCloudChatHeadV13,
+  epicResolveCloudChatHeadUpgradeV12ToV13,
   epicGetChatTitleV10,
-  epicListTasksV10,
-  epicListTasksV11,
-  epicListTasksV12,
-  epicListTasksV13,
-  epicListTasksV14,
-  epicListTasksV15,
-  epicListTasksV16,
-  epicListTasksV17,
-  epicListTasksV18,
-  epicListTasksV19,
-  epicListTasksV110,
   epicListTasksV111,
-  epicListTasksUpgradeV110ToV111,
-  epicListTasksUpgradeV10ToV11,
-  epicListTasksUpgradeV11ToV12,
-  epicListTasksUpgradeV12ToV13,
-  epicListTasksUpgradeV13ToV14,
-  epicListTasksUpgradeV14ToV15,
-  epicListTasksUpgradeV15ToV16,
-  epicListTasksUpgradeV16ToV17,
-  epicListTasksUpgradeV17ToV18,
-  epicListTasksUpgradeV18ToV19,
-  epicListTasksUpgradeV19ToV110,
   epicMentionArtifactsV10,
   epicMentionEpicsV10,
   epicMentionReviewsV10,
@@ -1042,9 +986,6 @@ import {
   epicRenameArtifactV10,
   epicRenameChatV10,
   epicUpdateChatProfileV10,
-  epicUpdateChatRunSettingsUpgradeV10ToV11,
-  epicUpdateChatRunSettingsV10,
-  epicUpdateChatRunSettingsV11,
   epicReparentArtifactV10,
   epicReparentChatV10,
   epicReplyToCommentThreadV10,
@@ -1068,12 +1009,12 @@ import {
   epicSetChatArchivedV11,
   epicSetChatArchivedUpgradeV10ToV11,
   epicSetChatSharingDefaultV10,
-  epicSetCloudChatVisibilityV10,
   epicSetCloudChatVisibilityV11,
-  epicSetCloudChatVisibilityUpgradeV10ToV11,
   epicSetCommentThreadResolvedV10,
   epicSetCommentThreadResolvedV11,
   epicSetCommentThreadResolvedUpgradeV10ToV11,
+  epicListPinnedV10,
+  epicReorderPinnedV10,
   epicSetPinnedUpgradeV10ToV11,
   epicSetPinnedV10,
   epicSetPinnedV11,
@@ -1110,14 +1051,12 @@ import {
   epicStateSubscribeV15,
   epicStateSubscribeV16,
   epicStateSubscribeV17,
-  epicStateSubscribeV18,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
   epicStatusSubscribeV12,
   epicStatusSubscribeV13,
-  epicStatusSubscribeV14,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1127,12 +1066,8 @@ import {
   artifactSubscribeV14,
   artifactSubscribeV15,
   artifactSubscribeV16,
-  artifactSubscribeV17,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import {
-  canvasSubscribeV10,
-  canvasSubscribeV11,
-} from "@traycer/protocol/host/epic/canvas-subscribe";
+import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
   epicGetWorkspaceContextV10,
   epicRetryChatMigrationV10,
@@ -1147,8 +1082,6 @@ import {
   workspaceMentionGitBranchesV10,
   workspaceMentionGitCommitsV10,
   workspaceMentionGitRootV10,
-  workspaceListDirectoryV10,
-  workspaceListFileTreeV10,
   workspacePrepareFoldersV10,
   workspacePrepareFoldersV11,
   workspacePrepareFoldersV12,
@@ -1165,7 +1098,6 @@ import {
   workspaceStreamAssetV10,
   workspaceStreamAssetV11,
   workspaceStreamAssetV12,
-  workspaceStreamAssetV13,
 } from "@traycer/protocol/host/workspace/asset-stream";
 import {
   gitStreamFileAssetV10,
@@ -1208,7 +1140,6 @@ import {
   terminalSubscribeV16,
   terminalSubscribeV17,
   terminalSubscribeV18,
-  terminalSubscribeV19,
 } from "@traycer/protocol/host/terminal/contracts";
 import {
   browserSavedLoginSitesV10,
@@ -1268,7 +1199,6 @@ import {
   simulatorSessionsV10,
   simulatorSessionsV11,
   simulatorStreamV10,
-  simulatorStreamV11,
 } from "@traycer/protocol/host/simulator/stream-contracts";
 import {
   sandboxEgressSubscribeV10,
@@ -1311,23 +1241,9 @@ import {
   terminalPlainSubscribeListV21,
 } from "@traycer/protocol/host/terminal/plain-subscribe-list";
 import {
-  hostNotificationHooksSave,
-  hostNotificationHooksSaveV20,
-  hostNotificationHooksSaveV30,
-  hostNotificationHooksSaveUpgradeV2ToV3,
-  hostNotificationHooksSaveDowngradeV30ToV20,
-  hostNotificationHooksSaveDowngradeV30ToV10,
-  hostNotificationHooksSaveUpgradeV1ToV2,
-  hostNotificationHooksSaveDowngradeV20ToV10,
-  hostNotificationHooksStatus,
-  hostNotificationHooksStatusV20,
-  hostNotificationHooksStatusUpgradeV1ToV2,
-  hostNotificationHooksStatusDowngradeV20ToV10,
-  hostNotificationHooksTest,
   hostNotificationsClearAll,
   hostNotificationsClearAllUpgradeV10ToV11,
   hostNotificationsClearAllV11,
-  hostNotificationsGetConfig,
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateUpgradeV11ToV12,
   hostNotificationsIndicatorStateV10,
@@ -1355,8 +1271,6 @@ import {
   hostNotificationsMarkAllReadUpgradeV10ToV11,
   hostNotificationsMarkAllReadV11,
   hostNotificationsMarkRead,
-  hostNotificationsResolve,
-  hostNotificationsSetConfig,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
   hostNotificationsFeedSubscribeV12,
@@ -1380,6 +1294,8 @@ import {
   hostNotificationsCloudFeedSubscribeV18,
   hostNotificationsCloudFeedSubscribeV19,
   hostNotificationsCloudFeedSubscribeV110,
+  hostNotificationsCloudFeedSubscribeV111,
+  hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -1388,6 +1304,7 @@ import {
   hostNotificationsSubscribeV10,
   notificationsSubscribeV10,
   notificationsSubscribeV11,
+  notificationsSubscribeV12,
 } from "@traycer/protocol/host/notifications/contracts";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
@@ -1454,7 +1371,12 @@ import {
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
+  permissionAllowsListUpgradeV10ToV11,
+  permissionAllowsListUpgradeV11ToV12,
   permissionAllowsListV10,
+  permissionAllowsListV11,
+  permissionAllowsListV12,
+  permissionAllowsRemoveRuleV10,
   permissionAllowsRemoveV10,
 } from "@traycer/protocol/host/permission-allows/contracts";
 import {
@@ -1463,9 +1385,6 @@ import {
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
-  environmentHostBindV10,
-  environmentHostBindV11,
-  environmentHostBindUpgradeV10ToV11,
   environmentHostListUpgradeV10ToV11,
   environmentHostListUpgradeV11ToV12,
   environmentHostListV10,
@@ -1519,7 +1438,7 @@ import {
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
   hostCommunicationGraphCloudFeedSubscribeV11,
-  hostCommunicationGraphCloudFeedSubscribeV12,
+  hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   hostInventorySubscribeV10,
@@ -1534,6 +1453,7 @@ import {
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
+  hostChatRecordsSubscribeV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -1556,13 +1476,11 @@ import {
   gitSubscribeStatusV11,
   gitSubscribeStatusV12,
   gitSubscribeStatusV13,
-  gitSubscribeStatusV14,
 } from "@traycer/protocol/host/git-contracts";
 import {
   prSubscribeListForEpicV10,
   prSubscribeListForEpicV11,
   prSubscribeDetailV10,
-  prSubscribeDetailV11,
   prGetLocalDiffV10,
   prGetLocalDiffSummaryV10,
   prGetLocalFileDiffV10,
@@ -1679,8 +1597,6 @@ import {
   providersCancelLoginRequestSchemaV11,
   providersCancelLoginRequestSchemaV12,
   providersCancelLoginResponseSchema,
-  providersCancelMcpAuthRequestSchema,
-  providersCancelMcpAuthResponseSchema,
   providersMcpAuthRequestSchema,
   providersMcpAuthResponseSchema,
   providersNativeMutateRequestSchema,
@@ -1734,6 +1650,7 @@ import {
   // shape.
   providersListRequestSchema,
   providersListRequestSchemaV1016,
+  providersListRequestSchemaV1020,
   providersListResponseSchema,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
@@ -1754,6 +1671,7 @@ import {
   providersListResponseSchemaV1016Preimage,
   providersListResponseSchemaV1017Preimage,
   providersListResponseSchemaV1018Preimage,
+  providersListResponseSchemaV1019Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -1872,7 +1790,6 @@ import {
   type ProviderLoginCapabilityV70,
 } from "@traycer/protocol/host/provider-schemas";
 
-export { hostGetRuntimeCapabilitiesV10 };
 export { hostRebindLocalStoreV10 };
 export { hostGetRateLimitUsageV10 };
 export { hostUsageSummaryV10, hostUsageSummaryV20, hostUsageSummaryV30 };
@@ -3552,7 +3469,7 @@ export const providersListV1019 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 19 } as const,
   requestSchema: providersListRequestSchemaV1016,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1019Preimage,
 });
 export const providersListUpgradeV1018ToV1019 = defineUpgradePath<
   typeof providersListV1018,
@@ -3560,6 +3477,22 @@ export const providersListUpgradeV1018ToV1019 = defineUpgradePath<
 >({
   from: { major: 10, minor: 18 },
   to: { major: 10, minor: 19 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const providersListV1020 = defineRpcContract({
+  method: "providers.list",
+  schemaVersion: { major: 10, minor: 20 } as const,
+  requestSchema: providersListRequestSchemaV1020,
+  responseSchema: providersListResponseSchema,
+});
+export const providersListUpgradeV1019ToV1020 = defineUpgradePath<
+  typeof providersListV1019,
+  typeof providersListV1020
+>({
+  from: { major: 10, minor: 19 },
+  to: { major: 10, minor: 20 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -4275,10 +4208,10 @@ export function downgradeNativeListErrorForPublishedLines(
 }
 
 export const providersListDowngradeV10ToV9 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV92
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
   // contract parse then strips the keys its minor predates.
   to: { major: 9, minor: 2 },
@@ -4301,10 +4234,10 @@ export const providersListDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV8 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV80
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4324,10 +4257,10 @@ export const providersListDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV7 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV70
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   to: { major: 7, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4347,10 +4280,10 @@ export const providersListDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV6 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV60
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4367,10 +4300,10 @@ export const providersListDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV5 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV50
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4387,10 +4320,10 @@ export const providersListDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV4 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV40
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4407,10 +4340,10 @@ export const providersListDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV3 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV30
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4427,10 +4360,10 @@ export const providersListDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV2 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV20
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4447,10 +4380,10 @@ export const providersListDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV1 = defineDowngradePath<
-  typeof providersListV1019,
+  typeof providersListV1020,
   typeof providersListV10
 >({
-  from: { major: 10, minor: 19 },
+  from: { major: 10, minor: 20 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4937,7 +4870,7 @@ export const providersAddCustomPathDowngradeV21ToV20 = defineDowngradePath<
  * `providers.addCustomPath@2.2`: semantic minor with 2.1's request and
  * response. On a personal host and a caller satisfying
  * {@link ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS},
- * `providerId === "antigravity"` verifies the executable as `agy >= 1.5.23`
+ * `providerId === "antigravity"` verifies the executable as `agy >= 1.5.31`
  * (`--version` + `acp --help` `--gemini-dir`) and records it under
  * `antigravityCli.customPaths`. Callers below the floor continue to receive
  * the legacy `agy_acp_server` custom-path refusal.
@@ -5626,8 +5559,7 @@ export const providersCancelLoginV10 = defineRpcContract({
 // v1.1 adds `profileId`, mirroring `providers.startLogin@1.1` - cancel the
 // same profile-scoped login child that was started. Shipped as a minor (not
 // an in-place edit to v1.0): `profileId` defaults to `null`, so a v1.0.0
-// host still negotiates and old clients are unaffected. MCP cancel does NOT
-// ride this carrier - see `providers.cancelMcpAuth@1.0` below.
+// host still negotiates and old clients are unaffected.
 export const providersCancelLoginV11 = defineRpcContract({
   method: "providers.cancelLogin",
   schemaVersion: { major: 1, minor: 1 } as const,
@@ -5668,18 +5600,9 @@ export const providersCancelLoginUpgradeV11ToV12 = defineUpgradePath<
 });
 
 /**
- * Native MCP/plugins/skills surface: four brand-new v1.0 methods, none of them
- * on `RELEASED_FLOOR_METHOD_NAMES`, all registered below with
- * `degrade: { kind: "unsupported" }`.
- *
- * These payloads originally folded onto the released `providers.startLogin@1.1`
- * / `awaitLogin@2.1` / `cancelLogin@1.1` / `setEnabled@2.1` carriers, because a
- * new method NAME used to be handshake-fatal against a released peer. The
- * optional-capability channel removed that constraint, and folding was the
- * worse trade: it grew four already-released wire shapes (and demoted
- * `setEnabled`'s required `enabled` to optional), which the compat gate
- * correctly rejects as breaking against every `cli-v1.1.7+` / `host-v1.1.7+`
- * peer. Released lines are frozen; new capability belongs on new methods.
+ * Native MCP/plugins/skills actions use dedicated optional methods. Adding
+ * these payloads to the released login and enablement methods would change
+ * frozen wire shapes.
  *
  * Missing-peer behavior: a host that predates this surface reports
  * `nativeCapabilities: null` for every provider (the `providers.list` response
@@ -5701,14 +5624,6 @@ export const providersAwaitMcpAuthV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersAwaitMcpAuthRequestSchema,
   responseSchema: providersAwaitMcpAuthResponseSchema,
-});
-
-/** Cancels an in-flight MCP auth. */
-export const providersCancelMcpAuthV10 = defineRpcContract({
-  method: "providers.cancelMcpAuth",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersCancelMcpAuthRequestSchema,
-  responseSchema: providersCancelMcpAuthResponseSchema,
 });
 
 /** MCP/plugins/skills mutations. */
@@ -5929,10 +5844,10 @@ export const AGENT_FORK_SPEED_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
     version: { major: 1, minor: 1 },
   };
 
-export const HOST_AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "host.agent.createFromRemoteSender",
-    version: { major: 1, minor: 1 },
+    version: { major: 1, minor: 3 },
   };
 
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
@@ -7271,6 +7186,55 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // why none of them may enter `RELEASED_FLOOR_METHOD_NAMES`, and why neither
   // setting could live
   // in the CLI config's `features` block.
+  // A team environment's review queue of screened messages, read and decided
+  // by a current admin through their own host. Off-floor: a host that
+  // predates it does not advertise it, and the client offers no queue.
+  "a2aReview.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewListV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "a2aReview.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewReadV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "a2aReview.decide": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewDecideV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // Whether Auto screening can be chosen for a team environment's bots, for
+  // its settings editor, asked by a current admin through their own host.
+  // Off-floor, like the queue.
+  "a2aReview.screening.status": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: a2aReviewScreeningStatusV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "autoJudge.get": {
     degrade: { kind: "unsupported" },
     1: {
@@ -7436,11 +7400,30 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "permissionAllows.list": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      // @1.0 is RELEASED with a strict one-arm union, so the "Always allow"
+      // rule row opens @1.1 rather than widening it in place. @1.1 is
+      // RELEASED too (every host tag from `host-v2.0.0-staging.507` on), so
+      // the rule's `synced` opens @1.2. A new optional KEY, not value growth:
+      // a 1.1 caller's schema strips it and its code never reads it, so @1.2
+      // needs no projection or `responseGrowthProjectionGated`.
+      latestMinor: 2,
       versions: {
         0: {
           contract: permissionAllowsListV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: permissionAllowsListV11,
+          upgradeFromPreviousVersion: permissionAllowsListUpgradeV10ToV11,
+          // `allows` gains the `rule` arm, response VALUE growth a 1.0
+          // caller cannot parse. Emission-gated: host dispatch serves a 1.0
+          // caller `projectPermissionAllowsListResponseToV10`, which drops
+          // the rule rows.
+          responseGrowthProjectionGated: true,
+        },
+        2: {
+          contract: permissionAllowsListV12,
+          upgradeFromPreviousVersion: permissionAllowsListUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -7453,6 +7436,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: permissionAllowsRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "permissionAllows.removeRule": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: permissionAllowsRemoveRuleV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -7709,32 +7705,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: configBrowserSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.visualization.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: configVisualizationGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.visualization.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: configVisualizationSetV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -8351,6 +8321,112 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // The Task and Factory dashboard: optional like `host.usage.sandboxSummary`
+  // below. An older host lacks them and the client hides the work widgets.
+  "host.factory.metrics": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.publish": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsPublishV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.custom": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsCustomV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.reset": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardResetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.attention": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsAttentionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "host.usage.sandboxResources": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8518,19 +8594,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "host.getRuntimeCapabilities": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostGetRuntimeCapabilitiesV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "host.rebindLocalStore": {
     // A pre-durability host cannot repair a refused local WAL safely, so this
     // button is simply absent when its optional protocol method is unsupported.
@@ -8572,82 +8635,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "host.notificationHooks.status": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksStatus,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksStatusV20,
-          upgradeFromPreviousVersion: hostNotificationHooksStatusUpgradeV1ToV2,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: hostNotificationHooksStatusDowngradeV20ToV10,
-      },
-    },
-  },
-  "host.notificationHooks.test": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksTest,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.notificationHooks.save": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksSave,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksSaveV20,
-          upgradeFromPreviousVersion: hostNotificationHooksSaveUpgradeV1ToV2,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: hostNotificationHooksSaveDowngradeV20ToV10,
-      },
-    },
-    3: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksSaveV30,
-          upgradeFromPreviousVersion: hostNotificationHooksSaveUpgradeV2ToV3,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: hostNotificationHooksSaveDowngradeV30ToV10,
-        2: hostNotificationHooksSaveDowngradeV30ToV20,
-      },
-    },
-  },
   "host.accountSettings.refresh": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8687,32 +8674,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "host.notifications.getConfig": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationsGetConfig,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.notifications.setConfig": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationsSetConfig,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "host.notifications.markRead": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8720,19 +8681,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostNotificationsMarkRead,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.notifications.resolve": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationsResolve,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -9364,7 +9312,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "agent.sendMessage": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentSendMessageV10,
@@ -9382,6 +9330,13 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           contract: agentSendMessageV12,
           upgradeFromPreviousVersion: agentSendMessageUpgradeV11ToV12,
         },
+        // @1.3 adds `screening` to the response: a message held for a
+        // receiving team's review, with its review id. A caller below 1.3 is
+        // refused such a send before anything is held, never answered "sent".
+        3: {
+          contract: agentSendMessageV13,
+          upgradeFromPreviousVersion: agentSendMessageUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -9398,62 +9353,6 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
-  },
-  // Agent role claims. Non-floor, so each declares its missing-peer behavior:
-  // an old host simply does not advertise them and the caller gets
-  // E_HOST_UNSUPPORTED for these calls only. Registered here in the SAME change
-  // that adds the resolvers - advertising a method the host cannot dispatch is
-  // exactly how a terminal-agent method once shipped broken.
-  "agent.roles.claim": {
-    1: {
-      // @1.1 adds `deferredToPrompt` on the awareness report. @1.0 stays
-      // installed and FROZEN; a negotiated v1.0 peer gets deferred ids folded
-      // into `unreachable` at host dispatch after canonical v1.1 validation
-      // (not via a preprocess wrapper on the released v1.0 schema).
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: agentRolesClaimV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentRolesClaimV11,
-          upgradeFromPreviousVersion: agentRolesClaimUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "agent.roles.list": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentRolesListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "agent.roles.relinquish": {
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: agentRolesRelinquishV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentRolesRelinquishV11,
-          upgradeFromPreviousVersion: agentRolesRelinquishUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
   },
   "agent.inbox.read": {
     degrade: { kind: "unsupported" },
@@ -9547,57 +9446,9 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
     1: {
       latestMinor: 11,
       versions: {
-        0: {
-          contract: epicListTasksV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicListTasksV11,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV10ToV11,
-        },
-        2: {
-          contract: epicListTasksV12,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV11ToV12,
-        },
-        3: {
-          contract: epicListTasksV13,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV12ToV13,
-        },
-        4: {
-          contract: epicListTasksV14,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV13ToV14,
-        },
-        5: {
-          contract: epicListTasksV15,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV14ToV15,
-        },
-        6: {
-          contract: epicListTasksV16,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV15ToV16,
-          // `pending` is emitted only when this negotiated 1.6 request carries
-          // `localFirstPhase: "initial"`; lower-minor contracts strip that
-          // directive and therefore retain their released response values.
-          responseGrowthProjectionGated: true,
-        },
-        7: {
-          contract: epicListTasksV17,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV16ToV17,
-        },
-        8: {
-          contract: epicListTasksV18,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV17ToV18,
-        },
-        9: {
-          contract: epicListTasksV19,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV18ToV19,
-        },
-        10: {
-          contract: epicListTasksV110,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV19ToV110,
-        },
         11: {
           contract: epicListTasksV111,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV110ToV111,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -9613,13 +9464,33 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.listPinned": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicListPinnedV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.reorderPinned": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicReorderPinnedV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.setPinned": {
     1: {
       // `@1.1`'s `home` is an ADDED OPTIONAL KEY, not value growth over a
       // released enum, so a `@1.0` peer's frozen response schema strips it at
       // parse time and the minor needs no `responseGrowthProjectionGated`.
       // The host still gates emission on the negotiated minor rather than
-      // trusting the strip - same discipline as `epic.listTasks@1.5`.
+      // trusting the strip.
       latestMinor: 1,
       versions: {
         0: {
@@ -9653,37 +9524,11 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   // E_HOST_UNSUPPORTED for this call only and degrade to cache-only titles.
   "epic.getTaskContexts": {
     1: {
-      // @1.1's new row-union values are projection-gated in host dispatch:
-      // a v1.0 caller receives its released nullable rows, never a union arm.
-      // @1.3's local-home list, @1.4's activity map and @1.5's kind map are
-      // siblings; older peers' frozen response schemas strip these optional
-      // keys.
       latestMinor: 5,
       versions: {
-        0: {
-          contract: epicGetTaskContextsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicGetTaskContextsV11,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
-        },
-        2: {
-          contract: epicGetTaskContextsV12,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV11ToV12,
-        },
-        3: {
-          contract: epicGetTaskContextsV13,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV12ToV13,
-        },
-        4: {
-          contract: epicGetTaskContextsV14,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV13ToV14,
-        },
         5: {
           contract: epicGetTaskContextsV15,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV14ToV15,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -9708,7 +9553,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.create": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 5,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicCreateV10,
@@ -9746,6 +9591,19 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         5: {
           contract: epicCreateV15,
           upgradeFromPreviousVersion: epicCreateUpgradeV14ToV15,
+        },
+        6: {
+          contract: epicCreateV16,
+          upgradeFromPreviousVersion: epicCreateUpgradeV15ToV16,
+          // The host throws on a mismatched opening below this minor.
+          responseGrowthProjectionGated: true,
+        },
+        // `@1.7` adds the optional `intent` key; a `< 1.7` peer strips it, and
+        // the host throws on uncommitted pre-chat intents below 1.7 instead of
+        // returning a stripped `{ roomInfo: null }`.
+        7: {
+          contract: epicCreateV17,
+          upgradeFromPreviousVersion: epicCreateUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},
@@ -9797,32 +9655,6 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         4: {
           contract: workspacePrepareFoldersV14,
           upgradeFromPreviousVersion: workspacePrepareFoldersUpgradeV13ToV14,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "workspace.listFileTree": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: workspaceListFileTreeV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "workspace.listDirectory": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: workspaceListDirectoryV10,
-          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -10188,7 +10020,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 6,
+      latestMinor: 8,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10238,6 +10070,18 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           contract: epicCreateChatV16,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
         },
+        7: {
+          contract: epicCreateChatV17,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
+          // The host throws on a mismatched opening below this minor.
+          responseGrowthProjectionGated: true,
+        },
+        // First Send: inherit unmasked settings. `resolution` is a new key,
+        // stripped on projection to older minors, not growth of an old value.
+        8: {
+          contract: epicCreateChatV18,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV17ToV18,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10263,25 +10107,9 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
     1: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: epicUpdateChatRunSettingsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        // v1.1: wire-strict settings tuple - a subset-field patch fails
-        // validation at the canonical minor instead of silently null-
-        // clobbering omitted fields. Profile-only changes belong on
-        // `epic.updateChatProfile`.
-        1: {
-          contract: epicUpdateChatRunSettingsV11,
-          upgradeFromPreviousVersion: epicUpdateChatRunSettingsUpgradeV10ToV11,
-        },
-        2: {
-          contract: epicUpdateChatRunSettingsV12,
-          upgradeFromPreviousVersion: epicUpdateChatRunSettingsUpgradeV11ToV12,
-        },
         3: {
           contract: epicUpdateChatRunSettingsV13,
-          upgradeFromPreviousVersion: epicUpdateChatRunSettingsUpgradeV12ToV13,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -10404,23 +10232,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         0: {
           contract: environmentBindingReadV10,
           upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.host.bind": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentHostBindV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentHostBindV11,
-          upgradeFromPreviousVersion: environmentHostBindUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10667,6 +10478,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicSetChatDescriptionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional (non-floor) capability: whether threads' starting messages are
+  // still in their bots' chats, answered by the host that owns the bot. An
+  // old peer answers E_HOST_UNSUPPORTED and the app claims nothing either way.
+  "epic.readThreadStarts": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicReadThreadStartsV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11175,21 +11002,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: epicListCloudChatsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicListCloudChatsV11,
-          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV10ToV11,
-        },
-        2: {
-          contract: epicListCloudChatsV12,
-          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV11ToV12,
-        },
         3: {
           contract: epicListCloudChatsV13,
-          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV12ToV13,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11211,21 +11026,33 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  "epic.resolveCloudChatHead": {
+  // One page of the messages two sides of a task sent each other, read from
+  // cloud history. Optional (non-floor): a host or pool without it answers
+  // `unsupported`, and the conversation view reads the whole feed as before.
+  "host.communicationGraph.readPairPage": {
     1: {
-      latestMinor: 2,
+      latestMinor: 0,
       versions: {
         0: {
-          contract: epicResolveCloudChatHeadV10,
+          contract: hostCommunicationGraphReadPairPageV10,
           upgradeFromPreviousVersion: null,
         },
-        1: {
-          contract: epicResolveCloudChatHeadV11,
-          upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV10ToV11,
-        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.resolveCloudChatHead": {
+    1: {
+      latestMinor: 3,
+      versions: {
         2: {
           contract: epicResolveCloudChatHeadV12,
-          upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV11ToV12,
+          upgradeFromPreviousVersion: null,
+        },
+        3: {
+          contract: epicResolveCloudChatHeadV13,
+          upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -11292,13 +11119,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: epicSetCloudChatVisibilityV10,
-          upgradeFromPreviousVersion: null,
-        },
         1: {
           contract: epicSetCloudChatVisibilityV11,
-          upgradeFromPreviousVersion: epicSetCloudChatVisibilityUpgradeV10ToV11,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11383,10 +11206,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.10 says on each row what the chat is as a bot (appearance, thread
   // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
   // unchanged. @1.11 adds the bot's description and @1.12 the external
-  // conversation of a thread, each an optional added key.
+  // conversation of a thread, each an optional added key. @1.13 adds each
+  // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
+  // the app records nothing from.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11415,6 +11240,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV112,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
           // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
+        },
+        13: {
+          contract: epicListChatRecordsV113,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
+          // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -11602,19 +11432,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // own MCP connection behind the host's gate. Optional and off the released
   // floor: an old host answers `E_HOST_UNSUPPORTED` and the app row renders
   // read-only from its stored result.
-  "chat.mcpApp.describeTool": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatMcpAppDescribeToolV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
   "chat.mcpApp.callTool": {
     1: {
       latestMinor: 0,
@@ -11682,6 +11499,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  "chat.triggerProposal": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatTriggerProposalV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "chat.feedbackDraft.preview": {
     1: {
       latestMinor: 0,
@@ -11704,19 +11534,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: epicFetchArtifactAttachmentV10,
-          upgradeFromPreviousVersion: null,
-        },
         1: {
           contract: epicFetchArtifactAttachmentV11,
-          upgradeFromPreviousVersion:
-            epicFetchArtifactAttachmentUpgradeV10ToV11,
-          // The `downloading` answer is a new union arm, emission-gated: host
-          // dispatch serves a 1.0 caller
-          // `projectEpicFetchArtifactAttachmentResponseToV10`, which reads it
-          // as `missing`.
-          responseGrowthProjectionGated: true,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11730,68 +11550,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // talking to a host without it renders the harness mark alone, which is what
   // that host's client already showed.
   "epic.getChatRunSettings": {
-    1: {
-      latestMinor: 0,
+    4: {
+      latestMinor: 2,
       versions: {
-        0: {
-          contract: epicGetChatRunSettingsV10,
+        2: {
+          contract: epicGetChatRunSettingsV42,
           upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
-    },
-    // Major 2 carries the post-v1.2.0 harness ids. v1.0 is frozen at the id set
-    // those tags shipped: its response embeds the PERSISTED harness enum, so it
-    // absorbed every new id silently until the tag-based gate caught it.
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicGetChatRunSettingsV20,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV10ToV20,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: epicGetChatRunSettingsDowngradeV20ToV10,
-      },
-    },
-    // Major 3 carries the post-1.3.0 harness ids. v2.0 is frozen at the set
-    // those tags shipped: it was opened to carry what v1.0 froze off and then
-    // bound the live PERSISTED enum, so the next id reached it the same way.
-    3: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicGetChatRunSettingsV30,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV20ToV30,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: epicGetChatRunSettingsDowngradeV30ToV10,
-        2: epicGetChatRunSettingsDowngradeV30ToV20,
-      },
-    },
-    4: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: epicGetChatRunSettingsV40,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV30ToV40,
-        },
-        1: {
-          contract: epicGetChatRunSettingsV41,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV40ToV41,
-        },
-        2: {
-          contract: epicGetChatRunSettingsV42,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV41ToV42,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: epicGetChatRunSettingsDowngradeV42ToV10,
-        2: epicGetChatRunSettingsDowngradeV42ToV20,
-        3: epicGetChatRunSettingsDowngradeV42ToV30,
-      },
     },
     degrade: { kind: "unsupported" },
   },
@@ -11800,38 +11567,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // an old host answers `E_HOST_UNSUPPORTED` and the client falls back to
   // N singles of `epic.getChatRunSettings`.
   "epic.getChatRunSettingsBatch": {
-    1: {
-      latestMinor: 0,
+    2: {
+      latestMinor: 2,
       versions: {
-        0: {
-          contract: epicGetChatRunSettingsBatchV10,
+        2: {
+          contract: epicGetChatRunSettingsBatchV22,
           upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: epicGetChatRunSettingsBatchV20,
-          upgradeFromPreviousVersion:
-            epicGetChatRunSettingsBatchUpgradeV10ToV20,
-        },
-        1: {
-          contract: epicGetChatRunSettingsBatchV21,
-          upgradeFromPreviousVersion:
-            epicGetChatRunSettingsBatchUpgradeV20ToV21,
-        },
-        2: {
-          contract: epicGetChatRunSettingsBatchV22,
-          upgradeFromPreviousVersion:
-            epicGetChatRunSettingsBatchUpgradeV21ToV22,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: epicGetChatRunSettingsBatchDowngradeV22ToV10,
-      },
     },
     degrade: { kind: "unsupported" },
   },
@@ -12495,24 +12239,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: hostAgentCreateFromRemoteSenderV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: hostAgentCreateFromRemoteSenderV11,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
-        },
-        2: {
-          contract: hostAgentCreateFromRemoteSenderV12,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
-        },
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -13125,20 +12854,24 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       },
     },
     7: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: agentListProviderProfilesV70,
           upgradeFromPreviousVersion: agentListProviderProfilesUpgradeV60ToV70,
         },
+        1: {
+          contract: agentListProviderProfilesV71,
+          upgradeFromPreviousVersion: agentListProviderProfilesUpgradeV70ToV71,
+        },
       },
       downgradePathsFromLatest: {
-        1: agentListProviderProfilesDowngradeV70ToV10,
-        2: agentListProviderProfilesDowngradeV70ToV20,
-        3: agentListProviderProfilesDowngradeV70ToV30,
-        4: agentListProviderProfilesDowngradeV70ToV40,
-        5: agentListProviderProfilesDowngradeV70ToV50,
-        6: agentListProviderProfilesDowngradeV70ToV60,
+        1: agentListProviderProfilesDowngradeV71ToV10,
+        2: agentListProviderProfilesDowngradeV71ToV20,
+        3: agentListProviderProfilesDowngradeV71ToV30,
+        4: agentListProviderProfilesDowngradeV71ToV40,
+        5: agentListProviderProfilesDowngradeV71ToV50,
+        6: agentListProviderProfilesDowngradeV71ToV60,
       },
     },
   },
@@ -13876,19 +13609,6 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "providers.cancelMcpAuth": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersCancelMcpAuthV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "providers.nativeMutate": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14584,7 +14304,7 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   // an over-cap `@1.0` body still reaches the resolver and is refused by the
   // host store's own version-independent decoded cap.
   // `@1.2` adds `kind: "file"` (absent `kind` is still an image): a file may
-  // carry 16 MiB with its declared name and media type, and a stored file is
+  // carry 64 MiB with its declared name and media type, and a stored file is
   // answered with its path on the host. Request growth plus one optional
   // response key, which an older peer's frozen response strips; both upgrades
   // are identity.
@@ -15007,8 +14727,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     //
     // @10.3 adds the concrete service tier inside `runConfig`; the upgrade
     // fills null for older hosts and the nine downgrade origins move with it.
+    //
+    // @10.4 adds the `screened` reach value: value growth, so the entry is
+    // projection-gated. The host answers `other_principal` in its place to a
+    // caller below 10.4 (`agent-list-resolver.ts`); the upgrade is the
+    // identity, and the nine downgrade origins move to 10.4.
     10: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: agentListV100,
@@ -15025,6 +14750,11 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
         3: {
           contract: agentListV103,
           upgradeFromPreviousVersion: agentListUpgradeV102ToV103,
+        },
+        4: {
+          contract: agentListV104,
+          upgradeFromPreviousVersion: agentListUpgradeV103ToV104,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {
@@ -15267,7 +14997,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 19;
+  readonly latestMinor: 20;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;
@@ -15351,6 +15081,10 @@ type ProvidersListMajor10 = {
       readonly contract: typeof providersListV1019;
       readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1018ToV1019;
     };
+    readonly 20: {
+      readonly contract: typeof providersListV1020;
+      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1019ToV1020;
+    };
   };
   readonly downgradePathsFromLatest: {
     readonly 1: typeof providersListDowngradeV10ToV1;
@@ -15366,7 +15100,7 @@ type ProvidersListMajor10 = {
 };
 
 const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
-  latestMinor: 19,
+  latestMinor: 20,
   versions: {
     0: {
       contract: providersListV100,
@@ -15461,6 +15195,10 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     19: {
       contract: providersListV1019,
       upgradeFromPreviousVersion: providersListUpgradeV1018ToV1019,
+    },
+    20: {
+      contract: providersListV1020,
+      upgradeFromPreviousVersion: providersListUpgradeV1019ToV1020,
     },
   },
   downgradePathsFromLatest: {
@@ -16069,11 +15807,8 @@ type HostRpcNotificationMethodMap = {
 // cannot be dropped as unused (`tsc -b` reports TS6196 for one).
 type AssertNever<T extends never> = T;
 
-// Keep the already named profile sync family out of the large tail literal so
-// its versioned schemas do not push its declaration emission over TS7056.
-type HostRpcProfileMethods = typeof PROFILE_SYNC_LINK_RPC_METHODS;
-
-// The environment family, its own slot for the same reason.
+// The environment family, kept out of the large tail literal so its
+// versioned schemas do not push its declaration emission over TS7056.
 type HostRpcEnvironmentMethods = typeof ENVIRONMENT_RPC_METHODS;
 
 // The environments redesign's methods, a second environment slot.
@@ -16098,7 +15833,6 @@ type DuplicateHostRpcMethodNames =
       keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
-      | keyof HostRpcProfileMethods
       | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
@@ -16110,7 +15844,6 @@ type DuplicateHostRpcMethodNames =
   | Extract<
       keyof HostRpcEnvironmentRedesignMethods,
       | keyof HostRpcEnvironmentMethods
-      | keyof HostRpcProfileMethods
       | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
@@ -16121,17 +15854,6 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof HostRpcEnvironmentMethods,
-      | keyof HostRpcProfileMethods
-      | keyof HostRpcBaseMethods
-      | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_NOTIFICATION_METHODS
-      | keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof HostRpcProfileMethods,
       | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
@@ -16216,7 +15938,6 @@ type DuplicateHostRpcMethodNames =
  * duplicate intersection is a no-op in the healthy case.
  */
 type HostRpcRegistryDefinition = HostRpcBaseMethods &
-  HostRpcProfileMethods &
   HostRpcEnvironmentMethods &
   HostRpcEnvironmentRedesignMethods &
   typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION &
@@ -16231,7 +15952,6 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
 const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_REGISTRY_BASE_DEFINITION,
   ...HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION,
-  ...PROFILE_SYNC_LINK_RPC_METHODS,
   ...ENVIRONMENT_RPC_METHODS,
   ...ENVIRONMENT_REDESIGN_RPC_METHODS,
   ...HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
@@ -16348,18 +16068,17 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   "notifications.subscribe": {
     1: {
-      // @1.1 adds the additive, server-only `awareness` frame (agent-activity
-      // presence on the per-user notification room). @1.0 stays installed and
-      // FROZEN: a client that negotiated it must never receive the new kind -
-      // the emitting resolver MUST gate on the negotiated version rather than
-      // assuming the peer will tolerate an unknown frame.
-      latestMinor: 1,
+      // @1.1 adds awareness. @1.2 adds state vectors on open and snapshot.
+      latestMinor: 2,
       versions: {
         0: {
           contract: notificationsSubscribeV10,
         },
         1: {
           contract: notificationsSubscribeV11,
+        },
+        2: {
+          contract: notificationsSubscribeV12,
         },
       },
     },
@@ -16376,7 +16095,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 10,
+      latestMinor: 12,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16407,6 +16126,10 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         9: { contract: hostNotificationsCloudFeedSubscribeV19 },
         // `@1.10`: `request.opened`.
         10: { contract: hostNotificationsCloudFeedSubscribeV110 },
+        // `@1.11`: `a2a.review.decided`.
+        11: { contract: hostNotificationsCloudFeedSubscribeV111 },
+        // `@1.12`: `a2a.review.pending`.
+        12: { contract: hostNotificationsCloudFeedSubscribeV112 },
       },
     },
   },
@@ -16416,7 +16139,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
  * Combined streaming-RPC registry for the `/stream` WS manifest.
  *
  * One manifest per `/stream` WS: `epic.subscribe@1.1`,
- * `chat.subscribe@1.6`, `notifications.subscribe@1.1`,
+ * `chat.subscribe@1.6`, `notifications.subscribe@1.2`,
  * `terminal.subscribe@1.7`, `git.subscribeStatus@1.3`,
  * `browser.sessions@1.0`, `browser.screencast@1.0`,
  * `resources.subscribe@1.4`, `epic.communicationGraph.subscribe@1.0`, `speech.dictate@1.0`,
@@ -16460,18 +16183,6 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 // of `chat.subscribe` means `typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`
 // never has to expand it (see `HostStreamRpcMethodMap` below).
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
-  "epic.openView": {
-    1: { latestMinor: 0, versions: { 0: { contract: epicOpenViewV10 } } },
-  },
-  "host.taskAccess.watch": {
-    1: {
-      latestMinor: 0,
-      versions: { 0: { contract: hostTaskAccessWatchStream } },
-    },
-  },
-  "chat.boundAtRest": {
-    1: { latestMinor: 0, versions: { 0: { contract: chatBoundAtRestV10 } } },
-  },
   "sandboxSetup.subscribe": {
     1: {
       latestMinor: 0,
@@ -16595,7 +16306,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -16621,7 +16332,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // 1.7's tickets and stories gain the cancelled status; the host sends
         // a pre-1.7 subscriber complete instead.
         7: { contract: epicStateSubscribeV17 },
-        8: { contract: epicStateSubscribeV18 },
       },
     },
   },
@@ -16634,7 +16344,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 4,
+      latestMinor: 3,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -16648,7 +16358,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         3: {
           contract: epicStatusSubscribeV13,
         },
-        4: { contract: epicStatusSubscribeV14 },
       },
     },
   },
@@ -16666,7 +16375,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // position on `doc`, `docUpdate` and `docAck`. Producers gate each
       // addition on the negotiated minor. @1.6 lets the client state the
       // minimum chain position it needs on the established subscription.
-      latestMinor: 7,
+      latestMinor: 6,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16689,24 +16398,22 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         6: {
           contract: artifactSubscribeV16,
         },
-        7: { contract: artifactSubscribeV17 },
       },
     },
   },
   "canvas.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 0,
       versions: {
         0: {
           contract: canvasSubscribeV10,
         },
-        1: { contract: canvasSubscribeV11 },
       },
     },
   },
   "terminal.subscribe": {
     1: {
-      latestMinor: 9,
+      latestMinor: 8,
       versions: {
         0: {
           contract: terminalSubscribeV10,
@@ -16735,7 +16442,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         8: {
           contract: terminalSubscribeV18,
         },
-        9: { contract: terminalSubscribeV19 },
       },
     },
   },
@@ -16767,7 +16473,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     1: {
       // `1.1` adds `relaunchOnHostRestart` to the snapshot/status headers;
       // `1.0` is pinned to the shipped pre-relaunch command shape.
-      latestMinor: 2,
+      latestMinor: 1,
       versions: {
         0: {
           contract: managedCommandSubscribeOutputV10,
@@ -16775,7 +16481,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         1: {
           contract: managedCommandSubscribeOutputV11,
         },
-        2: { contract: managedCommandSubscribeOutputV12 },
       },
     },
   },
@@ -16933,18 +16638,17 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   },
   "simulator.stream": {
     1: {
-      latestMinor: 1,
+      latestMinor: 0,
       versions: {
         0: {
           contract: simulatorStreamV10,
         },
-        1: { contract: simulatorStreamV11 },
       },
     },
   },
   "git.subscribeStatus": {
     1: {
-      latestMinor: 4,
+      latestMinor: 3,
       versions: {
         0: {
           contract: gitSubscribeStatusV10,
@@ -16970,13 +16674,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         3: {
           contract: gitSubscribeStatusV13,
         },
-        4: { contract: gitSubscribeStatusV14 },
       },
     },
   },
   // Additive stream, deliberately absent from every released host: a client
-  // whose open is rejected as an unknown method falls back to the unary
-  // `workspace.listFileTree` snapshot (see the contract's degrade note).
+  // whose open is rejected as an unknown method shows the file explorer as
+  // unavailable (see the contract's degrade note).
   "workspace.subscribeFileList": {
     1: {
       latestMinor: 0,
@@ -16990,7 +16693,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   // Asset preview stream for the workspace file tile - no-degrade rationale in `asset-stream.ts`'s file-level doc. 1.1 adds PDF, 1.2 adds Word `.docx`.
   "workspace.streamAsset": {
     1: {
-      latestMinor: 3,
+      latestMinor: 2,
       versions: {
         0: {
           contract: workspaceStreamAssetV10,
@@ -17000,9 +16703,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         },
         2: {
           contract: workspaceStreamAssetV12,
-        },
-        3: {
-          contract: workspaceStreamAssetV13,
         },
       },
     },
@@ -17175,7 +16875,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // released floor - that list is fail-closed on the name set.
   "host.communicationGraph.subscribe": {
     1: {
-      latestMinor: 2,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostCommunicationGraphCloudFeedSubscribeV10,
@@ -17183,7 +16883,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         1: {
           contract: hostCommunicationGraphCloudFeedSubscribeV11,
         },
-        2: { contract: hostCommunicationGraphCloudFeedSubscribeV12 },
       },
     },
   },
@@ -17236,10 +16935,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
   // chat row, optional keys a @1.8 subscriber's schema strips. @1.10 adds the
   // bot's description and @1.11 the external conversation of a thread, each an
-  // optional key an older subscriber's schema strips.
+  // optional key an older subscriber's schema strips. @1.12 states each row's
+  // transfer watermark and has every `remove` name the whole chat identity it
+  // ends, with the `moved` reason.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17251,6 +16952,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         9: { contract: hostChatRecordsSubscribeV19 },
         10: { contract: hostChatRecordsSubscribeV110 },
         11: { contract: hostChatRecordsSubscribeV111 },
+        12: { contract: hostChatRecordsSubscribeV112 },
       },
     },
   },
@@ -17420,6 +17122,16 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
+  "epic.create.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicCreateIntentSubscribeV10,
+        },
+      },
+    },
+  },
   "speech.dictate": {
     1: {
       latestMinor: 0,
@@ -17447,12 +17159,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   },
   "pr.subscribeDetail": {
     1: {
-      latestMinor: 1,
+      latestMinor: 0,
       versions: {
         0: {
           contract: prSubscribeDetailV10,
         },
-        1: { contract: prSubscribeDetailV11 },
       },
     },
   },
@@ -17465,62 +17176,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
-  // `bot.subscribe` and `bot.listChanged` stay
-  // registered because released hosts advertise them on `/stream`. No client
-  // in this tree opens them. See `bot/contracts.ts`.
-  "bot.subscribe": {
-    1: {
-      // @1.1 says why a session failed or parked (`reason`, T69); @1.0 stays
-      // bound to its frozen frames so an older peer's re-parse strips it.
-      // @1.2 names the chats subscribed to the person's notification feed
-      // (`notificationSubscriptions`, T84); @1.1 is frozen without it.
-      // @1.3 says where each task came from (`spun`, `label`,
-      // `originRequestId`, `createdByChatId`, T82); @1.2 and earlier bind
-      // the task entry frozen without them.
-      // @1.4 carries when each notification subscription started (`since`);
-      // @1.3 is frozen without it.
-      // @1.5 carries what each task's agents wait on a person for
-      // (`inputNeeded`) and the subscriber's own card actions in flight
-      // (`surfaceActions`, T89); @1.4 is frozen without them.
-      // @1.6 lets a failed turn's reason offer `update-provider` (T71);
-      // @1.1-@1.5 bind activity frozen without it, and the host sends
-      // `none` in its place below 1.6.
-      latestMinor: 6,
-      versions: {
-        0: {
-          contract: botSubscribeV10,
-        },
-        1: {
-          contract: botSubscribeV11,
-        },
-        2: {
-          contract: botSubscribeV12,
-        },
-        3: {
-          contract: botSubscribeV13,
-        },
-        4: {
-          contract: botSubscribeV14,
-        },
-        5: {
-          contract: botSubscribeV15,
-        },
-        6: {
-          contract: botSubscribeV16,
-        },
-      },
-    },
-  },
-  "bot.listChanged": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botListChangedV10,
-        },
-      },
-    },
-  },
   "drafts.subscribe": {
     1: {
       latestMinor: 1,
@@ -17575,7 +17230,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 59,
+      latestMinor: CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17833,7 +17488,30 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR]: {
           contract: chatSubscribeV158,
         },
-        59: { contract: chatSubscribeV159 },
+        // @1.59: a send to the person's `nextSteps` (stripped below).
+        [CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR]: {
+          contract: chatSubscribeV159,
+        },
+        // @1.60: held records on `loadRange`; record tags and omissions on
+        // `range` (a request without `held` gets every record whole).
+        [CHAT_SUBSCRIBE_HELD_RECORDS_MINOR]: {
+          contract: chatSubscribeV160,
+        },
+        // @1.61: a host-written card's `skillChange` (no such card below).
+        [CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR]: {
+          contract: chatSubscribeV161,
+        },
+        [CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR]: {
+          contract: chatSubscribeV162,
+        },
+        // @1.63: per-subscriber `chatRole`, `accessVerdict` and `publication`, and `accessPublicationChanged` (stripped/dropped below).
+        [CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR]: {
+          contract: chatSubscribeV163,
+        },
+        // @1.64: revisioned live `history` fact, `chatHistoryChanged` and `retryHistoryBackfill`.
+        [CHAT_SUBSCRIBE_HISTORY_FACT_MINOR]: {
+          contract: chatSubscribeV164,
+        },
       },
     },
   },

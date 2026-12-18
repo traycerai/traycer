@@ -75,7 +75,7 @@ vi.mock(
 const CHAT_ID = "chat-1";
 const OTHER_CHAT_ID = "chat-2";
 
-/** Files changed and Background are pills; Active agents stays a full row. */
+/** Files changed and Background are pills; Workers stays a full row. */
 const PILL_SECTIONS: ReadonlyArray<ChatDockSection> = [
   "filesChanged",
   "background",
@@ -218,18 +218,15 @@ function DockHarnessWithBackground(props: {
             backgroundSessionStopPending={false}
             activeTurnStatus="running"
             canAct
-            queueResumeRequested={false}
-            queueKeepPausedRequested={false}
             readOnly={false}
             editingQueueItemId={null}
             topSpacing="normal"
             scrollRegionMaxHeightClass="max-h-96"
-            onQueuePause={() => null}
-            onQueueResume={() => null}
             onQueueEdit={() => undefined}
             onQueueCancel={() => undefined}
             onQueueAbortSteer={() => undefined}
             onQueueReorder={() => undefined}
+            onQueueLegacyResume={null}
             onQueueSteerNow={() => undefined}
             onBackgroundItemClick={() => undefined}
             onBackgroundItemStop={() => null}
@@ -638,6 +635,7 @@ describe("the attached panel's motion", () => {
     // other assertion in this file reads.
     const slot = screen.getByTestId("chat-dock-attached-panel-slot");
     expect(slot.getAttribute("data-panel-leaving")).toBe("true");
+    expect(slot.hasAttribute("inert")).toBe(true);
     expect(livePanelSections()).toEqual([]);
     // The collapsing copy keeps the SHAPE it had. Every panel reads the dock's
     // one context to decide whether it draws a collapsible header, so without

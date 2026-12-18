@@ -11,13 +11,13 @@ import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const KNOWN_AGENT_ID = "be923cf0-e487-4572-b76b-8c70cf6136dd";
 const KNOWN_ROLE_CLAIM_ID = "e901561e-f565-461f-8f45-b9bd1c3dd07d";
@@ -59,7 +59,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
         hostId: "host-1",
       },
     ],
-    useEpicChatHarnessId: () => null,
   };
 });
 
@@ -84,10 +83,6 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   }),
 }));
 
-vi.mock("@/hooks/runner/use-runner-feature-settings-query", () => ({
-  useAgentRolesEnabled: () => true,
-}));
-
 const COMPLETE_BLOCK = [
   "<TRAYCER_NEXT_STEPS>",
   "Implementation is complete.",
@@ -96,15 +91,6 @@ const COMPLETE_BLOCK = [
   "- [ ] Review the changed files with /review-files",
   "</TRAYCER_NEXT_STEPS>",
 ].join("\n");
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 let epicHandle: OpenedStoreForTest;
 
@@ -134,34 +120,10 @@ describe("TextSegment next steps rendering", () => {
     epicHandle = openStoreForTest({
       epicId: "epic-1",
       userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       // Explicit: `null` means this suite never writes, so a write in
       // one that said so fails rather than resolving quietly.
       writeCommand: null,
-    });
-    epicHandle.store.setState({
-      agentRoles: {
-        byAgentId: {
-          [KNOWN_AGENT_ID]: [
-            {
-              claimId: KNOWN_ROLE_CLAIM_ID,
-              agentId: KNOWN_AGENT_ID,
-              userId: "user-1",
-              role: "Master of Ceremonies",
-              scope: "Celebration",
-              claimedAt: 1,
-            },
-          ],
-        },
-      },
     });
     // The chip matches the task's chats from the list and the projection's
     // chats, and the tree records only join a chat the projection holds: the
@@ -412,7 +374,7 @@ describe("TextSegment next steps rendering", () => {
     expect(screen.queryByText(KNOWN_AGENT_ID)).toBeNull();
   });
 
-  it("resolves unique UUID prefixes for agents and role claims", () => {
+  it("resolves agent prefixes and leaves old claim ids as text", () => {
     render(
       <TextSegment
         findUnitId={null}
@@ -431,35 +393,10 @@ describe("TextSegment next steps rendering", () => {
         .getByRole("button", { name: "Planning Agent" })
         .getAttribute("data-agent-reference"),
     ).toBe(KNOWN_AGENT_ID);
-    const roleReferences = screen.getAllByRole("button", {
-      name: "Master of Ceremonies",
-    });
-    expect(roleReferences).toHaveLength(2);
-    for (const reference of roleReferences) {
-      expect(reference.getAttribute("data-agent-reference")).toBe(
-        KNOWN_AGENT_ID,
-      );
-      expect(reference.getAttribute("data-role-claim-reference")).toBe(
-        KNOWN_ROLE_CLAIM_ID,
-      );
-    }
-    fireEvent.click(roleReferences[0]);
-    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
-      expect.objectContaining({
-        node: expect.objectContaining({
-          id: KNOWN_AGENT_ID,
-          name: "Planning Agent",
-          type: "chat",
-          hostId: "host-1",
-        }) as EpicCanvasTileRef,
-        target: { epicId: "epic-1" },
-        // The chip is a button, so it pins the tile.
-        gesture: "explicit",
-      }),
-      "user",
-    );
-    expect(screen.queryByText(KNOWN_ROLE_CLAIM_ID)).toBeNull();
-    expect(screen.queryByText(KNOWN_ROLE_CLAIM_ID.slice(0, 8))).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Master of Ceremonies" }),
+    ).toBeNull();
+    expect(screen.getByText(KNOWN_ROLE_CLAIM_ID)).toBeDefined();
   });
 
   it("leaves ambiguous UUID prefixes as plain text", () => {

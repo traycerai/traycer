@@ -29,10 +29,9 @@ import {
   releasePointer,
 } from "../support/layout-editor/input.ts";
 import {
-  HOST_ROWS,
   collapsedReadingsProblems,
-  hostMenuProblems,
-  openHostMenu,
+  accountMenuProblems,
+  openAccountMenu,
   readReadings,
   readingPopoverProblems,
   readingsRowProblems,
@@ -240,6 +239,19 @@ async function eventuallyValue<T>(
     .toBe(true);
   if (seen.value === null) throw new Error(`${what} was never drawn`);
   return seen.value;
+}
+
+/**
+ * A window short enough that the strip's flat list of rows overflows: by the
+ * half row a case scrolls out of it, and the room to scroll it there.
+ */
+const SHORT_WINDOW_HEIGHT = 300;
+
+/** How far the strip's list scrolls: its content past its own height. */
+async function listOverflow(page: Page): Promise<number> {
+  return page.evaluate<number>(
+    `(() => { const list = document.querySelector(${JSON.stringify(STRIP_LIST)}); return list.scrollHeight - list.clientHeight; })()`,
+  );
 }
 
 /** Scrolls the strip's list to its end and waits for it to settle there. */
@@ -1102,9 +1114,8 @@ const STRIP_TOP_PROBE = `(() => {
       badgeRadius: badge === null ? null : getComputedStyle(badge).borderTopLeftRadius,
     };
   });
-  const HOLDERS = ["side-strip-list-controls", "side-strip-title-band-controls", "side-strip-list-controls-below-band"];
+  const HOLDERS = ["side-strip-list-controls", "side-strip-title-band-controls"];
   const CONTROLS = [
-    ["environments", "task-list-environment-switcher"],
     ["bell", "notifications-bell"],
     ["history", "history-button"],
     ["toggle", "side-tab-strip-collapse"],
@@ -1116,7 +1127,7 @@ const STRIP_TOP_PROBE = `(() => {
     const holder = HOLDERS.find((holderId) => node.closest('[data-testid="' + holderId + '"]') !== null) ?? "none";
     controls.push({ name, rect: box(node), holder });
   }
-  // Back and forward, by name: the band keeps them when it holds one group.
+  // Back and forward, by name.
   for (const [name, label] of [["back", "Go back"], ["forward", "Go forward"]]) {
     const node = strip.querySelector('button[aria-label="' + label + '"]');
     if (node === null) continue;
@@ -1430,9 +1441,8 @@ async function hairlineContrast(
 }
 
 /**
- * Each row of the list's controls - the one row, or the title band and the
- * row below it - keeps its controls on one centre line, and the controls end
- * where the rows do.
+ * The list's controls - in their one row, or in the title band - keep one
+ * centre line, and the controls end where the rows do.
  */
 function controlsRowProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
@@ -2204,9 +2214,8 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
   await waitForFiniteAnimations(page);
   const violations = violationLog();
   const rail = await page.evaluate<RailGroupRead | null>(RAIL_GROUP_PROBE);
-  // The shipped rail stacks Bots with Artifacts, and Terminals with Browsers
-  // (and Simulators where a task has one): the case is about the group that
-  // holds Artifacts, whichever others the rail draws.
+  // The shipped rail stacks Bots with Artifacts and Browsers with Simulators.
+  // This case is about the group that holds Artifacts.
   checkArtifactsGroupCount(violations, rail);
 
   // Opening a row's disclosure selects its region (`toggleRow`), and the
@@ -2545,14 +2554,12 @@ test.describe("the shell with the panel loaded on the left", () => {
 
   test("a row cut by the list's edge is a plain active row, and joins again once wholly back in view", async () => {
     const page = getPage();
-    await setWindowHeight(page, 340);
+    await setWindowHeight(page, SHORT_WINDOW_HEIGHT);
     await settleShell(page);
-    const overflow = await page.evaluate<number>(
-      `(() => { const list = document.querySelector(${JSON.stringify(STRIP_LIST)}); return list.scrollHeight - list.clientHeight; })()`,
-    );
+    const overflow = await listOverflow(page);
     expect(
       overflow,
-      `the row list does not overflow at 340px (${String(overflow)}px), so the scrolled-out case is not measured`,
+      `the row list does not overflow at ${String(SHORT_WINDOW_HEIGHT)}px (${String(overflow)}px), so the scrolled-out case is not measured`,
     ).toBeGreaterThanOrEqual(40);
     // Half of the active row past the list's bottom edge, beside the foot.
     await page.evaluate(`(() => {
@@ -2723,8 +2730,13 @@ test.describe("the shell with the panel loaded on the left", () => {
     // The panel on the far side, so no tile is joined.
     await probe(page, 'setSidebarSide("right")');
     await setIndicators(page, RAIL_INDICATORS);
-    await setWindowHeight(page, 420);
+    await setWindowHeight(page, SHORT_WINDOW_HEIGHT);
     await settleShell(page);
+    const overflow = await listOverflow(page);
+    expect(
+      overflow,
+      `the row list does not overflow at ${String(SHORT_WINDOW_HEIGHT)}px (${String(overflow)}px), so its scrolled edge is not measured`,
+    ).toBeGreaterThan(0);
     await scrollListToEnd(page);
     // The task list: Zeta's row, the list's last, takes the working mark its
     // agents give it, drawn whole inside the list at its scrolled edge. (The
@@ -2858,32 +2870,16 @@ test.describe("the shell with the panel loaded on the left", () => {
     await assertDividerRowDrags(getPage());
   });
 
-  test("the account menu opens on one click toward the content, inside the window and no wider than 256px, and a long offline host name is readable in full from its tooltip", async () => {
+  test("the account menu opens on one click toward the content, inside the window and no wider than 256px", async () => {
     const page = getPage();
-    await openHostMenu(page);
+    await openAccountMenu(page);
     expect(
-      await hostMenuProblems(page, "right"),
+      await accountMenuProblems(page, "right"),
       "G4: the account menu on a left strip",
     ).toEqual([]);
-    // The disabled offline row still exposes its truncated name on hover.
-    const offline = HOST_ROWS[1];
-    const row = page.getByTestId(`user-menu-host-option-${offline.hostId}`);
-    await expect(row).toHaveAttribute("aria-disabled", "true");
-    await expect(row.getByText("offline", { exact: true })).toBeVisible();
-    await row.hover();
-    await expect(
-      page.getByRole("tooltip").filter({ hasText: offline.fullName }),
-    ).toHaveText(offline.fullName);
-    const online = HOST_ROWS[0];
-    await page.getByTestId(`user-menu-host-option-${online.hostId}`).hover();
-    await expect(
-      page.getByRole("tooltip").filter({ hasText: online.fullName }),
-    ).toContainText(online.fullName);
-    await moveTo(page, 1, 1);
-    await waitUntil(
-      page,
-      `document.querySelector('[role="tooltip"]') === null`,
-    );
+    const menu = page.getByTestId("user-menu-content");
+    await expect(menu.getByTestId("user-menu-manage-hosts")).toBeVisible();
+    await expect(menu.getByRole("menuitemradio")).toHaveCount(0);
     await pressKey(page, "Escape");
     await waitUntil(
       page,
@@ -3021,9 +3017,9 @@ test.describe("the shell with the panel loaded on the right", () => {
       sidebar: "right",
       collapsed: false,
     });
-    await openHostMenu(page);
+    await openAccountMenu(page);
     expect(
-      await hostMenuProblems(page, "left"),
+      await accountMenuProblems(page, "left"),
       "G4: the account menu on a right strip",
     ).toEqual([]);
     await waitUntil(

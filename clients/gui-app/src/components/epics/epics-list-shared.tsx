@@ -221,8 +221,8 @@ export function EpicsListFilteringLoading(): ReactNode {
 }
 
 /**
- * Shown when a host filter is active but the serving peer cannot apply it, so
- * the rows were withheld. Deliberately NOT an empty-history message: the
+ * Shown when a host filter is active but the cloud page came back without
+ * applying it, so the rows were withheld. Deliberately NOT an empty-history message: the
  * account's tasks exist, this client just declined to show a list it could not
  * honestly call filtered.
  */
@@ -235,10 +235,7 @@ export function EpicsListChatHostFilterUnsupported(): ReactNode {
       <p className="font-medium text-foreground">
         Can&apos;t filter by host here
       </p>
-      <p className="max-w-full">
-        This host is running a version that doesn&apos;t support the host
-        filter. Update it, or clear the host filter to see your tasks.
-      </p>
+      <p className="max-w-full">Clear the host filter to see your tasks.</p>
     </div>
   );
 }

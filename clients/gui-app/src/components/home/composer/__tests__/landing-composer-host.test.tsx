@@ -1,3 +1,4 @@
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 // Install the composer mocks before loading the editor and draft stores.
 import {
   distinctPngBytes,
@@ -41,12 +42,18 @@ import {
   applyLandingDraftDesktopProjection,
   applyLandingHostDocuments,
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
   landingDraftRememberSynced,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import {
+  browserLandingDraftKey,
+  installBrowserDraftOwner,
+} from "@/stores/home/__tests__/browser-draft-storage.fixture";
+import {
+  editorOf,
+  typeInto,
+} from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { DraftSurfaceProvider } from "@/providers/draft-surface-provider";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
@@ -159,7 +166,6 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
           route: "relay" as const,
         },
       ],
-      savedPick: "host-test",
       readyComputers: ["host-test"],
     });
     const draftId = useLandingDraftStore.getState().createDraft(null);
@@ -253,7 +259,7 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
     expect(mocks.submit).not.toHaveBeenCalled();
 
     // Pool connects while the local host is still booting: Start page remains
-    // awaiting its local host, so the real editor stays mounted (not PoolComposerActions).
+    // awaiting its local host, so the real editor waits for it.
     act(() => {
       authority.openPool();
     });
@@ -330,19 +336,12 @@ describe("a new task's Start a factory idea (real editor)", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: "host-test",
       readyComputers: ["host-test"],
     });
     const draftId = useLandingDraftStore.getState().createDraft(null);
     if (intro !== null) {
       useLandingDraftStore.getState().setDraftIntro(draftId, {
         kind: intro,
-        environment: {
-          id: "personal",
-          bucket: "personal",
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: null,
         openedAt: 1,
         accountId: null,
@@ -456,7 +455,6 @@ describe("mounted landing editor host body updates", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: "host-test",
       readyComputers: ["host-test"],
       pool: "ready",
     });
@@ -540,10 +538,10 @@ describe("mounted landing editor host body updates", () => {
     expect(useSelectionAuthorityStore.getState().effectiveHostId).not.toBe(
       "host-test",
     );
-    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(screen.getByTestId("composer-editor")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
+      screen.queryByRole("button", { name: "Connect a computer" }),
+    ).toBeNull();
     expect(runtime.attached()).toBe(true);
 
     const intermediateC = landingDocument(
@@ -575,22 +573,18 @@ describe("mounted landing editor host body updates", () => {
     focusSentinel.focus();
     try {
       mocks.deferEditorReady = false;
-      mocks.deferredEditorReady = null;
       mocks.projectHostDraftFocus.mockClear();
       expect(document.activeElement).toBe(focusSentinel);
       act(() => {
         authority.connectComputer("host-test");
-      });
-      await act(async () => {
-        expect(await authority.activate("host-test")).toEqual({ ok: true });
-      });
-      act(() => {
-        authority.finishReturnDamping();
+        authority.succeedDial("host-test");
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       });
       expect(authority.snapshot()).toMatchObject({
         servingPeer: { kind: "computer", hostId: "host-test" },
         effectiveHostId: "host-test",
       });
+      act(() => mocks.deferredEditorReady?.());
       await waitForEditorReady();
       const projectionFocus = mocks.projectHostDraftFocus.mock.calls.at(0);
       if (projectionFocus === undefined)
@@ -638,17 +632,13 @@ describe("mounted landing editor host body updates", () => {
       act(() => {
         authority.goCold("host-test");
       });
-      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
       focusSentinel.focus();
       mocks.projectHostDraftFocus.mockClear();
       act(() => {
         authority.connectComputer("host-test");
-      });
-      await act(async () => {
-        expect(await authority.activate("host-test")).toEqual({ ok: true });
-      });
-      act(() => {
-        authority.finishReturnDamping();
+        authority.succeedDial("host-test");
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       });
       expect(authority.snapshot()).toMatchObject({
         servingPeer: { kind: "computer", hostId: "host-test" },
@@ -678,7 +668,7 @@ describe("mounted landing editor host body updates", () => {
     }
   });
 
-  it("returns to the ordinary editor without a host projection", async () => {
+  it("keeps the ordinary editor through a pool return without a host projection", async () => {
     resetDraftMirrorCoordinatorForTests();
     bindLandingAdoptionHost("host-test");
     mocks.followEffectivePlacement = true;
@@ -691,7 +681,6 @@ describe("mounted landing editor host body updates", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: "host-test",
       readyComputers: ["host-test"],
       pool: "ready",
     });
@@ -725,9 +714,9 @@ describe("mounted landing editor host body updates", () => {
       throw new Error("expected the retained draft runtime");
     expect(runtime.pendingHostProjection()).toBeNull();
     expect(runtime.hasPendingRecovery()).toBe(false);
-    expect(runtime.store.getState().selection).toBeNull();
+    const selection = runtime.store.getState().selection;
 
-    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    const editor = screen.getByTestId("composer-editor");
     expect(
       useLandingDraftStore
         .getState()
@@ -740,12 +729,8 @@ describe("mounted landing editor host body updates", () => {
     try {
       act(() => {
         authority.connectComputer("host-test");
-      });
-      await act(async () => {
-        expect(await authority.activate("host-test")).toEqual({ ok: true });
-      });
-      act(() => {
-        authority.finishReturnDamping();
+        authority.succeedDial("host-test");
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       });
       expect(authority.snapshot()).toMatchObject({
         servingPeer: { kind: "computer", hostId: "host-test" },
@@ -753,6 +738,8 @@ describe("mounted landing editor host body updates", () => {
       });
 
       await waitForEditorReady();
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(runtime.store.getState().selection).toEqual(selection);
       expect(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
       expect(runtime.pendingHostProjection()).toBeNull();
       act(() => draftRuntimeRegistry.flush(draftId));
@@ -781,7 +768,6 @@ describe("mounted landing editor host body updates", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: "host-test",
       readyComputers: ["host-test"],
       pool: "ready",
     });
@@ -886,35 +872,33 @@ describe("mounted landing editor host body updates", () => {
     act(() => {
       authority.goCold("host-test");
     });
-    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(screen.getByTestId("composer-editor")).toBeTruthy();
 
     const focusSentinel = document.createElement("button");
     document.body.appendChild(focusSentinel);
     focusSentinel.focus();
     try {
       mocks.deferEditorReady = false;
-      mocks.deferredEditorReady = null;
       mocks.projectHostDraftFocus.mockClear();
       act(() => {
         authority.connectComputer("host-test");
+        authority.succeedDial("host-test");
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       });
-      await act(async () => {
-        expect(await authority.activate("host-test")).toEqual({ ok: true });
-      });
-      act(() => {
-        authority.finishReturnDamping();
-      });
+      act(() => mocks.deferredEditorReady?.());
       await waitForEditorReady();
-      await waitFor(() => {
-        expect(
-          desktopUpdate.mock.calls.filter(([patch]) =>
-            patch.landingDraftEdits?.some(
-              (edit) =>
-                edit.kind === "confirm-recovery" && edit.draftId === draftId,
-            ),
+      // Desktop also includes the pending confirmation in subsequent field edits.
+      const confirmations = () =>
+        new Set(
+          desktopUpdate.mock.calls.flatMap(
+            ([patch]) =>
+              patch.landingDraftEdits?.filter(
+                (edit) =>
+                  edit.kind === "confirm-recovery" && edit.draftId === draftId,
+              ) ?? [],
           ),
-        ).toHaveLength(1);
-      });
+        );
+      await waitFor(() => expect(confirmations().size).toBe(1));
       expect(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
       expect(runtime.store.getState().contentRevision).toBe(recoveryRevision);
       expect(runtime.pendingHostProjection()).toBeNull();
@@ -934,17 +918,13 @@ describe("mounted landing editor host body updates", () => {
       act(() => {
         authority.goCold("host-test");
       });
-      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
       focusSentinel.focus();
       mocks.projectHostDraftFocus.mockClear();
       act(() => {
         authority.connectComputer("host-test");
-      });
-      await act(async () => {
-        expect(await authority.activate("host-test")).toEqual({ ok: true });
-      });
-      act(() => {
-        authority.finishReturnDamping();
+        authority.succeedDial("host-test");
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       });
       await waitForEditorReady();
       act(() => draftRuntimeRegistry.flush(draftId));
@@ -961,16 +941,7 @@ describe("mounted landing editor host body updates", () => {
         syncedGeneration: recovered.generation,
       });
       expect.soft(nextWrite).toEqual(firstReturnWrite);
-      expect
-        .soft(
-          desktopUpdate.mock.calls.filter(([patch]) =>
-            patch.landingDraftEdits?.some(
-              (edit) =>
-                edit.kind === "confirm-recovery" && edit.draftId === draftId,
-            ),
-          ),
-        )
-        .toHaveLength(1);
+      expect.soft(confirmations().size).toBe(1);
       expect.soft(mocks.projectHostDraftFocus).not.toHaveBeenCalled();
       expect
         .soft(runtime.store.getState().contentRevision)
@@ -1039,6 +1010,7 @@ describe("mounted landing editor host body updates", () => {
   it("projects a failed-save batch body before the next edit", async () => {
     resetDraftMirrorCoordinatorForTests();
     bindLandingAdoptionHost("host-test");
+    installBrowserDraftOwner(crypto.randomUUID());
     const draftId = "mounted-landing-batch-storage-retry";
     const bodyA = typed("body before host update");
     const bodyB = typed("accepted host body");
@@ -1064,10 +1036,11 @@ describe("mounted landing editor host body updates", () => {
     const originalSetItem = window.localStorage.setItem.bind(
       window.localStorage,
     );
+    const draftStorageKey = browserLandingDraftKey();
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
     let refusedWrite = false;
     setItemSpy.mockImplementation((key, value) => {
-      if (key === LANDING_DRAFT_PERSIST_KEY && !refusedWrite) {
+      if (key === draftStorageKey && !refusedWrite) {
         refusedWrite = true;
         throw storageFailure;
       }
@@ -1088,7 +1061,7 @@ describe("mounted landing editor host body updates", () => {
       ).toMatchObject({ hostRevision: 2, content: bodyB, generation: 0 });
       await waitFor(() => expect(editorDocument()).toEqual(bodyB));
 
-      await userEvent.type(editor, " typed");
+      typeInto(editor, " typed");
       act(() => draftRuntimeRegistry.flush(draftId));
       const visibleDocument = editorDocument();
       expect(

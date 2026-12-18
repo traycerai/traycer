@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
   afterEach,
@@ -13,6 +14,7 @@ import {
   defineRpcContract,
   defineVersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   createRequestContext,
   identityFromAuthenticatedUser,
@@ -451,7 +453,7 @@ describe("HostClient", () => {
     expect(events).toEqual([]);
   });
 
-  it("coalesces recovery bursts across wiring cooldowns while unannounced sweeps bypass the time gate", async () => {
+  it("coalesces staggered recovery reports while unannounced sweeps bypass the time gate", async () => {
     vi.useFakeTimers();
     try {
       const { client, invalidator, events } = buildHostClientWithMock();
@@ -487,12 +489,8 @@ describe("HostClient", () => {
     try {
       const { client, invalidator, events } = buildHostClientWithMock();
 
-      // The production shape the older cases miss: every wiring in this suite
-      // reports in the same synchronous tick, so a purely-microtask merge
-      // would satisfy them. A window runs a dozen or more stream clients and
-      // each one's recovery cooldown fires on its own timer, so the reports
-      // land in separate macrotasks - which is what the time-gated leading
-      // edge, not the microtask merge, is holding to one call.
+      // Each socket can report recovery in its own macrotask, after the
+      // previous report's microtask has already delivered a sweep.
       for (let i = 0; i < 5; i += 1) {
         client.notifyHostAvailabilityRecovered("mock-local", "reconnect");
         await vi.advanceTimersByTimeAsync(0);
@@ -907,6 +905,78 @@ describe("HostClient", () => {
       return requester.requestAsVersion("host.ping", {}, keyedOptions);
     };
     expectTypeOf(keyedCall).returns.toEqualTypeOf<Promise<{ pong: true }>>();
+  });
+
+  it("cleans up binding, context, and dispatch abort listeners after each request", async () => {
+    const { client, requester, messenger } = buildHostClientWithMock();
+    const context = makeContext("user-1", "tok-1");
+    client.setRequestContext(context);
+    const binding = client
+      .getAuthorityRegistry()
+      .capture(mockLocalHostEntry, mockLocalHostEntry);
+    const dispatch = new AbortController();
+    const signals = [binding.abortSignal, context.abortSignal, dispatch.signal];
+    const listenerCounts = () =>
+      signals.map((signal) => getEventListeners(signal, "abort").length);
+    const baseline = listenerCounts();
+    const options = {
+      idempotencyKey: null,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      signal: undefined,
+      dispatchSignal: dispatch.signal,
+    };
+
+    await requester.requestWithOptions("host.ping", {}, options);
+    // Wait for the next dispatch. The preceding waiter resolves before its
+    // job's finally block drains the queue.
+    const started = Promise.withResolvers<void>();
+    messenger.setHandlers({
+      "host.ping": () => {
+        started.resolve();
+        return new Promise<never>(() => {});
+      },
+    });
+    const active = requester.requestWithOptions("host.ping", {}, options);
+    await started.promise;
+    expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+
+    dispatch.abort("cleared");
+    expect(messenger.calls.at(-1)?.authority.abortSignal.reason).toBe(
+      "cleared",
+    );
+    expect(listenerCounts()).toEqual(baseline);
+    await expect(active).rejects.toBeInstanceOf(HostRequestAbortedError);
+  });
+
+  it("cleans up a caller listener when the dispatch guard throws synchronously", async () => {
+    const { client, requester, messenger } = buildHostClientWithMock();
+    client.setRequestContext(makeContext("user-1", "tok-1"));
+    const signal = new AbortController().signal;
+    const baseline = getEventListeners(signal, "abort").length;
+    const guardError = new Error("dispatch guard failed");
+    guardHostDispatch(signal, () => {
+      throw guardError;
+    });
+    const options = {
+      idempotencyKey: null,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      signal,
+      dispatchSignal: signal,
+    };
+
+    await expect(
+      requester.requestWithOptions("host.ping", {}, options),
+    ).rejects.toBe(guardError);
+    expect(getEventListeners(signal, "abort").length).toBe(baseline);
+
+    guardHostDispatch(signal, () => true);
+    await expect(
+      requester.requestWithOptions("host.ping", {}, options),
+    ).resolves.toEqual({ pong: true });
+    expect(messenger.calls).toHaveLength(1);
+    client.dispose();
   });
 
   it("drops a canceled dispatch still waiting for its turn in a FIFO", async () => {

@@ -45,7 +45,7 @@ export function negotiate(minor: number): void {
 
 /** The bot's conversation with one bubble to the person, on `chat.subscribe` 1.`minor`. */
 export async function botConversation(minor: number): Promise<void> {
-  await openTile(undefined, PLAIN);
+  await openTile({ version: 1, state: "new" }, PLAIN);
   negotiate(minor);
   emitMessages([opening(), botSend()]);
   await settleLegendList();
@@ -61,6 +61,5 @@ export function reactButton(): HTMLElement | null {
 export function openPicker(): void {
   const button = reactButton();
   if (button === null) throw new Error("expected the React button");
-  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
-  fireEvent.pointerDown(button, { button: 0, ctrlKey: false });
+  fireEvent.click(button);
 }

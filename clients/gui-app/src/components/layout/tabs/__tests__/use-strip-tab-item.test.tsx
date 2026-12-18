@@ -88,6 +88,7 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const titleRequesterState = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -322,17 +323,7 @@ function registerChatWaitingOnApproval(): void {
   const epic = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => epic);
@@ -361,6 +352,7 @@ function registerChatWaitingOnApproval(): void {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       }),
@@ -576,7 +568,7 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(contextMenus[0]?.clientX).toBe(12);
     expect(contextMenus[0]?.clientY).toBe(34);
     vi.useRealTimers();
-    expect(await screen.findByText("Pin Task in History")).toBeDefined();
+    expect(await screen.findByText("Pin")).toBeDefined();
   });
 
   it("renames through Edit Title and commits on the epic's write path", async () => {

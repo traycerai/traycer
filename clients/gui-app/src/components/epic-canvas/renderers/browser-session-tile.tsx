@@ -1,11 +1,10 @@
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import { useConsumeBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
-import { use, useCallback, useMemo } from "react";
-import { TaskPresentationContext } from "@/lib/registries/task-presentation";
+import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import {
   BrowserTabTile,
-  type BrowserTabTileProps,
   PendingBrowserTabTile,
 } from "@/components/browser-tile/browser-tab-tile";
 import type {
@@ -21,6 +20,7 @@ import type { TileOpenTarget } from "@/lib/canvas/tile-open/intent";
 import { convertBrowserTabToPip } from "@/lib/browser-view/pip/pip-store";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import type {
@@ -30,7 +30,6 @@ import type {
 import { claimHostedPaneActivationFocus } from "@/components/epic-canvas/pane-activation";
 
 interface BrowserSessionTileProps {
-  readonly opening?: BrowserTabTileProps["opening"];
   readonly node: BrowserSessionTileRef;
   readonly viewTabId: string;
   readonly paneId: string;
@@ -81,7 +80,6 @@ function ResolvedBrowserSessionTile(
   },
 ) {
   const visible = useTileBodyVisible();
-  const selected = use(TaskPresentationContext) !== undefined;
   const focused = usePaneFocused();
   useConsumeBrowserAttention(
     {
@@ -90,7 +88,7 @@ function ResolvedBrowserSessionTile(
       sessionId: props.node.sessionId,
       tabId: props.node.tabId,
     },
-    props.opening?.enabled !== false && props.isActive && visible && focused,
+    props.isActive && visible && focused,
   );
   const closeCanvasTile = useCloseCanvasTileWithNestedFocus(
     props.viewTabId,
@@ -170,6 +168,7 @@ function ResolvedBrowserSessionTile(
       url: string,
       disposition: "foreground" | "background",
       provenance: NestedFocusProvenance,
+      select: BrowserLinkSelection,
     ) => {
       if (
         browserSessions === null ||
@@ -179,13 +178,16 @@ function ResolvedBrowserSessionTile(
         toast.error(browserSessionsRefusal(browserSessions));
         return;
       }
-      void browserSessions
-        .openTab(props.node.sessionId, url)
+      void openBrowserTabFromSessions(
+        browserSessions,
+        props.node.sessionId,
+        url,
+      )
         .then((opened) => {
           // Browser semantics, never the placement setting (A4): the popup is
           // a tab of THIS pane's session, and a background disposition
           // (middle/ctrl/cmd-click) leaves the current tab active.
-          openTile(
+          const target = openTile(
             {
               node: makeBrowserSessionTileRef({
                 hostId: props.node.hostId,
@@ -207,6 +209,7 @@ function ResolvedBrowserSessionTile(
             // not, and the two arrive on this one callback.
             provenance,
           );
+          if (target?.tileInstanceId) select?.(target.tileInstanceId);
         })
         .catch((cause: unknown) => {
           toast.error(
@@ -247,8 +250,6 @@ function ResolvedBrowserSessionTile(
 
   return (
     <BrowserTabTile
-      opening={props.opening}
-      setupOnly={selected ? !props.opening : false}
       placement={placement}
       node={node}
       visible={visible}

@@ -72,8 +72,6 @@ import type {
   HostRestartRequestResult,
   HostServiceRestartResult,
   InstallVersionOk,
-  MaintenanceDoctorProjection,
-  MaintenanceInstallDispatch,
   DoctorRepairDispatch,
   QueuedDoctorRepair,
   QueuedDoctorRepairResult,
@@ -123,10 +121,6 @@ import type {
   TraycerShellProbeResult,
   VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
-import type {
-  HostGetInstallationInfoResponse,
-  HostUpdateCheckResponseV11,
-} from "../ipc-contracts/host-management-types";
 import type {
   AppMetricsSnapshot,
   AccessibilityThemeSnapshot,
@@ -199,6 +193,7 @@ import type {
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
   SandboxFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -217,9 +212,7 @@ import type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -369,6 +362,7 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -390,7 +384,14 @@ export interface DesktopPreloadBridge {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
+  cancelSandboxWake?(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult>;
   getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,
@@ -420,12 +421,6 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   // Credentials-file token store (tech plan §3): an IPC client of the main
   // `FileTokenStore`. Replaces the renderer-local encrypt-storage token slots.
   tokenStore: ITokenStore;
@@ -632,20 +627,6 @@ export interface DesktopHostManagementBridge {
     input: FreePortAndRestartInput & { readonly expectedHostId: string },
   ): Promise<DoctorRepairDispatch>;
   cliManifest(): Promise<CliInstallManifestSnapshot | null>;
-  maintenanceUpdateCheck(
-    input: HostAvailableVersionsInput & { readonly expectedHostId: string },
-  ): Promise<HostUpdateCheckResponseV11>;
-  maintenanceDoctor(input: {
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceDoctorProjection>;
-  maintenanceInstallationInfo(input: {
-    readonly expectedHostId: string;
-  }): Promise<HostGetInstallationInfoResponse>;
-  maintenanceInstallVersion(input: {
-    readonly version: string;
-    readonly force: boolean;
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceInstallDispatch>;
   restartHostIfIdle(input: {
     readonly expectedHostId: string;
   }): Promise<HostRestartRequestResult>;
@@ -1600,8 +1581,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
-    return this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle);
+    return answerOnceRecorded === true
+      ? this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle, true)
+      : this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle);
   }
 
   patchSandbox(
@@ -1637,14 +1621,31 @@ export class DesktopRunnerHost implements IRunnerHost {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
-    return this.bridge.runSandboxVerb(
-      bearerToken,
-      sandboxId,
-      verb,
-      gesture,
-      timeoutMs,
-    );
+    const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
+    const wait = waitForCapacity === true && this.supportsCapacityWait();
+    return answerOnceRecorded === true
+      ? this.bridge.runSandboxVerb(...args, wait, true)
+      : wait
+        ? this.bridge.runSandboxVerb(...args, true)
+        : this.bridge.runSandboxVerb(...args);
+  }
+
+  supportsCapacityWait(): boolean {
+    return typeof this.bridge.cancelSandboxWake === "function";
+  }
+
+  async cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult> {
+    if (typeof this.bridge.cancelSandboxWake !== "function") {
+      return { kind: "network-error", detail: "wake cancellation unavailable" };
+    }
+    return this.bridge.cancelSandboxWake(bearerToken, sandboxId, operationId);
   }
 
   getSandboxAutomation(
@@ -1688,20 +1689,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult> {
     return this.bridge.getEnvironmentProviders(bearerToken, environmentId);
-  }
-
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult> {
-    return this.bridge.decideSecretRequest(
-      bearerToken,
-      environmentId,
-      requestId,
-      decision,
-    );
   }
 
   beginAuthAttempt(): void {
@@ -1896,13 +1883,6 @@ function buildDesktopHostManagement(
     freePortAndRestartIfIdle: (input) =>
       managementBridge.freePortAndRestartIfIdle(input),
     cliManifest: () => managementBridge.cliManifest(),
-    maintenanceUpdateCheck: (input) =>
-      managementBridge.maintenanceUpdateCheck(input),
-    maintenanceDoctor: (input) => managementBridge.maintenanceDoctor(input),
-    maintenanceInstallationInfo: (input) =>
-      managementBridge.maintenanceInstallationInfo(input),
-    maintenanceInstallVersion: (input) =>
-      managementBridge.maintenanceInstallVersion(input),
     restartHostIfIdle: (input) => managementBridge.restartHostIfIdle(input),
     restartHostServiceIfHostIdle: (input) =>
       managementBridge.restartHostServiceIfHostIdle(input),

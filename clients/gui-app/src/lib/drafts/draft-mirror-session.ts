@@ -90,6 +90,8 @@ export interface DraftListing {
   ): Promise<QueuedDraftUpsert>;
   /** Install the rows queued so far, in the order they were queued. */
   install(): void;
+  /** The IDs that can be acknowledged together after all installs settled. */
+  allowedSyncIds?(ids: string[]): ReadonlySet<string> | null;
   /** `DraftMirrorSink.rememberSynced` for each of `syncs`, in order. */
   rememberSynced(syncs: ReadonlyArray<DraftSync>): void;
 }
@@ -685,18 +687,20 @@ export class DraftMirrorSession {
       ) {
         return;
       }
+      // Even the no-gains path yields before the absence sweep.
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       // Absence from live rows is a mirror drop, not a content delete.
       // Tombstone ids and live subscribe frames received during bootstrap are
       // in `listedIds` so they are not also dropped.
-      for (const draftId of this.held.keys()) {
-        listedIds.add(draftId);
-      }
+      this.held.forEach((_, draftId) => listedIds.add(draftId));
       this.sink.dropAbsentFromList(this.hostId, listedIds);
       if (this.streamSession === null) this.openSubscribe();
       const signal = draftMirrorWriteSignal();
       await this.retryPendingDeletes(signal);
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       await this.upsertDirty(null, signal);
     } catch (error: unknown) {
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return;
@@ -828,7 +832,7 @@ export class DraftMirrorSession {
   }
 
   private rememberIncomingSynced(document: DraftDocument): void {
-    const sync = this.incomingSync(document);
+    const sync = this.incomingSync(document, null);
     if (sync === null) return;
     this.sink.rememberSynced(
       sync.draftId,
@@ -839,13 +843,19 @@ export class DraftMirrorSession {
   }
 
   /** The acknowledgement an applied host document earns, if any. */
-  private incomingSync(document: DraftDocument): DraftSync | null {
+  private incomingSync(
+    document: DraftDocument,
+    allowed: ReadonlySet<string> | null,
+  ): DraftSync | null {
     const held = this.held.get(document.draftId);
     // Awaiting images can admit a newer frame or local edit. An old apply
     // must neither lower the frontier nor acknowledge those unsent edits.
     if (
       this.isAbandoned() ||
-      this.writeIsRetired(document.draftId) ||
+      (allowed === null
+        ? this.writeIsRetired(document.draftId)
+        : this.retiredDraftIds.has(document.draftId) ||
+          !allowed.has(document.draftId)) ||
       held?.kind !== "row" ||
       held.revision !== document.revision ||
       this.sink.isDirty(document.draftId)
@@ -882,6 +892,7 @@ export class DraftMirrorSession {
     const wanted = draftIds === null ? null : new Set(draftIds);
     // Adopt lazily on the first debounced sync, not on mount.
     await this.sink.adoptUnadoptedLandingDrafts(this.hostId, wanted);
+    if (!this.isCurrentWrite(signal)) return;
     const writes = await this.sink.collectDirtyWrites(this.hostId);
     for (const entry of writes) {
       if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
@@ -1020,7 +1031,7 @@ export class DraftMirrorSession {
       const outcome = pending.retract
         ? await this.retractOnHostOutcome(pending.draftId)
         : await this.deleteOnHostOutcome(pending.draftId, null);
-      if (outcome !== "failed") {
+      if (outcome !== "failed" && this.isCurrentWrite(signal)) {
         this.sink.settleDelete(this.hostId, pending.draftId, outcome);
       }
     }
@@ -1174,9 +1185,17 @@ export class DraftMirrorSession {
     if (queued.length === 0) return true;
     const landed = await Promise.all(queued.map((row) => row.landed));
     if (!this.isSupersededBoot(generation, bootOwner)) {
+      const allowed =
+        listing.allowedSyncIds?.(
+          queued.flatMap(({ document }, i) =>
+            landed[i] ? [document.draftId] : [],
+          ),
+        ) ?? null;
       listing.rememberSynced(
         queued.flatMap(({ document }, index) => {
-          const sync = landed[index] ? this.incomingSync(document) : null;
+          const sync = landed[index]
+            ? this.incomingSync(document, allowed)
+            : null;
           return sync === null ? [] : [sync];
         }),
       );

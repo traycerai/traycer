@@ -677,7 +677,10 @@ describe("PrPanelBody card list", () => {
       renderPanel({ epicId, tabId: "tab-sf4" });
       await emitSnapshot(epicId, []);
 
-      expect(await screen.findByTestId("pr-panel-empty")).toBeTruthy();
+      const empty = await screen.findByTestId("pr-panel-empty");
+      expect(empty.textContent).toContain(
+        "No pull requests found for this task yet",
+      );
       expect(screen.queryByTestId("pr-panel-filtered-empty")).toBeNull();
     });
   });

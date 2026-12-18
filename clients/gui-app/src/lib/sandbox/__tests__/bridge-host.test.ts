@@ -58,6 +58,8 @@ interface Harness {
   readonly onScrollGesture: Mock<(direction: SandboxScrollDirection) => void>;
   readonly onWheel: Mock<(wheel: SandboxWheel) => void>;
   readonly onArtifactLink: Mock<(link: SandboxArtifactLink) => void>;
+  readonly onPictureInPictureEntered: Mock<() => void>;
+  readonly onPictureInPictureLeft: Mock<() => void>;
   /** Everything posted with this method. */
   readonly all: (method: string) => Sent[];
   /** The response posted for a request id. */
@@ -86,6 +88,8 @@ function createHarness(options: {
   const onScrollGesture = vi.fn<(direction: SandboxScrollDirection) => void>();
   const onWheel = vi.fn<(wheel: SandboxWheel) => void>();
   const onArtifactLink = vi.fn<(link: SandboxArtifactLink) => void>();
+  const onPictureInPictureEntered = vi.fn<() => void>();
+  const onPictureInPictureLeft = vi.fn<() => void>();
   const host = new SandboxBridgeHost({
     document: {
       kind: "loader",
@@ -124,6 +128,8 @@ function createHarness(options: {
       onScrollGesture,
       onWheel,
       onArtifactLink,
+      onPictureInPictureEntered,
+      onPictureInPictureLeft,
     },
     appRequests: options.appRequests,
   });
@@ -140,6 +146,8 @@ function createHarness(options: {
     onScrollGesture,
     onWheel,
     onArtifactLink,
+    onPictureInPictureEntered,
+    onPictureInPictureLeft,
     all: (method) => sent.filter((message) => message.method === method),
     responseTo: (id) => sent.find((message) => message.id === id),
   };
@@ -1085,6 +1093,8 @@ function createServedHarness(options: {
   const onScrollGesture = vi.fn<(direction: SandboxScrollDirection) => void>();
   const onWheel = vi.fn<(wheel: SandboxWheel) => void>();
   const onArtifactLink = vi.fn<(link: SandboxArtifactLink) => void>();
+  const onPictureInPictureEntered = vi.fn<() => void>();
+  const onPictureInPictureLeft = vi.fn<() => void>();
   const host = new SandboxBridgeHost({
     document: {
       kind: "served",
@@ -1111,6 +1121,8 @@ function createServedHarness(options: {
       onScrollGesture,
       onWheel,
       onArtifactLink,
+      onPictureInPictureEntered,
+      onPictureInPictureLeft,
     },
     appRequests: options.appRequests,
   });
@@ -1127,6 +1139,8 @@ function createServedHarness(options: {
     onScrollGesture,
     onWheel,
     onArtifactLink,
+    onPictureInPictureEntered,
+    onPictureInPictureLeft,
     all: (method) => sent.filter((message) => message.method === method),
     responseTo: (id) => sent.find((message) => message.id === id),
   };
@@ -1504,4 +1518,80 @@ describe("artifact links from an MCP App document", () => {
 
     expect(harness.onArtifactLink).not.toHaveBeenCalled();
   });
+});
+
+describe("picture-in-picture reports from the page", () => {
+  const ENTERED = "traycer/notifications/picture-in-picture-entered";
+  const LEFT = "traycer/notifications/picture-in-picture-left";
+
+  it("relays each report from the proven page to its own event", () => {
+    const harness = ready(null, OPENS);
+
+    harness.host.receive(notification(ENTERED, { nonce: NONCE }));
+    expect(harness.onPictureInPictureEntered).toHaveBeenCalledTimes(1);
+    expect(harness.onPictureInPictureLeft).not.toHaveBeenCalled();
+
+    harness.host.receive(notification(LEFT, { nonce: NONCE }));
+    expect(harness.onPictureInPictureEntered).toHaveBeenCalledTimes(1);
+    expect(harness.onPictureInPictureLeft).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([ENTERED, LEFT])(
+    "drops a %s report that does not carry the armed nonce",
+    (method) => {
+      const harness = ready(null, OPENS);
+
+      harness.host.receive(notification(method, { nonce: "another-document" }));
+      harness.host.receive(notification(method, {}));
+
+      expect(harness.onPictureInPictureEntered).not.toHaveBeenCalled();
+      expect(harness.onPictureInPictureLeft).not.toHaveBeenCalled();
+    },
+  );
+
+  // The loader's page reaches dispatch once its resource is delivered, so the
+  // relay's own phase check is what holds it back; a served page is held back
+  // earlier, by the gate that admits only the proof before it.
+  it.each([ENTERED, LEFT])(
+    "drops a %s report that arrives before the document proved its nonce",
+    (method) => {
+      const loader = createHarness({ appRequests: null, openLink: OPENS });
+      loader.host.receive(proxyReady());
+      const served = createServedHarness({
+        nonce: NONCE,
+        appRequests: null,
+        pages: null,
+      });
+
+      for (const harness of [loader, served]) {
+        harness.host.receive(notification(method, { nonce: NONCE }));
+        expect(harness.onPictureInPictureEntered).not.toHaveBeenCalled();
+        expect(harness.onPictureInPictureLeft).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([ENTERED, LEFT])(
+    "drops a %s report from a page that has crashed",
+    (method) => {
+      const harness = createServedHarness({
+        nonce: NONCE,
+        appRequests: null,
+        pages: null,
+      });
+      harness.host.receive(documentReady(NONCE, 120));
+      harness.host.frameLoaded();
+      harness.host.receive(
+        notification("traycer/notifications/page-unreachable", {
+          nonce: NONCE,
+        }),
+      );
+      expect(harness.host.status).toBe("crashed");
+
+      harness.host.receive(notification(method, { nonce: NONCE }));
+
+      expect(harness.onPictureInPictureEntered).not.toHaveBeenCalled();
+      expect(harness.onPictureInPictureLeft).not.toHaveBeenCalled();
+    },
+  );
 });

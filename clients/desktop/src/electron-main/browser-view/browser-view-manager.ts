@@ -14,7 +14,6 @@ import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type {
   BrowserViewAttachSurface,
-  BrowserViewGuestFrameRequest,
   BrowserViewCapturePageResult,
   BrowserViewCertificateErrorChange,
   BrowserViewDetachSurface,
@@ -100,10 +99,7 @@ import { BrowserViewFind } from "./manager/browser-view-find";
 import { BrowserViewDrawHolds } from "./manager/browser-view-draw-holds";
 import { BrowserViewPipCapture } from "./manager/browser-view-pip-capture";
 import { BrowserViewGuestThrottling } from "./manager/browser-view-guest-throttling";
-import {
-  BrowserViewGuestDrawingHolds,
-  waitForVisibleGuestFrame,
-} from "./manager/browser-view-guest-drawing";
+import { BrowserViewGuestDrawingHolds } from "./manager/browser-view-guest-drawing";
 import {
   BrowserViewGuestRest,
   type BrowserViewGuestReset,
@@ -570,7 +566,6 @@ export class BrowserViewManager {
             );
           });
       },
-      holdViewportZoom: (entry) => this.viewport.holdZoomForNavigation(entry),
       agentFocus: this.agentFocus,
       emitFocus: (entry) => {
         if (entry.surface === null) return;
@@ -624,6 +619,7 @@ export class BrowserViewManager {
           profile,
           partition,
           webContents,
+          options.getFocusWindow(identity.lifecycleWindowId),
         );
         this.nativeCapture.adopt(entry);
         return entry;
@@ -797,7 +793,6 @@ export class BrowserViewManager {
       });
       return false;
     }
-    delete entry.frameKeys;
     entry.surfaceBindingId = input.bindingId;
     this.shownGuests.add(entry);
     if (
@@ -811,42 +806,6 @@ export class BrowserViewManager {
     this.windows.ensureResetListener(surface.windowId);
     this.emitStatus(entry);
     return true;
-  }
-
-  async waitForGuestFrame(
-    windowId: string,
-    input: BrowserViewGuestFrameRequest,
-  ): Promise<boolean> {
-    const entry = this.findExactNativeEntry(input);
-    if (entry === null || entry.surface === null) return false;
-    // Detach + reattach can have identical coordinates. The surface object is
-    // minted by attachSurface and does not survive a detach.
-    const surface = entry.surface;
-    const current = () =>
-      this.findExactNativeEntry(input) === entry &&
-      this.entries.getTile(windowId, input.surface) === entry &&
-      entry.surface === surface &&
-      surface.pageSessionId === input.surface.pageSessionId &&
-      entry.identity.lifecycleWindowId === windowId &&
-      entry.surfaceBindingId === input.bindingId &&
-      entry.navigationAttempt === input.navigationAttempt &&
-      entry.status === "ready" &&
-      !entry.rendererResetPending &&
-      !entry.webContents.isDestroyed() &&
-      this.isEntryOnScreen(entry);
-    if (!current()) return false;
-    try {
-      if (
-        !(await waitForVisibleGuestFrame(entry, input.visibleSince)) ||
-        !current()
-      )
-        return false;
-      entry.frameKeys = new Set();
-      return true;
-    } catch {
-      // A navigation can destroy the isolated world before either frame.
-      return false;
-    }
   }
 
   detachSurface(windowId: string, input: BrowserViewDetachSurface): boolean {
@@ -990,7 +949,7 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
-    return this.userActivation.whileDriven(entry, () =>
+    return this.userActivation.whileDriven(entry, "viewport", () =>
       this.viewport.apply(entry, input).then((applied) => {
         this.emitStatus(entry);
         return applied;
@@ -1254,7 +1213,7 @@ export class BrowserViewManager {
     if (!cdpCommandDrivesGuest(command)) {
       return this.dispatchCdpToEntry(entry, input);
     }
-    return this.userActivation.whileDriven(entry, () =>
+    return this.userActivation.whileDriven(entry, "command", () =>
       this.dispatchCdpToEntry(entry, input),
     );
   }
@@ -1301,7 +1260,7 @@ export class BrowserViewManager {
           input.target,
           command,
           issuedAt,
-          (send) => send(),
+          (send) => send(1),
           input.refusal,
         );
       } finally {
@@ -1512,7 +1471,6 @@ export class BrowserViewManager {
     this.annotations.end(entry, "tile-close");
     entry.desiredVisible = false;
     this.entries.detachSurface(entry);
-    delete entry.frameKeys;
     entry.surfaceBindingId = null;
     entry.rendererResetPending = false;
     // LAST, once every field the reading depends on has moved: `viewed` is
@@ -2027,6 +1985,8 @@ export class BrowserViewManager {
     step("annotations", () => this.annotations.failPendingForEntry(entry));
     this.entries.detachSurface(entry);
     const webContents = entry.webContents;
+    // Explicit close removes the guest listeners before Chromium can blur it.
+    step("blur", () => entry.listeners.blur?.());
     step("listeners", () => {
       for (const [event, handler] of Object.entries(entry.listeners)) {
         webContents.off(event, handler);

@@ -10,6 +10,7 @@ import type {
   PerWindowStatePatch,
   PerWindowStateUpdateAcknowledgement,
 } from "../../../ipc-contracts/window-types";
+import * as durableFile from "../../app/durable-file-write";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { FakeClock } from "../../desktop-state/__tests__/desktop-state-test-support";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
@@ -35,6 +36,9 @@ import {
   type PerWindowStateChange,
 } from "../per-window-state";
 import { landingStagingShown } from "../landing-staging-shown";
+import { landingDraftIntroSchema } from "@traycer-clients/shared/landing-draft-intro";
+import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 
 const logger = {
   warn: vi.fn(),
@@ -342,6 +346,238 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     };
   }
 
+  function stagedSourceDraft() {
+    const base = pendingReturnDraft("staged-source");
+    const intro = {
+      kind: "factory",
+      accountId: "alice",
+      hostId: "host-a",
+      openedAt: 1,
+      badgeColor: "blue",
+    };
+    return {
+      ...base,
+      closed: false,
+      content: null,
+      deviceOnly: { content: base.content, intro },
+    };
+  }
+
+  async function openStagedSource() {
+    const { accounts, bind, close, sends, store, windows } =
+      await openReturnWindows(join(tempDir, "desktop-windows.json"));
+    const sourceDraft = stagedSourceDraft();
+    const { admissionId } = accounts.current();
+    try {
+      sends.load();
+      await bind("source");
+      await bind("destination");
+      const seed = windows.update("source", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [
+          { kind: "create", draft: sourceDraft, clearRevision: 0 },
+        ],
+      });
+      await store.flush();
+      await seed;
+
+      const move = () =>
+        windows.moveLandingDraftWhenReady("source", "destination", {
+          draftId: sourceDraft.id,
+          current: () => true,
+          marked: {
+            attemptId: "attempt",
+            recoveryDraftId: "recovery",
+            ownershipEpoch: null,
+            clearRevision: 0,
+            witness: () => "witness",
+          },
+        });
+      return { close, windows, sourceDraft, admissionId, move };
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
+
+  it("rejects the failed write but admits a marked move when the queued sibling save restores durability", async () => {
+    const { close, windows, sourceDraft, admissionId, move } =
+      await openStagedSource();
+    const failure = new Error("first window write failed");
+    const write = vi
+      .spyOn(durableFile, "writeFileDurably")
+      .mockRejectedValueOnce(failure);
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const first = windows.update("source", {
+        landingAdmissionId: admissionId,
+        activeRoute: "/settings",
+      });
+      vi.advanceTimersToNextTimer();
+      const sibling = windows.update("destination", {
+        landingAdmissionId: admissionId,
+        activeRoute: "/settings/general",
+      });
+      const pending = move();
+      vi.useRealTimers();
+
+      await expect(first).rejects.toBe(failure);
+      await sibling;
+      const transfer = await pending;
+      if (transfer === null) throw new Error("marked move proof was refused");
+      await transfer.accepted;
+      expect(transfer.draft.id).toBe(sourceDraft.id);
+      expect(transfer.readSourceMove?.("source", "reply")).toMatchObject({
+        attemptId: "attempt",
+        witnessId: "witness",
+      });
+    } finally {
+      vi.useRealTimers();
+      write.mockRestore();
+      await close();
+    }
+  });
+
+  it.each(
+    [100, 50, 20, 0].flatMap((batchMs) =>
+      [75, 110].flatMap((editAt) =>
+        ["marked move", "staged removal"].map((proof) => ({
+          batchMs,
+          editAt,
+          proof,
+        })),
+      ),
+    ),
+  )(
+    "waits for the sibling file edit before $proof (batch $batchMs ms, edit +$editAt ms)",
+    async ({ batchMs, editAt, proof }) => {
+      const { close, windows, sourceDraft, admissionId, move } =
+        await openStagedSource();
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) =>
+          windows.update("source", {
+            ...patch,
+            landingAdmissionId: admissionId,
+          }),
+      });
+      try {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const schedule = globalThis.setTimeout;
+        const timer = vi
+          .spyOn(globalThis, "setTimeout")
+          .mockImplementation((handler, delay, ...args) =>
+            schedule(handler, delay === 100 ? batchMs : delay, ...args),
+          );
+        const sourceReceipt = projection.update({ activeRoute: "/settings" });
+        await vi.advanceTimersByTimeAsync(editAt);
+        const separate = editAt >= batchMs;
+        if (separate) await sourceReceipt;
+        const siblingReceipt = windows.update("destination", {
+          landingAdmissionId: admissionId,
+          activeRoute: "/settings/general",
+        });
+        timer.mockRestore();
+        const ordinaryDrain = projection.flush();
+        if (!separate) await vi.advanceTimersByTimeAsync(batchMs - editAt);
+        await ordinaryDrain;
+        await sourceReceipt;
+
+        const expected = windows
+          .get("source")
+          .landingDrafts.find(({ id }) => id === sourceDraft.id);
+        if (expected === undefined) throw new Error("missing staged source");
+        const prove = async () => {
+          if (proof === "staged removal")
+            return windows.removeStagedLandingDraft(
+              "source",
+              "alice",
+              admissionId,
+              0,
+              expected,
+              () => true,
+            );
+          const transfer = await move();
+          if (transfer === null) return false;
+          await transfer.accepted;
+          return (
+            transfer.readSourceMove?.("source", "reply")?.attemptId ===
+            "attempt"
+          );
+        };
+        // Let the sibling write start, then return subsequent writes to real time.
+        if (!separate) vi.useRealTimers();
+        const result = prove();
+        if (separate) {
+          expect(windows.get("source").landingDrafts).toEqual([expected]);
+          vi.advanceTimersByTime(batchMs);
+          vi.useRealTimers();
+        }
+        await siblingReceipt;
+        await expect(result).resolves.toBe(true);
+      } finally {
+        vi.useRealTimers();
+        projection.dispose();
+        await close();
+      }
+    },
+  );
+
+  it("removes a staged draft whose saved marker still carries what an older build stored, against the marker as the renderer reads it", async () => {
+    const { accounts, bind, close, sends, store, windows } =
+      await openReturnWindows(join(tempDir, "desktop-windows.json"));
+    const base = stagedSourceDraft();
+    const savedIntro = {
+      ...base.deviceOnly.intro,
+      kind: "task",
+      badgeColor: null,
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      provisional: true,
+    };
+    const saved = {
+      ...base,
+      deviceOnly: { content: base.deviceOnly.content, intro: savedIntro },
+    };
+    // The renderer reads the marker through the shared schema when it hydrates
+    // the draft, and projects it back as it read it.
+    const readIntro = parseJsonValue(landingDraftIntroSchema.parse(savedIntro));
+    if (readIntro === undefined) throw new Error("the marker is not JSON");
+    const rendererProjection = {
+      ...saved,
+      deviceOnly: { content: base.deviceOnly.content, intro: readIntro },
+    };
+    const { admissionId } = accounts.current();
+    try {
+      sends.load();
+      await bind("source");
+      await windows.update("source", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [{ kind: "create", draft: saved, clearRevision: 0 }],
+        activeLandingDraftId: saved.id,
+        activeRoute: `/draft/${saved.id}`,
+      });
+      await store.flush();
+
+      expect(
+        await windows.removeStagedLandingDraft(
+          "source",
+          "alice",
+          admissionId,
+          0,
+          rendererProjection,
+          () => true,
+        ),
+      ).toBe(true);
+      expect(windows.get("source").landingDrafts).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
   it.each([
     "original",
     "moved in",
@@ -354,26 +590,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   ])("proves the staged removal for its own receipt: %s", async (lane) => {
     const { accounts, bind, close, sends, store, windows } =
       await openReturnWindows(join(tempDir, "desktop-windows.json"));
-    const base = pendingReturnDraft("staged-source");
-    const intro = {
-      kind: "factory",
-      environment: {
-        id: "personal",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
-      accountId: "alice",
-      hostId: "host-a",
-      openedAt: 1,
-      badgeColor: "blue",
-    };
-    const draft = {
-      ...base,
-      closed: false,
-      content: null,
-      deviceOnly: { content: base.content, intro },
-    };
+    const draft = stagedSourceDraft();
+    const { intro } = draft.deviceOnly;
     const replacement = {
       ...draft,
       deviceOnly: { content: { type: "doc", content: [] }, intro },
@@ -598,6 +816,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           admissionId,
           id,
           source,
+          "settled-file",
         );
       if (lane === "committed") expect(await retire()).toBe(false);
       signal.throwIfAborted();
@@ -771,6 +990,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           cold.accounts.current().admissionId,
           pendingId,
           { draftId: draft.id, windowId, ownershipEpoch, clearRevision: 0 },
+          "settled-file",
         );
       expect(cold.sends.retiredState(draft.id)).toBe("retired");
       expect(check(owner, epoch)).toBe(epoch === null);
@@ -883,6 +1103,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           state.accounts.current().admissionId,
           pendingId,
           source,
+          "settled-file",
         ),
     };
   }
@@ -1690,6 +1911,191 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     });
   });
 
+  it("keeps an older v2 layout aligned with open tasks after a split side closes", async () => {
+    const filePath = join(tempDir, "saved-tabs.json");
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const perWindowState = new PerWindowState(store);
+    const leftTask = { kind: "epic", id: "tab-left" };
+    const closedTask = { kind: "epic", id: "tab-right" };
+    const settings = { kind: "settings", id: "settings" };
+    const history = { kind: "history", id: "history" };
+    const thirdTab = {
+      kind: "tab",
+      id: "tab:epic:tab-third",
+      ref: { kind: "epic", id: "tab-third" },
+    };
+    const originalLayout = {
+      version: 2,
+      items: [
+        {
+          kind: "split",
+          id: "task-split",
+          left: { kind: "tab", ref: leftTask },
+          right: { kind: "tab", ref: closedTask },
+          focusedSide: "right",
+          routeBackingSide: "right",
+          leftRatio: 0.4,
+        },
+        { kind: "tab", id: "tab:settings:settings", ref: settings },
+        { kind: "tab", id: "tab:history:history", ref: history },
+      ] as const,
+      activeItemId: null,
+      systemTabs: {
+        history: {
+          id: "history",
+          kind: "history",
+          name: "History",
+          lastPath: null,
+        },
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+        },
+      },
+      activationHistory: [closedTask, leftTask],
+    };
+    const afterThirdOpens = {
+      ...originalLayout,
+      items: [...originalLayout.items, thirdTab],
+    };
+    const afterClose = {
+      ...afterThirdOpens,
+      items: [
+        { kind: "tab", id: "tab:epic:tab-left", ref: leftTask },
+        ...originalLayout.items.slice(1),
+        thirdTab,
+      ],
+      activationHistory: [leftTask],
+    };
+    const expectDurable = async (
+      expectedTabs: readonly string[],
+      layout: unknown,
+      route: string | null,
+    ) => {
+      const live = perWindowState.get("window-a");
+      expect(live.epicTabs.map(({ id }) => id)).toEqual(expectedTabs);
+      expect(live.tabStripLayout).toEqual(layout);
+      expect(live.activeRoute).toBe(route);
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      const saved = reopened.getWindowSnapshots()["window-a"];
+      expect(saved?.epicTabs.map(({ id }) => id)).toEqual(expectedTabs);
+      expect(saved?.tabStripLayout).toEqual(layout);
+      expect(saved?.activeRoute).toBe(route);
+    };
+
+    const opened = await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "tab-left", epicId: "epic-left", name: "Left task" },
+        { id: "tab-right", epicId: "epic-right", name: "Right task" },
+      ],
+      activeTabId: "tab-right",
+      tabStripLayout: originalLayout,
+      activeRoute: "/epics/epic-right/tab-right?view=activity",
+    });
+    expect(opened.revision).toBe(1);
+    await expectDurable(
+      ["tab-left", "tab-right"],
+      originalLayout,
+      "/epics/epic-right/tab-right?view=activity",
+    );
+
+    const thirdOpened = await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "tab-left", epicId: "epic-left", name: "Left task" },
+        { id: "tab-right", epicId: "epic-right", name: "Right task" },
+        { id: "tab-third", epicId: "epic-third", name: "Third task" },
+      ],
+      activeTabId: "tab-third",
+    });
+    expect(thirdOpened.revision).toBe(2);
+    await expectDurable(
+      ["tab-left", "tab-right", "tab-third"],
+      afterThirdOpens,
+      "/epics/epic-right/tab-right?view=activity",
+    );
+
+    const closed = await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "tab-left", epicId: "epic-left", name: "Left task" },
+        { id: "tab-third", epicId: "epic-third", name: "Third task" },
+      ],
+      activeTabId: "tab-left",
+    });
+    expect(closed.revision).toBe(3);
+    await expectDurable(["tab-left", "tab-third"], afterClose, null);
+
+    const staleLayout = await perWindowState.update("window-a", {
+      tabStripLayout: originalLayout,
+      activeRoute: "/epics/epic-right/tab-right?view=activity",
+    });
+    expect(staleLayout.revision).toBe(3);
+    await expectDurable(["tab-left", "tab-third"], afterClose, null);
+  });
+
+  it("keeps the remaining flat tab selected after a late layout for a closed tab", async () => {
+    const filePath = join(tempDir, "flat-tab-close.json");
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const perWindowState = new PerWindowState(store);
+    const tabA = { kind: "epic", id: "a" };
+    const tabB = { kind: "epic", id: "b" };
+    const itemA = { kind: "tab", id: "tab:epic:a", ref: tabA };
+    const itemB = { kind: "tab", id: "tab:epic:b", ref: tabB };
+    const originalLayout = {
+      version: 2,
+      items: [itemA, itemB],
+      activeItemId: "tab:epic:b",
+      systemTabs: { history: null, settings: null },
+      activationHistory: [tabB, tabA],
+    };
+    const layoutWithASelected = {
+      ...originalLayout,
+      items: [itemA],
+      activeItemId: "tab:epic:a",
+      activationHistory: [tabA],
+    };
+    const staleRoute = "/epics/epic-b/b?view=activity";
+    const expectActiveA = async () => {
+      expect(perWindowState.get("window-a")).toMatchObject({
+        epicTabs: [{ id: "a" }],
+        tabStripLayout: layoutWithASelected,
+        activeRoute: null,
+      });
+      const reloaded = new DesktopStateStore({ filePath, logger });
+      await reloaded.load();
+      expect(reloaded.getWindowSnapshots()["window-a"]).toMatchObject({
+        epicTabs: [{ id: "a" }],
+        tabStripLayout: layoutWithASelected,
+        activeRoute: null,
+      });
+    };
+
+    await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "a", epicId: "epic-a", name: "A" },
+        { id: "b", epicId: "epic-b", name: "B" },
+      ],
+      activeTabId: "b",
+      activeRoute: staleRoute,
+      tabStripLayout: originalLayout,
+    });
+    await perWindowState.update("window-a", {
+      epicTabs: [{ id: "a", epicId: "epic-a", name: "A" }],
+      activeTabId: "a",
+    });
+    await expectActiveA();
+
+    await perWindowState.update("window-a", {
+      tabStripLayout: originalLayout,
+      activeRoute: staleRoute,
+    });
+    await expectActiveA();
+  });
+
   it("propagates one failed durable update and recovers the following revision", async () => {
     const filePath = join(tempDir, "durable-retry.json");
     const store = new DesktopStateStore({ filePath, logger });
@@ -1851,25 +2257,19 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     expect(reloaded.getWindowSnapshots()).toEqual({});
   });
 
-  it("publishes a neutral tab change sent without a landing admission", async () => {
+  it("refuses task state sent without the bound landing admission", async () => {
     const { bind, close, windows } = await openReturnWindows(
       join(tempDir, "desktop-windows-neutral.json"),
     );
     try {
       await bind("window-a");
-      const changes: PerWindowStateChange[] = [];
-      windows.on("change", (change) => changes.push(change));
-      await windows.update("window-a", {
+      const before = windows.get("window-a");
+      const result = await windows.update("window-a", {
         epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
         activeTabId: "tab-a",
       });
-      expect(changes).toMatchObject([
-        {
-          windowId: "window-a",
-          origin: "update",
-          snapshot: { activeTabId: "tab-a" },
-        },
-      ]);
+      expect(result.landingRejected).toBe(true);
+      expect(windows.get("window-a")).toEqual(before);
     } finally {
       await close();
     }
@@ -2132,6 +2532,20 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       canvasByTabId: { "tab-dup": { layout: "right" } },
       landingDrafts: [],
       activeLandingDraftId: null,
+      tabStripLayout: {
+        version: 2,
+        items: [
+          {
+            kind: "tab",
+            id: "tab:epic:tab-dup",
+            ref: { kind: "epic", id: "tab-dup" },
+          },
+        ],
+        activeItemId: "tab:epic:tab-dup",
+        systemTabs: { history: null, settings: null },
+        activationHistory: [{ kind: "epic", id: "tab-dup" }],
+      },
+      activeRoute: "/epics/epic-a/tab-dup?view=activity",
     });
 
     const result = store.reconcileRestoredWindows({
@@ -2151,6 +2565,14 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       canvasByTabId: {},
       landingDrafts: [],
       activeLandingDraftId: null,
+      tabStripLayout: {
+        version: 2,
+        items: [],
+        activeItemId: null,
+        systemTabs: { history: null, settings: null },
+        activationHistory: [],
+      },
+      activeRoute: null,
     });
     expect(ownership.snapshot()).toEqual([
       { tabId: "tab-dup", epicId: "epic-a", windowId: "window-a" },

@@ -5,8 +5,6 @@ import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   botHasBotBelow,
-  keepsBot,
-  LAST_BOT_REASON,
   NESTED_BOT_REASON,
 } from "@/lib/task-bots/bot-delete-guard";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -14,13 +12,11 @@ import {
   beginBotLeaving,
   endBotLeaving,
   endBotLeavingWhenShown,
-  leavingBotIds,
 } from "@/stores/task-bots/bot-leaving-store";
 import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots-model";
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import { displayTitle } from "@/lib/display-title";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
@@ -59,12 +55,14 @@ export function ArchiveBotDialog(props: {
   readonly epicId: string;
   readonly bot: ChatProjection;
   readonly hostId: string;
-  /** A task's last bot is never archived. */
-  readonly last: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onArchived: () => void;
   /** The button that opened the confirmation, which closing returns focus to. */
   readonly returnFocusTo: HTMLElement | null;
+  /** Called once focus is back on `returnFocusTo` after the confirm closed. */
+  readonly onFocusReturnComplete: (() => void) | undefined;
+  /** Called when the confirm is presented on screen. */
+  readonly onPresent: (() => void) | undefined;
 }): ReactNode {
   const { epicId, bot, hostId } = props;
   const botName = displayTitle(bot.title, "bot");
@@ -72,7 +70,7 @@ export function ArchiveBotDialog(props: {
   const { working } = useEpicAgentActivity(epicId);
   const threads: ReadonlyArray<GroupEntry> = group.threads.map((thread) => ({
     ...thread,
-    name: threadDisplayTitle(thread.title, null),
+    name: displayTitle(thread.title, "thread"),
     isAgent: false,
   }));
   const agents: ReadonlyArray<GroupEntry> = group.agents.map((agent) => ({
@@ -91,11 +89,6 @@ export function ArchiveBotDialog(props: {
     working.has(entry.id),
   );
   const handle = useOpenEpicHandle();
-  // The task keeps another bot, by the rule every delete keeps, asked again
-  // when the archive starts and before the bot itself goes: a bot that is
-  // being deleted or archived is not one the task keeps.
-  const keepsAnotherBot = (): boolean =>
-    keepsBot(handle.store.getState(), [bot.id], leavingBotIds(epicId));
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
   const hostOf = (entry: BotGroupMember): string => entry.hostId ?? hostId;
@@ -163,7 +156,6 @@ export function ArchiveBotDialog(props: {
           botName,
         );
       }
-      if (!keepsAnotherBot()) return lastBot(botName);
       if ((await archiveStep([self])) > 0) {
         return failed(`Couldn't archive ${botName}.`, botName);
       }
@@ -189,8 +181,8 @@ export function ArchiveBotDialog(props: {
           reason: `${NESTED_BOT_REASON} ${botName} stays.`,
         };
       }
-      if (!keepsAnotherBot()) return lastBot(botName);
-      // This bot is leaving from here on, so no other bot counts on it.
+      // This bot is leaving from here on, so no other delete or archive of
+      // it starts meanwhile.
       if (!beginBotLeaving(epicId, bot.id, "archive")) {
         return {
           kind: "failed",
@@ -225,12 +217,14 @@ export function ArchiveBotDialog(props: {
       open
       onOpenChange={props.onOpenChange}
       returnFocusTo={props.returnFocusTo}
+      onFocusReturnComplete={props.onFocusReturnComplete}
+      onPresent={props.onPresent}
       title={`Archive ${botName}?`}
       description={groupSentence(busy, threads.length + agents.length)}
       cascadeSummary={null}
       actionLabel={busy.length > 0 ? "Stop & archive" : "Archive"}
       isPending={archive.isPending}
-      blockedReason={props.last ? LAST_BOT_REASON : null}
+      blockedReason={null}
       onConfirm={() => {
         archive.mutate();
       }}
@@ -341,10 +335,6 @@ function groupSentence(
 
 function countOf(n: number, noun: string): string {
   return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
-}
-
-function lastBot(botName: string): ArchiveBotResult {
-  return { kind: "failed", reason: `${LAST_BOT_REASON} ${botName} stays.` };
 }
 
 function failed(what: string, botName: string): ArchiveBotResult {

@@ -1,3 +1,4 @@
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import {
@@ -25,7 +26,10 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCost } from "@/hooks/sandboxes/use-sandbox-cost-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxListReadSequence,
+  useSandboxList,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   SandboxOperationError,
   sandboxFailureMessageFor,
@@ -84,8 +88,17 @@ export function SandboxDetailsDrawerHost(): ReactNode {
 
 function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
   const list = useSandboxList();
+  const created = useSandboxDetailsStore((s) => s.created);
+  // A cached list or a request already in flight at creation cannot prove
+  // that the newly accepted sandbox has disappeared.
+  const pending =
+    created !== null &&
+    created.summary.id === props.sandboxId &&
+    (!list.data ||
+      (sandboxListReadSequence(list.data) ?? 0) <= created.listBoundary);
   const summary =
-    list.data?.sandboxes.find((row) => row.id === props.sandboxId) ?? null;
+    list.data?.sandboxes.find((row) => row.id === props.sandboxId) ??
+    (pending ? created.summary : null);
   if (summary === null) {
     // A failed read leaves no data either; it says so and offers Retry
     // rather than loading for ever.
@@ -213,6 +226,7 @@ function SandboxDetailsSections(props: {
         data-testid="sandbox-details-status"
       >
         <h3 className="text-ui-sm font-medium">Status</h3>
+        <SandboxCapacityWait summary={summary} actionOnly />
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-ui-xs">
           {entry.status.map((row) => (
             <div key={row.label} className="contents">

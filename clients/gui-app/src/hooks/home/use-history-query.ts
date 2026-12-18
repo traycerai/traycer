@@ -25,7 +25,6 @@ import {
   workspaceKey,
 } from "@/components/home/data/home-page.data";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
-import { useChatHostFilterSupport } from "@/hooks/home/use-chat-host-filter-support";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useOptionalHostClient } from "@/lib/host";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -49,6 +48,7 @@ import type {
   ListTasksCompleteness,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistorySearchState } from "@/lib/history-search";
 import {
@@ -264,7 +264,6 @@ export function useHistoryQuery(
     [historyClient, hostId, request],
   );
   const chatHostFilterActive = effectiveSearch.chatHosts.length > 0;
-  const hostChatHostSupport = useChatHostFilterSupport(hostId);
   const isQueryDebouncing = debouncedQuery !== trimmedQuery;
   const shouldProjectLocally =
     isQueryDebouncing || tasksQuery.isFetching || tasksQuery.isPlaceholderData;
@@ -456,23 +455,19 @@ export function useHistoryQuery(
       allItems,
       unionLocalOptions,
     );
-    // Fail closed on BOTH skew directions. The host arm is the negotiated
-    // minor; the cloud arm is a first page that came back without the
-    // `chatHosts` group at all, which is how an old cloud tier - it has no
-    // version negotiation, it simply drops request keys it does not know -
-    // reveals that it never applied the filter. In either case the rows in
-    // hand are UNFILTERED, and showing them under an active host filter is
-    // the exact failure this whole gate exists to prevent. Withhold them and
-    // let the panel say why.
+    // Fail closed when a first page came back without the `chatHosts` group
+    // at all, which is how an old cloud tier - it has no version negotiation,
+    // it simply drops request keys it does not know - reveals that it never
+    // applied the filter. The rows in hand are then UNFILTERED, and showing
+    // them under an active host filter is the exact failure this gate exists
+    // to prevent. Withhold them and let the panel say why.
     //
     // A MISSING `facets` object counts too, and deliberately has no exemption:
     // this query never carries a cursor ("Show more" pages append through a
     // separate mutation and store), so its response is always a first page,
     // and a first page without facets is a server that never computed them.
     const chatHostFilterUnsupported =
-      chatHostFilterActive &&
-      (hostChatHostSupport === "unsupported" ||
-        (canUseServerFacets && facets.chatHosts === null));
+      chatHostFilterActive && canUseServerFacets && facets.chatHosts === null;
     if (chatHostFilterUnsupported) {
       return {
         items: [],
@@ -508,7 +503,6 @@ export function useHistoryQuery(
     allItems,
     chatHostFilterActive,
     contextExtrasCount,
-    hostChatHostSupport,
     debouncedQuery,
     initialLegRefused,
     isQueryDebouncing,
@@ -757,7 +751,7 @@ function filterHistoryItemsLocally(
   items: ReadonlyArray<HistoryItem>,
   search: HistorySearchState,
 ): ReadonlyArray<HistoryItem> {
-  return filterHistoryItems(items, {
+  const filtered = filterHistoryItems(items, {
     repoNames: search.repos,
     repoMatchMode: search.repoMode,
     workspaces: search.workspaces,
@@ -769,24 +763,17 @@ function filterHistoryItemsLocally(
     chatHosts: search.chatHosts,
     chatHostMatchMode: search.chatHostMode,
     ownershipScopes: search.ownershipScopes,
-  }).filter((item) => {
-    const labels = search.labelNames ?? [];
-    const names = new Set(
-      item.organization?.labels.map((label) => label.name.toLowerCase()) ?? [],
+  });
+  const selectedLabelKeys = search.labelNames?.map(labelNameKey) ?? [];
+  if (selectedLabelKeys.length === 0) return filtered;
+
+  return filtered.filter((item) => {
+    const itemLabelKeys = new Set(
+      item.organization?.labels.map((label) => labelNameKey(label.name)) ?? [],
     );
-    const labelMatches =
-      labels.length === 0 ||
-      (search.labelMode === "all"
-        ? labels.every((name) => names.has(name.toLowerCase()))
-        : labels.some((name) => names.has(name.toLowerCase())));
-    const groups = search.groupIds ?? [];
-    const groupId = item.organization?.group?.groupId;
-    return (
-      labelMatches &&
-      ((groups.length === 0 && !search.includeUngrouped) ||
-        (groupId !== undefined && groups.includes(groupId)) ||
-        (groupId === undefined && !!search.includeUngrouped))
-    );
+    return search.labelMode === "all"
+      ? selectedLabelKeys.every((key) => itemLabelKeys.has(key))
+      : selectedLabelKeys.some((key) => itemLabelKeys.has(key));
   });
 }
 

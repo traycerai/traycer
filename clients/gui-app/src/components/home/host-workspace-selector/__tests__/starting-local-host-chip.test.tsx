@@ -359,10 +359,6 @@ function buildRig(): Rig {
         outcome: { kind: "ok" as const, value: null },
       }),
     cliManifest: () => Promise.resolve(null),
-    maintenanceUpdateCheck: notUsed,
-    maintenanceDoctor: notUsed,
-    maintenanceInstallationInfo: notUsed,
-    maintenanceInstallVersion: notUsed,
     restartHostIfIdle: notUsed,
     restartHostServiceIfHostIdle: notUsed,
     runDoctorRepairIfIdle: notUsed,
@@ -685,11 +681,16 @@ type Composer = "following" | "pinned" | "fixed";
 function mountStartingComposer(rig: Rig, composer: Composer): MountedAuthority {
   const pinned = composer === "pinned";
   const mounted = mountAuthority(
-    pinned ? [LOCAL_FLEET_ENTRY, OTHER_FLEET_ENTRY] : [LOCAL_FLEET_ENTRY],
+    pinned ? [OTHER_FLEET_ENTRY] : [LOCAL_FLEET_ENTRY],
     pinned ? [OTHER_ID] : [],
   );
+  if (pinned) {
+    mounted.authority.publishFleet(
+      [LOCAL_FLEET_ENTRY, OTHER_FLEET_ENTRY],
+      LOCAL_ID,
+    );
+  }
   expect(leaseStatus(LOCAL_ID)).toBe("connecting");
-  if (pinned) void mounted.authority.activate(OTHER_ID);
   expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
     pinned ? OTHER_ID : LOCAL_ID,
   );

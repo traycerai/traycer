@@ -44,6 +44,7 @@ import type {
 } from "@traycer-clients/shared/epic-lanes";
 import { createArtifactLaneAdapter } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ArtifactSubscribeSeedOffer } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -80,17 +81,11 @@ export interface EpicArtifactBodyLanesSources {
     transition: ReplicaTransitionToken,
   ) => void;
   /**
-   * The host refuses `artifact.subscribe` outright.
-   *
-   * Not a per-body state and not a retry: it says the installed arm cannot
-   * render bodies at all, which is the one thing `@1` can always do. The
-   * consumer's answer is to fall back to legacy, so this is reported to the
-   * ARM rather than folded into an availability value - a body greying out
-   * would leave the epic on an arm that can never show a body again.
-   *
-   * Called once per refusing lane; the arm coalesces across tiles.
+   * A method refusal applies to the entire task. The runtime closes the
+   * lanes and publishes a typed incompatibility instead of leaving a single
+   * body unavailable.
    */
-  readonly onLaneUnsupported: () => void;
+  readonly onLaneUnsupported: (reason: FatalErrorDetails) => void;
 }
 
 export interface EpicArtifactBodyLanes {
@@ -429,13 +424,7 @@ export function createEpicArtifactBodyLanes(
           event.code === "body-moved";
         onRoomEvent(translated.event, bodyMoved);
         if (open.get(artifactId) !== lane) return;
-        // A bound snapshot is attached for reading before the pane is
-        // writable. sendUpdate still queues until the transport opens,
-        // when reportStatus publishes live again to flush the tier.
-        if (
-          event.kind === "doc-snapshot" &&
-          (event.boundOpening || hasLiveBody(lane))
-        ) {
+        if (event.kind === "doc-snapshot" && hasLiveBody(lane)) {
           reportAttachment(artifactId, "live");
           statePublishedSeqNeed(artifactId, lane);
         }
@@ -484,8 +473,12 @@ export function createEpicArtifactBodyLanes(
           }
         }
         if (lane.transport === "open") statePublishedSeqNeed(artifactId, lane);
-        if (isMethodIncompatibleClose(status.closeReason)) {
-          onLaneUnsupported();
+        const reason = status.closeReason;
+        if (
+          reason?.kind === "fatalError" &&
+          isMethodIncompatibleClose(reason)
+        ) {
+          onLaneUnsupported(reason.details);
         }
       },
       requestReplacement: onReplacementRequested,
@@ -521,8 +514,9 @@ export function createEpicArtifactBodyLanes(
 
   return {
     ensureAttached(artifactId): void {
-      if (isDisposed()) return;
       demand.set(artifactId, (demand.get(artifactId) ?? 0) + 1);
+      // Each lease owns demand even while refusal prevents opening a socket.
+      if (isDisposed()) return;
       // A NEW DEMAND is a person asking, which is the one stimulus that beats a
       // standing refusal without waiting for an edge: it is the adapter's
       // "reattaches ... if it still wants the body" being exercised by an

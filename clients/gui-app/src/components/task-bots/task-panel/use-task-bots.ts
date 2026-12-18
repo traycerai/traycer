@@ -13,18 +13,27 @@ import {
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import {
+  sameChatIdentity,
+  tileChatIdentity,
+  type ChatIdentity,
+} from "@/components/task-bots/chat-authority";
+import {
   useChatFailures,
   type ChatFailureEntity,
 } from "@/components/notifications/notification-indicator-context";
 import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
+import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_PROJECTED_SLICES,
+  type ChatsSlice,
+} from "@/stores/epics/open-epic/types";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
@@ -50,8 +59,8 @@ import {
   type TaskBotSummary,
   type TaskChatRow,
   threadsOf,
-  writtenThreadsOnly,
 } from "./task-bots-model";
+import { useFirstTaskBot } from "./use-first-task-bot";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 const rowsByChats = new WeakMap<
@@ -97,9 +106,11 @@ function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {
-  const prompts = useNeedsYouPrompts();
+  const prompts = useNeedsYouPrompts(taskId);
   return useMemo(() => {
-    if (rows.length === 0) return NO_NEEDS_YOU;
+    // Empty prompts are shared for the lifetime of the window. Never
+    // accumulate task ids under that permanent key.
+    if (rows.length === 0 || prompts.length === 0) return NO_NEEDS_YOU;
     let byTask = needsYouByPrompts.get(prompts);
     if (byTask === undefined) {
       byTask = new Map();
@@ -150,6 +161,7 @@ const archivedByRows = new WeakMap<
     readonly result: ReadonlyArray<ArchivedTaskBot>;
   }
 >();
+const NO_CHAT_IDS: readonly string[] = [];
 const NO_ARCHIVED_BOTS: ReadonlyArray<ArchivedTaskBot> = [];
 
 function sharedTaskDerivation<T>(
@@ -176,8 +188,14 @@ function sharedTaskDerivation<T>(
 
 /** The open task's chats, as rows. */
 export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
-  const chats = useEpicStore((state) => state.chats);
-  const starters = useEpicStore((state) => state.chatRecordStarters);
+  const chats = useMaybeEpicStore(
+    (state) => state.chats,
+    EMPTY_PROJECTED_SLICES.chats,
+  );
+  const starters = useMaybeEpicStore(
+    (state) => state.chatRecordStarters,
+    EMPTY_CHAT_RECORD_STARTERS,
+  );
   return useMemo(() => {
     const cached = rowsByChats.get(chats);
     if (cached !== undefined && cached.starters === starters) {
@@ -265,11 +283,15 @@ function sameFailures(
   return true;
 }
 
-/** The open task's bots, with their states and the threads written in. */
+/** The open task's bots, their states and threads. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const bots = useOpenTaskBotSummaries(epicId);
   useMeetThreads(bots);
-  return bots;
+  const first = useFirstTaskBot(epicId);
+  return useMemo(
+    () => (first === null ? bots : [first, ...bots]),
+    [first, bots],
+  );
 }
 
 /**
@@ -283,15 +305,23 @@ export function useOpenTaskFailed(epicId: string): boolean {
   return useOpenTaskBotSummaries(epicId).some((bot) => bot.state.failed);
 }
 
-/** {@link useOpenTaskBots} without meeting the threads it reads. */
-function useOpenTaskBotSummaries(
+/**
+ * {@link useOpenTaskBots} without meeting the threads it reads, for a reader
+ * that shows the bots' states without listing their threads (a bot's tab).
+ */
+export function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
-  const chats = useEpicStore((state) => state.chats);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
+  const artifacts = useMaybeEpicStore(
+    (state) => state.artifacts,
+    EMPTY_PROJECTED_SLICES.artifacts,
+  );
+  const deletedArtifacts = useMaybeEpicStore(
+    (state) => state.deletedArtifacts,
+    EMPTY_PROJECTED_SLICES.deletedArtifacts,
+  );
+  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
@@ -303,36 +333,25 @@ function useOpenTaskBotSummaries(
         [
           activity,
           artifacts,
-          chats,
           deletedArtifacts,
           uncheckedChatIds,
           epicId,
           failures,
           needsYou,
         ],
-        () => {
-          const anchoredIds = new Set(
-            chats.allIds.filter(
-              (id) =>
-                Object.hasOwn(chats.byId, id) &&
-                (chats.byId[id].anchorMessageId ?? "").length > 0,
-            ),
-          );
-          const summaries = summarizeTaskBots({
+        () =>
+          summarizeTaskBots({
             chats: rows,
             artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
             uncheckedChatIds,
             activity,
             needsYou,
             failures,
-          });
-          return writtenThreadsOnly(summaries, anchoredIds);
-        },
+          }),
       ),
     [
       activity,
       artifacts,
-      chats,
       deletedArtifacts,
       uncheckedChatIds,
       epicId,
@@ -459,9 +478,15 @@ export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
+  const artifacts = useMaybeEpicStore(
+    (state) => state.artifacts,
+    EMPTY_PROJECTED_SLICES.artifacts,
+  );
+  const deletedArtifacts = useMaybeEpicStore(
+    (state) => state.deletedArtifacts,
+    EMPTY_PROJECTED_SLICES.deletedArtifacts,
+  );
+  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
   return useMemo(
     () =>
       enabled
@@ -578,6 +603,59 @@ export function useInFrontOnCanvas(
       const id = isPublishedChatTileRef(ref) ? ref.chatId : ref.id;
       return "has" in nodeIds ? nodeIds.has(id) : nodeIds.includes(id);
     });
+  });
+}
+
+/**
+ * Whether a tile on screen in the task canvas shows any of `chats`, as
+ * {@link useInFrontOnCanvas} reads it, but told apart by host and owner too:
+ * a teammate's chat that shares one's id does not light its row.
+ */
+export function useChatInFrontOnCanvas(
+  chats: ReadonlyArray<ChatIdentity>,
+): boolean {
+  const tabId = useEpicViewTabId();
+  const screen = usePanelCanvasScreen();
+  return useEpicCanvasStore((state) => {
+    if (tabId === null || chats.length === 0) return false;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) return false;
+    return tilesInFront(
+      canvas,
+      state.mobileSecondaryTileByTabId[tabId],
+      screen,
+    ).some(({ ref }) => {
+      const shown = tileChatIdentity(ref);
+      return (
+        shown !== null && chats.some((chat) => sameChatIdentity(shown, chat))
+      );
+    });
+  });
+}
+
+/**
+ * The id of the one of `chats` shown by the tab in front of the canvas's active
+ * pane, as {@link useChatInFrontOnCanvas} tells chats apart, or `null` when
+ * that tab shows none of them.
+ */
+export function useChatInActivePane(
+  chats: ReadonlyArray<ChatIdentity>,
+): string | null {
+  const tabId = useEpicViewTabId();
+  const screen = usePanelCanvasScreen();
+  return useEpicCanvasStore((state) => {
+    if (tabId === null || chats.length === 0) return null;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined || canvas.activePaneId === null) return null;
+    const active = tilesInFront(
+      canvas,
+      state.mobileSecondaryTileByTabId[tabId],
+      screen,
+    ).find(({ paneId }) => paneId === canvas.activePaneId);
+    if (active === undefined) return null;
+    const shown = tileChatIdentity(active.ref);
+    if (shown === null) return null;
+    return chats.find((chat) => sameChatIdentity(shown, chat))?.id ?? null;
   });
 }
 

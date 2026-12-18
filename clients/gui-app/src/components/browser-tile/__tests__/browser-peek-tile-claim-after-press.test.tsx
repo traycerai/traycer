@@ -4,10 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import {
   CURRENT_SCREENCAST_LINE,
-  emitJpegFrame,
-  JPEG_METADATA,
   FakeStreamClient,
   PEEK_NODE,
+  peekSessions,
   hostDirectoryEntryModule,
   hostStreamClientForModule,
   liveStream as fixtureLiveStream,
@@ -55,10 +54,14 @@ interface SentReport {
   readonly framesBefore: number;
 }
 
+/** `native` is a person's own tab on native sizing that another viewer holds. */
 function sessionsState(
   reportViewport: BrowserSessionsState["reportViewport"],
+  native: boolean,
 ): BrowserSessionsState {
   return {
+    ...peekSessions(PEEK_NODE, null),
+    supportsNativeBrowserShape: native,
     viewports: {
       [PEEK_NODE.tabId]: {
         sessionId: PEEK_NODE.sessionId,
@@ -67,34 +70,12 @@ function sessionsState(
         applied: null,
         revision: 1,
         source: "user",
-        fitOwnerId: null,
+        fitOwnerId: native ? "other-viewer" : null,
         touch: false,
       },
     },
-    setViewport: () => Promise.resolve(),
     reportViewport,
-    hostId: PEEK_NODE.hostId,
-    lifecycle: "live",
-    inventoryReady: true,
-    canMaterializeElectron: true,
-    remoteDesktopAcceptance: null,
-    remoteDesktopPlacementPending: false,
-    reopenTabHere: null,
-    openTabOnWindow: () => Promise.reject(new Error("not used")),
-    prepareOpenTabOnWindow: () => {
-      throw new Error("not used");
-    },
-    connectionGeneration: 1,
     items: [],
-    errorMessage: null,
-    retry: () => undefined,
-    openTab: () => Promise.reject(new Error("unused")),
-    prepareOpenTab: () => {
-      throw new Error("unused");
-    },
-    closeTab: () => Promise.resolve(),
-    attachTab: () => Promise.resolve(),
-    moveTab: () => Promise.resolve(),
   };
 }
 
@@ -103,7 +84,7 @@ function sessionsState(
  * viewport report. Reports from mounting are dropped: only what a press
  * causes is under test.
  */
-function renderTile(): {
+function renderTile(native: boolean): {
   readonly stream: FakeStreamSession;
   readonly reports: SentReport[];
 } {
@@ -116,7 +97,7 @@ function renderTile(): {
       claim: report.claim,
       framesBefore: stream?.sentFrames.length ?? 0,
     });
-  });
+  }, native);
   renderPeekTile(
     <BrowserSessionsContext.Provider value={sessions}>
       <PaneSurfaceActivityContext.Provider
@@ -152,7 +133,23 @@ function presentLiveFrame(stream: FakeStreamSession): void {
       },
       null,
     );
-    emitJpegFrame(stream, 7, new Uint8Array([1, 2, 3]), JPEG_METADATA);
+    stream.emit(
+      {
+        kind: "frame",
+        hasBinaryPayload: true,
+        sequence: 7,
+        metadata: {
+          offsetTop: 0,
+          pageScaleFactor: 1,
+          deviceWidth: 800,
+          deviceHeight: 600,
+          scrollOffsetX: 0,
+          scrollOffsetY: 0,
+          timestamp: 1,
+        },
+      },
+      new Uint8Array([1, 2, 3]),
+    );
   });
   const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
   vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
@@ -166,10 +163,23 @@ function presentJpegFrame(
   sequence: number,
 ): HTMLImageElement {
   act(() => {
-    emitJpegFrame(stream, sequence, new Uint8Array([sequence, 2, 3]), {
-      ...JPEG_METADATA,
-      timestamp: sequence,
-    });
+    stream.emit(
+      {
+        kind: "frame",
+        hasBinaryPayload: true,
+        sequence,
+        metadata: {
+          offsetTop: 0,
+          pageScaleFactor: 1,
+          deviceWidth: 800,
+          deviceHeight: 600,
+          scrollOffsetX: 0,
+          scrollOffsetY: 0,
+          timestamp: sequence,
+        },
+      },
+      new Uint8Array([sequence, 2, 3]),
+    );
   });
   const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
   fireEvent.load(image);
@@ -244,24 +254,46 @@ function emitInputAck(
 /** The seq of the last pointer frame of `type` sent, and its place. */
 function lastPointerFrame(
   stream: FakeStreamSession,
-  type: "down" | "up",
+  type: "down" | "up" | "wheel",
 ): { readonly seq: number; readonly index: number } {
-  const index = stream.sentFrames.findLastIndex(
+  return lastInput(
+    stream,
+    type,
     (frame) => frame.kind === "pointer" && frame.type === type,
   );
-  const seq = stream.sentFrames[index]?.seq;
-  if (typeof seq !== "number") throw new Error(`no ${type} frame was sent`);
-  return { seq, index };
 }
 
 function claims(reports: readonly SentReport[]): SentReport[] {
   return reports.filter((report) => report.claim);
 }
 
-/**
- * Fit was claimed, and only after frame `index` had gone out. The press and
- * the focus it gives the page each claim, as they always have.
- */
+/** The last page input the tile sent matching `match`: its seq and its place. */
+function lastInput(
+  stream: FakeStreamSession,
+  label: string,
+  match: (frame: (typeof stream.sentFrames)[number]) => boolean,
+): { readonly seq: number; readonly index: number } {
+  const index = stream.sentFrames.findLastIndex(match);
+  const seq = stream.sentFrames[index]?.seq;
+  if (typeof seq !== "number") throw new Error(`no ${label} frame was sent`);
+  return { seq, index };
+}
+
+function expectClaimOnlyAfterAck(
+  stream: FakeStreamSession,
+  reports: readonly SentReport[],
+  input: { readonly seq: number; readonly index: number },
+): void {
+  expect(claims(reports)).toEqual([]);
+  if (input.seq > 0) {
+    emitInputAck(stream, 1, input.seq - 1);
+    expect(claims(reports)).toEqual([]);
+  }
+  emitInputAck(stream, 1, input.seq);
+  expectClaimedAfter(reports, input.index);
+}
+
+/** No Fit claim may precede the frame that triggered it. */
 function expectClaimedAfter(
   reports: readonly SentReport[],
   index: number,
@@ -309,19 +341,23 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     vi.useRealTimers();
   });
 
-  it("clears the reconnect marker on fresh pixels while held, then claims after continuation", () => {
-    const { stream, reports } = renderTile();
+  it("keeps the reconnect marker through fresh pixels while held, then claims after continuation", () => {
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     const oldImage =
       screen.getByAltText<HTMLImageElement>("Browser screencast");
     const oldSource = oldImage.getAttribute("src");
 
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     act(() => stream.emitContinuityStatus("reconnecting", "held"));
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     const freshImage = presentJpegFrame(stream, 8);
     expect(freshImage.getAttribute("src")).not.toBe(oldSource);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     fireEvent.keyDown(
       screen.getByRole("textbox", { name: "Browser IME input" }),
@@ -332,6 +368,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     expect(claims(reports)).toEqual([]);
 
     act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     fireEvent.pointerDown(button, pressInit("mouse", 1));
     fireEvent.pointerUp(button, pressInit("mouse", 0));
     const up = lastPointerFrame(stream, "up");
@@ -341,7 +378,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
   });
 
   it("does not claim a pre-hold press acknowledged in the same act as Held", () => {
-    const { stream, reports } = renderTile();
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     fireEvent.pointerDown(button, pressInit("mouse", 1));
     fireEvent.pointerUp(button, pressInit("mouse", 0));
@@ -363,51 +400,34 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     expect(claims(reports)).toEqual([]);
   });
 
-  it.each([
-    {
-      cause: "host-probe silence",
-      beforePressMs: 14_999,
-      deadlineMs: 1,
-      sendProbe: true,
-    },
-    {
-      cause: "input-ack timeout",
-      beforePressMs: 0,
-      deadlineMs: 2_000,
-      sendProbe: false,
-    },
-  ] as const)(
-    "does not claim when $cause expires with its covering ack in the same act",
-    async ({ beforePressMs, deadlineMs, sendProbe }) => {
-      const { stream, reports } = renderTile();
-      const button = armWithTap(stream, reports);
-      if (sendProbe) emitRttProbe(stream, 1);
-      if (beforePressMs > 0)
-        await act(() => vi.advanceTimersByTimeAsync(beforePressMs));
+  it("does not claim when host-probe silence expires with its covering ack in the same act", async () => {
+    const { stream, reports } = renderTile(false);
+    const button = armWithTap(stream, reports);
+    emitRttProbe(stream, 1);
+    await act(() => vi.advanceTimersByTimeAsync(14_999));
 
-      fireEvent.pointerDown(button, pressInit("mouse", 1));
-      fireEvent.pointerUp(button, pressInit("mouse", 0));
-      const up = lastPointerFrame(stream, "up");
-      expect(claims(reports)).toEqual([]);
+    fireEvent.pointerDown(button, pressInit("mouse", 1));
+    fireEvent.pointerUp(button, pressInit("mouse", 0));
+    const up = lastPointerFrame(stream, "up");
+    expect(claims(reports)).toEqual([]);
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(deadlineMs);
-        stream.emit(
-          {
-            kind: "inputAck",
-            hasBinaryPayload: false,
-            armEpoch: 1,
-            lastSeq: up.seq,
-          },
-          null,
-        );
-      });
-      expect(claims(reports)).toEqual([]);
-    },
-  );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      stream.emit(
+        {
+          kind: "inputAck",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          lastSeq: up.seq,
+        },
+        null,
+      );
+    });
+    expect(claims(reports)).toEqual([]);
+  });
 
   it("does not claim a pending press when ordinary reconnect loses the stream", () => {
-    const { stream, reports } = renderTile();
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     fireEvent.pointerDown(button, pressInit("mouse", 1));
     fireEvent.pointerUp(button, pressInit("mouse", 0));
@@ -418,7 +438,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
   });
 
   it("sends a held tap's claim only after the ack covering the replayed press", () => {
-    const { stream, reports } = renderTile();
+    const { stream, reports } = renderTile(false);
     const button = overlayButton();
 
     // The tap is held: control is asked for at the press, and not yet armed.
@@ -442,7 +462,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
   });
 
   it("sends an armed click's claim only after the ack covering its release", () => {
-    const { stream, reports } = renderTile();
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
 
     fireEvent.pointerDown(button, pressInit("mouse", 1));
@@ -459,7 +479,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
   });
 
   it("holds a key's and a toolbar press's claim behind a press not yet acked", () => {
-    const { stream, reports } = renderTile();
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     fireEvent.pointerDown(button, pressInit("mouse", 1));
     fireEvent.pointerUp(button, pressInit("mouse", 0));
@@ -481,7 +501,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
   });
 
   it("does not take an earlier arm's ack for the press of a later one", () => {
-    const { stream, reports } = renderTile();
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     emitRevoked(stream, 1, "stolen");
     reports.length = 0;
@@ -498,7 +518,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
   });
 
   it("still takes Fit when the arm the press asked for is refused", () => {
-    const { stream, reports } = renderTile();
+    const { stream, reports } = renderTile(false);
     const button = overlayButton();
     fireEvent.pointerDown(button, pressInit("touch", 1));
     fireEvent.pointerUp(button, pressInit("touch", 0));
@@ -509,7 +529,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
   });
 
   it("still takes Fit when the arm is lost before the press is acked", () => {
-    const { stream, reports } = renderTile();
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     fireEvent.pointerDown(button, pressInit("mouse", 1));
     fireEvent.pointerUp(button, pressInit("mouse", 0));
@@ -519,45 +539,155 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     expect(claims(reports).length).toBeGreaterThan(0);
   });
 
-  it("takes Fit when an armed swipe lifts, having sent no press", () => {
-    const { stream, reports } = renderTile();
+  it("takes Fit when an armed swipe lifts, once the host has the scroll it sent", () => {
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     touchSwipe(button);
     expect(claims(reports)).toEqual([]);
 
     fireEvent.pointerUp(button, { ...pressInit("touch", 0), clientY: 250 });
-    expect(claims(reports).length).toBeGreaterThan(0);
+    expectClaimOnlyAfterAck(stream, reports, lastPointerFrame(stream, "wheel"));
   });
 
-  it("takes Fit when the browser cancels an armed finger", () => {
-    const { stream, reports } = renderTile();
+  it("takes Fit when the browser cancels an armed finger, once the host has the scroll it sent", () => {
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     touchSwipe(button);
     expect(claims(reports)).toEqual([]);
 
     fireEvent.pointerCancel(button, pressInit("touch", 0));
-    expect(claims(reports).length).toBeGreaterThan(0);
+    expectClaimOnlyAfterAck(stream, reports, lastPointerFrame(stream, "wheel"));
   });
 
-  it("takes Fit when the page hides under an armed finger", () => {
-    const { stream, reports } = renderTile();
+  it("takes Fit when the page hides under an armed finger, once the host has the scroll it sent", () => {
+    const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     touchSwipe(button);
     expect(claims(reports)).toEqual([]);
 
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     fireEvent(document, new Event("visibilitychange"));
-    expect(claims(reports).length).toBeGreaterThan(0);
+    expectClaimOnlyAfterAck(stream, reports, lastPointerFrame(stream, "wheel"));
   });
 
-  it("takes Fit at the grant for a swipe made before it", () => {
-    const { stream, reports } = renderTile();
+  it("takes Fit for a swipe made before the grant only after the host acks the scroll the grant sends", () => {
+    const { stream, reports } = renderTile(false);
     const button = overlayButton();
     touchSwipe(button);
     fireEvent.pointerUp(button, { ...pressInit("touch", 0), clientY: 250 });
     expect(claims(reports)).toEqual([]);
 
     emitArmed(stream, 1);
-    expect(claims(reports).length).toBeGreaterThan(0);
+    expectClaimOnlyAfterAck(stream, reports, lastPointerFrame(stream, "wheel"));
+  });
+
+  it.each(["touch", "mouse"] as const)(
+    "delivers a first %s press on a native tab another viewer holds with nothing over the page, then fits only after the ack covering it",
+    (pointerType) => {
+      const { stream, reports } = renderTile(true);
+      const button = overlayButton();
+      expect(document.querySelector('div[aria-hidden="true"].touch-none')).toBe(
+        null,
+      );
+      expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+
+      fireEvent.pointerDown(button, pressInit(pointerType, 1));
+      fireEvent.pointerUp(button, pressInit(pointerType, 0));
+      emitArmed(stream, 1);
+      const down = lastPointerFrame(stream, "down");
+      const up = lastPointerFrame(stream, "up");
+      expect(down.index).toBeLessThan(up.index);
+      expect(claims(reports)).toEqual([]);
+
+      emitInputAck(stream, 1, up.seq);
+      expectClaimedAfter(reports, up.index);
+    },
+  );
+
+  it("delivers a first swipe on a native tab another viewer holds, then fits only after the host acks its scroll", () => {
+    const { stream, reports } = renderTile(true);
+    const button = overlayButton();
+
+    fireEvent.pointerDown(button, pressInit("touch", 1));
+    emitArmed(stream, 1);
+    fireEvent.pointerMove(button, { ...pressInit("touch", 1), clientY: 280 });
+    fireEvent.pointerMove(button, { ...pressInit("touch", 1), clientY: 250 });
+    fireEvent.pointerUp(button, { ...pressInit("touch", 0), clientY: 250 });
+
+    expectClaimOnlyAfterAck(stream, reports, lastPointerFrame(stream, "wheel"));
+  });
+
+  it.each(["cold", "armed"] as const)(
+    "delivers a first wheel on a native tab another viewer holds (%s), then fits only after the host acks it",
+    (start) => {
+      const { stream, reports } = renderTile(true);
+      const button = overlayButton();
+      if (start === "armed") {
+        fireEvent.focus(button);
+        emitArmed(stream, 1);
+      }
+
+      fireEvent.wheel(button, { deltaY: 100, clientX: 400, clientY: 300 });
+      if (start === "cold") emitArmed(stream, 1);
+
+      expectClaimOnlyAfterAck(
+        stream,
+        reports,
+        lastPointerFrame(stream, "wheel"),
+      );
+    },
+  );
+
+  it.each(["cold", "armed"] as const)(
+    "delivers a first Enter on a native tab another viewer holds (%s), then fits only after the host acks it",
+    (start) => {
+      const { stream, reports } = renderTile(true);
+      const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+      if (start === "armed") {
+        fireEvent.focus(ime);
+        emitArmed(stream, 1);
+      }
+
+      fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+      if (start === "cold") emitArmed(stream, 1);
+
+      expectClaimOnlyAfterAck(
+        stream,
+        reports,
+        lastInput(stream, "key", (frame) => frame.kind === "keyboard"),
+      );
+    },
+  );
+
+  it("holds a printable first key until its input arrives, and fits only after the host acks what was sent", () => {
+    const { stream, reports } = renderTile(true);
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+    fireEvent.focus(ime);
+    emitArmed(stream, 1);
+    const sentBefore = stream.sentFrames.length;
+
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(sentBefore)).toEqual([]);
+    expect(claims(reports)).toEqual([]);
+
+    fireEvent(
+      ime,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: "a",
+      }),
+    );
+
+    expectClaimOnlyAfterAck(
+      stream,
+      reports,
+      lastInput(
+        stream,
+        "typed key",
+        (frame) => frame.kind === "keyboard" || frame.kind === "insertText",
+      ),
+    );
   });
 });

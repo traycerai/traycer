@@ -3,7 +3,6 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import { PROFILE_SYNC_LINK_RPC_METHODS } from "@traycer/protocol/host/profile-sync-link-contracts";
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
 import { releasedStreamMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-stream-method-names";
 import {
@@ -207,6 +206,8 @@ describe("stream-owned family negotiation", () => {
 });
 
 const CONFIGURATION_ACCOUNT_WIDE = [
+  "environment.configuration.a2aScreeningPolicy.get",
+  "environment.configuration.a2aScreeningPolicy.put",
   "environment.configuration.guide.get",
   "environment.configuration.guide.reset",
   "environment.configuration.guide.set",
@@ -242,16 +243,6 @@ const CONFIGURATION_ACCOUNT_WIDE = [
   "environment.secrets.versions",
 ];
 
-const EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS = [
-  "host.profileSync.apply",
-  "host.profileSync.fetchCredential",
-  "host.profileSync.offerCredential",
-  "providers.profileSync.acceptAccount",
-  "providers.profileSync.overview",
-  "providers.profileSync.setKeepInSync",
-  "providers.profileSync.syncNow",
-].sort();
-
 const EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS = [
   "environment.configuration.skills.list",
   "environment.configuration.skills.remove",
@@ -286,15 +277,10 @@ describe("host RPC routing table", () => {
   });
 
   it("routes every client method and leaves exactly retained protocol methods unrouted", () => {
-    const protocolRetained = Object.keys(PROFILE_SYNC_LINK_RPC_METHODS).sort();
-    const skillConfigurationRetained = [
+    const expectedUnrouted: readonly string[] = [
       ...RETAINED_SKILL_CONFIGURATION_METHODS,
     ].sort();
-    const expectedUnrouted = [
-      ...protocolRetained,
-      ...skillConfigurationRetained,
-    ].sort();
-    expect(skillConfigurationRetained).toEqual(
+    expect(expectedUnrouted).toEqual(
       EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS,
     );
     const clientUnary = Object.keys(hostRpcRegistry)
@@ -312,9 +298,6 @@ describe("host RPC routing table", () => {
       .sort();
     expect([...clientUnary, ...expectedUnrouted].sort()).toEqual(
       Object.keys(hostRpcRegistry).sort(),
-    );
-    expect(protocolRetained).toEqual(
-      EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS,
     );
     expect(Object.keys(HOST_UNARY_RPC_ROUTES).sort()).toEqual(clientUnary);
     expect(unrouted).toEqual(expectedUnrouted);
@@ -336,7 +319,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes exactly the five pool-only streams to the pool", () => {
+  it("routes exactly the four pool-only streams to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -345,7 +328,6 @@ describe("host RPC routing table", () => {
       .map(([name]) => name)
       .sort();
     expect(poolOnly).toEqual([
-      "chat.boundAtRest",
       "chat.serving.subscribe",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
@@ -356,17 +338,11 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(46);
+    ).toHaveLength(50);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
     expect(hostRpcRouteOf("epic.localHistory.read")).toBe("target-host");
-  });
-
-  it("routes the opening control to its addressed peer and task watches to the target host", () => {
-    expect(hostRpcRouteOf("epic.openView")).toBe("addressed-peer");
-    expect(hostRpcRouteOf("chat.boundAtRest")).toBe("pool-only");
-    expect(hostRpcRouteOf("host.taskAccess.watch")).toBe("target-host");
   });
 
   it("keeps environment.host.read on the target host for good", () => {
@@ -414,14 +390,14 @@ describe("decideHostRpcDispatch", () => {
       current,
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
-    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 19]);
-    expect(accountWideMethods).toHaveLength(46);
+    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 21]);
+    expect(accountWideMethods).toHaveLength(50);
     expect(
       fixtures.map(
         (fixture) =>
           accountWideMethods.filter((method) => fixture.has(method)).length,
       ),
-    ).toEqual([6, 42, 11]);
+    ).toEqual([6, 42, 13]);
     expect(
       fixtures.map((fixture) =>
         [...fixture].filter(
@@ -666,7 +642,6 @@ describe("decideHostRpcDispatch", () => {
                   expected =
                     target !== poolEntry ||
                     method === "host.status" ||
-                    method === "host.getRuntimeCapabilities" ||
                     targetMethods.has(method)
                       ? target === null
                         ? {
@@ -792,11 +767,43 @@ describe("decideHostRpcDispatch", () => {
     }
   });
 
+  it("routes sandbox usage to the addressed peer and refuses an older pool before dispatch", () => {
+    const method = "host.usage.sandboxSummary";
+    const route = hostRpcRouteOf(method);
+    if (route === null) throw new Error(`${method} has no route`);
+    expect(route).toBe("addressed-peer");
+    expect(hostRpcRouteOf("host.usage.sandboxResources")).toBe("target-host");
+    expect(hostRpcRouteOf("host.usage.summary")).toBe("addressed-peer");
+
+    expect(
+      decideHostRpcDispatch(
+        method,
+        route,
+        poolEntry,
+        new Set(),
+        POOL_PLAN,
+        null,
+        NO_SERVING_PEER_DECISION,
+        null,
+      ),
+    ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
+    expect(
+      decideHostRpcDispatch(
+        method,
+        route,
+        poolEntry,
+        new Set([method]),
+        POOL_PLAN,
+        null,
+        NO_SERVING_PEER_DECISION,
+        null,
+      ),
+    ).toEqual({ kind: "dispatch", entry: poolEntry });
+  });
+
   it.each([
     ["host.status", "pool build"],
-    ["host.getRuntimeCapabilities", "pool build"],
     ["host.status", "no-pool build"],
-    ["host.getRuntimeCapabilities", "no-pool build"],
   ] as const)(
     "dispatches %s to its addressed peer under a stale manifest (%s)",
     (method, build) => {

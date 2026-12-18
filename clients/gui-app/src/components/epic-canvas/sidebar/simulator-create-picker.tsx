@@ -1,3 +1,5 @@
+import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import {
   useCallback,
   useEffect,
@@ -22,17 +24,16 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { SimulatorAgentBadge } from "@/components/simulator-tile/simulator-agent-badge";
+import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
+import { hostChoice } from "@/components/settings/host-scope/host-choice-model";
+import { hostChoiceConsequence } from "@/components/settings/host-scope/host-choice-consequence";
+import { useHostChoiceRecents } from "@/components/settings/host-scope/host-choice-recents";
+import { HostChoiceSelect } from "@/components/settings/host-scope/host-choice-select";
 import { pickableHostOptions } from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useServingLocalHostId } from "@/hooks/browser/use-browser-open-host";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -138,20 +139,24 @@ export function SimulatorCreatePicker(props: {
   readonly onOpened: (() => void) | null;
   readonly testId: string;
 }) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const placement = useColumnOverlayPlacement("row");
   const [open, setOpen] = useState(false);
+  const pickerOpen = open && !opening;
   const { onOpened } = props;
   const onPicked = useCallback(() => {
     setOpen(false);
     onOpened?.();
   }, [onOpened]);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={pickerOpen} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
           type="button"
           variant="muted"
           size="icon-sm"
+          disabled={opening}
+          retainEnabledAppearance={opening}
           aria-label="Add simulator"
           data-testid={props.testId}
         >
@@ -159,6 +164,10 @@ export function SimulatorCreatePicker(props: {
         </Button>
       </PopoverTrigger>
       <PopoverContent
+        onInteractOutside={(event) => {
+          if (isHostSwitcherListInteraction(event.target))
+            event.preventDefault();
+        }}
         layout="bare"
         side={placement?.side}
         align={placement?.align ?? "end"}
@@ -178,14 +187,13 @@ export function SimulatorCreatePicker(props: {
 }
 
 /** The machine the picker opens on; never the Browsers pin. */
-function useSuggestedSimulatorHostId(tabId: string): string | null {
+function useSuggestedSimulatorHostId(taskHostId: string | null): string | null {
   const servingLocalHostId = useServingLocalHostId();
   const { localHostRunsSimulators } = useSimulatorPanelAvailability();
-  const taskHost = useSurfaceHostPin(useTabSurfaceKey("browsers", tabId));
   return suggestedSimulatorHostId({
     servingLocalHostId,
     localHostRunsSimulators,
-    taskHostId: taskHost.followingHostId,
+    taskHostId,
   });
 }
 
@@ -230,15 +238,13 @@ export function SimulatorCreatePickerBody(props: {
 }) {
   const { epicId, tabId, onPicked } = props;
   const options = useHostOptions();
-  const suggestedHostId = useSuggestedSimulatorHostId(tabId);
+  const taskHost = useSurfaceHostPin(useTabSurfaceKey("browsers", tabId));
+  const suggestedHostId = useSuggestedSimulatorHostId(taskHost.followingHostId);
   const [chosenHostId, setChosenHostId] = useState<string | null>(null);
   const hostId = chosenHostId ?? suggestedHostId;
   const [query, setQuery] = useState("");
   const hosts = useMemo(
-    () =>
-      pickableHostOptions(options.hosts, hostId).filter(
-        (host) => host.health.state !== "removed",
-      ),
+    () => simulatorHostOptions(options.hosts, hostId),
     [hostId, options.hosts],
   );
   const host = hosts.find((item) => item.hostId === hostId) ?? null;
@@ -293,11 +299,21 @@ export function SimulatorCreatePickerBody(props: {
   return (
     <div className="flex max-h-[min(70vh,32rem)] min-h-0 flex-col">
       <PickerTopRow
+        epicId={epicId}
         query={query}
         onQueryChange={setQuery}
         hostId={hostId}
+        taskHostId={taskHost.followingHostId}
         hosts={hosts}
-        onHostChange={setChosenHostId}
+        onHostChange={(next) => {
+          const target = simulatorHostOptions(options.readHosts(), hostId).find(
+            (item) => item.hostId === next,
+          );
+          if (target === undefined || isBrowserDeviceOffline(target))
+            return false;
+          setChosenHostId(next);
+          return true;
+        }}
       />
       <div className="min-h-0 flex-1 overflow-y-auto p-1">
         <PickerContent
@@ -348,12 +364,20 @@ function BootAnotherNote(props: {
 }
 
 function PickerTopRow(props: {
+  readonly epicId: string;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
   readonly hostId: string | null;
+  readonly taskHostId: string | null;
   readonly hosts: readonly HostScopeOption[];
-  readonly onHostChange: (hostId: string) => void;
+  readonly onHostChange: (hostId: string) => boolean;
 }) {
+  const [open, setOpen] = useState(false);
+  const { recentIds, recordAccepted } = useHostChoiceRecents(
+    JSON.stringify(["simulator", props.epicId]),
+    props.hosts,
+  );
+  const selected = props.hosts.find((host) => host.hostId === props.hostId);
   return (
     <div className="flex min-w-0 items-center gap-2 border-b border-border p-2">
       <Input
@@ -365,31 +389,53 @@ function PickerTopRow(props: {
         onChange={(event) => props.onQueryChange(event.target.value)}
         data-testid="simulator-create-picker-search"
       />
-      <Select
-        value={props.hostId ?? undefined}
-        onValueChange={props.onHostChange}
+      <HostChoiceSelect
+        open={open}
+        onOpenChange={setOpen}
+        label={selected?.name ?? null}
+        ariaLabel="Machine"
+        className="min-w-0 max-w-1/2"
+        testId="simulator-create-picker-machine"
       >
-        <SelectTrigger
-          size="sm"
-          className="min-w-0 max-w-1/2"
-          aria-label="Machine"
-          data-testid="simulator-create-picker-machine"
-        >
-          <SelectValue placeholder="Machine" />
-        </SelectTrigger>
-        <SelectContent>
-          {props.hosts.map((item) => (
-            <SelectItem
-              key={item.hostId}
-              value={item.hostId}
-              disabled={isBrowserDeviceOffline(item)}
-            >
-              {item.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        {open ? (
+          <HostChoiceList
+            choices={props.hosts.map((host) =>
+              hostChoice(host, {
+                inTask: host.hostId === props.taskHostId,
+                disabled: isBrowserDeviceOffline(host),
+                immediate: false,
+                consequence: hostChoiceConsequence(host, "view"),
+              }),
+            )}
+            selectedId={props.hostId}
+            recentIds={recentIds}
+            heading="Choose a simulator host"
+            alwaysShowSearch={false}
+            onChoose={(next: string) => {
+              if (!props.onHostChange(next)) return;
+              recordAccepted(next);
+              setOpen(false);
+            }}
+            refreshControl={<HostPickerRefreshControl />}
+            onDismiss={() => setOpen(false)}
+            renderRow={null}
+            footer={null}
+          />
+        ) : null}
+      </HostChoiceSelect>
     </div>
+  );
+}
+
+function simulatorHostOptions(
+  hosts: readonly HostScopeOption[],
+  selectedId: string | null,
+): readonly HostScopeOption[] {
+  const available = pickableHostOptions(hosts, selectedId).filter(
+    (host) => host.health.state !== "removed",
+  );
+  return Array.from(
+    new Map(available.map((host) => [host.hostId, host])).values(),
   );
 }
 

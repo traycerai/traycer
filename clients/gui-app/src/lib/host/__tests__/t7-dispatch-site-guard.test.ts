@@ -58,6 +58,11 @@ const censusRows: ReadonlyArray<{
         source: "src/components/epics/mobile/mobile-history-row.tsx",
         evidence: "args.onSetPinned(item.epicId, !item.isPinned)",
       },
+      {
+        name: "Home Current tasks Pin",
+        source: "src/components/home/current-tasks-section.tsx",
+        evidence: "fromPinnedList(item) ? pinnedPeerId : listPeerId,",
+      },
     ],
   },
   {
@@ -96,7 +101,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Post-delete worktree cleanup",
         source: "src/lib/epics/run-worktree-cleanup.ts",
-        evidence: "export async function runWorktreeCleanup(",
+        evidence: "export function runWorktreeCleanup(",
       },
     ],
   },
@@ -116,11 +121,17 @@ const censusRows: ReadonlyArray<{
   {
     firstId: 10,
     route: "task-session-peer",
+    exceptionReason:
+      "With a pool, a pinned tab with no live session unpins through the peer answering epic.listPinned.",
     sites: [
       {
         name: "Open-task Pin",
         source: "src/components/layout/tabs/tab-strip-controller.tsx",
         evidence: "setEpicPinned(variables,",
+        relatedEvidence: [
+          "? resolvePoolTaskPinHostId(",
+          "return pinnedPeerId !== null && addressedReading.hostId === pinnedPeerId",
+        ],
       },
     ],
   },
@@ -462,6 +473,36 @@ const censusRows: ReadonlyArray<{
         name: "Session image abort dispatch",
         source: "src/hooks/artifacts/use-artifact-image-operations.ts",
         evidence: "finish(target, artifactId, operationId, null)",
+      },
+    ],
+  },
+  {
+    firstId: 43,
+    route: "pinned-list-peer",
+    sites: [
+      {
+        name: "Side strip closed pinned row Unpin",
+        source: "src/components/layout/tabs/side-strip/task-list.tsx",
+        evidence: "setEpicPinned(variables,",
+        relatedSourceEvidence: [
+          {
+            source: "src/components/layout/tabs/side-strip/pinned-task-row.tsx",
+            evidence:
+              "isLocalHome || poolConfigured ? props.answeringPeerId : null",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    firstId: 44,
+    route: "original-pin-requester",
+    exceptionReason: "Undo keeps the peer of the original Pin write.",
+    sites: [
+      {
+        name: "Side strip closed pinned row Unpin Undo",
+        source: "src/components/layout/tabs/side-strip/task-list.tsx",
+        evidence: "setEpicPinned(undo)",
       },
     ],
   },
@@ -1001,11 +1042,8 @@ describe("T7 task-write dispatch census", () => {
   });
 
   it("generates one source-checkable entry for each audited send marker", () => {
-    // 3 was the old start page's Current tasks pin, removed with that page.
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 42 }, (_, index) => index + 1).filter(
-        (id) => id !== 3,
-      ),
+      Array.from({ length: 44 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {
@@ -1239,6 +1277,7 @@ describe("T7 task-write dispatch census", () => {
     expect(routes).toEqual(
       new Set([
         "history-row-peer",
+        "pinned-list-peer",
         "accepted-history-rows",
         "computer-worktree-census-and-cleanup",
         "named-creation-host",

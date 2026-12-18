@@ -7,6 +7,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { patchSuccessfulProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 
@@ -32,11 +33,10 @@ type AnswerProfileNameMutationResult = UseMutationResult<
 
 /** Settled at once, not on the list's re-read; if two people pick together the re-read shows the winner. */
 function settleRowName(
-  previous: ProvidersListResponse | undefined,
+  previous: ProvidersListResponse,
   request: AnswerProfileNameRequest,
   label: string,
-): ProvidersListResponse | undefined {
-  if (previous === undefined) return previous;
+): ProvidersListResponse {
   return {
     ...previous,
     providers: previous.providers.map((provider) =>
@@ -72,13 +72,8 @@ export function useProvidersAnswerProfileNameForClient(
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: (data, variables, context) => {
         if (context.hostId === null) return;
-        queryClient.setQueryData<ProvidersListResponse>(
-          hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-            context.hostId,
-            "providers.list",
-            { native: null },
-          ),
-          (previous) => settleRowName(previous, variables, data.label),
+        patchSuccessfulProvidersList(queryClient, context.hostId, (previous) =>
+          settleRowName(previous, variables, data.label),
         );
         void queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(context.hostId, "providers.list"),

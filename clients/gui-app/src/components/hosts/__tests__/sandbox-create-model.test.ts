@@ -174,7 +174,7 @@ describe("sandboxTeamCreateLines", () => {
     expect(sandboxTeamCreateLines("acme")).toEqual([
       "Belongs to: acme",
       "Charged to acme.",
-      "Agents on it are visible to the people of the task you use it in, which can include people outside acme.",
+      "Members with access to this computer can see and control its agents.",
       "Agents on it work with acme's hosts only; they cannot work with agents on your own computer. The task still shares its files and agents.",
     ]);
   });

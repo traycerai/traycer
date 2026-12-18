@@ -8,7 +8,7 @@
  * the raw terminal rename mutation, and the session host client);
  * `useOpenEpicHandle`
  * is backed by a REAL `createOpenEpicStore` session so `beginRenameMutation` /
- * `retirePendingMutation` run for real against a real Y.Doc.
+ * `retirePendingMutation` run for real against a served lane task.
  *
  * Call sites use `void mutateAsync(vars).then(landed, failed)`, and
  * `retirePendingMutation` takes a required `outcome` argument. Mocks below
@@ -17,9 +17,15 @@
  */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  listChatRecords,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -36,8 +42,6 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 
 const mocks = vi.hoisted(() => ({
   handle: { current: null as OpenedStoreForTest | null },
@@ -89,6 +93,7 @@ function makeMutateAsync<TVariables>(
 }
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
+  useMaybeOpenEpicHandle: () => mocks.handle.current,
   useOpenEpicHandle: () => {
     if (mocks.handle.current === null) throw new Error("no handle seeded");
     return mocks.handle.current;
@@ -149,36 +154,8 @@ const HOST_ID = "host-1";
 /** A same-id clone's host, distinct from the local projection's `HOST_ID`. */
 const OTHER_HOST_ID = "host-2";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
+const SPEC_ID = "spec-1";
+const CHAT_ID = "chat-1";
 
 /**
  * A real `HostRequester` wired to an in-memory `MockHostMessenger`, in place
@@ -232,28 +209,20 @@ function buildCommandRequester(): HostRequester<HostRpcRegistry> {
 }
 
 function newSession(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const driver = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: driver.factories,
     writeCommand: (commandId, intent) =>
       dispatchEpicWriteCommand(
         {
@@ -265,11 +234,31 @@ function newSession(): OpenedStoreForTest {
         intent,
       ),
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  // Transport must reach "open" BEFORE the root snapshot lands - see the
-  // matching comment in `use-rename-canvas-tab.test.tsx`.
-  captured.value.onConnectionStatus("open", null, false, null);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
+  driver.serve(
+    laneTask({
+      title: "Epic test",
+      permissionRole: "editor",
+      artifactRecords: [
+        laneArtifactRecord({
+          id: SPEC_ID,
+          kind: "spec",
+          title: "New spec",
+          parentId: null,
+          revision: 1,
+        }),
+      ],
+    }),
+  );
+  listChatRecords(handle, [
+    listedChatRecord({
+      chatId: CHAT_ID,
+      title: "New chat",
+      parentChatId: null,
+      ownerUserId: AUTHENTICATED_USER_FIXTURE_ID,
+      originHostId: HOST_ID,
+      docResident: false,
+    }),
+  ]);
   return handle;
 }
 
@@ -288,7 +277,7 @@ describe("useSwitcherRename", () => {
   it("stamps a trimmed optimistic rename before the RPC fires, and marks it landed (not deleted) once the RPC settles OK", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = SPEC_ID;
     const { result, unmount } = renderHook(() =>
       useSwitcherRename(EPIC_ID, HOST_ID),
     );
@@ -305,23 +294,13 @@ describe("useSwitcherRename", () => {
     expect(handle.store.getState().artifacts.byId[id].title).toBe(
       "Trimmed title",
     );
-    // No doc write at any point: the row's authoritative Y.Doc entry is
-    // untouched, only the in-memory overlay changed.
-    const rawArtifactsMap = handle.doc.getMap("epic").get("artifacts");
-    if (!(rawArtifactsMap instanceof Y.Map)) throw new Error("expected map");
-    const artifactsMap: Y.Map<unknown> = rawArtifactsMap;
-    const rawEntry = artifactsMap.get(id);
-    if (!(rawEntry instanceof Y.Map)) throw new Error("expected entry");
-    const entry: Y.Map<unknown> = rawEntry;
-    expect(entry.get("title")).toBe("New spec");
-
     await act(async () => {
       mocks.pendingSettles[0]?.();
       await flushMicrotasks();
     });
 
     // A "landed" retire is NOT a deletion (item 8 of the contract): the
-    // entry survives until the doc visibly echoes the ack, so the row keeps
+    // entry survives until the records lane echoes the ack, so the row keeps
     // showing the optimistic value here. If the hook wired success to
     // `retirePendingMutation(id, "failed")` instead of `"landed"` by
     // mistake, this would immediately revert to "New spec" and fail.
@@ -335,7 +314,7 @@ describe("useSwitcherRename", () => {
     const handle = newSession();
     mocks.handle.current = handle;
     mocks.settleAs = "error";
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = SPEC_ID;
     const { result, unmount } = renderHook(() =>
       useSwitcherRename(EPIC_ID, HOST_ID),
     );
@@ -365,7 +344,7 @@ describe("useSwitcherRename", () => {
     // the optimistic value either way, which would prove nothing about
     // whether retire actually ran post-unmount.
     mocks.settleAs = "error";
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = SPEC_ID;
     const { result, unmount } = renderHook(() =>
       useSwitcherRename(EPIC_ID, HOST_ID),
     );
@@ -394,7 +373,7 @@ describe("useSwitcherRename", () => {
     const handle = newSession();
     mocks.handle.current = handle;
     mocks.settleAs = "error";
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = SPEC_ID;
     const { result } = renderHook(() => useSwitcherRename(EPIC_ID, HOST_ID));
 
     act(() => {
@@ -425,7 +404,7 @@ describe("useSwitcherRename", () => {
   it("routes a chat rename through beginRenameMutation and the chat mutation", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const chatId = createArtifactInDocForTests(handle.doc, "chat", null);
+    const chatId = CHAT_ID;
     const { result, unmount } = renderHook(() =>
       useSwitcherRename(EPIC_ID, HOST_ID),
     );
@@ -484,7 +463,7 @@ describe("useSwitcherRename", () => {
   it("skips the optimistic overlay for a chat whose local projection is bound to ANOTHER host than the one this rename targets", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const chatId = createArtifactInDocForTests(handle.doc, "chat", null);
+    const chatId = CHAT_ID;
     // Give the local projection an explicit owner host distinct from the
     // rename's target: a same-id row this session actually holds, for
     // `HOST_ID`, while the rename below targets `OTHER_HOST_ID`.
@@ -508,6 +487,7 @@ describe("useSwitcherRename", () => {
           docResident: false,
           evicted: false,
           pendingMove: false,
+          ownerEpoch: 0,
         },
       ],
       null,

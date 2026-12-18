@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   focusedEncodedBytes,
   neutralToolCallCopy,
-  pullRequestCommandStandIn,
   toolCallCopy,
 } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import {
@@ -12,7 +11,6 @@ import {
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   ARTIFACT_STAMP,
-  commandBlock,
   INPUT_REQUEST_STAMP,
   parseBlock,
   REACTION_STAMP,
@@ -32,6 +30,24 @@ const EMPTY_ARTIFACT_MARKER = {
   title: "",
   manifest: { files: {}, capturedAt: 0 },
   originChatId: "-",
+};
+
+const SKILL_CHANGE_STAMP = {
+  operation: "create",
+  environmentId: "env-1",
+  skillId: "skill-1",
+  version: "v1",
+  name: "MARKER-SKILL-NAME",
+  waiting: true,
+};
+
+const SKILL_CHANGE_MARKER = {
+  operation: "update",
+  environmentId: "-",
+  skillId: "-",
+  version: "-",
+  name: "-",
+  waiting: false,
 };
 
 function sliceModelFor(blocks: readonly OpenContentBlock[]): FocusedSliceModel {
@@ -72,12 +88,6 @@ function sortedJsonKeys(value: unknown): readonly string[] {
 function parseTool(extra: Record<string, unknown>) {
   const block = parseBlock(toolCall(extra));
   if (block.type !== "tool_call") throw new Error("expected tool_call");
-  return block;
-}
-
-function parseCommand(extra: Record<string, unknown>) {
-  const block = parseBlock(commandBlock(extra));
-  if (block.type !== "command") throw new Error("expected command");
   return block;
 }
 
@@ -178,6 +188,31 @@ describe("focused-copies tool calls", () => {
       },
     });
     expect(toolCallCopy(agentSend).agentMessageSend).toBeNull();
+  });
+
+  it("keeps a person send's next steps, and drops them from a failed send and from a send to an agent", () => {
+    const send = (receiverAgentId: string, extra: Record<string, unknown>) =>
+      parseTool({
+        blockId: `t-${receiverAgentId}`,
+        toolName: "traycer_reply",
+        agentMessageSend: {
+          receiverAgentId,
+          message: "done",
+          responseId: null,
+          expectReply: false,
+        },
+        nextSteps: ["Go ahead", "Hold off"],
+        ...extra,
+      });
+
+    expect(toolCallCopy(send("person", {})).nextSteps).toEqual([
+      "Go ahead",
+      "Hold off",
+    ]);
+    expect(
+      toolCallCopy(send("person", { status: "errored", error: "x" })).nextSteps,
+    ).toBeUndefined();
+    expect(toolCallCopy(send("worker-1", {})).nextSteps).toBeUndefined();
   });
 
   it("replaces a failed person send's error with the neutral constant without leaking the original error", () => {
@@ -348,7 +383,7 @@ describe("focused-copies tool calls", () => {
     expect(copiedAnswerValue.optionIds).toEqual(["opt-1"]);
   });
 
-  it("neutralizes arbitrary tool names while keeping image_generation and create_pull_request", () => {
+  it("neutralizes arbitrary tool names while keeping image_generation", () => {
     const pathNamed = toolCallCopy(
       parseTool({
         blockId: "t-path-name",
@@ -365,21 +400,6 @@ describe("focused-copies tool calls", () => {
       }),
     );
     expect(imageGen.toolName).toBe("image_generation");
-
-    const prTool = toolCallCopy(
-      parseTool({
-        blockId: "t-gh-pr",
-        toolName: "github/create_pull_request",
-        inputDetail: {
-          kind: "fields",
-          entries: [
-            { key: "owner", label: "Owner", value: "Acme" },
-            { key: "repo", label: "Repo", value: "A" },
-          ],
-        },
-      }),
-    );
-    expect(prTool.toolName).toBe("create_pull_request");
   });
 
   it("drops displaced stamps and private text on mixed-stamp tool calls, and replaces artifact originChatId", () => {
@@ -695,45 +715,52 @@ describe("focused-copies tool calls", () => {
     );
   });
 
-  it("produces repository-only stand-ins for PR tool calls and command blocks, and null for non-PR commands", () => {
-    const prTool = toolCallCopy(
-      parseTool({
-        blockId: "t-pr",
-        toolName: "Bash",
-        inputSummary: "PRIVATE-TITLE",
-        inputDetail: {
-          kind: "command",
-          command: "/bin/zsh -lc 'gh pr create --repo Acme/A'",
-        },
-      }),
-    );
-    expect(prTool.toolName).toBe("create_pull_request");
-    expect(prTool.inputDetail).toEqual({
-      kind: "fields",
-      entries: [
-        { key: "owner", label: "Owner", value: "acme" },
-        { key: "repo", label: "Repository", value: "a" },
-      ],
+  it("keeps a skill change as the call's card, and leaves only a marker where a request takes the card", () => {
+    const skillCall = parseTool({
+      blockId: "t-skill",
+      toolName: "traycer_save_skill",
+      skillChange: SKILL_CHANGE_STAMP,
     });
-    expect(JSON.stringify(prTool)).not.toContain("PRIVATE-TITLE");
+    expect(toolCallCopy(skillCall).skillChange).toEqual(SKILL_CHANGE_STAMP);
+    expect(neutralToolCallCopy(skillCall).skillChange).toBeUndefined();
 
-    const prCmd = pullRequestCommandStandIn(
-      parseCommand({
-        blockId: "c-pr",
-        command: "/bin/zsh -lc 'gh pr create --repo Acme/A --title PRIVATE'",
-        cwd: "private/cwd",
+    const displaced = toolCallCopy(
+      parseTool({
+        blockId: "t-skill-req",
+        toolName: "Ask",
+        request: INPUT_REQUEST_STAMP,
+        skillChange: SKILL_CHANGE_STAMP,
       }),
     );
-    expect(prCmd?.command).toBe("gh pr create --repo acme/a");
-    expect(prCmd?.cwd).toBeNull();
-    expect(JSON.stringify(prCmd)).not.toContain("PRIVATE");
-    expect(JSON.stringify(prCmd)).not.toContain("private/cwd");
+    expect(displaced.skillChange).toEqual(SKILL_CHANGE_MARKER);
+    expect(JSON.stringify(displaced)).not.toContain("MARKER-SKILL-NAME");
+  });
 
-    expect(
-      pullRequestCommandStandIn(
-        parseCommand({ blockId: "c-other", command: "git status" }),
-      ),
-    ).toBeNull();
+  it("draws a skill change call top-level and lifts one out of a card, as the copy of it does", () => {
+    const plain = parseTool({ blockId: "t-plain", toolName: "Read" });
+    const card = parseTool({ blockId: "card-subagent", toolName: "Agent" });
+    const topLevel = parseTool({
+      blockId: "t-skill-top",
+      toolName: "traycer_save_skill",
+      skillChange: SKILL_CHANGE_STAMP,
+    });
+    const nested = parseTool({
+      blockId: "t-skill-nested",
+      parentBlockId: card.blockId,
+      toolName: "traycer_delete_skill",
+      skillChange: SKILL_CHANGE_STAMP,
+    });
+
+    const original = sliceModelFor([plain, topLevel, card, nested]);
+    const copied = sliceModelFor([
+      plain,
+      toolCallCopy(topLevel),
+      card,
+      toolCallCopy(nested),
+    ]);
+
+    expect(original.drawnIds).toEqual(["t-skill-top", "t-skill-nested"]);
+    expect(copied.drawnIds).toEqual(original.drawnIds);
   });
 
   it("emits only the exact allowed top-level keys", () => {

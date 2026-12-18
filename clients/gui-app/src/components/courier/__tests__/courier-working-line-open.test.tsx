@@ -24,6 +24,13 @@ import {
   useWorkingAgentsOpen,
 } from "@/stores/task-bots/working-agents-open-store";
 
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 // The row's Stop button reads the host runtime, which this press does not use.
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: () => null,
@@ -120,7 +127,14 @@ describe("a press on an agent in the working list", () => {
             <CourierWorkingLine
               epicId={EPIC_ID}
               chatId={BOT_ID}
+              self={{
+                id: BOT_ID,
+                title: "Bot",
+                activity: "turn",
+                hostId: TEST_HOST_ID,
+              }}
               working
+              stepShown
               stopTargets={[]}
               workers={{
                 working: [

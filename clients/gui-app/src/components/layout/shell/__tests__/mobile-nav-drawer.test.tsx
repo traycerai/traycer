@@ -23,6 +23,7 @@ const testState: {
   historyQueryMounts: number;
   cloudPagePending: boolean;
   hostRequiresCloudToList: boolean;
+  hasNextPage: boolean;
   /** Live agent activity per epic id; anything unlisted is idle. */
   activity: Readonly<Record<string, EpicActivityStatus>>;
   /**
@@ -50,6 +51,7 @@ const testState: {
   historyQueryMounts: 0,
   cloudPagePending: false,
   hostRequiresCloudToList: false,
+  hasNextPage: false,
   activity: {},
   indicators: {},
   indicatorEpicIdCalls: [],
@@ -95,6 +97,7 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 const trackMock = vi.hoisted(() => vi.fn());
 
 const refetch = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const fetchNextPage = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/home/use-history-query", () => ({
   useHistoryQuery: (params: UseHistoryQueryParams) => {
     const hasMountedQuery = useRef(false);
@@ -117,8 +120,8 @@ vi.mock("@/hooks/home/use-history-query", () => ({
       error: null,
       refetch,
       refetchTasks: () => Promise.resolve(),
-      fetchNextPage: () => undefined,
-      hasNextPage: false,
+      fetchNextPage,
+      hasNextPage: testState.hasNextPage,
       isFetchingNextPage: false,
       currentUserId: "u1",
     };
@@ -199,13 +202,7 @@ const rowSpies = vi.hoisted(() => ({
   openHistory: vi.fn(),
   openNotifications: vi.fn(),
   activateTabIntent: vi.fn<(navigate: unknown, intent: unknown) => void>(),
-  startNewTask:
-    vi.fn<
-      (options: {
-        readonly replace: boolean;
-        readonly environmentId: string | null;
-      }) => void
-    >(),
+  startNewTask: vi.fn<(options: { readonly replace: boolean }) => void>(),
 }));
 
 vi.mock(
@@ -251,6 +248,10 @@ import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog"
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
+import {
+  resetSkillBell,
+  seedSkillBell,
+} from "@/components/notifications/__tests__/skill-bell-fixtures";
 import {
   MobileDrawerHistoryGateProvider,
   MobileDrawerVisibleTilePaintReporter,
@@ -426,8 +427,10 @@ describe("MobileNavDrawer", () => {
     testState.historyQueryMounts = 0;
     testState.cloudPagePending = false;
     testState.hostRequiresCloudToList = false;
+    testState.hasNextPage = false;
     openLink.mockClear();
     refetch.mockClear();
+    fetchNextPage.mockClear();
     trackMock.mockClear();
     useMobileNavStore.setState({ open: true });
     useSelectionAuthorityStore.getState().reset();
@@ -553,6 +556,86 @@ describe("MobileNavDrawer", () => {
       expect(row.querySelectorAll("[aria-hidden]:not(svg)")).toHaveLength(0);
     });
 
+    describe("over skill decisions and changed-without-approval notices", () => {
+      beforeEach(() => {
+        useAuthStore.setState({
+          contextMetadata: { userId: "u1", username: "devansh" },
+        });
+      });
+      afterEach(() => {
+        resetSkillBell();
+        useAuthStore.setState({ contextMetadata: null });
+      });
+
+      it.each([
+        {
+          mix: "decisions only",
+          decisions: 1,
+          notices: 0,
+          failures: 0,
+          label: "Notifications, 1 notification needs attention",
+          amber: null,
+          red: "1",
+        },
+        {
+          mix: "decisions and failures",
+          decisions: 1,
+          notices: 0,
+          failures: 2,
+          label: "Notifications, 3 notifications need attention",
+          amber: null,
+          red: "3",
+        },
+        {
+          mix: "notices only",
+          decisions: 0,
+          notices: 2,
+          failures: 0,
+          label: "Notifications, 2 changed without approval",
+          amber: "2",
+          red: null,
+        },
+        {
+          mix: "decisions, notices and a failure",
+          decisions: 1,
+          notices: 2,
+          failures: 1,
+          label: "Notifications, 2 changed without approval",
+          amber: "2",
+          red: null,
+        },
+        {
+          mix: "none",
+          decisions: 0,
+          notices: 0,
+          failures: 0,
+          label: "Notifications",
+          amber: null,
+          red: null,
+        },
+      ])(
+        "$mix: says $label, amber $amber and red $red",
+        async ({ decisions, notices, failures, label, amber, red }) => {
+          seedSkillBell("u1", { decisions, notices });
+          testState.bellState =
+            failures === 0
+              ? { kind: "clear" }
+              : { kind: "attention", count: failures };
+          renderDrawer();
+
+          const row = await screen.findByRole("button", { name: label });
+          const amberCount = within(row).queryByTestId(
+            "mobile-nav-notifications-needs-you-count",
+          );
+          const redCount = within(row).queryByTestId(
+            "mobile-nav-notifications-attention-count",
+          );
+          expect(amberCount?.textContent ?? null).toBe(amber);
+          expect(redCount?.textContent ?? null).toBe(red);
+        },
+      );
+    });
+
     it("starts a new task from the New task row, as every New task control does, and closes the drawer", async () => {
       renderDrawer();
 
@@ -561,7 +644,6 @@ describe("MobileNavDrawer", () => {
       expect(rowSpies.startNewTask).toHaveBeenCalledTimes(1);
       expect(rowSpies.startNewTask).toHaveBeenCalledWith({
         replace: false,
-        environmentId: null,
       });
       // It does not open a plain draft of its own.
       expect(rowSpies.activateTabIntent).not.toHaveBeenCalled();
@@ -1844,6 +1926,21 @@ describe("MobileNavDrawer", () => {
     fireTouch(scroller, "touchend", []);
 
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Show more when History has another page and pressing it fetches the next page", async () => {
+    testState.items = [
+      historyItem({ id: "t1", title: "First task", updatedAtMs: NOW_MS }),
+    ];
+    testState.hasNextPage = true;
+    renderDrawer();
+
+    const showMore = await screen.findByTestId(
+      "mobile-nav-task-list-show-more",
+    );
+    fireEvent.click(showMore);
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
   });
 });
 

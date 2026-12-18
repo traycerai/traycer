@@ -2,7 +2,6 @@ import { useEffect, type ReactNode } from "react";
 import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   SheetJoinBridge,
   SheetJoinScope,
@@ -98,7 +97,16 @@ import {
   type Mock,
 } from "vitest";
 
-import { anyTooltipHasText } from "@/components/ui/__tests__/tooltip-probe";
+import {
+  anyTooltipHasText,
+  tooltipTextNear,
+} from "@/components/ui/__tests__/tooltip-probe";
+import { useKeybindingStore } from "@/stores/settings/keybinding-store";
+import {
+  labelledOrganization,
+  ownTaskLabel,
+} from "@/__tests__/organization-label-fixtures";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { TASK_PIN_VIEWER } from "./task-pin-host-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
@@ -626,7 +634,6 @@ function buildHeaderEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
   };
 }
 
@@ -659,6 +666,7 @@ function registerChatSession(epicId: string, chatId: string): void {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       }),
@@ -735,42 +743,30 @@ function seedPhaseMigrationHeaderTabs(): void {
   });
 }
 
-/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+/** The navigation a new task opens with, as the app shell's `NewTaskActionHost` publishes it. */
 function NewTaskTarget(): null {
   const navigate = useNavigate();
-  useEffect(
-    () =>
-      registerNewTaskTarget({
-        spec: {
-          environment: {
-            id: "personal",
-            bucket: "personal",
-            ownerId: null,
-            hostId: null,
-          },
-        },
-        environments: [],
-        navigate,
-        answered: true,
-      }),
-    [navigate],
-  );
+  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
   return null;
 }
+
+let organization = labelledOrganization();
 
 function buildRouter(initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
       <QueryClientProvider client={queryClient}>
-        <NewTaskTarget />
-        <TooltipProvider>
-          {/* The app's own join scope and top bridge (`AppColumnFrame`), so a
+        <OrganizationContext value={organization.context}>
+          <NewTaskTarget />
+          <TooltipProvider>
+            {/* The app's own join scope and top bridge (`AppColumnFrame`), so a
               joined tab's published outline reaches the real bridge. */}
-          <SheetJoinScope>
-            <TabStrip />
-            <SheetJoinBridge edge="top" />
-          </SheetJoinScope>
-        </TooltipProvider>
+            <SheetJoinScope>
+              <TabStrip />
+              <SheetJoinBridge edge="top" />
+            </SheetJoinScope>
+          </TooltipProvider>
+        </OrganizationContext>
       </QueryClientProvider>
     ),
   });
@@ -1044,30 +1040,16 @@ const ACTIVE_SPLIT_CASES: ReadonlyArray<ActiveSplitCase> = [
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 
 /**
- * A tab's colour as the organization projection writes it: straight onto the
- * layout. There is no client action for it any more - colour belongs to the
- * account's task appearance.
+ * A tab's colour as the account holds it: a label of that colour on the
+ * tab's task, in the view the strip reads.
  */
 function seedTabColor(ref: TabRef, color: string): void {
-  const key = `${ref.kind}:${ref.id}`;
-  const current = useTabsStore.getState().customizations?.[key];
-  useTabsStore.setState({
-    customizations: {
-      ...useTabsStore.getState().customizations,
-      [key]: {
-        color,
-        icon: current?.icon ?? null,
-        groupId: current?.groupId ?? null,
-        // Stamped, because only the account's projection writes a colour.
-        organizationOwnerId: "user-1",
-      },
-    },
-  });
-  useTabsStore.getState().repair();
+  organization.setTaskLabels(ref.id, [ownTaskLabel("Colour", color)]);
 }
 
 describe("<TabStrip />", () => {
   beforeEach(() => {
+    organization = labelledOrganization();
     queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -1566,62 +1548,45 @@ describe("<TabStrip />", () => {
     ).toBe("#12ab34");
   });
 
-  it("draws a grouped tab in its group's colour, and in its own again once it leaves the group", async () => {
-    const { beta } = seedTwoEpicTabs();
-    seedTabColor(beta, "#ff0000");
-    // A commit drops a group with no members, so the group comes after.
-    useTabsStore.setState({
-      // The account's group: the strip draws no other kind.
-      groups: {
-        g: {
-          name: "Work",
-          color: "#8ab4f8",
-          collapsed: false,
-          organizationOwnerId: "user-1",
-        },
-      },
-    });
-    useTabsStore.getState().setTabGroup(beta, "g");
+  it("outlines a task's active tab in its first label's colour over the ordinary fill, and draws an inactive one's edge line in it", async () => {
+    const { alpha, beta } = seedTwoEpicTabs();
+    // Listed by name, so "Ant" is first whatever order they were added in.
+    for (const ref of [alpha, beta]) {
+      organization.setTaskLabels(ref.id, [
+        ownTaskLabel("Bee", "#ff0000"),
+        ownTaskLabel("Ant", "#12ab34"),
+      ]);
+    }
     render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
-    const tab = await screen.findByTestId("tab-epic-e-b");
-    const edge = (): string =>
-      within(tab)
-        .getByTestId("tab-color-edge-line")
-        .style.getPropertyValue("--swatch");
+    const active = await screen.findByTestId("tab-epic-e-a");
+    const inactive = screen.getByTestId("tab-epic-e-b");
 
-    expect(edge()).toBe("#8ab4f8");
-
-    act(() => {
-      useTabsStore.getState().setTabGroup(beta, null);
-    });
-
-    expect(edge()).toBe("#ff0000");
-  });
-
-  it("draws no colour from a customization the account did not write, and draws it once it is stamped", async () => {
-    const { beta } = seedTwoEpicTabs();
-    // No `organizationOwnerId`: the retired machine-local colour and icon.
-    useTabsStore.setState({
-      customizations: {
-        ...useTabsStore.getState().customizations,
-        [`epic:${beta.id}`]: { color: "#ff0000", icon: "🚀", groupId: null },
-      },
-    });
-    render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
-    const tab = await screen.findByTestId("tab-epic-e-b");
-
-    expect(within(tab).queryByTestId("tab-color-edge-line")).toBeNull();
-    expect(tab.querySelector('[data-slot="tab-custom-icon"]')).toBeNull();
-
-    act(() => {
-      seedTabColor(beta, "#ff0000");
-    });
-
+    const box = within(active).getByTestId("tab-chrome-box");
+    expect(box.style.getPropertyValue("--swatch-border")).toBe("#12ab34");
+    expect(box.style.getPropertyValue("--swatch")).toBe(
+      "var(--color-background)",
+    );
     expect(
-      within(tab)
+      within(inactive)
         .getByTestId("tab-color-edge-line")
         .style.getPropertyValue("--swatch"),
-    ).toBe("#ff0000");
+    ).toBe("#12ab34");
+  });
+
+  it("outlines a split pair's focused half in its task's first label colour", async () => {
+    seedSplitHeaderTabs();
+    organization.setTaskLabels(EPIC_A.id, [
+      ownTaskLabel("Bee", "#ff0000"),
+      ownTaskLabel("Ant", "#12ab34"),
+    ]);
+    render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
+    const focused = await screen.findByTestId("tab-epic-e-a");
+
+    expect(
+      within(focused)
+        .getByTestId("split-member-raised-tab")
+        .style.getPropertyValue("--swatch"),
+    ).toBe("#12ab34");
   });
 
   describe("the task tray join (top strip)", () => {
@@ -1936,7 +1901,6 @@ describe("<TabStrip />", () => {
       dndStore.headerStripDragStateChanged({
         kind: "merge",
         targetIndex: 0,
-        groupId: null,
         targetItemId: "tab:epic:e-b",
         targetSide: "left",
       });
@@ -1979,8 +1943,6 @@ describe("<TabStrip />", () => {
       dndStore.headerStripDragStateChanged({
         kind: "reorder",
         targetIndex: 0,
-        groupId: null,
-        joinsGroup: false,
       });
       dndStore.headerStripDropIndexChanged(1);
     });
@@ -2018,7 +1980,6 @@ describe("<TabStrip />", () => {
       dndStore.headerStripDragStateChanged({
         kind: "merge",
         targetIndex: 1,
-        groupId: null,
         targetItemId: "tab:epic:e-b",
         targetSide: "right",
       });
@@ -2395,7 +2356,7 @@ describe("<TabStrip />", () => {
     expect(newTabButton.className).toContain("shrink-0");
   });
 
-  it("opens a new task from the trailing button, a draft marked as one under where the task list starts it", async () => {
+  it("opens a new task from the trailing button, a draft marked as one", async () => {
     openEpicFixture(EPIC_A);
     const router = buildRouter("/epics/e-a/e-a");
     render(<RouterProvider router={router} />);
@@ -2408,27 +2369,53 @@ describe("<TabStrip />", () => {
     await waitFor(() => {
       expect(
         useLandingDraftStore.getState().drafts.map((draft) => draft.intro),
-      ).toMatchObject([
-        { kind: "task", environment: { id: "personal", bucket: "personal" } },
-      ]);
+      ).toMatchObject([{ kind: "task" }]);
     });
   });
 
-  it("shows the New task shortcut on the trailing button", async () => {
-    openEpicFixture(EPIC_A);
-    const router = buildRouter("/epics/e-a/e-a");
-    render(<RouterProvider router={router} />);
+  it("shows the New task shortcut on the trailing button on desktop", async () => {
+    (window as { runnerHost?: unknown }).runnerHost = {};
+    try {
+      openEpicFixture(EPIC_A);
+      const router = buildRouter("/epics/e-a/e-a");
+      render(<RouterProvider router={router} />);
 
-    const newTaskButton = await screen.findByRole("button", {
-      name: "New task",
-    });
-    expect(
-      anyTooltipHasText(`New task (${formatChordForDisplay("mod+n")})`),
-    ).toBe(true);
-    expect(
-      anyTooltipHasText(`New task (${formatChordForDisplay("mod+t")})`),
-    ).toBe(false);
-    expect(newTaskButton).toBeDefined();
+      const newTaskButton = await screen.findByRole("button", {
+        name: "New task",
+      });
+      expect(
+        anyTooltipHasText(`New task (${formatChordForDisplay("mod+n")})`),
+      ).toBe(true);
+      expect(
+        anyTooltipHasText(`New task (${formatChordForDisplay("mod+t")})`),
+      ).toBe(false);
+      expect(newTaskButton).toBeDefined();
+    } finally {
+      delete (window as { runnerHost?: unknown }).runnerHost;
+    }
+  });
+
+  it("hides the reserved New task shortcut in a browser tab and shows it once rebound to a free chord", async () => {
+    try {
+      openEpicFixture(EPIC_A);
+      const router = buildRouter("/epics/e-a/e-a");
+      render(<RouterProvider router={router} />);
+
+      const newTaskButton = await screen.findByRole("button", {
+        name: "New task",
+      });
+      expect(tooltipTextNear(newTaskButton)).toBe("New task");
+
+      act(() => {
+        useKeybindingStore.getState().setBinding("epic.new", "mod+shift+e");
+      });
+
+      expect(tooltipTextNear(newTaskButton)).toBe(
+        `New task (${formatChordForDisplay("mod+shift+e")})`,
+      );
+    } finally {
+      useKeybindingStore.getState().resetAll();
+    }
   });
 
   /**
@@ -2744,7 +2731,7 @@ describe("<TabStrip />", () => {
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
     expect(screen.queryByText("Edit Title")).toBeNull();
-    expect(screen.getByText("Pin Task in History")).toBeDefined();
+    expect(screen.getByText("Pin")).toBeDefined();
   });
 
   it("pins a task from its tab context menu and offers Undo", async () => {
@@ -2760,7 +2747,7 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
-    fireEvent.click(await screen.findByText("Pin Task in History"));
+    fireEvent.click(await screen.findByText("Pin"));
 
     expect(pinTestState.mutate).toHaveBeenCalledTimes(1);
     const firstCall = pinTestState.mutate.mock.calls[0];
@@ -2773,9 +2760,7 @@ describe("<TabStrip />", () => {
       hostId: null,
     });
     expect(typeof firstCall[1]?.onSuccess).toBe("function");
-    expect(toastTestState.messages).toEqual([
-      "Pinned “Alpha” to the top of History",
-    ]);
+    expect(toastTestState.messages).toEqual(["Pinned “Alpha”"]);
     expect(toastTestState.actionLabel).toBe("Undo");
     expect(toastTestState.undo).not.toBeNull();
 
@@ -2803,7 +2788,7 @@ describe("<TabStrip />", () => {
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
 
-    expect(await screen.findByText("Unpin Task in History")).toBeDefined();
+    expect(await screen.findByText("Unpin")).toBeDefined();
   });
 
   it("re-asks for a tab's pin reading when its context menu opens with no answer yet", async () => {
@@ -2860,7 +2845,7 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
-    await screen.findByText("Pin Task in History");
+    await screen.findByText("Pin");
 
     expect(pinTestState.retryUnansweredTaskPinReading).not.toHaveBeenCalled();
   });
@@ -2927,9 +2912,7 @@ describe("<TabStrip />", () => {
     expect(item.getAttribute("aria-disabled")).toBe("true");
     expect(item.getAttribute("data-disabled")).toBeNull();
     // States the condition; does not promise a cloud sync that may never come.
-    expect(item.textContent).toContain(
-      "Pin Task in History — needs a newer host",
-    );
+    expect(item.textContent).toContain("Pin — needs a newer host");
     expect(item.textContent).not.toMatch(/cloud|device/i);
 
     fireEvent.click(item);
@@ -3127,9 +3110,7 @@ describe("<TabStrip />", () => {
       // `onSetTaskPinned` - and therefore `epicPinDispatchAdmitted` - is ever
       // reached: the item states WHY rather than firing and doing nothing.
       expect(item.getAttribute("aria-disabled")).toBe("true");
-      expect(item.textContent).toContain(
-        "Pin Task in History — sign-in not confirmed",
-      );
+      expect(item.textContent).toContain("Pin — sign-in not confirmed");
 
       fireEvent.click(item);
 
@@ -3179,8 +3160,8 @@ describe("<TabStrip />", () => {
 
     fireEvent.contextMenu(await screen.findByTestId("tab-history-history"));
 
-    expect(screen.queryByText("Pin Task in History")).toBeNull();
-    expect(screen.queryByText("Unpin Task in History")).toBeNull();
+    expect(screen.queryByText("Pin")).toBeNull();
+    expect(screen.queryByText("Unpin")).toBeNull();
   });
 
   it("delays leader digit badges on header tabs", async () => {
@@ -3322,7 +3303,7 @@ describe("<TabStrip />", () => {
     it("does not re-render the tabs already open when another task opens", async () => {
       taskContextsTestState.pinned.add("e-2");
       await renderAnsweredStrip();
-      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Unpin");
       await settle();
       stripTabRenders.length = 0;
 
@@ -3339,7 +3320,7 @@ describe("<TabStrip />", () => {
     it("re-renders only the tab whose reading changed", async () => {
       taskContextsTestState.pinned.add("e-2");
       await renderAnsweredStrip();
-      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Unpin");
       await settle();
       stripTabRenders.length = 0;
 
@@ -3352,7 +3333,7 @@ describe("<TabStrip />", () => {
       await settle();
 
       expect(new Set(stripTabRenders)).toEqual(new Set(["e-2"]));
-      expect(pinMenuLabel("e-2")).toBe("Pin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Pin");
     });
   });
 

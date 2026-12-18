@@ -1,8 +1,7 @@
 /**
  * Schema + version-negotiation tests for the lifecycle protocol minors:
  * `terminal.subscribe@1.6` viewer intent, `terminal.subscribe@1.7` viewer
- * frame, `terminal.subscribe@1.8` viewers set, `terminal.subscribe@1.9`
- * opening binding, `WORKTREE_BUSY` holders,
+ * frame, `terminal.subscribe@1.8` viewers set, `WORKTREE_BUSY` holders,
  * `worktree.delete@1.1` stopOwners, `worktree.deleteByPath@1.1`, and the
  * submit-time workspace intent on `agent.tui.promptSubmitted@1.1`.
  *
@@ -33,7 +32,6 @@ import {
   terminalSubscribeV16,
   terminalSubscribeV17,
   terminalSubscribeV18,
-  terminalSubscribeV19,
 } from "@traycer/protocol/host/terminal/subscribe";
 import {
   worktreeDeleteRequestSchema,
@@ -217,7 +215,8 @@ describe("WORKTREE_BUSY typed holders", () => {
 });
 
 describe("terminal.subscribe@1.6 viewer intent", () => {
-  it("keeps the contract registered at minor 6", () => {
+  it("is registered at minor 6, below the latest minor 8", () => {
+    expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
     expect(
       hostStreamRpcRegistry["terminal.subscribe"][1].versions[6].contract
         .schemaVersion,
@@ -264,8 +263,9 @@ describe("terminal.subscribe@1.7 viewer frame", () => {
     viewer,
   });
 
-  it("keeps the contract registered at minor 7 with the prior contract intact", () => {
+  it("is registered at minor 7, below the latest minor 8", () => {
     const line = hostStreamRpcRegistry["terminal.subscribe"][1];
+    expect(line.latestMinor).toBe(8);
     expect(line.versions[7].contract.schemaVersion).toEqual({
       major: 1,
       minor: 7,
@@ -422,8 +422,9 @@ describe("terminal.subscribe@1.8 viewers frame", () => {
     },
   ];
 
-  it("keeps the contract registered at minor 8 with the prior contract intact", () => {
+  it("is registered as latest minor 8, with V17 untouched below it", () => {
     const line = hostStreamRpcRegistry["terminal.subscribe"][1];
+    expect(line.latestMinor).toBe(8);
     expect(line.versions[8].contract.schemaVersion).toEqual({
       major: 1,
       minor: 8,
@@ -472,23 +473,6 @@ describe("terminal.subscribe@1.8 viewers frame", () => {
     expect(
       terminalSubscribeServerFrameSchemaV15.safeParse(viewersFrame).success,
     ).toBe(false);
-  });
-});
-
-describe("terminal.subscribe@1.9 opening binding", () => {
-  it("registers the bound minor while preserving the released 1.8 contract", () => {
-    const line = hostStreamRpcRegistry["terminal.subscribe"][1];
-    expect(line.latestMinor).toBe(9);
-    expect(line.versions[9].contract).toBe(terminalSubscribeV19);
-    expect(line.versions[8].contract).toBe(terminalSubscribeV18);
-    const opening = { attemptId: "attempt-a", viewId: "view-a" };
-    const request = { sessionId: "terminal-a", cols: 80, rows: 24, opening };
-    expect(
-      terminalSubscribeV19.openRequestSchema.parse(request).opening,
-    ).toEqual(opening);
-    expect(
-      terminalSubscribeV18.openRequestSchema.parse(request),
-    ).not.toHaveProperty("opening");
   });
 });
 

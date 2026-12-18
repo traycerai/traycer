@@ -6,6 +6,7 @@ import {
   cleanup,
   render,
   type RenderResult,
+  screen,
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -355,6 +356,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -886,6 +888,8 @@ function releaseOldestPutBlob(ok: boolean): void {
   resolve({ ok });
 }
 
+const DRAFT_CHANGED_NOTICE = "The draft changed. Review it and send again.";
+
 beforeEach(() => {
   QUERY_CLIENT = createAppQueryClient();
   useAuthStore.setState({
@@ -1079,10 +1083,9 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     expect(message.sentFromHostId ?? null).toBeNull();
   });
 
-  // G-new-1: typing during the upload await is preserved - the create carries
-  // the document as it stood when the upload settled, re-derived fresh via
-  // re-entry rather than the stale capture.
-  it("typing during the by-hash upload await is preserved: the create carries the NEW document", async () => {
+  // Typing while the upload is in flight ends that press: the draft keeps the
+  // typed text, nothing is sent, and the next press sends the new document.
+  it("typing during the by-hash upload ends the press with a notice, keeps the edit, and the next Send creates once with it without uploading again", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
     });
@@ -1096,37 +1099,35 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
       expect(testState.putBlobCalls).toHaveLength(1);
     });
 
-    // The user edits the prompt while the upload is in flight, and the editor
-    // boundary bumps the modal draft store's `revision` - what the generation
-    // guard reads.
     const typed = byHashImageDoc("first and then more");
     act(() => {
       useNewConversationModalStore.getState().setContent(EPIC_ID, typed);
       testState.installEditor?.(typed);
     });
 
-    // Release every call the retry issues, not just the first: a memo bug
-    // (confirmed-hash filter deleted) makes the re-entry re-upload, which
-    // parks a SECOND `drafts.putBlob` with nobody to answer it - draining the
-    // queue here is what lets that ablation reach the assertions below
-    // instead of dying on a length-0 create list first.
+    const preparationSettled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
     await act(async () => {
       releaseOldestPutBlob(true);
-      await flushMicrotasks();
+      await preparationSettled;
     });
-    while ((testState.putBlobResponse?.length ?? 0) > 0) {
-      await act(async () => {
-        releaseOldestPutBlob(true);
-        await flushMicrotasks();
-      });
-    }
 
-    expect(testState.createRequests).toHaveLength(1);
+    expect(testState.createRequests).toHaveLength(0);
+    expect(screen.getByText(DRAFT_CHANGED_NOTICE)).toBeTruthy();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content,
+    ).toEqual(typed);
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => {
+      expect(testState.createRequests).toHaveLength(1);
+    });
     const message = sentInitialMessage(testState.createRequests[0]);
-    const text = JSON.stringify(message.content);
-    expect(text).toContain("and then more");
-    // Re-entered from scratch, and the re-derived plan finds the hash already
-    // confirmed - it does not re-upload it.
+    expect(JSON.stringify(message.content)).toContain("and then more");
     expect(testState.putBlobCalls).toHaveLength(1);
   });
 
@@ -1392,6 +1393,11 @@ describe("new-conversation modal: an account change during the image read", () =
       createdAs.push(host.client.getRequestContextUserId());
       return Promise.resolve({ initialTurnStarted: false });
     });
+    // Listening before any press: an account change can end the preparation
+    // before the held read is released.
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
     return {
       host,
       signIn: signInBinding,
@@ -1399,9 +1405,6 @@ describe("new-conversation modal: an account change during the image read", () =
       reading: reading.promise,
       releaseInitialRead: () => release.resolve(),
       finishRead: async () => {
-        const settled = new Promise<void>((resolve) => {
-          testState.preparationSettled = resolve;
-        });
         await act(async () => {
           release.resolve();
           await settled;
@@ -1509,6 +1512,56 @@ describe("new-conversation modal: an account change during the image read", () =
     } finally {
       placed.releaseInitialRead();
       releaseInlining.resolve(undefined);
+    }
+  });
+
+  it("ends the preparation as soon as the account changes during the image read, uploading and creating nothing and keeping the draft and its image", async () => {
+    const placed = await placeOnRealHost();
+    let settled = false;
+    const settledOnce = new Promise<void>((resolve) => {
+      testState.preparationSettled = () => {
+        settled = true;
+        resolve();
+      };
+    });
+    renderModal(byHashImageDoc("kept across the switch"));
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await act(async () => {
+      await placed.reading;
+    });
+
+    try {
+      await act(async () => {
+        await placed.signIn.switchTo("user-b");
+        placed.host.signIn("user-b");
+      });
+
+      await waitFor(() => {
+        expect(settled).toBe(true);
+      });
+      expect(placed.host.sent()).toEqual([]);
+      expect(testState.createRequests).toHaveLength(0);
+      expect(testState.onSubmitted).not.toHaveBeenCalled();
+
+      // The dialog kept its draft and image: the next press sends both, as B.
+      act(() => {
+        testState.bodySubmit?.();
+      });
+      await waitFor(() => {
+        expect(testState.createRequests).toHaveLength(1);
+      });
+      expect(placed.createdAs).toEqual(["user-b"]);
+      const content = sentInitialMessage(testState.createRequests[0]).content;
+      expect(JSON.stringify(content)).toContain("kept across the switch");
+      expect(collectImageAtoms(content)).toHaveLength(1);
+    } finally {
+      // Its own settle ends the case, so no late one reaches the next case.
+      await act(async () => {
+        placed.releaseInitialRead();
+        await settledOnce;
+      });
     }
   });
 
@@ -1634,12 +1687,12 @@ describe("new-conversation modal: an account change during the image read", () =
 });
 
 describe("new-conversation modal: destination race during the by-hash upload", () => {
-  it("a destination switch mid-upload dispatches ONE create, on the NEW host, inline - never with the old host's hashes", async () => {
+  it("a destination switch mid-upload ends the press with a notice and creates nothing; the next Send creates once on the new host, inline", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
     });
-    // Host B has not negotiated the by-hash minor - the re-entry against it
-    // must fall to the inline path, not carry A's hash-only node over.
+    // Host B has not negotiated the by-hash minor, so the press that goes to
+    // it must carry bytes and not A's hash-only node.
     recordNegotiatedHostManifest(HOST_ID_B, {
       "epic.createChat": { major: 1, minor: 1 },
     });
@@ -1657,43 +1710,34 @@ describe("new-conversation modal: destination race during the by-hash upload", (
       hostId: HOST_ID,
     });
 
-    // The destination moves to B while A's upload is still on the wire. The
-    // picker is rendered live through the await, which is exactly this move.
     PLACEMENT_TARGET = makePlacementTarget(HOST_ID_B, "Other Host");
     act(() => {
       view.rerender(<Harness />);
     });
 
+    const preparationSettled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
     await act(async () => {
       releaseOldestPutBlob(true);
-      await flushMicrotasks();
+      await preparationSettled;
     });
-    // The retracted digest is picked back up by the reconcile loop's SECOND
-    // pass, whose byte resolve is a further microtask hop - drain until the
-    // create lands rather than asserting on a fixed number of flushes.
+
+    expect(testState.createRequests).toHaveLength(0);
+    expect(screen.getByText(DRAFT_CHANGED_NOTICE)).toBeTruthy();
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
     await waitFor(() => {
       expect(testState.createRequests).toHaveLength(1);
     });
 
-    // Exactly one create, on B - never a second one, and never on A.
-    expect(testState.createRequests).toHaveLength(1);
     expect(testState.createRequests[0]?.hostId).toBe(HOST_ID_B);
-    // No second body was ever put on the wire. B never negotiated the minor,
-    // so nothing re-uploads there; the retraction routes the digest through
-    // inlining instead, which needs no upload at all.
     expect(testState.putBlobCalls).toHaveLength(1);
-    // The retraction actually reached the resolver. Without it the digest stays
-    // host-held, is never required, and its bytes are never read - so this is
-    // the assertion that separates a correct retraction from an absent one,
-    // ahead of the shape checks below.
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(BY_HASH_SHA256);
-
     const message = sentInitialMessage(testState.createRequests[0]);
     expect(message.attachmentsByHash ?? false).toBe(false);
     const atoms = collectImageAtoms(message.content);
-    // Bytes, not a reference B never received. `rewriteHashOnlyImageNodes`
-    // drops the `hash` attr as it writes `b64content`, so a node that inlined
-    // carries exactly one of the two.
     expect(atoms[0]?.b64content).not.toBeNull();
     expect(atoms[0]?.hash ?? null).toBeNull();
   });

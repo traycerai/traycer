@@ -186,7 +186,6 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -196,7 +195,9 @@ import {
   tooltipTextNear,
 } from "@/components/ui/__tests__/tooltip-probe";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
+import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
 import { EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE } from "@/hooks/epic/use-epic-batch-delete-mutation";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
@@ -621,23 +622,11 @@ const TEST_ACCESS_HOST_ID = "host-local-first-delete-race";
 const TEST_ACCESS_USER_ID = "user-1";
 const TEST_ACCESS_CANVAS: EpicCanvasState = createEmptyCanvas();
 
-const testAccessStreamFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => {},
-  awareness: () => {},
-  applyArtifactRoomUpdate: () => {},
-  artifactRoomAwareness: () => {},
-  retryMigration: () => {},
-  close: () => {},
-});
-
 function openAccessSession(epicId: string): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: testAccessStreamFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   __getOpenEpicRegistryForTests().acquire(epicId, () => handle);
@@ -736,12 +725,12 @@ function historyItem(overrides: Partial<HistoryItem>): HistoryItem {
   };
 }
 
-/** A task that sits in a group, so its row draws an organization chip. */
-function groupedOrganization(taskId: string): TaskOrganization {
+/** A task with a label, so its row draws an organization chip. */
+function labeledOrganization(taskId: string): TaskOrganization {
   return {
-    labels: [],
+    labels: [ownTaskLabel("Backend", "#445566")],
     appearance: { taskId, version: "0", color: null, icon: null },
-    group: { groupId: "group-1", name: "Backend", color: "#445566" },
+    group: null,
   };
 }
 
@@ -1309,12 +1298,12 @@ describe("<EpicsListPanel />", () => {
         openDialog: organizationState.openDialog,
       };
       testState.items = [
-        historyItem({ organization: groupedOrganization("epic-from-history") }),
+        historyItem({ organization: labeledOrganization("epic-from-history") }),
         historyItem({
           id: "history-epic-2",
           epicId: "epic-two",
           title: "Second history item",
-          organization: groupedOrganization("epic-two"),
+          organization: labeledOrganization("epic-two"),
         }),
       ];
       const held = holdEpicBatchDelete(queryClient, ["epic-from-history"]);
@@ -1396,7 +1385,7 @@ describe("<EpicsListPanel />", () => {
       historyItem({
         permissionRole: null,
         ownership: "shared",
-        organization: groupedOrganization("epic-from-history"),
+        organization: labeledOrganization("epic-from-history"),
       }),
     ];
     renderPanel("page", "/");
@@ -5929,33 +5918,26 @@ describe("<EpicsListPanel />", () => {
     expect(document.activeElement).toBe(taskRow);
   });
 
-  it.each([
-    ["labels", { labelNames: ["Review"] }],
-    ["groups", { groupIds: ["group-1"] }],
-    ["No group", { includeUngrouped: true }],
-  ] as const)(
-    "marks message hits as not filtered when the History %s filter is active",
-    async (_filterName, filter) => {
-      seedMessageHits([messageMatch("chat-hit")]);
-      useHistorySearchStore.setState({
-        search: {
-          ...DEFAULT_HISTORY_SEARCH,
-          query: "matching",
-          ...filter,
-        } satisfies HistorySearchState,
-      });
+  it("marks message hits as not filtered when the History labels filter is active", async () => {
+    seedMessageHits([messageMatch("chat-hit")]);
+    useHistorySearchStore.setState({
+      search: {
+        ...DEFAULT_HISTORY_SEARCH,
+        query: "matching",
+        labelNames: ["Review"],
+      } satisfies HistorySearchState,
+    });
 
-      renderPanel("page", "/");
-      fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
+    renderPanel("page", "/");
+    fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
 
-      const messageRegion = await screen.findByRole("region", {
-        name: /Message matches/,
-      });
-      expect(
-        within(messageRegion).getByText("Filters apply to tasks only."),
-      ).toBeTruthy();
-    },
-  );
+    const messageRegion = await screen.findByRole("region", {
+      name: /Message matches/,
+    });
+    expect(
+      within(messageRegion).getByText("Filters apply to tasks only."),
+    ).toBeTruthy();
+  });
 
   it("does not mark message hits as filtered for the query alone", async () => {
     seedMessageHits([messageMatch("chat-hit")]);

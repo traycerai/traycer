@@ -281,23 +281,11 @@
   --dock-chip-ring-inset: inset;
 }
 
-/* The side strip's meter: a running agent's pip breathes. The component sets
-   `data-breathing` only while motion is enabled, so reduced motion and the
-   app's animation switch leave the pip static at full strength. */
-@keyframes side-strip-pip-breathe {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-[data-pip][data-breathing="true"] {
-  animation: side-strip-pip-breathe 1.6s ease-in-out infinite;
-  animation-delay: var(--pip-delay);
-}
+/* The side strip's meter: `SideTabMeter` drives `[data-pip][data-breathing="true"]`
+   opacity at 20 Hz from `lib/animation/status-animation-clock.ts` rather than
+   a compositor CSS animation, which otherwise submits every display refresh
+   and holds a one-frame-behind Viz state after a long main-thread task. Do not
+   add `animation:` back to `[data-pip]`. */
 
 /* A task going into waiting: its row or tile rings out twice in the warning
    role, 1.2s in total, then stays still. Set only on the transition, and
@@ -360,6 +348,163 @@
 
 @media (prefers-reduced-motion: reduce) {
   .pending-card-highlight {
+    animation: none;
+  }
+}
+
+/* A skill row just added by hand: a success tint that holds, then fades.
+   `useJustAddedSkillStore` takes the class away once it has faded; with no
+   motion the tint shows until then. */
+@keyframes skill-row-added {
+  from {
+    background-color: color-mix(in srgb, var(--color-success) 15%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+.skill-row-added {
+  background-color: color-mix(in srgb, var(--color-success) 15%, transparent);
+  animation: skill-row-added 2.4s ease-out 1.6s forwards;
+}
+
+:root[data-reduce-panel-motion] .skill-row-added {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-row-added {
+    animation: none;
+  }
+}
+
+/* Transcript jump highlight (`.chat-navigation-highlight` and
+   `.courier-navigation-highlight`): isolates the host so `::before` (`z-index: -1`)
+   paints the tint above the bubble/row background and strictly below message
+   text, while `::after` paints only the transparent-interior inset ring. Both
+   layers fade in, hold briefly, and dissolve to transparent before the timeout
+   clears; toggling `data-navigation-highlight-replay` flips `animation-name` to
+   replay the cue on repeated jumps to the same target. */
+@keyframes navigation-highlight-overlay {
+  0% {
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  42% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.chat-navigation-highlight,
+.courier-navigation-highlight,
+[data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])
+  [data-courier-highlight-surface] {
+  position: relative;
+  isolation: isolate;
+}
+
+.chat-navigation-highlight::before,
+.chat-navigation-highlight::after,
+.courier-navigation-highlight::before,
+.courier-navigation-highlight::after,
+[data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])
+  [data-courier-highlight-surface="bot"]::before,
+[data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])
+  [data-courier-highlight-surface]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  animation: navigation-highlight-overlay 2200ms ease-out forwards;
+}
+
+.chat-navigation-highlight::before {
+  z-index: -1;
+  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+
+.chat-navigation-highlight::after {
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in srgb, var(--color-primary) 75%, transparent);
+}
+
+/* Person bubbles already carry COURIER_PERSON_FILL (which uses the full 4.5:1
+   fill budget in light presets such as everforest), so only unfilled bot
+   surfaces add the ::before tint; person bubbles animate the ::after ring over
+   their existing fill. */
+.courier-navigation-highlight::before,
+[data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])
+  [data-courier-highlight-surface="bot"]::before {
+  z-index: -1;
+  background-color: color-mix(in srgb, var(--color-info) 6%, transparent);
+}
+
+.courier-navigation-highlight::after,
+[data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])
+  [data-courier-highlight-surface]::after {
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in srgb, var(--color-info-foreground) 80%, transparent);
+}
+
+/* Row highlights frame the row's content box: inset from the column gutters so
+   both edges align with the composer, and excluding the inter-row spacing. */
+.chat-transcript-column.chat-navigation-highlight::before,
+.chat-transcript-column.chat-navigation-highlight::after,
+.chat-transcript-column.courier-navigation-highlight::before,
+.chat-transcript-column.courier-navigation-highlight::after {
+  inset-block: var(--chat-row-pad-top, 0px) var(--chat-row-pad-bottom, 0px);
+  inset-inline: calc(1rem + var(--chat-column-extra-left, 0px))
+    calc(1rem + var(--chat-column-extra-right, 0px));
+}
+
+/* In Focused view, a row-level highlight paints on the bubble(s) inside the
+   row rather than the full column (which also carries day/unread dividers,
+   gutters, and the empty side opposite the bubble). */
+[data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])::before,
+[data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])::after {
+  content: none;
+}
+
+:root[data-reduce-panel-motion] .chat-navigation-highlight::before,
+:root[data-reduce-panel-motion] .chat-navigation-highlight::after,
+:root[data-reduce-panel-motion] .courier-navigation-highlight::before,
+:root[data-reduce-panel-motion] .courier-navigation-highlight::after,
+:root[data-reduce-panel-motion]
+  [data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])
+  [data-courier-highlight-surface="bot"]::before,
+:root[data-reduce-panel-motion]
+  [data-courier-row-box]
+  > .courier-navigation-highlight:has([data-courier-highlight-surface])
+  [data-courier-highlight-surface]::after {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-navigation-highlight::before,
+  .chat-navigation-highlight::after,
+  .courier-navigation-highlight::before,
+  .courier-navigation-highlight::after,
+  [data-courier-row-box]
+    > .courier-navigation-highlight:has([data-courier-highlight-surface])
+    [data-courier-highlight-surface="bot"]::before,
+  [data-courier-row-box]
+    > .courier-navigation-highlight:has([data-courier-highlight-surface])
+    [data-courier-highlight-surface]::after {
     animation: none;
   }
 }
@@ -1006,6 +1151,7 @@
   }
 
   .pointer-cursors button:not(:disabled):not([aria-disabled="true"]),
+  .pointer-cursors button[data-retain-enabled-appearance],
   .pointer-cursors
     [role="button"]:not([aria-disabled="true"]):not([data-disabled]),
   .pointer-cursors a {
@@ -1260,10 +1406,17 @@ html[data-chips-as-twins]
  * keeps long-string wrapping but does NOT touch min-content, so columns size to
  * their content again. Unlayered (like the code rule above) so it outranks both
  * the base-layer `.md-prose` rule and Tailwind Typography's prose table styles.
+ * Inline code sets its own overflow-wrap, including inside PR links.
  */
-.md-prose :where(th, td) {
+.md-prose :where(th, td),
+.md-prose :where(th, td) :where(:not(pre) > code) {
   word-break: normal;
   overflow-wrap: break-word;
+}
+
+/* Keep identifier labels intact while letting prose links wrap. */
+.traycer-md-table-wrap a[data-single-token] {
+  white-space: nowrap;
 }
 
 /*
@@ -1285,7 +1438,6 @@ html[data-chips-as-twins]
 }
 
 .traycer-md-table-wrap > table {
-  min-width: 480px;
   width: 100%;
   border-collapse: collapse;
 }
@@ -1386,6 +1538,17 @@ html[data-chips-as-twins]
   --safe-area-width: calc(
     100dvw - var(--safe-area-inset-left) - var(--safe-area-inset-right)
   );
+
+  /*
+   * The edge a surface that floats over the viewport actually wants: its own
+   * 1rem gutter, or the device inset where that is larger. `max()` and not a
+   * sum, so an inset is never stacked on top of a gutter that already clears
+   * it - and off-device every one of these is exactly the 1rem it replaces.
+   */
+  --safe-area-gutter-top: max(1rem, var(--safe-area-inset-top));
+  --safe-area-gutter-right: max(1rem, var(--safe-area-inset-right));
+  --safe-area-gutter-bottom: max(1rem, var(--safe-area-inset-bottom));
+  --safe-area-gutter-left: max(1rem, var(--safe-area-inset-left));
 }
 
 /*
@@ -1415,6 +1578,11 @@ html[data-chips-as-twins]
  */
 .traycer-native-keyboard .top-safe-center-y {
   transition: top 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
+}
+
+/* Bottom sheets that follow the keyboard use the same curve as the shell. */
+.traycer-native-keyboard [data-slot="sheet-content"][data-side="bottom"] {
+  transition: bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
 }
 
 @theme inline {
@@ -1450,16 +1618,10 @@ html[data-chips-as-twins]
   --spacing-safe-bottom: var(--safe-area-inset-bottom);
   --spacing-safe-left: var(--safe-area-inset-left);
 
-  /*
-   * The edge a surface that floats over the viewport actually wants: its own
-   * 1rem gutter, or the device inset where that is larger. `max()` and not a
-   * sum, so an inset is never stacked on top of a gutter that already clears
-   * it - and off-device every one of these is exactly the 1rem it replaces.
-   */
-  --spacing-safe-top-gutter: max(1rem, var(--safe-area-inset-top));
-  --spacing-safe-right-gutter: max(1rem, var(--safe-area-inset-right));
-  --spacing-safe-bottom-gutter: max(1rem, var(--safe-area-inset-bottom));
-  --spacing-safe-left-gutter: max(1rem, var(--safe-area-inset-left));
+  --spacing-safe-top-gutter: var(--safe-area-gutter-top);
+  --spacing-safe-right-gutter: var(--safe-area-gutter-right);
+  --spacing-safe-bottom-gutter: var(--safe-area-gutter-bottom);
+  --spacing-safe-left-gutter: var(--safe-area-gutter-left);
 
   /*
    * Viewport heights measured from BELOW the reserved strip - the replacements
@@ -1644,6 +1806,38 @@ html[data-chips-as-twins]
   --radius-2xl: calc(var(--radius) * 2);
   --radius-3xl: calc(var(--radius) * 2.3333);
   --radius-4xl: calc(var(--radius) * 2.6667);
+}
+
+/*
+ * A transcript row's column (`chat-transcript-column.ts`). The gutter each
+ * side is 1rem, or half of what the reading width leaves when that is more:
+ * what `mx-auto box-content w-[calc(100%-2rem)] px-4` under the reading width
+ * gave. The side the turn minimap's rail is on keeps the rail's room
+ * (`--chat-rail-room-<side>`, set on the transcript only while the rail
+ * draws), so only that edge steps in. `--chat-column-max` is the wide reading
+ * width, set on the transcript; the comfortable one is `max-w-3xl`'s.
+ */
+@utility chat-transcript-column {
+  --chat-column-side: max(
+    1rem,
+    calc((100% - var(--chat-column-max, var(--container-3xl))) / 2)
+  );
+  --chat-column-extra-left: max(
+    0px,
+    calc(var(--chat-rail-room-left, 0px) - var(--chat-column-side))
+  );
+  --chat-column-extra-right: max(
+    0px,
+    calc(var(--chat-rail-room-right, 0px) - var(--chat-column-side))
+  );
+  box-sizing: content-box;
+  width: calc(
+    100% - 2 * var(--chat-column-side) - var(--chat-column-extra-left) -
+      var(--chat-column-extra-right)
+  );
+  margin-inline: calc(var(--chat-column-side) - 1rem);
+  padding-left: calc(1rem + var(--chat-column-extra-left));
+  padding-right: calc(1rem + var(--chat-column-extra-right));
 }
 
 @utility no-scrollbar {

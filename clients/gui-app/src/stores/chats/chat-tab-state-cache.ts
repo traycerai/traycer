@@ -1,9 +1,5 @@
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
-  chatWindowTargetSchema,
-  type ChatWindowTarget,
-} from "@traycer/protocol/host/open-view";
-import {
   deleteReadingPositionView,
   deleteReadingPositionsForContent,
   deleteReadingPositionsForEpic,
@@ -16,11 +12,6 @@ import { readingPositionIdentityForChat } from "@/lib/reading-position/chat-iden
 import { isUnplacedRowKey } from "@/stores/chats/transcript-list-rows";
 
 export type ChatTabScrollMode = "following-end" | "free-scrolling";
-
-type SemanticChatLocator = Extract<
-  ChatWindowTarget,
-  { kind: "block" | "event" | "message" }
->;
 
 export interface SavedChatTabScrollState {
   readonly mode: ChatTabScrollMode;
@@ -38,13 +29,6 @@ export interface SavedChatTabScrollState {
    *  states from older clients, and when the reader's anchor did not describe
    *  the view saved. */
   readonly readerAnchorReading?: SavedChatReaderAnchorReading;
-  /** Record identity from a verified preview, portable across serving peers. */
-  readonly openingLocator?: SemanticChatLocator;
-  /** The order and generation belong only to this reader. A null host names the pool. */
-  readonly openingOccurrence?: {
-    readonly hostId: string | null;
-    readonly target: Extract<ChatWindowTarget, { kind: "occurrence" }>;
-  };
 }
 
 /** A block's element in row `key`, named by what another width keeps: its
@@ -117,44 +101,12 @@ function isSavedChatTabScrollState(
     (value.anchorRowKey === undefined ||
       value.anchorRowKey === null ||
       typeof value.anchorRowKey === "string") &&
-    validAnchorIndex(value.anchorIndex) &&
+    (typeof value.anchorIndex === "number" || value.anchorIndex === null) &&
+    (value.anchorIndex === null || Number.isFinite(value.anchorIndex)) &&
     typeof value.offset === "number" &&
     Number.isFinite(value.offset) &&
     validReaderAnchorFallbacks(value.readerAnchorFallbacks) &&
-    validReaderAnchorReading(value.readerAnchorReading) &&
-    validOpeningLocator(value.openingLocator) &&
-    validOpeningOccurrence(value.openingOccurrence, value.anchorRowKey)
-  );
-}
-
-function validAnchorIndex(value: unknown): boolean {
-  return (
-    value === null || (typeof value === "number" && Number.isFinite(value))
-  );
-}
-
-function validOpeningLocator(value: unknown): boolean {
-  if (value === undefined) return true;
-  const locator = chatWindowTargetSchema.safeParse(value);
-  return (
-    locator.success &&
-    locator.data.kind !== "tail" &&
-    locator.data.kind !== "occurrence"
-  );
-}
-
-function validOpeningOccurrence(value: unknown, rowKey: unknown): boolean {
-  if (value === undefined) return true;
-  if (
-    !isRecord(value) ||
-    !(value.hostId === null || typeof value.hostId === "string")
-  )
-    return false;
-  const target = chatWindowTargetSchema.safeParse(value.target);
-  return (
-    target.success &&
-    target.data.kind === "occurrence" &&
-    target.data.rowId === rowKey
+    validReaderAnchorReading(value.readerAnchorReading)
   );
 }
 

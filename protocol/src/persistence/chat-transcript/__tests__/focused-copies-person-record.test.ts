@@ -39,7 +39,7 @@ import {
   annotationStalenessHint,
   canvasAnnotationCardText,
 } from "@traycer/protocol/host/agent/gui/annotation-card-text";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import { personRecordCopy as personRecordCopyOrNull } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
@@ -795,6 +795,7 @@ describe("focused-copies external person records", () => {
         sender: { displayName: "Ana", provider: "linear" },
         replyable: true,
         late: true,
+        fromCreator: true,
         ...(withOccurredAt ? { occurredAt: 1700000000000 } : {}),
       },
     });
@@ -812,6 +813,7 @@ describe("focused-copies external person records", () => {
       occurredAt: 1700000000000,
     });
     expect(JSON.stringify(copy)).not.toContain("PRIVATE-D");
+    expect(JSON.stringify(copy)).not.toContain("fromCreator");
   });
 
   it("leaves occurredAt unset when the original has none", () => {

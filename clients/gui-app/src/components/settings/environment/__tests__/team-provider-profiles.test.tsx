@@ -1,5 +1,7 @@
 import "./team-provider-profiles-test-support";
+import { teamOpenLink } from "./team-provider-profiles-test-support";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -8,14 +10,18 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
-import { describe, expect, it } from "vitest";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
+import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
   mountTeamPageThroughBoundary,
   mountPersonalProvidersThroughBoundary,
+  hostIdsOf,
   mountVerifiedTeamProvidersPage,
   poolSource,
   configurationItem,
@@ -23,6 +29,10 @@ import {
   teamProfileRecordsBody,
   teamProfileRecordHttpBoundary,
   teamProfileRecordReadCount,
+  setTeamPageHostDirectoryAvailability,
+  teamLoginStartedAnswer,
+  type TeamStartLoginWireAnswer,
+  type TeamAwaitLoginWireAnswer,
   type TeamProfileRecordWireRow,
 } from "./team-configuration-test-support";
 import {
@@ -41,9 +51,32 @@ import {
   openProfileEditor,
   handlers,
   claudeLoginProviderRow,
+  personalClaudeSignInHandlers,
 } from "./team-providers-test-support";
 
-describe("TeamProviders profiles", () => {
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const DESKTOP_HOST = { hostId: "host-a", hostLabel: "Desktop" };
+const STUDIO_HOST = { hostId: "host-b", hostLabel: "Studio" };
+
+async function signInFromAddProfile(): Promise<void> {
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Add a profile" }),
+  );
+  // The dialog is replaced once the computer's provider list admits it, so
+  // each attempt reads the dialog that is open now.
+  const signIn = await waitFor(() =>
+    within(screen.getByRole("dialog", { name: "Add a profile" })).getByRole(
+      "button",
+      { name: "Sign in" },
+    ),
+  );
+  await userEvent.click(signIn);
+}
+
+describe("EnvironmentProviderSource profiles", () => {
   it("reads only team records through the real boundary and verified app session", async () => {
     teamProfileRecordHttpBoundary.list = {
       status: 200,
@@ -99,7 +132,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const trigger = await screen.findByRole("button", {
       name: "Claude Code profile: Team signed in",
@@ -166,7 +199,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByRole("button", {
@@ -200,7 +233,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByText(PROVIDER_STATE_UNREADABLE_COPY),
@@ -250,30 +283,34 @@ describe("TeamProviders profiles", () => {
       body: { enabled: false },
     };
     negotiateMethods({ "providers.list": { major: 10, minor: 11 } });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [profile(true, 4)]),
-      "environment.host.list": () => ({
-        hosts: [{ ...reachableHost, hostId: WINDOW_HOST_ID }],
-      }),
-      "providers.list": () => ({
-        providers: [
-          {
-            ...claudeLoginProviderRow(),
-            profiles: [
-              teamProviderProfile({
-                profileId: "computer-profile",
-                label: "Computer profile",
-                authStatus: "authenticated",
-                personNotice: null,
-                apiKeyConfigured: false,
-              }),
-            ],
-          },
-        ],
-        native: null,
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [profile(true, 4)]),
+        "environment.host.list": () => ({
+          hosts: [{ ...reachableHost, hostId: WINDOW_HOST_ID }],
+        }),
+        "providers.list": () => ({
+          providers: [
+            {
+              ...claudeLoginProviderRow(),
+              profiles: [
+                teamProviderProfile({
+                  profileId: "computer-profile",
+                  label: "Computer profile",
+                  authStatus: "authenticated",
+                  personNotice: null,
+                  apiKeyConfigured: false,
+                }),
+              ],
+            },
+          ],
+          native: null,
+        }),
+      },
+      { "providers.list": { major: 10, minor: 11 } },
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByRole("button", {
@@ -281,7 +318,7 @@ describe("TeamProviders profiles", () => {
       }),
     ).toBeTruthy();
     expect(screen.queryByText("Computer profile")).toBeNull();
-    expect(harness.paramsOf("providers.list")).toEqual([{ native: null }]);
+    expect(harness.paramsOf("providers.list")).toEqual([]);
     expect(
       harness.messenger.calls.filter(
         (call) => call.method === "environment.providers.list",
@@ -308,7 +345,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("No profiles yet")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add a profile" })).toBeTruthy();
@@ -323,19 +360,126 @@ describe("TeamProviders profiles", () => {
     const harness = mountPersonalProvidersThroughBoundary({
       ...handlers(() => [profile(true, 4)]),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(
+      <PersonalPageFrame section="providers">
+        <ProvidersSettingsPanel />
+      </PersonalPageFrame>,
+      { wrapper: harness.Wrapper },
+    );
 
     expect(
       await screen.findByRole("button", {
         name: profileTriggerName("Work", false),
       }),
     ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a profile" })).toBeTruthy();
     await waitFor(() => {
       expect(
         teamProfileRecordHttpBoundary.calls.filter((call) =>
           call.url.includes("/profile-records"),
         ),
       ).toHaveLength(1);
+    });
+  });
+
+  it("keeps a Personal add attempt on its named computer while its directory row returns", async () => {
+    const hostId = STUDIO_HOST.hostId;
+    const startResolution: {
+      resolve: ((answer: TeamStartLoginWireAnswer) => void) | null;
+    } = { resolve: null };
+    const startAnswer = new Promise<TeamStartLoginWireAnswer>((resolve) => {
+      startResolution.resolve = resolve;
+    });
+    let awaitCount = 0;
+    const harness = mountPersonalProvidersThroughBoundary(
+      personalClaudeSignInHandlers([STUDIO_HOST], {
+        "providers.startLogin": () => startAnswer,
+        "providers.awaitLogin": (): Promise<TeamAwaitLoginWireAnswer> => {
+          awaitCount += 1;
+          return new Promise(() => {});
+        },
+      }),
+    );
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(
+      <PersonalPageFrame section="providers">
+        <ProvidersSettingsPanel />
+      </PersonalPageFrame>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await signInFromAddProfile();
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([hostId]);
+    });
+
+    setTeamPageHostDirectoryAvailability(hostId, false);
+    vi.useFakeTimers();
+    if (startResolution.resolve === null)
+      throw new Error("startLogin did not begin");
+    startResolution.resolve(teamLoginStartedAnswer());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(teamOpenLink).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog", { name: "Add a profile" })).toBeTruthy();
+    expect(awaitCount).toBe(0);
+    expect(hostIdsOf(harness, "providers.awaitLogin")).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_001);
+    });
+    expect(hostIdsOf(harness, "providers.awaitLogin")).toEqual([]);
+    expect(awaitCount).toBe(0);
+
+    setTeamPageHostDirectoryAvailability(hostId, true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_001);
+    });
+    expect(hostIdsOf(harness, "providers.awaitLogin")).toEqual([hostId]);
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual([hostId]);
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
+  });
+
+  it("signs a Personal profile in on the computer the page reads, and on the other once the page switches", async () => {
+    const harness = mountPersonalProvidersThroughBoundary(
+      personalClaudeSignInHandlers([DESKTOP_HOST, STUDIO_HOST], {
+        "providers.startLogin": () => teamLoginStartedAnswer(),
+      }),
+    );
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(
+      <PersonalPageFrame section="providers">
+        <ProvidersSettingsPanel />
+      </PersonalPageFrame>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await screen.findByText("as reported by Desktop");
+    await signInFromAddProfile();
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        DESKTOP_HOST.hostId,
+      ]);
+    });
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(
+      await screen.findByRole("combobox", { name: "Use another host" }),
+    );
+    const choice = await screen.findByRole("dialog", {
+      name: "Use another host",
+    });
+    await userEvent.click(within(choice).getByText("Studio"));
+    await screen.findByText("as reported by Studio");
+    await signInFromAddProfile();
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        DESKTOP_HOST.hostId,
+        STUDIO_HOST.hostId,
+      ]);
     });
   });
 
@@ -372,7 +516,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", { name: "Claude Code profile: Company" });
 
     listRecords([arrival, company, pranshu]);
@@ -416,7 +560,7 @@ describe("TeamProviders profiles", () => {
     const harness = mountPersonalProvidersThroughBoundary({
       ...handlers(() => current),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     expect(
       await screen.findByRole("button", {
         name: profileTriggerName("Company", false),
@@ -495,7 +639,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: "Claude Code profile: Team color profile",
@@ -572,7 +716,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: "Claude Code profile: Team color profile",
@@ -665,7 +809,7 @@ describe("TeamProviders profiles", () => {
         );
       });
       admitCurrentUserToTeamWindow();
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       await screen.findByRole("button", {
         name: "Claude Code profile: Team switch profile",
@@ -688,7 +832,7 @@ describe("TeamProviders profiles", () => {
     },
   );
 
-  it("draws the switch for a viewer, refuses its press with the existing sentence, and leaves the switch as stored", async () => {
+  it("disables the managed profile switch for viewers without issuing a write", async () => {
     teamProfileRecordHttpBoundary.list = {
       status: 200,
       body: teamProfileRecordsBody([
@@ -721,7 +865,6 @@ describe("TeamProviders profiles", () => {
         ],
       },
     };
-    teamProfileRecordHttpBoundary.itemWriteStatus = 403;
     const harness = mountTeamPageThroughBoundary(
       "viewer",
       {
@@ -736,7 +879,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", {
       name: "Claude Code profile: Team viewer switch profile",
     });
@@ -747,78 +890,51 @@ describe("TeamProviders profiles", () => {
       ),
     ).toBe("true");
 
-    await userEvent.click(profileRowSwitch("Team viewer switch profile"));
-
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith(
-        "You don't have permission to do that.",
-      );
-      expect(teamProfileRecordReadCount()).toBe(2);
-    });
+    const toggle = profileRowSwitch("Team viewer switch profile");
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(toggle);
     expect(
-      teamProfileRecordHttpBoundary.calls.some(
-        (call) =>
-          call.url.endsWith(
-            "/api/v3/environments/env-a/items/managed_profile",
-          ) && call.method === "PUT",
+      teamProfileRecordHttpBoundary.calls.filter(
+        (call) => call.method === "PUT",
       ),
-    ).toBe(true);
-    expect(
-      profileRowSwitch("Team viewer switch profile").getAttribute(
-        "aria-checked",
-      ),
-    ).toBe("true");
+    ).toEqual([]);
   });
 
-  it("draws the switch for a viewer on the items fallback, refuses its press with the existing sentence, and leaves the switch as stored", async () => {
-    const harness = mountVerifiedTeamProvidersPage(poolSource("viewer"), {
-      ...handlers(() => [profile(true, 4)]),
-    });
-    harness.cloudResponses.set(
-      "PUT /api/v3/environments/env-a/items/managed_profile",
-      () => ({ status: 403, text: "{}" }),
+  it("disables the profile switch for viewers on the items fallback", async () => {
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("viewer"),
+      {
+        ...handlers(() => [profile(true, 4)]),
+      },
+      null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByText("Work");
     const trigger = screen.getByRole("switch", {
       name: "Allow agents to use Work",
     });
     expect(trigger.getAttribute("aria-checked")).toBe("true");
 
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
     await userEvent.click(trigger);
-
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith(
-        "You don't have permission to do that.",
-      );
-    });
-    expect(toast.error).toHaveBeenCalledTimes(1);
     expect(
-      screen.queryByText("You no longer have access to change these settings."),
-    ).toBeNull();
-    expect(
-      harness.cloudRequests.some(
-        (request) =>
-          request.method === "PUT" &&
-          request.url.endsWith("/items/managed_profile"),
-      ),
-    ).toBe(true);
-    expect(
-      screen
-        .getByRole("switch", { name: "Allow agents to use Work" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
+      harness.cloudRequests.filter((request) => request.method === "PUT"),
+    ).toEqual([]);
   });
 
   it("keeps the page line, with no permission toast, when an editor demoted mid-page presses the items fallback switch", async () => {
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [profile(true, 4)]),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [profile(true, 4)]),
+      },
+      null,
+    );
     harness.cloudResponses.set(
       "PUT /api/v3/environments/env-a/items/managed_profile",
       () => ({ status: 403, text: "{}" }),
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByText("Work");
 
     await userEvent.click(
@@ -838,12 +954,11 @@ describe("TeamProviders profiles", () => {
     ).toBe("true");
   });
 
-  it("leaves no page line from a viewer's refused fallback press when the viewer is promoted while the page is open", async () => {
+  it("enables the profile switch after a viewer is promoted while the page is open", async () => {
     teamProfileRecordHttpBoundary.list = {
       status: 200,
       body: { enabled: false },
     };
-    teamProfileRecordHttpBoundary.itemWriteStatus = 403;
     const harness = mountTeamPageThroughBoundary(
       "viewer",
       {
@@ -858,26 +973,16 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByText("Work");
 
-    await userEvent.click(
-      screen.getByRole("switch", { name: "Allow agents to use Work" }),
-    );
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith(
-        "You don't have permission to do that.",
-      );
-    });
+    const toggle = () =>
+      screen.getByRole("switch", { name: "Allow agents to use Work" });
+    expect(toggle().getAttribute("aria-disabled")).toBe("true");
     harness.environmentListState.currentRole = "editor";
     await harness.rereadEnvironmentList();
-
-    expect(
-      await screen.findByRole("button", { name: "Manage profile" }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByText("You no longer have access to change these settings."),
-    ).toBeNull();
+    await screen.findByRole("button", { name: "Manage profile" });
+    expect(toggle().getAttribute("aria-disabled")).not.toBe("true");
   });
 
   it("keeps the toast and no page line when an editor demoted mid-page presses the record switch", async () => {
@@ -928,7 +1033,7 @@ describe("TeamProviders profiles", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", {
       name: "Claude Code profile: Team demoted switch profile",
     });
@@ -983,8 +1088,9 @@ describe("TeamProviders profiles", () => {
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       handlers(() => []),
+      null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const enabledSwitch = await screen.findByRole("switch", {
       name: "Allow agents to use Shared Work",
@@ -1023,8 +1129,9 @@ describe("TeamProviders profiles", () => {
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       handlers(() => [profile(true, 4)]),
+      null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("Work")).toBeTruthy();
     expect(screen.queryByText("Use")).toBeNull();
@@ -1061,14 +1168,18 @@ describe("TeamProviders profiles", () => {
       value: homeValue,
       revision: 9,
     });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work, home]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 10,
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [work, home]),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 10,
+        }),
+      },
+      null,
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const trigger = await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -1139,23 +1250,27 @@ describe("TeamProviders profiles", () => {
       enabled: true,
       accountIdentity: null,
     });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => {
-        current = teamProfile({
-          key: "claude:prof-1",
-          name: "Work",
-          revision: 5,
-          enabled: false,
-          accountIdentity: null,
-        });
-        return {
-          outcome: "conflict",
-          current: { revision: 5, changedBy: "Grace", changedAt: 2 },
-        };
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [current]),
+        "environment.configuration.items.put": () => {
+          current = teamProfile({
+            key: "claude:prof-1",
+            name: "Work",
+            revision: 5,
+            enabled: false,
+            accountIdentity: null,
+          });
+          return {
+            outcome: "conflict",
+            current: { revision: 5, changedBy: "Grace", changedAt: 2 },
+          };
+        },
       },
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+      null,
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("Work")).toBeTruthy();
     const checkboxItem = screen.getByRole("switch", {
@@ -1200,17 +1315,21 @@ describe("TeamProviders profiles", () => {
   });
 
   it("gives a viewer the switch for a profile, plus the member-only verbs withheld", async () => {
-    const harness = mountVerifiedTeamProvidersPage(poolSource("viewer"), {
-      ...handlers(() => [profile(true, 4)]),
-      "environment.secrets.list": () => ({
-        secrets: [
-          cursorKey,
-          { ...cursorKey, secretId: "second-key", name: "OPENAI_API_KEY" },
-        ],
-        removed: [],
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("viewer"),
+      {
+        ...handlers(() => [profile(true, 4)]),
+        "environment.secrets.list": () => ({
+          secrets: [
+            cursorKey,
+            { ...cursorKey, secretId: "second-key", name: "OPENAI_API_KEY" },
+          ],
+          removed: [],
+        }),
+      },
+      null,
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const identity = await screen.findByText("ada@example.com");
     expect(identity.className).toContain("whitespace-normal");
@@ -1236,25 +1355,29 @@ describe("TeamProviders profiles", () => {
   });
 
   it("lets a reader select a disabled profile and keeps the switch with no Manage", async () => {
-    const harness = mountVerifiedTeamProvidersPage(poolSource("viewer"), {
-      ...handlers(() => [
-        teamProfile({
-          key: "claude:work",
-          name: "Work",
-          revision: 4,
-          enabled: true,
-          accountIdentity: "Work label",
-        }),
-        teamProfile({
-          key: "claude:home",
-          name: "Home",
-          revision: 8,
-          enabled: false,
-          accountIdentity: "Home label",
-        }),
-      ]),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("viewer"),
+      {
+        ...handlers(() => [
+          teamProfile({
+            key: "claude:work",
+            name: "Work",
+            revision: 4,
+            enabled: true,
+            accountIdentity: "Work label",
+          }),
+          teamProfile({
+            key: "claude:home",
+            name: "Home",
+            revision: 8,
+            enabled: false,
+            accountIdentity: "Home label",
+          }),
+        ]),
+      },
+      null,
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),

@@ -339,3 +339,40 @@ export const useComposerHarnessMemoryStore =
       },
     ),
   );
+
+/**
+ * The account last used for `harnessId` on `hostId` itself, never the
+ * pre-host-scoping legacy memory, which cannot say which computer it
+ * described. `null` when that host remembers none; `{ profileId: null }` is
+ * its Terminal sign-in.
+ */
+export function readHostOwnLastProfile(
+  hostId: string,
+  harnessId: GuiHarnessId,
+): { readonly profileId: string | null } | null {
+  const remembered = hostBucket(
+    useComposerHarnessMemoryStore.getState(),
+    hostId,
+  ).lastProfileByHarness;
+  return Object.hasOwn(remembered, harnessId)
+    ? { profileId: remembered[harnessId] ?? null }
+    : null;
+}
+
+/** The model last used for this harness on this computer. */
+export function readHostOwnLastModel(
+  hostId: string,
+  harnessId: GuiHarnessId,
+): string | null {
+  const remembered = hostBucket(
+    useComposerHarnessMemoryStore.getState(),
+    hostId,
+  ).lastModelByHarness;
+  const model = ownRecordValue(remembered, harnessId);
+  if (model !== undefined) return model;
+  const lastRun = ownRecordValue(
+    useComposerRunSettingsStore.getState().globalLastRunSettingsByHostId,
+    hostId,
+  );
+  return lastRun?.harnessId === harnessId ? lastRun.model : null;
+}

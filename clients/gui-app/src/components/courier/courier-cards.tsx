@@ -1,57 +1,11 @@
-import type { ReactNode, Ref } from "react";
-import { FileText } from "lucide-react";
-import type {
-  PrChecksRollup,
-  PrLightItem,
-} from "@traycer/protocol/host/pr-schemas";
-import { Button } from "@/components/ui/button";
+import type { CSSProperties, ReactNode, Ref } from "react";
+import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { cn } from "@/lib/utils";
 import {
   COURIER_TAP_RING,
   courierBubbleTabIndex,
 } from "@/components/courier/use-courier-touch-line";
-
-/** The frame a card under a bot bubble is drawn in, on the bot's hairline. */
-function CourierCard(props: {
-  readonly testId: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div
-      data-testid={props.testId}
-      // On touch the card's buttons, many 28-32px tall, get a finger-sized
-      // hit area.
-      data-mobile-shell-touch-scope=""
-      className="flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-input bg-card text-ui-sm"
-    >
-      {props.children}
-    </div>
-  );
-}
-
-/** A card's main line: an icon, a title, a quiet line under it, an action. */
-export function CourierCardRow(props: {
-  readonly icon: ReactNode;
-  readonly title: string;
-  readonly detail: string | null;
-  readonly action: ReactNode;
-}) {
-  return (
-    <div className="flex min-w-0 items-center gap-2.5 px-3 py-2.5">
-      <span className="flex shrink-0 text-muted-foreground">{props.icon}</span>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-foreground">{props.title}</span>
-        {props.detail === null ? null : (
-          <small className="truncate text-ui-xs text-muted-foreground">
-            {props.detail}
-          </small>
-        )}
-      </div>
-      {props.action}
-    </div>
-  );
-}
 
 /**
  * The two sides of a bot's conversation: the bot's is a hairline on the
@@ -73,17 +27,18 @@ export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**
  * A bubble's widest, off a touch screen, where its actions stand beside it:
- * the room the strip needs (`rail`) is kept free in its column, down to a
- * 13rem reading width, and the bubble never exceeds its own cap (`share` of
- * the column). It is the same from the first paint whatever shows, so the
- * actions showing never moves anything. The bot's strip holds four 28px
- * buttons (8rem and the 1px rule with the 8px gap); the person's five, with
- * Edit, whether Edit is offered at the moment or not.
+ * the room the widest strip needs (`--courier-strip-room`, set from
+ * `COURIER_STRIP_ROOM` on the bubble) is kept free in its column, down
+ * to a 13rem reading width, and the bubble never exceeds its own cap (a share
+ * of the column). It is the same from the first paint whatever shows, so the
+ * actions showing never moves anything: room for every button a strip may
+ * hold (`COURIER_STRIP_MOST_BUTTONS`), whether the message offers React or
+ * Edit at the moment or not.
  */
 export const COURIER_BOT_BUBBLE_WIDTH =
-  "max-w-[min(100%,max(13rem,calc(100%_-_8rem_-_1px)))]";
+  "max-w-[min(100%,max(13rem,calc(100%_-_var(--courier-strip-room))))]";
 export const COURIER_PERSON_BUBBLE_WIDTH =
-  "max-w-[min(86%,max(13rem,calc(100%_-_9.75rem_-_1px)))]";
+  "max-w-[min(86%,max(13rem,calc(100%_-_var(--courier-strip-room))))]";
 
 /**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
@@ -96,24 +51,30 @@ export const COURIER_PERSON_BUBBLE_WIDTH =
  * chat's column is its measure: a long reply reaches the column's edge rather
  * than stopping at prose's own line cap, less the room the bot's actions stand
  * in beside its bubbles where they do (`besideActions`), which the greeting
- * keeps too so it is no wider than the bubbles under it.
+ * keeps too so it is no wider than the bubbles under it. A bubble that
+ * `fills` takes the whole width of the box it stands in instead of its
+ * text's: over next steps, so the bubble and its steps are one width.
  */
 export function CourierBotBubble(props: {
   readonly ref: Ref<HTMLDivElement> | null;
   readonly focusable: boolean;
   readonly besideActions: boolean;
+  readonly fills: boolean;
   readonly children: ReactNode;
 }) {
-  const { ref, focusable, besideActions, children } = props;
+  const { ref, focusable, besideActions, fills, children } = props;
   const touch = useCourierTouchLine();
   return (
     <div
       ref={ref}
       data-courier-bubble=""
+      data-courier-highlight-surface="bot"
       data-courier-bubble-box={focusable ? "" : undefined}
       tabIndex={focusable ? courierBubbleTabIndex(touch) : undefined}
+      style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
       className={cn(
-        "w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
+        "relative min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
+        fills ? "w-full" : "w-fit",
         besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
         COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show, as
@@ -130,51 +91,4 @@ export function CourierBotBubble(props: {
       {children}
     </div>
   );
-}
-
-/**
- * A pull request this chat opened, under the turn that opened it. Open shows
- * the task's changes.
- */
-export function CourierPullRequestCard(props: {
-  readonly pr: PrLightItem;
-  readonly onOpen: () => void;
-}) {
-  const { pr } = props;
-  const number = pr.base === null ? null : `#${pr.base.prNumber}`;
-  return (
-    <CourierCard testId="courier-pull-request">
-      <CourierCardRow
-        icon={<FileText className="size-4" aria-hidden />}
-        title={pr.title ?? number ?? "Pull request"}
-        detail={pullRequestDetail(pr)}
-        action={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={props.onOpen}
-          >
-            Open
-          </Button>
-        }
-      />
-    </CourierCard>
-  );
-}
-
-function pullRequestDetail(pr: PrLightItem): string {
-  const parts = ["Pull request"];
-  if (pr.state === "merged") parts.push("merged");
-  if (pr.state === "closed") parts.push("closed");
-  const checks = checksLine(pr.checksRollup);
-  if (checks !== null) parts.push(checks);
-  return parts.join(" · ");
-}
-
-function checksLine(rollup: PrChecksRollup | null): string | null {
-  if (rollup === null || rollup.total === 0) return null;
-  if (rollup.failure > 0) return "checks failing";
-  if (rollup.pending > 0) return "checks running";
-  return "checks passing";
 }

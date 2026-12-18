@@ -358,13 +358,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return store;
   }
 
-  it("bounds watcher install warnings until a reinstall stays healthy", async () => {
-    const { log } = await import("../../app/logger");
-    vi.mocked(log.warn).mockClear();
-    vi.mocked(log.info).mockClear();
-    let attempts = 0;
-    let canWatch = true;
-    const initialWatch = Promise.withResolvers<FSWatcher>();
+  // get() waits for recovery. The initial reserve fill independently holds
+  // the credentials lock until it has synced and closed all the pieces.
+  async function makeStoreWithFullReserve(
+    watchImpl: WatchImpl | undefined,
+  ): Promise<FileTokenStoreInstance> {
     const reserveReady = Promise.withResolvers<void>();
     const path = credentialsPath();
     diskWriteFault.afterUnlink = (removed) => {
@@ -372,28 +370,34 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         reserveReady.resolve();
       return Promise.resolve();
     };
-    const store = createFileTokenStore({
-      environment: ENVIRONMENT,
-      authnBaseUrl: AUTHN_BASE_URL,
-      watchImpl: (directory) => {
-        attempts += 1;
-        if (canWatch) {
-          const watcher = watch(directory, () => undefined);
-          initialWatch.resolve(watcher);
-          return watcher;
-        }
-        throw Object.assign(new Error(`EACCES: watch '${directory}'`), {
-          code: "EACCES",
-        });
-      },
-    });
-    stores.push(store);
     try {
+      const store = trackStore(watchImpl);
       await store.get();
       await reserveReady.promise;
+      return store;
     } finally {
       diskWriteFault.afterUnlink = null;
     }
+  }
+
+  it("bounds watcher install warnings until a reinstall stays healthy", async () => {
+    const { log } = await import("../../app/logger");
+    vi.mocked(log.warn).mockClear();
+    vi.mocked(log.info).mockClear();
+    let attempts = 0;
+    let canWatch = true;
+    const initialWatch = Promise.withResolvers<FSWatcher>();
+    const store = await makeStoreWithFullReserve((directory) => {
+      attempts += 1;
+      if (canWatch) {
+        const watcher = watch(directory, () => undefined);
+        initialWatch.resolve(watcher);
+        return watcher;
+      }
+      throw Object.assign(new Error(`EACCES: watch '${directory}'`), {
+        code: "EACCES",
+      });
+    });
     await writeCredentialsFile(
       credentialsPath(),
       {
@@ -801,65 +805,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
-  it.each(["temp", "quarantine"] as const)(
-    "scrubs retired org layout fields in a window file %s",
-    async (kind) => {
-      const auth = await recoveredStore();
-      const opts = { seedPicks: false, sharedRecords: true } as const;
-      await auth.signIn(
-        { token: "layout-owner", refreshToken: "refresh" },
-        IDENTITY,
-      );
-      const app = await registerAccountRetirement(auth, "layout-owner", opts);
-      const path = join(homeDir, "desktop-windows.json");
-      // The window file saves after its batch timer: run that timer on a fake
-      // clock so the save does not wait on the wall clock.
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const saved = app.shared?.liveWindows.update("w1", {
-          tabStripLayout: {
-            version: 2,
-            items: [],
-            customizations: {
-              old: {
-                organizationOwnerId: IDENTITY.id,
-                color: "outgoing-private-layout",
-              },
-              other: {
-                organizationOwnerId: "other-account",
-                color: "retained-layout",
-              },
-            },
-          },
-        });
-        await vi.advanceTimersByTimeAsync(1_000);
-        await saved;
-      } finally {
-        vi.useRealTimers();
-      }
-      const saved = readFileSync(path, "utf8");
-      if (kind === "temp") writeFileSync(path + ".12345.1.tmp", saved);
-      else writeFileSync(path, saved.trimEnd().slice(0, -1));
-      await expect(
-        app.invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, IDENTITY.id),
-      ).resolves.toMatchObject({ kind: "deleted" });
-      try {
-        await app.state.flush();
-        expect(app.state.sharedAccountRecordsReady()).toBe(true);
-        const files = readdirSync(homeDir).filter((name) =>
-          name.startsWith("desktop-windows"),
-        );
-        const data = files
-          .map((name) => readFileSync(join(homeDir, name), "utf8"))
-          .join("\n");
-        expect(data).not.toContain("outgoing-private-layout");
-        expect(data).toContain("retained-layout");
-      } finally {
-        await app.dispose();
-      }
-    },
-  );
-
   describe("a sign-out whose credentials file is gone but whose metadata write fails", () => {
     function failWritesAfterUnlink(): void {
       const metaPath = `${credentialsPath()}.meta.json`;
@@ -965,7 +910,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const options = { seedPicks: false, sharedRecords: true } as const;
     const first = await registerAccountRetirement(auth, token, options);
     if (first.shared === null) throw new Error("missing shared stores");
-    const { undelivered, landing, liveWindows } = first.shared;
+    const { undelivered, landing } = first.shared;
     const sendText = (status: string) =>
       JSON.stringify({
         userId: IDENTITY.id,
@@ -1029,17 +974,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         {},
       ).response.kind,
     ).toBe("draft-retired");
-    const layout = {
-      version: 2,
-      items: [],
-      customizations: {
-        outgoing: { organizationOwnerId: IDENTITY.id },
-        other: { organizationOwnerId: other },
-      },
-    };
-    await liveWindows.update("w1", { tabStripLayout: layout });
-    const beforeSignOut = liveWindows.get("w1").organizationLayoutRevision ?? 0;
-
     await expect(
       first.invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, IDENTITY.id),
     ).resolves.toMatchObject({ kind: "deleted" });
@@ -1047,9 +981,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const current = first;
     try {
       if (current.shared === null) throw new Error("missing shared stores");
-      await current.shared.liveWindows.update("w1", {
-        tabStripLayout: layout,
-      });
       expect(
         current.shared.undelivered.call({ kind: "get", key: active }, writer)
           .response,
@@ -1070,62 +1001,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(file).toContain("own-retry");
       expect(file).toContain("keep this");
       expect(readFileSync(recoveryCopyPath, "utf8")).toBe(recoveryCopy);
-      expect(current.shared?.liveWindows.get("w1").tabStripLayout).toEqual({
-        ...layout,
-        customizations: { other: layout.customizations.other },
-      });
-      expect(
-        readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
-      ).not.toContain(`"${IDENTITY.id}"`);
       expect(current.shared?.landing.view()?.deliveries).toMatchObject([
         { draftId: "delivered-draft", deleteTarget },
       ]);
-      const nextToken = "verified-again";
-      await auth.signIn(
-        { token: nextToken, refreshToken: "next-token" },
-        IDENTITY,
-      );
-      const next = {
-        status: "signed-in",
-        token: nextToken,
-        profile: {
-          userId: IDENTITY.id,
-          userName: IDENTITY.name,
-          email: IDENTITY.email,
-        },
-        credentialVersion: 1,
-      } as const;
-      expect(
-        current.session.setVerified(
-          next,
-          current.session.beginCredentialSet(next),
-        ),
-      ).toBe(true);
-      await current.shared.liveWindows.update("w1", {
-        tabStripLayout: layout,
-        organizationLayoutRevision: beforeSignOut,
-      });
-      const after = current.shared.liveWindows.get("w1");
-      expect(after.tabStripLayout).toEqual({
-        ...layout,
-        customizations: { other: layout.customizations.other },
-      });
-      await current.shared.liveWindows.update("w1", {
-        tabStripLayout: {
-          ...layout,
-          customizations: {
-            other: layout.customizations.other,
-            fresh: { organizationOwnerId: IDENTITY.id },
-          },
-        },
-        organizationLayoutRevision: after.organizationLayoutRevision,
-      });
-      const newLayout = readFileSync(
-        join(homeDir, "desktop-windows.json"),
-        "utf8",
-      );
-      expect(newLayout).toContain('"fresh"');
-      expect(newLayout).not.toContain('"outgoing"');
     } finally {
       await current.dispose();
     }
@@ -1136,7 +1014,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     async () => {
       const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
       const token = "windowless-cli-signout";
-      const app = makeStore();
+      const app = await makeStoreWithFullReserve(undefined);
       await app.signIn({ token, refreshToken: "windowless-refresh" }, IDENTITY);
       const fixture = await registerAccountRetirement(app, token, {
         seedPicks: false,

@@ -13,6 +13,7 @@ import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
+import { ReplyNextSteps } from "./segments/reply-next-steps";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -46,6 +47,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
@@ -57,14 +59,8 @@ import {
   collectAssistantReplyText,
 } from "@/lib/chat/collect-assistant-reply-text";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  useEpicAgentRoleClaimsByAgentId,
-  useEpicArtifactRecords,
-  useOpenEpicId,
-  type EpicTreeRecord,
-} from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { spokenParagraphsFromRenderedReply } from "@/lib/speech/spoken-reply-dom";
 import {
@@ -90,8 +86,8 @@ import { cn } from "@/lib/utils";
 import {
   COURIER_BOT_BUBBLE_WIDTH,
   CourierBotBubble,
-  CourierPullRequestCard,
 } from "@/components/courier/courier-cards";
+import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
   CourierBotReactionCallLine,
   CourierSendReactPicker,
@@ -100,9 +96,11 @@ import {
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
-  CourierPullRequestCardsContext,
-  useCourierThreadMarks,
-} from "@/components/courier/courier-thread-context";
+  isCourierLine,
+  leadingLineCount,
+} from "@/components/courier/courier-lines";
+import { CourierLine } from "@/components/courier/courier-line";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
@@ -435,6 +433,11 @@ export function AssistantMessageBody({
       thinkingShown,
     ],
   );
+  // Lines open only the turn's first part, as items before any other. Counted
+  // over the turn's own segments, as its row counts the lines it draws above
+  // it, so a hidden notice among them leaves each line drawn once. Only the
+  // bot view's projection marks lines.
+  const leadingLines = leadingLineCount(segments);
   const timelineKeys = useMemo(
     () =>
       distinctRenderKeys(
@@ -452,6 +455,7 @@ export function AssistantMessageBody({
     if (!partView.isSplit) {
       return timeline.map((item, index) => ({
         item,
+        index,
         key: timelineKeys[index],
       }));
     }
@@ -459,10 +463,14 @@ export function AssistantMessageBody({
       timeline,
       assistantTurnPartCuts(segments),
     );
-    const drawn: { item: ChatActivityTimelineItem; key: string }[] = [];
+    const drawn: {
+      item: ChatActivityTimelineItem;
+      index: number;
+      key: string;
+    }[] = [];
     timeline.forEach((item, index) => {
       if (partIndexes[index] !== partView.index) return;
-      drawn.push({ item, key: timelineKeys[index] });
+      drawn.push({ item, index, key: timelineKeys[index] });
     });
     return drawn;
   }, [partView, segments, timeline, timelineKeys]);
@@ -541,7 +549,7 @@ export function AssistantMessageBody({
     // nested subagent cards included (`ChatRowTurnContext`).
     <ChatRowTurnContext value={turnId}>
       <div className={assistantTurnClassName(courierSkin)} data-assistant-turn>
-        {partItems.map(({ item, key }) => {
+        {partItems.map(({ item, index, key }) => {
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
           }
@@ -584,6 +592,8 @@ export function AssistantMessageBody({
               />
             );
           }
+          const line = courierLineItem(item.segment, index < leadingLines, key);
+          if (line !== undefined) return line;
           if (courierSkin) {
             const questionCard = courierQuestionItem(
               key,
@@ -664,6 +674,21 @@ export function AssistantMessageBody({
       </div>
     </ChatRowTurnContext>
   );
+}
+
+/**
+ * What a turn draws for a line naming the chats its bot messaged or the
+ * documents it changed: the line, or nothing for a line the turn opens with,
+ * which its row draws above it; `undefined` for a segment that is no line.
+ * Only the bot view's projection marks lines.
+ */
+function courierLineItem(
+  segment: MessageSegment,
+  leading: boolean,
+  key: string,
+): ReactNode {
+  if (!isCourierLine(segment)) return undefined;
+  return leading ? null : <CourierLine key={key} item={segment} />;
 }
 
 /**
@@ -766,7 +791,10 @@ function CourierQuestionBubble(props: {
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   if (scope === null) {
     return (
-      <ChatBlockNavigationAnchor blockId={props.blockId}>
+      <ChatBlockNavigationAnchor
+        blockId={props.blockId}
+        className="rounded-4xl"
+      >
         {props.children}
       </ChatBlockNavigationAnchor>
     );
@@ -776,15 +804,24 @@ function CourierQuestionBubble(props: {
       data-courier-bubble-group=""
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
-      <div ref={setColumn} className="relative w-full min-w-0">
-        <ChatBlockNavigationAnchor blockId={props.blockId}>
+      <div
+        ref={setColumn}
+        className="relative w-full min-w-0"
+        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
+      >
+        <ChatBlockNavigationAnchor
+          blockId={props.blockId}
+          className={cn(
+            "w-full rounded-4xl",
+            besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+          )}
+        >
           <div
             ref={setBubble}
             data-courier-bubble-box=""
             tabIndex={courierBubbleTabIndex(touch)}
             className={cn(
               "w-full min-w-0 rounded-4xl outline-none",
-              besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
               COURIER_TAP_RING,
             )}
           >
@@ -802,6 +839,59 @@ function CourierQuestionBubble(props: {
           }
           bubble={bubble}
           column={column}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The anchor around a bot's bubble: the bubble's own fit/max-width cap, so a
+ * highlight hugs the bubble; over next steps, the width it shares with them,
+ * where that cap then stands.
+ */
+function courierBubbleAnchorClass(
+  besideActions: boolean,
+  hasNextSteps: boolean,
+): string {
+  if (hasNextSteps) return "w-full max-w-full rounded-4xl";
+  return cn(
+    "w-fit rounded-4xl",
+    besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+  );
+}
+
+/**
+ * A bot's bubble and its actions as they stand in the column, with the next
+ * steps its message offers under it: one width, the bubble's own cap, never
+ * narrower than a step can be read at, the bubble filling it. Without steps
+ * the bubble and its actions stand in the column as they are.
+ */
+function CourierBubbleWithNextSteps(props: {
+  readonly blockId: string;
+  readonly nextSteps: readonly string[];
+  readonly nextStepActions: NextStepActionHandler | null;
+  readonly besideActions: boolean;
+  readonly children: ReactNode;
+}) {
+  if (props.nextSteps.length === 0) return props.children;
+  return (
+    <div
+      className={cn(
+        "flex w-fit min-w-[min(100%,16rem)] flex-col",
+        props.besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+      )}
+    >
+      {/* Holds just the bubble, so the actions that float on its bottom
+          edge stand on the bubble and not under its steps. */}
+      <div className="relative">{props.children}</div>
+      {/* Zero intrinsic width: a long step wraps at the bubble's width
+          instead of widening the bubble's column. */}
+      <div className="w-0 min-w-full">
+        <ReplyNextSteps
+          blockId={props.blockId}
+          steps={props.nextSteps}
+          actionHandler={props.nextStepActions}
         />
       </div>
     </div>
@@ -833,11 +923,11 @@ function CourierTextItem({
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
   const scrollToBlock = useScrollToChatBlock();
-  const pullRequestCards = use(CourierPullRequestCardsContext);
   const key = courierSegmentKey(messageId, segment.id);
   const time = marks?.botBubbleTime.get(key) ?? null;
-  const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
+  const nextSteps = segment.nextSteps ?? [];
+  const hasNextSteps = nextSteps.length > 0;
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
@@ -851,6 +941,7 @@ function CourierTextItem({
         author={scope.botName}
         more={[copyText]}
         react={<CourierSendReactPicker blockId={segment.id} />}
+        edit={null}
         anchor={{ messageId: segment.id, at, text: segment.markdown }}
         quoted={{ kind: "block", blockId: segment.id }}
         details={
@@ -882,36 +973,56 @@ function CourierTextItem({
       data-courier-bubble-group=""
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
-      {/* Stretched, not start-aligned: the bubble's width cap is a share of
-          this column, so the anchor around it must be as wide as the column. */}
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds just the bubble, as wide as the column: the line stands
-            beside the bubble in it, or on the bubble's edge. */}
-        <div ref={setColumn} className="relative">
-          <ChatBlockNavigationAnchor blockId={id}>
-            <CourierBotBubble
-              focusable={actions !== null}
-              besideActions={besideActions}
-              ref={setBubble}
+        {/* Holds the bubble and its beside-strip in the column's full width,
+            which the bubble's actions measure their room in. */}
+        <div
+          ref={setColumn}
+          className="relative"
+          style={
+            { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties
+          }
+        >
+          <CourierBubbleWithNextSteps
+            blockId={segment.id}
+            nextSteps={nextSteps}
+            nextStepActions={nextStepActions}
+            besideActions={besideActions}
+          >
+            <ChatBlockNavigationAnchor
+              blockId={id}
+              className={courierBubbleAnchorClass(besideActions, hasNextSteps)}
             >
-              <CourierStampedBubble side="bot" time={time} faded={false}>
-                {quote === null ? null : <CourierBubbleQuote quote={quote} />}
-                <TextSegment
-                  findUnitId={chatFindSegmentUnitId(id)}
-                  markdown={segment.markdown}
-                  isStreaming={segment.isStreaming}
-                  nextStepActions={nextStepActions}
-                  imageContext={segment.assistantImageContext}
-                />
-              </CourierStampedBubble>
-            </CourierBotBubble>
-          </ChatBlockNavigationAnchor>
-          <CourierBubbleLine
-            align="start"
-            actions={actions}
-            bubble={bubble}
-            column={column}
-          />
+              <CourierBotBubble
+                focusable={actions !== null}
+                besideActions={false}
+                fills={hasNextSteps}
+                ref={setBubble}
+              >
+                <CourierStampedBubble
+                  side="bot"
+                  time={time}
+                  faded={false}
+                  waiting={null}
+                >
+                  {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+                  <TextSegment
+                    findUnitId={chatFindSegmentUnitId(id)}
+                    markdown={segment.markdown}
+                    isStreaming={segment.isStreaming}
+                    nextStepActions={nextStepActions}
+                    imageContext={segment.assistantImageContext}
+                  />
+                </CourierStampedBubble>
+              </CourierBotBubble>
+            </ChatBlockNavigationAnchor>
+            <CourierBubbleLine
+              align="start"
+              actions={actions}
+              bubble={bubble}
+              column={column}
+            />
+          </CourierBubbleWithNextSteps>
         </div>
         {segment.externalReply === undefined ? null : (
           <div className="self-start">
@@ -923,19 +1034,9 @@ function CourierTextItem({
           <CourierThreadChip
             scope={scope}
             anchorId={segment.id}
-            anchorText={segment.markdown}
             align="start"
           />
         )}
-        {pullRequestCards === null
-          ? null
-          : pullRequests.map((pr) => (
-              <CourierPullRequestCard
-                key={pr.prUrl}
-                pr={pr}
-                onOpen={pullRequestCards.open}
-              />
-            ))}
       </div>
     </div>
   );
@@ -1418,17 +1519,13 @@ function readRenderedReply(
 /**
  * The label a reference chip would show for `referenceId`, read synchronously
  * from what the window already holds (never sending a host request): first the
- * open task's agents and role claims, then a task chip or located agent chip.
+ * open task's agents, then a task chip or located agent chip.
  */
 function resolveCachedReferenceChipLabel(args: {
   readonly queryClient: QueryClient | undefined;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly openTask: {
     readonly taskId: string;
-    readonly records: ReadonlyArray<EpicTreeRecord>;
-    readonly roleClaimsByAgentId: Readonly<
-      Record<string, readonly RoleClaim[]>
-    >;
     readonly chats: ReadonlyArray<ListedChatRow>;
   } | null;
   readonly referenceId: string;
@@ -1437,13 +1534,10 @@ function resolveCachedReferenceChipLabel(args: {
   if (args.openTask !== null) {
     const resolution = resolveAgentReference({
       referenceId: args.referenceId,
-      records: args.openTask.records,
-      roleClaimsByAgentId: args.openTask.roleClaimsByAgentId,
       chats: args.openTask.chats,
     });
     switch (resolution.kind) {
       case "listed-chat":
-      case "legacy":
         return resolution.label;
       case "tie":
       case "pending-move":
@@ -1521,19 +1615,17 @@ function ResolvedBoundaryReplyReadAloud({
   // are read under the key they were cached by.
   const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const taskId = useOpenEpicId();
-  const records = useEpicArtifactRecords();
-  const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();
   const chats = useListedChatRows();
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
     (referenceId, display) =>
       resolveCachedReferenceChipLabel({
         queryClient,
         hostClient,
-        openTask: { taskId, records, roleClaimsByAgentId, chats },
+        openTask: { taskId, chats },
         referenceId,
         display,
       }),
-    [queryClient, hostClient, taskId, records, roleClaimsByAgentId, chats],
+    [queryClient, hostClient, taskId, chats],
   );
   return (
     <BoundaryReplyReadAloud
@@ -2120,7 +2212,18 @@ export function AssistantSegment({
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
+          triggerProposal={segment.triggerProposal}
           sandbox={segment.sandbox ?? null}
+          skillChange={segment.skillChange ?? null}
+          personNextSteps={
+            segment.nextSteps === undefined ? null : (
+              <ReplyNextSteps
+                blockId={segment.id}
+                steps={segment.nextSteps}
+                actionHandler={nextStepActions}
+              />
+            )
+          }
           variant="card"
           headerFindUnitId={
             segment.agentMessageSend === null ? findUnitId : null

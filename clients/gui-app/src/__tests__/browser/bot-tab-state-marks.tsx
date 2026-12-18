@@ -1,0 +1,302 @@
+import { createRoot } from "react-dom/client";
+import { useState, type ReactNode } from "react";
+import { LazyMotion, domMax } from "motion/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DndContext } from "@dnd-kit/core";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  hostRpcRegistry,
+  HostRuntimeProvider,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
+import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  BotTabStatesContext,
+  createBotTabStatesStore,
+} from "@/components/task-bots/bot-tab-state";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * Bot tab state marks in the production task canvas strip, in real Chrome.
+ *
+ * Status derivation is pinned in jsdom. This browser fixture seeds the store
+ * directly so Chrome can measure the production strip's layout and paint.
+ */
+
+const EPIC_ID = "bot-tab-state-marks-epic";
+const VIEW_TAB_ID = "bot-tab-state-marks-view-tab";
+const GROUP_ID = "bot-tab-state-marks-group";
+const FIXTURE_HOST_ID = "fixture-host";
+const FIXTURE_OWNER_ID = "fixture-owner";
+const NOW = Date.now();
+const THEME = new URLSearchParams(window.location.search).get("theme");
+if (THEME === "dark" || THEME === "light") {
+  useSettingsStore.getState().setTheme(THEME);
+}
+
+const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
+  hostId: FIXTURE_HOST_ID,
+  websocketUrl: "ws://127.0.0.1:1/rpc",
+  version: "0.0.0-fixture",
+  pid: 1,
+  systemHostName: "fixture",
+  displayName: "fixture",
+  availability: "available",
+};
+
+const fixtureMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
+  new MockHostMessenger<HostRpcRegistry>({
+    registry: args.registry,
+    requestId: () => `fixture-req-${Math.random().toString(36).slice(2, 8)}`,
+    handlers: {},
+  });
+
+function chat(
+  id: string,
+  title: string,
+  overrides: Partial<ChatProjection>,
+): ChatProjection {
+  return {
+    id,
+    title,
+    parentId: null,
+    createdAt: NOW - 60_000,
+    updatedAt: NOW - 60_000,
+    userId: FIXTURE_OWNER_ID,
+    ownedByViewer: true,
+    hostId: FIXTURE_HOST_ID,
+    pendingMove: false,
+    isTitleEditedByUser: false,
+    docResident: false,
+    archivedAt: null,
+    settings: null,
+    ...overrides,
+  };
+}
+
+const CHATS: ReadonlyArray<ChatProjection> = [
+  chat("bot-working", "Working bot", { chatKind: "bot" }),
+  chat("bot-reply", "Reply bot", { chatKind: "bot" }),
+  chat("bot-approval", "Approval bot", { chatKind: "bot" }),
+  chat("bot-failed", "Failed bot", { chatKind: "bot" }),
+  chat("bot-idle", "Idle bot", { chatKind: "bot" }),
+];
+
+const TILES: ReadonlyArray<EpicCanvasTileRef> = CHATS.map((entry) => ({
+  id: entry.id,
+  instanceId: `${entry.id}-tile`,
+  type: "chat",
+  name: entry.title,
+  hostId: FIXTURE_HOST_ID,
+}));
+
+useEpicCanvasStore.setState({
+  tabsById: {
+    [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: EPIC_ID, name: "Task" },
+  },
+  canvasByTabId: {
+    [VIEW_TAB_ID]: {
+      activePaneId: GROUP_ID,
+      root: {
+        kind: "pane",
+        id: GROUP_ID,
+        tabInstanceIds: TILES.map((tile) => tile.instanceId),
+        activeTabId: TILES[0].instanceId,
+        previewTabId: null,
+        activationHistory: TILES.map((tile) => tile.instanceId),
+      },
+      tilesByInstanceId: Object.fromEntries(
+        TILES.map((tile) => [tile.instanceId, tile] as const),
+      ),
+      sizesByGroupId: {},
+    },
+  },
+});
+
+const runnerHost = new MockRunnerHost({
+  signInUrl: "https://auth.traycer.invalid/sign-in",
+  authnBaseUrl: "http://127.0.0.1:1",
+  localHost: FIXTURE_LOCAL_HOST,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+
+const epicHandle = openStoreForTest({
+  epicId: EPIC_ID,
+  userId: null,
+  factories: silentLaneFactories(),
+  writeCommand: null,
+});
+epicHandle.store.setState({
+  chats: {
+    allIds: CHATS.map((entry) => entry.id),
+    byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
+  },
+});
+// An unmounted, untagged tab shows the state of a row its viewer owns.
+useAuthStore.setState({
+  profile: {
+    userId: FIXTURE_OWNER_ID,
+    userName: "Fixture owner",
+    email: "fixture-owner@example.test",
+  },
+});
+// The chat icon reads the task's activity through the registry.
+__getOpenEpicRegistryForTests().acquire(EPIC_ID, () => epicHandle);
+__setAgentActivityStateForTests(
+  { [EPIC_ID]: { working: ["bot-working"], turn: ["bot-working"] } },
+  "local",
+  "connected",
+);
+const botTabStates = createBotTabStatesStore();
+botTabStates.setState(
+  new Map([
+    [
+      "bot-working",
+      {
+        mark: "working",
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: FIXTURE_OWNER_ID,
+      },
+    ],
+    [
+      "bot-reply",
+      { mark: "reply", hostId: FIXTURE_HOST_ID, ownerUserId: FIXTURE_OWNER_ID },
+    ],
+    [
+      "bot-approval",
+      {
+        mark: "approval",
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: FIXTURE_OWNER_ID,
+      },
+    ],
+    [
+      "bot-failed",
+      {
+        mark: "failed",
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: FIXTURE_OWNER_ID,
+      },
+    ],
+  ]),
+  true,
+);
+
+declare global {
+  interface Window {
+    __setBotTabMark(
+      chatId: string,
+      mark: "failed" | "reply" | "approval" | "working" | null,
+    ): void;
+    __activateBotTab(tileInstanceId: string): void;
+  }
+}
+window.__setBotTabMark = (chatId, mark) => {
+  botTabStates.setState((previous) => {
+    const next = new Map(previous);
+    if (mark === null) next.delete(chatId);
+    else
+      next.set(chatId, {
+        mark,
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: FIXTURE_OWNER_ID,
+      });
+    return next;
+  }, true);
+};
+window.__activateBotTab = (tileInstanceId) => {
+  useEpicCanvasStore
+    .getState()
+    .setActiveTileTab(VIEW_TAB_ID, GROUP_ID, tileInstanceId);
+};
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+
+export function FixtureTabStrip(): ReactNode {
+  const [activeTabId, setActiveTabId] = useState(TILES[0].instanceId);
+  return (
+    <TabStrip
+      epicId={EPIC_ID}
+      tabId={VIEW_TAB_ID}
+      groupId={GROUP_ID}
+      tabs={TILES}
+      activeTabId={activeTabId}
+      onSelectTab={(_groupId, tabId) => {
+        setActiveTabId(tabId);
+        useEpicCanvasStore
+          .getState()
+          .setActiveTileTab(VIEW_TAB_ID, _groupId, tabId);
+      }}
+      onCloseTab={() => undefined}
+      onPromotePreview={() => undefined}
+      onSplit={() => undefined}
+      onCloseGroup={() => undefined}
+      onOpenBlankTab={() => undefined}
+      canRenameTabs={false}
+      menuHandlers={{
+        onClose: () => undefined,
+        onCloseOthers: () => undefined,
+        onCloseRight: () => undefined,
+        onCloseAll: () => undefined,
+        onSplit: () => undefined,
+        onRevealInSidebar: () => undefined,
+        onRename: () => undefined,
+      }}
+    />
+  );
+}
+
+const container = document.querySelector("#root");
+if (container === null) throw new Error("probe root missing");
+createRoot(container).render(
+  <LazyMotion features={domMax}>
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <HostRuntimeProvider
+          registry={hostRpcRegistry}
+          messengerFactory={fixtureMessengerFactory}
+          invalidator={null}
+          requestId={null}
+          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          fallback={<div data-testid="fixture-runtime-fallback" />}
+        >
+          <TooltipProvider>
+            <NotificationConsumptionContext.Provider value={() => undefined}>
+              <EpicSessionContext.Provider value={epicHandle}>
+                <BotTabStatesContext value={botTabStates}>
+                  <DndContext>
+                    <FixtureTabStrip />
+                  </DndContext>
+                </BotTabStatesContext>
+              </EpicSessionContext.Provider>
+            </NotificationConsumptionContext.Provider>
+          </TooltipProvider>
+        </HostRuntimeProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>
+  </LazyMotion>,
+);

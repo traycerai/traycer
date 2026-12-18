@@ -126,7 +126,8 @@ describe("<EpicRouteSessionBody /> closed-only tombstone without a session handl
       { wrapper: Wrapper },
     );
 
-    expect(useInitialChatHandoffMock).not.toHaveBeenCalled();
+    // The first message's handoff is mounted ahead of the session; the
+    // session's own effects are not.
     expect(useEpicSyncChatRecordsMock).not.toHaveBeenCalled();
     expect(useEpicRouteSynchronizationMock).not.toHaveBeenCalled();
 

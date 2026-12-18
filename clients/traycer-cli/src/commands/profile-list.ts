@@ -42,6 +42,7 @@ export interface ProfileListRow {
 export interface ProfileListProvider {
   readonly providerId: ProviderId;
   readonly harnessId: string;
+  readonly needsLocalSignIn?: true;
   readonly profiles: readonly ProfileListRow[];
 }
 
@@ -50,10 +51,8 @@ export interface ProfileListProvider {
  * GUI's provider settings show them: the provider's own CLI login (`ambient`)
  * and each managed profile.
  *
- * With no provider, only providers that have a profile row are listed; a
- * provider without managed profiles reports none by rule, so listing it would
- * print an empty section for most of the catalog. Limit status is the host's
- * cached reading, not a fresh probe.
+ * With no provider, only providers with an account or a sign-in action are
+ * listed. Limit status comes from the host's usage cache.
  */
 export function buildProfileListCommand(opts: {
   readonly provider: string | null;
@@ -63,7 +62,9 @@ export function buildProfileListCommand(opts: {
       opts.provider === null ? null : parseProviderArgument(opts.provider);
     const list = await readProvidersList();
     const states = list.providers.filter((state) =>
-      only === null ? state.profiles.length > 0 : state.providerId === only,
+      only === null
+        ? state.profiles.length > 0 || state.localSignIn?.needsSignIn === true
+        : state.providerId === only,
     );
     return {
       data: { providers: states.map(summarizeProvider) },
@@ -78,6 +79,9 @@ function summarizeProvider(state: ProviderListState): ProfileListProvider {
     providerId: state.providerId,
     harnessId: GUI_HARNESS_BY_PROVIDER_ID[state.providerId],
     profiles: state.profiles.map(summarizeProfile),
+    ...(state.localSignIn?.needsSignIn === true
+      ? { needsLocalSignIn: true }
+      : {}),
   };
 }
 
@@ -131,7 +135,13 @@ function formatProfileList(
   only: ProviderId | null,
   offersSignIns: boolean,
 ): string {
-  if (only !== null && states.every((state) => state.profiles.length === 0)) {
+  if (
+    only !== null &&
+    states.every(
+      (state) =>
+        state.profiles.length === 0 && state.localSignIn?.needsSignIn !== true,
+    )
+  ) {
     return `No profiles for ${describeProvider(only)} on this host.`;
   }
   if (states.length === 0) return "No profiles on this host.";
@@ -139,7 +149,12 @@ function formatProfileList(
     .map((state) =>
       [
         describeProvider(state.providerId),
-        ...formatRows(state.profiles, offersSignIns),
+        ...(state.profiles.length === 0
+          ? []
+          : formatRows(state.profiles, offersSignIns)),
+        ...(state.localSignIn?.needsSignIn === true
+          ? ["Not signed in on this computer."]
+          : []),
       ].join("\n"),
     )
     .join("\n\n");

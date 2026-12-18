@@ -3,10 +3,8 @@ import {
   attemptIdentityOf,
   decideAttemptClaim,
   decideAttemptRecovery,
-  hostActionOverParkDisposition,
   isTerminalPhase,
   readUpdateAttemptRecord,
-  supervisorRelaunchInstalledIdentityOf,
   type AttemptClaimDecision,
   type AttemptClaimRefresh,
   type AttemptCommitOutcome,
@@ -16,7 +14,6 @@ import {
   type AttemptClaimRequest,
   sameAttemptIdentity,
   type HostUpdateAttemptIdentity,
-  type HostUpdateAttemptContinuation,
   type HostUpdateAttemptRead,
   type HostUpdateAttemptRecord,
   type HostUpdateTrigger,
@@ -43,7 +40,6 @@ import {
   withCliAttemptExecutor,
   withCliExecutorRecoveryEvidence,
   type WithCliAttemptExecutorOptions,
-  type WithCliUpdateContenderOptions,
 } from "./update-contender";
 import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import {
@@ -187,6 +183,7 @@ export const NO_UPDATE_EXECUTOR_FAULTS: UpdateExecutorFaults = {
  */
 async function withCliAttemptExecutorCompletion<T>(
   options: WithCliAttemptExecutorOptions,
+  authorizeCorruptAttemptRepair: (() => Promise<void>) | null,
   run: (
     capability: UpdateMutationCapability,
     context: UpdateContenderExecutionContext,
@@ -195,6 +192,7 @@ async function withCliAttemptExecutorCompletion<T>(
 ): Promise<T> {
   const outcome = await withUpdateExecutorCompletionSegment(
     {
+      authorizeCorruptAttemptRepair,
       hostHomeDir: options.hostHomeDir ?? hostHomeDir(options.environment),
       reason: lockReasonOf(options.reason),
       waitMs: options.waitMs,
@@ -411,75 +409,6 @@ export function retireLocalActivationPark(
   );
 }
 
-export interface ObservedDesktopInstallPark {
-  readonly record: HostUpdateAttemptRecord;
-  readonly continuation: Exclude<HostUpdateAttemptContinuation, null>;
-  readonly installGeneration: string;
-}
-
-export interface DesktopInstallParkReplacement {
-  verifyInstall(): Promise<void>;
-  retire(): Promise<void>;
-}
-
-export type RunHostInstallInAttempt<T> = (
-  capability: UpdateMutationCapability,
-  options: WithCliUpdateContenderOptions,
-  parkReplacement: DesktopInstallParkReplacement | null,
-) => Promise<T>;
-
-export function runDesktopInstallReplacingPark<T>(
-  options: WithCliUpdateContenderOptions,
-  observed: ObservedDesktopInstallPark,
-  run: RunHostInstallInAttempt<T>,
-): Promise<T> {
-  const admission = { ...options, admission: "attempt-executor" } as const;
-  const expected = attemptIdentityOf(observed.record);
-  return withCliAttemptExecutor(admission, (capability, context) => {
-    const current = context.activeAttempt;
-    if (current === null) return run(capability, admission, null);
-    if (
-      !sameAttemptIdentity(attemptIdentityOf(current), expected) ||
-      current.phase !== observed.record.phase ||
-      current.execution !== "parked" ||
-      current.continuation !== observed.continuation ||
-      current.claim?.installGeneration !== observed.installGeneration
-    ) {
-      throw nonterminalCliAttemptError(options.reason, "yield", current);
-    }
-    return run(capability, admission, {
-      async verifyInstall() {
-        const installed = await readHostInstallRecord(options.environment);
-        if (
-          installed === null ||
-          encodeInstallGeneration(installed) !== observed.installGeneration ||
-          (await hostActionOverParkDisposition(current, () =>
-            Promise.resolve(supervisorRelaunchInstalledIdentityOf(installed)),
-          )) !== "allow"
-        ) {
-          throw nonterminalCliAttemptError(options.reason, "yield", current);
-        }
-      },
-      async retire() {
-        const outcome = await commitCliExecutorAttemptMutation(
-          capability,
-          admission,
-          {
-            kind: "retire-park",
-            expected,
-            continuation: observed.continuation,
-            installGeneration: observed.installGeneration,
-            nowIso: new Date().toISOString(),
-          },
-        );
-        if (outcome.kind !== "committed") {
-          throw nonterminalCliAttemptError(options.reason, "yield", current);
-        }
-      },
-    });
-  });
-}
-
 function unwrapExecutorContenderOutcome<T>(
   options: WithCliAttemptExecutorOptions,
   outcome: UpdateContenderOutcome<T>,
@@ -562,6 +491,8 @@ export interface RunAttemptExecutorClaimOptions {
    */
   readonly platform: HostInstallPlatform;
   readonly contender: WithCliAttemptExecutorOptions;
+  /** Bound continuations and verification must preserve the record they name. */
+  readonly authorizeCorruptAttemptRepair?: (() => Promise<void>) | null;
   /** Awaited under the lock, with the record this executor just read. */
   readonly request: ExecutorClaimSelector;
   /**
@@ -824,6 +755,7 @@ export async function runAttemptExecutorSegment<T>(
   }
   return withCliAttemptExecutorCompletion(
     options.contender,
+    options.authorizeCorruptAttemptRepair ?? null,
     async (capability, _context, completion) => {
       const claim = await claimUnderExecutorCapability(capability, options);
       if (claim.kind !== "claimed") return claim;

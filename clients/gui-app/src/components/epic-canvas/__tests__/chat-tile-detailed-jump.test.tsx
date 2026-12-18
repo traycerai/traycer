@@ -15,7 +15,10 @@ import {
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
-import { CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS } from "@/components/chat/chat-navigation-highlight";
+import {
+  CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
+  CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
+} from "@/components/chat/chat-navigation-highlight";
 import {
   advanceLegendListFrames,
   advanceLegendListTime,
@@ -120,7 +123,7 @@ async function openBotTile(sends: number): Promise<void> {
     ).toBeNull();
   });
   await screen.findByText("Host chat content");
-  publishBot(undefined, 2);
+  publishBot({ version: 1, state: "new" }, 2);
   act(() => {
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
   });
@@ -145,7 +148,8 @@ function scroller(): HTMLElement {
 }
 
 function highlightedRows(): number {
-  return document.querySelectorAll(".ring-primary\\/80").length;
+  return document.querySelectorAll(`.${CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME}`)
+    .length;
 }
 
 async function scrollReaderTo(top: number): Promise<void> {

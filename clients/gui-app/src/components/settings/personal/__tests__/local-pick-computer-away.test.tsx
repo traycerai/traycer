@@ -194,7 +194,6 @@ function holdServingLeaseOnAway(): void {
   mountTestSelectionAuthority({
     hosts: WINDOW_AND_AWAY_FLEET,
     localHostId: WINDOW_HOST_ID,
-    savedPick: WINDOW_HOST_ID,
     readyComputers: [WINDOW_HOST_ID, AWAY_HOST_ID],
     pool: "disabled",
   });
@@ -698,7 +697,6 @@ const MOVE_PAGES: ReadonlyArray<{
   readonly section: SettingsSectionId;
 }> = [
   { name: "Connectors", section: "mcp-servers" },
-  { name: "Skills", section: "skills" },
   { name: "Sandboxes", section: "sandboxes" },
   { name: "Storage", section: "storage" },
 ];
@@ -790,7 +788,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
       away: false,
     },
   ])(
-    "Skills on a computer $name",
+    "Connectors on a computer $name",
     async ({ connectivity, version, servingLease, away }) => {
       world.minimumHostVersion = "1.4.0";
       world.awayAppVersion = version;
@@ -816,7 +814,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
       try {
-        render(settingsPage(harness, "skills"));
+        render(settingsPage(harness, "mcp-servers"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -856,7 +854,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
   );
 
   it.each(MOVE_IN_PROGRESS_CASES)(
-    "$name: Skills keeps showing $line when the computer goes away, and sends it no further request",
+    "$name: Connectors keeps showing $line when the computer goes away, and sends it no further request",
     async (move) => {
       recordRegionManifests();
       localPick();
@@ -879,7 +877,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
       try {
-        const { rerender } = render(probedSettingsPage(harness, "skills"));
+        const { rerender } = render(probedSettingsPage(harness, "mcp-servers"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -901,7 +899,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         // G drops off the HOSTS list, inside the relay grace.
         setHostLists({ awayConnectivity: "offline", leases: [] });
         world.clients.set(AWAY_HOST_ID, awayClient().client);
-        rerender(probedSettingsPage(harness, "skills"));
+        rerender(probedSettingsPage(harness, "mcp-servers"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -935,7 +933,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
   );
 });
 
-/** The window's own computer is the active host, and G is the picked one. */
+/** G is the only computer in the fleet and has no live session. */
 function setActiveAwayHostLists(input: {
   readonly awayConnectivity: HostListItem["status"]["connectivity"];
   readonly leases: readonly HostLeaseSnapshot[];
@@ -944,19 +942,20 @@ function setActiveAwayHostLists(input: {
   world.localHostId = WINDOW_HOST_ID;
   world.activeHostId = AWAY_HOST_ID;
   world.options = null;
-  // The ambient requester follows the effective host, which is G itself: the
-  // authority's own pick, the computer a person saved. No session is live, so
-  // the computer's offline listing is not contradicted by a lease.
+  // With only the remote computer in the authority fleet (no local host up),
+  // derivation's single-host arm sets effectiveHostId to G directly. No session
+  // is live, so G's offline listing is not contradicted by a lease.
   mountTestSelectionAuthority({
-    hosts: WINDOW_AND_AWAY_FLEET,
-    localHostId: WINDOW_HOST_ID,
-    savedPick: AWAY_HOST_ID,
+    hosts: WINDOW_AND_AWAY_FLEET.filter(
+      (entry) => entry.hostId === AWAY_HOST_ID,
+    ),
+    localHostId: null,
     readyComputers: [],
     pool: "disabled",
   });
 }
 
-describe("Local pick naming the window's active computer, listed offline: regions that read the ambient host", () => {
+describe("Settings panels when the local pick names the only computer and it is offline", () => {
   it("Permissions ▸ Browser shows the away notice, sends nothing to that computer, and renders once the computer is back", async () => {
     recordRegionManifests();
     localPick();

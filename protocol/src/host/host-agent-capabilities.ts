@@ -22,10 +22,7 @@
  * for a future copy verb that moves bytes host-to-host without the agent
  * ever holding them. Do not reintroduce a byte-carrying file RPC.
  */
-import {
-  defineRpcContract,
-  defineUpgradePath,
-} from "@traycer/protocol/framework/index";
+import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { agentModeSchema } from "@traycer/protocol/common/schemas";
 import {
   chatKindSchema,
@@ -33,7 +30,6 @@ import {
 } from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatVisibilitySchema } from "@traycer/protocol/host/epic/cloud-chat";
 import { browserSessionReferenceSchema } from "@traycer/protocol/persistence/epic/content-blocks";
-import { roleClaimSchema } from "@traycer/protocol/persistence/epic/role-claims";
 import {
   chatRunSettingsStrictSchemaPreUltracode,
   tuiHarnessIdSchema,
@@ -645,8 +641,7 @@ export type HostAgentRemoteSenderFacts = z.infer<
 /**
  * Dial-only create. `agent.create@3.0` is a RELEASED client contract and
  * cannot grow a field, so the sender-facts envelope uses a separate host-agent
- * RPC. That RPC is versioned too: v1.0 is frozen, and v1.1 carries a named
- * service tier without letting an older peer silently drop the choice.
+ * RPC. Every host admitted at epoch 5 sends its agent's task in 1.3.
  *
  * The v3.0 request is EXTENDED rather than nested for two reasons, both
  * load-bearing:
@@ -664,53 +659,19 @@ export type HostAgentRemoteSenderFacts = z.infer<
  * cross-host folderless create would silently reach the target as
  * inherit-from-parent — and the parent it would try to inherit from is the
  * record the target does not have.
- *
- * `host.agent.createFromRemoteSender@1.0` is frozen. Its `@1.1` extension adds
- * the optional nullable service tier; callers pin named tiers to that host
- * method version so a 1.0 peer cannot silently strip the choice.
  */
-export const hostAgentCreateFromRemoteSenderRequestSchema = lazySchema(() =>
+export const hostAgentCreateFromRemoteSenderRequestSchemaV13 = lazySchema(() =>
   createAgentRequestSchemaV30.extend({
     senderFacts: hostAgentRemoteSenderFactsSchema,
     workspaceIntent: z.literal("folderless").nullable(),
-  }),
-);
-export type HostAgentCreateFromRemoteSenderRequestV10 = z.infer<
-  typeof hostAgentCreateFromRemoteSenderRequestSchema
->;
-
-export const hostAgentCreateFromRemoteSenderRequestSchemaV11 = lazySchema(() =>
-  hostAgentCreateFromRemoteSenderRequestSchema.extend({
     serviceTier: z.string().nullable().optional(),
+    // The sender's own task determines whether this is a child or a new bot.
+    senderTaskId: z.string().min(1),
   }),
 );
-
-export const hostAgentCreateFromRemoteSenderV10 = defineRpcContract({
-  method: "host.agent.createFromRemoteSender",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: hostAgentCreateFromRemoteSenderRequestSchema,
-  // Same response as `agent.create`: the created agent's id plus resolution
-  // warnings. The caller briefs it with `agent.sendMessage`, which already
-  // routes cross-host.
-  responseSchema: createAgentResponseSchema,
-});
-
-export const hostAgentCreateFromRemoteSenderV11 = defineRpcContract({
-  method: "host.agent.createFromRemoteSender",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV11,
-  responseSchema: createAgentResponseSchema,
-});
-
-export const hostAgentCreateFromRemoteSenderUpgradeV10ToV11 = defineUpgradePath<
-  typeof hostAgentCreateFromRemoteSenderV10,
-  typeof hostAgentCreateFromRemoteSenderV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
+export type HostAgentCreateFromRemoteSenderRequest = z.infer<
+  typeof hostAgentCreateFromRemoteSenderRequestSchemaV13
+>;
 
 /**
  * The created agent's record as the cloud acknowledged it, relayed by the
@@ -721,7 +682,7 @@ export const hostAgentCreateFromRemoteSenderUpgradeV10ToV11 = defineUpgradePath<
  * (`chatRecordSummarySchema`, `chatRecordHeadStampSchema`): integer
  * milliseconds, never negative.
  */
-export const hostAgentCreatedRecordSchema = lazySchema(() =>
+export const hostAgentCreatedRecordSchemaV13 = lazySchema(() =>
   z.object({
     taskId: z.string().min(1),
     chatId: z.string().min(1),
@@ -738,10 +699,13 @@ export const hostAgentCreatedRecordSchema = lazySchema(() =>
     archiveChangedAt: z.number().int().nonnegative().nullable(),
     runSettingsSummary: z.string().nullable(),
     metadataUpdatedAt: z.number().int().nonnegative(),
-    roleClaims: z.array(roleClaimSchema),
     head: chatRecordHeadStampSchema.nullable(),
+    chatKind: chatKindSchema.optional(),
   }),
 );
+export type HostAgentCreatedRecord = z.infer<
+  typeof hostAgentCreatedRecordSchemaV13
+>;
 
 /**
  * Whether the cloud held the created agent's record when the owning host
@@ -750,72 +714,6 @@ export const hostAgentCreatedRecordSchema = lazySchema(() =>
  * uploaded yet, and the record reaches the cloud through the owner's
  * ordinary retry.
  */
-export const hostAgentCreateAdmissionSchema = lazySchema(() =>
-  z.discriminatedUnion("status", [
-    z.object({
-      status: z.literal("admitted"),
-      record: hostAgentCreatedRecordSchema,
-    }),
-    z.object({ status: z.literal("pending") }),
-  ]),
-);
-
-/**
- * `@1.2` adds `admission` to the response. `null` is what a caller reads from
- * an owner on `@1.1` or older, through the upgrade below: that owner never
- * reported whether the cloud held the record.
- */
-export const hostAgentCreateFromRemoteSenderResponseSchemaV12 = lazySchema(() =>
-  createAgentResponseSchema.extend({
-    admission: hostAgentCreateAdmissionSchema.nullable(),
-  }),
-);
-
-export const hostAgentCreateFromRemoteSenderV12 = defineRpcContract({
-  method: "host.agent.createFromRemoteSender",
-  schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV11,
-  responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV12,
-});
-
-export const hostAgentCreateFromRemoteSenderUpgradeV11ToV12 = defineUpgradePath<
-  typeof hostAgentCreateFromRemoteSenderV11,
-  typeof hostAgentCreateFromRemoteSenderV12
->({
-  from: { major: 1, minor: 1 },
-  to: { major: 1, minor: 2 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({ ...response, admission: null }),
-});
-
-/**
- * `@1.3` request: `senderTaskId` is the task the sender agent is in, which
- * decides whether the created agent is that sender's child or a bot of the
- * task it is created in. A sender on `@1.2` or older says nothing, and the
- * target then creates the chat without a kind.
- */
-export const hostAgentCreateFromRemoteSenderRequestSchemaV13 = lazySchema(() =>
-  hostAgentCreateFromRemoteSenderRequestSchemaV11.extend({
-    senderTaskId: z.string().min(1).optional(),
-  }),
-);
-export type HostAgentCreateFromRemoteSenderRequest = z.infer<
-  typeof hostAgentCreateFromRemoteSenderRequestSchemaV13
->;
-
-/**
- * The `@1.3` admitted record: the `@1.2` record plus the chat's kind as the
- * owning host stated it, absent where it stated none.
- */
-export const hostAgentCreatedRecordSchemaV13 = lazySchema(() =>
-  hostAgentCreatedRecordSchema.extend({
-    chatKind: chatKindSchema.optional(),
-  }),
-);
-export type HostAgentCreatedRecord = z.infer<
-  typeof hostAgentCreatedRecordSchemaV13
->;
-
 export const hostAgentCreateAdmissionSchemaV13 = lazySchema(() =>
   z.discriminatedUnion("status", [
     z.object({
@@ -831,7 +729,7 @@ export type HostAgentCreateAdmission = z.infer<
 
 export const hostAgentCreateFromRemoteSenderResponseSchemaV13 = lazySchema(() =>
   createAgentResponseSchema.extend({
-    admission: hostAgentCreateAdmissionSchemaV13.nullable(),
+    admission: hostAgentCreateAdmissionSchemaV13,
   }),
 );
 export type HostAgentCreateFromRemoteSenderResponse = z.infer<
@@ -843,16 +741,6 @@ export const hostAgentCreateFromRemoteSenderV13 = defineRpcContract({
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV13,
   responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV13,
-});
-
-export const hostAgentCreateFromRemoteSenderUpgradeV12ToV13 = defineUpgradePath<
-  typeof hostAgentCreateFromRemoteSenderV12,
-  typeof hostAgentCreateFromRemoteSenderV13
->({
-  from: { major: 1, minor: 2 },
-  to: { major: 1, minor: 3 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
 });
 
 /**

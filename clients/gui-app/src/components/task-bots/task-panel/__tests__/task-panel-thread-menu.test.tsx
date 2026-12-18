@@ -1,7 +1,7 @@
 /**
- * A thread's own menu in the Bots and Threads panels: Rename, Archive or
+ * A thread's own menu in the Bots panel: Rename, Archive or
  * Unarchive, Share with task or Make private, and Delete, from the row's
- * context menu and its "...". The real tabs and rows over a real open-epic
+ * context menu and its "...". The real tab and rows over a real open-epic
  * store; only the writes the menu sends, the task's cloud chats and the
  * activity the host reports are replaced, so each write is a spy.
  */
@@ -66,7 +66,6 @@ import {
   resetPrimaryFocusCoordinatorForTests,
 } from "@/lib/focus/primary-focus-coordinator";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
-import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TaskPanelScrollerContext } from "../task-rail-context";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -323,7 +322,7 @@ function setAside(chatIds: ReadonlyArray<string>): void {
           outcome: "done",
           reason: null,
           kindlessAreUpdating: false,
-          exemptChatIds: [],
+          chatCreateReadiness: "ready",
           uncheckedChatIds: [],
           setAsideChatIds: chatIds.map((chatId) => ({
             ownerUserId: ME,
@@ -359,9 +358,9 @@ function markArchived(chatId: string, archivedAt: number): void {
   });
 }
 
-function Tabs(props: { readonly tab: "bots" | "threads" }) {
+function BotsTab() {
   const bots = useOpenTaskBots(EPIC_ID);
-  return props.tab === "bots" ? (
+  return (
     <TaskPanelBotsTab
       epicId={EPIC_ID}
       tabId={TAB}
@@ -369,8 +368,6 @@ function Tabs(props: { readonly tab: "bots" | "threads" }) {
       bots={bots}
       frontBotId={null}
     />
-  ) : (
-    <TaskPanelThreadsTab epicId={EPIC_ID} tabId={TAB} bots={bots} />
   );
 }
 
@@ -385,7 +382,7 @@ function Scroller(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function renderTab(tab: "bots" | "threads", inDrawer: boolean): QueryClient {
+function renderTab(_tab: "bots", inDrawer: boolean): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -398,7 +395,7 @@ function renderTab(tab: "bots" | "threads", inDrawer: boolean): QueryClient {
           >
             <TaskPanelDrawerContext value={inDrawer ? () => undefined : null}>
               <Scroller>
-                <Tabs tab={tab} />
+                <BotsTab />
               </Scroller>
             </TaskPanelDrawerContext>
           </EpicSessionContext>
@@ -717,33 +714,6 @@ describe("the thread's menu on a phone", () => {
     expect(more.getAttribute("aria-label")).toBe(
       "Thread actions for Live thread",
     );
-  });
-});
-
-describe("a thread in the Threads tab", () => {
-  it.each<MenuKind>(["more", "context"])(
-    "offers the same menu from its %s menu",
-    async (kind) => {
-      renderTab("threads", false);
-      await OPENERS[kind](LIVE);
-
-      expect(entryLabels()).toEqual(THREAD_MENU);
-    },
-  );
-
-  it("archives that thread on its own host", async () => {
-    renderTab("threads", false);
-    await openMore(LIVE);
-    await userEvent
-      .setup()
-      .click(await screen.findByTestId(`epic-sidebar-archive-item-${LIVE}`));
-
-    expect(sends.archive).toHaveBeenCalledWith({
-      epicId: EPIC_ID,
-      chatId: LIVE,
-      hostId: HOST,
-      archived: true,
-    });
   });
 });
 
@@ -1124,6 +1094,23 @@ describe("a thread row with no menu", () => {
     fireEvent.contextMenu(row);
     expect(screen.queryAllByRole("menuitem")).toEqual([]);
   });
+
+  it("reports a set-aside thread as a thread", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    renderTab("bots", false);
+    setAside([LIVE]);
+
+    fireEvent.click(
+      within(screen.getAllByTestId("task-panel-thread-row")[0]).getByRole(
+        "button",
+        { name: "Report issue" },
+      ),
+    );
+
+    expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
+      "This thread couldn't be updated",
+    );
+  });
 });
 
 describe("an archived set-aside thread", () => {
@@ -1154,6 +1141,23 @@ describe("an archived set-aside thread", () => {
       ).not.toBeNull();
     },
   );
+
+  it("reports itself as a thread", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    showArchived(true);
+    renderTab("bots", false);
+    setAside(["t-old"]);
+
+    const row = screen
+      .getAllByTestId("task-panel-archived-thread-row")
+      .find((candidate) => candidate.dataset.chatId === "t-old");
+    if (row === undefined) throw new Error("no archived thread row");
+    fireEvent.click(within(row).getByRole("button", { name: "Report issue" }));
+
+    expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
+      "This thread couldn't be updated",
+    );
+  });
 });
 
 describe("a live thread that turns set-aside while its menu is open", () => {
@@ -1337,12 +1341,9 @@ describe("Show archived lists every archived thread, titled or not", () => {
   });
 });
 
-describe.each<{ tab: "bots" | "threads" }>([
-  { tab: "bots" },
-  { tab: "threads" },
-])("an open delete confirmation in the $tab tab", ({ tab }) => {
+describe("an open delete confirmation in the bots tab", () => {
   async function openConfirmation(): Promise<void> {
-    renderTab(tab, false);
+    renderTab("bots", false);
     await openMore(LIVE);
     await userEvent
       .setup()

@@ -8,6 +8,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { SKILLS_ROUTES } from "@traycer-clients/shared/host-client/skills-request";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import { registerAuthIpc } from "../auth-ipc";
 import {
@@ -66,6 +67,9 @@ class IdleHost extends EventEmitter implements IpcHostLifecycle {
   }
   noteEndpointAnswered(): void {}
   ensureWatcherInstalled(): void {}
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
+  }
   async getRecentLogTail(): Promise<null> {
     return null;
   }
@@ -82,15 +86,6 @@ const window: IpcManagedWindow = {
 
 /** The single-window shell's one trusted renderer (web contents id 0). */
 const RENDERER = { sender: { id: 0 }, senderFrame: { parent: null } };
-
-const SKILLS_ROUTES = [
-  "list",
-  "deleted",
-  "history",
-  "version",
-  "files",
-  "write",
-] as const;
 
 function skillsRequest(route: unknown): unknown {
   const handler = handlers.get(RunnerHostInvoke.skillsRequest);
@@ -148,7 +143,7 @@ describe("the skillsRequest handler", () => {
   );
 
   it.each(["admin", "../v3/user", "list/../write", "", 7, null])(
-    "refuses %j, which is not one of the six routes, and sends nothing",
+    "refuses %j, which is not a skills route, and sends nothing",
     async (route) => {
       const fetchMock = stubFetch();
 

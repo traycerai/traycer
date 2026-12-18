@@ -7,19 +7,22 @@ import {
   chatSubscribeV156,
   chatSubscribeV157,
   chatSubscribeV158,
-  chatSubscribeV159,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR,
   CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { selectStreamSubscribeVersion } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
-import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  ConnectorProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ToolCallPersonReaction } from "@traycer/protocol/persistence/epic/content-blocks";
 import { z } from "zod";
 
@@ -31,6 +34,19 @@ const PROPOSAL: ConnectorProposalStamp = {
 const DISMISSED_PROPOSAL: ConnectorProposalStamp = {
   ...PROPOSAL,
   dismissed: true,
+};
+const TRIGGER_PROPOSAL: TriggerProposalStamp = {
+  catalogueId: "sentry",
+  scopeKey: "project:checkout-web",
+  scopeLabel: "checkout-web",
+  eventKind: "issue.created",
+  filters: { levels: ["fatal"] },
+  reason: "Find fatal checkout errors.",
+  installSnapshot: {
+    state: "connected",
+    installKeys: ["sentry-install-a", "sentry-install-b"],
+  },
+  dismissed: false,
 };
 const REACTION: ToolCallPersonReaction = {
   messageId: "person-message-1",
@@ -104,10 +120,15 @@ function toolCallBase(
   };
 }
 
-function proposalToolCall(): Record<string, unknown> {
+function proposalToolCall(triggerProposal: boolean): Record<string, unknown> {
   return {
-    ...toolCallBase("proposal-call-1", "traycer_propose_connector"),
-    connectorProposal: PROPOSAL,
+    ...toolCallBase(
+      "proposal-call-1",
+      triggerProposal ? "traycer_propose_trigger" : "traycer_propose_connector",
+    ),
+    ...(triggerProposal
+      ? { triggerProposal: TRIGGER_PROPOSAL }
+      : { connectorProposal: PROPOSAL }),
   };
 }
 
@@ -122,7 +143,7 @@ function otherToolCall(
   };
 }
 
-function assistantRow(): Record<string, unknown> {
+function assistantRow(triggerProposal: boolean): Record<string, unknown> {
   return {
     role: "assistant",
     messageId: "assistant-proposal-1",
@@ -135,7 +156,7 @@ function assistantRow(): Record<string, unknown> {
       inReplyTo: null,
     },
     blocks: [
-      proposalToolCall(),
+      proposalToolCall(triggerProposal),
       otherToolCall("reaction-call-1", "traycer_react", {
         personReaction: REACTION,
       }),
@@ -155,7 +176,9 @@ function assistantRow(): Record<string, unknown> {
   };
 }
 
-function liveProposalFrame(): ProjectedChatSubscribeServerFrame {
+function liveProposalFrame(
+  triggerProposal: boolean,
+): ProjectedChatSubscribeServerFrame {
   return {
     kind: "blockDelta",
     hasBinaryPayload: false,
@@ -165,18 +188,23 @@ function liveProposalFrame(): ProjectedChatSubscribeServerFrame {
       type: "tool_call.completed",
       blockId: "proposal-call-1",
       timestamp: 5,
-      toolName: "traycer_propose_connector",
+      toolName: triggerProposal
+        ? "traycer_propose_trigger"
+        : "traycer_propose_connector",
       agentMessageSend: null,
       imageResults: [],
-      connectorProposal: PROPOSAL,
+      ...(triggerProposal
+        ? { triggerProposal: TRIGGER_PROPOSAL }
+        : { connectorProposal: PROPOSAL }),
     },
   };
 }
 
 function transcriptFrame(
   kind: "snapshot" | "range",
+  triggerProposal: boolean,
 ): ProjectedChatSubscribeServerFrame {
-  const row = assistantRow();
+  const row = assistantRow(triggerProposal);
   if (kind === "range") {
     return {
       kind,
@@ -272,7 +300,7 @@ describe("chat.subscribe@1.58 connector proposal compatibility", () => {
       CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
       CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
     ]).toEqual([55, 56, 57, 58]);
-    expect(line.latestMinor).toBe(59);
+    expect(line.latestMinor).toBe(64);
     expect(line.versions[55].contract).toBe(chatSubscribeV155);
     expect(line.versions[56].contract).toBe(chatSubscribeV156);
     expect(line.versions[57].contract).toBe(chatSubscribeV157);
@@ -283,9 +311,9 @@ describe("chat.subscribe@1.58 connector proposal compatibility", () => {
 
   it("parses live completion and transcript copies on 1.58", () => {
     const frames = [
-      liveProposalFrame(),
-      transcriptFrame("snapshot"),
-      transcriptFrame("range"),
+      liveProposalFrame(false),
+      transcriptFrame("snapshot", false),
+      transcriptFrame("range", false),
     ];
 
     for (const frame of frames) {
@@ -305,6 +333,52 @@ describe("chat.subscribe@1.58 connector proposal compatibility", () => {
       expect(asRecord(block, "proposal block").connectorProposal).toEqual(
         PROPOSAL,
       );
+    }
+  });
+
+  it("drops the whole trigger proposal block below its reserved minor", () => {
+    expect(CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR).toBe(62);
+    const frames = [
+      liveProposalFrame(true),
+      transcriptFrame("snapshot", true),
+      transcriptFrame("range", true),
+    ];
+
+    for (const frame of frames) {
+      const older = projectChatServerFrameForVersion(frame, {
+        major: 1,
+        minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR - 1,
+      });
+      if (frame.kind === "blockDelta") {
+        const event = asRecord(asRecord(older, "older frame").event, "event");
+        expect(Object.hasOwn(event, "triggerProposal")).toBe(false);
+      } else {
+        const blockIds = blocksAndEvents(older).blocks.map(
+          (block) => asRecord(block, "block").blockId,
+        );
+        expect(blockIds).toEqual([
+          "reaction-call-1",
+          "external-reply-call-1",
+          "request-call-1",
+        ]);
+      }
+
+      const current = projectChatServerFrameForVersion(frame, {
+        major: 1,
+        minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+      });
+      if (frame.kind === "blockDelta") {
+        expect(
+          asRecord(asRecord(current, "current frame").event, "event")
+            .triggerProposal,
+        ).toEqual(TRIGGER_PROPOSAL);
+      } else {
+        expect(
+          blocksAndEvents(current).blocks.some(
+            (block) => asRecord(block, "block").triggerProposal !== undefined,
+          ),
+        ).toBe(true);
+      }
     }
   });
 
@@ -337,21 +411,14 @@ describe("chat.subscribe@1.58 connector proposal compatibility", () => {
       hasExternalReply: true,
       hasProposal: true,
     },
-    {
-      label: "1.59 bound opening peer",
-      version: chatSubscribeV159.schemaVersion,
-      contract: chatSubscribeV159,
-      hasExternalReply: true,
-      hasProposal: true,
-    },
   ] as const)("negotiates and projects for $label", (peer) => {
     const negotiated = selectStreamSubscribeVersion(hostVersion, peer.version);
     expect(negotiated).toEqual(peer.version);
 
     for (const frame of [
-      liveProposalFrame(),
-      transcriptFrame("snapshot"),
-      transcriptFrame("range"),
+      liveProposalFrame(false),
+      transcriptFrame("snapshot", false),
+      transcriptFrame("range", false),
     ]) {
       const projected = projectChatServerFrameForVersion(frame, negotiated);
       if (frame.kind === "blockDelta") {

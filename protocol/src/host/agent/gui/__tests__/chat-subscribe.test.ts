@@ -59,6 +59,11 @@ import {
   chatSubscribeV157,
   chatSubscribeV158,
   chatSubscribeV159,
+  chatSubscribeV160,
+  chatSubscribeV161,
+  chatSubscribeV162,
+  chatSubscribeV163,
+  chatSubscribeV164,
   createImageResolutionUpdatedFrame,
   chatApprovalStateSchema,
   chatApprovalStateSchemaPreAuto,
@@ -122,7 +127,6 @@ const chat: Chat = {
   events: [],
   archivedAt: null,
   pinnedUserProviderHandle: null,
-  lastDeliveredRolesDigest: null,
 };
 
 const event: ChatEvent = {
@@ -2315,64 +2319,12 @@ describe("chat.subscribe@1.6 (image generation)", () => {
     }
     expect(toolCall.imageResults).toHaveLength(2);
     expect(parsed.snapshot.chat).toHaveProperty("pinnedUserProviderHandle");
-    expect(parsed.snapshot.chat).toHaveProperty("lastDeliveredRolesDigest");
-  });
-});
-
-describe("chat.subscribe@1.59 bound openings", () => {
-  const binding = { attemptId: "attempt-1", viewId: "view-1" };
-
-  it("keeps ordinary opens and retains the optional binding only on 1.59", () => {
-    const ordinary = {
-      epicId: "epic-1",
-      chatId: "chat-1",
-      resume: null,
-      expected: { ownerUserId: "owner-1", publicId: "public-1" },
-    };
-    const bound = { ...ordinary, opening: binding };
-    expect(chatSubscribeV159.openRequestSchema.parse(ordinary)).toEqual(
-      ordinary,
-    );
-    expect(chatSubscribeV159.openRequestSchema.parse(bound)).toEqual(bound);
-    expect(chatSubscribeV158.openRequestSchema.parse(bound)).toEqual(ordinary);
-    expect(
-      chatSubscribeV159.openRequestSchema.safeParse({
-        ...ordinary,
-        opening: { attemptId: binding.attemptId },
-      }).success,
-    ).toBe(false);
-    expect(chatSubscribeV159.clientFrameSchema).toBe(
-      chatSubscribeV158.clientFrameSchema,
-    );
-  });
-
-  it("accepts a streamed opening confirmation on 1.59 and rejects it on 1.58", () => {
-    const confirmation = {
-      kind: "openViewConfirmed",
-      hasBinaryPayload: false,
-      binding,
-      subscriberId: "subscriber-1",
-      confirmationId: "confirmation-1",
-      readId: null,
-      cut: { revision: "1", anchor: "tail", window: 1, empty: false },
-    };
-    expect(chatSubscribeV159.serverFrameSchema.parse(confirmation)).toEqual(
-      confirmation,
-    );
-    expect(
-      chatSubscribeV158.serverFrameSchema.safeParse(confirmation).success,
-    ).toBe(false);
-    expect(
-      chatSubscribeV159.serverFrameSchema.safeParse({
-        ...confirmation,
-        confirmationId: "",
-      }).success,
-    ).toBe(false);
+    expect(parsed.snapshot.chat.lastDeliveredRolesDigest).toBeNull();
   });
 });
 
 describe("chat.subscribe registry membership", () => {
-  it("registers chat.subscribe major 1 with latestMinor 59", () => {
+  it("registers chat.subscribe major 1 with latestMinor 57", () => {
     const entry = hostStreamRpcRegistry["chat.subscribe"];
     expect(entry).toBeDefined();
     // Registering `8` was the switch to the windowed line: a stream minor
@@ -2473,9 +2425,11 @@ describe("chat.subscribe registry membership", () => {
     // stripped for every `<=1.54` peer, `56` the host half of reactions,
     // which is 1.55's schema under a number that says so, `57` external
     // messages and reply status, stripped for every `<=1.56` peer, `58`
-    // connector proposals, stripped for every `<=1.57` peer, and `59` an
-    // optional opening binding and its confirmation frame.
-    expect(entry[1].latestMinor).toBe(59);
+    // connector proposals, stripped for every `<=1.57` peer, `59` a send's
+    // next steps, stripped for every `<=1.58` peer, `60` held records,
+    // stripped for every `<=1.59` peer, and `61` a host-written card's skill
+    // change, stripped for every `<=1.60` peer.
+    expect(entry[1].latestMinor).toBe(64);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
@@ -2523,7 +2477,11 @@ describe("chat.subscribe registry membership", () => {
     expect(entry[1].versions[57].contract).toBe(chatSubscribeV157);
     expect(entry[1].versions[58].contract).toBe(chatSubscribeV158);
     expect(entry[1].versions[59].contract).toBe(chatSubscribeV159);
-    expect(chatSubscribeV159.schemaVersion).toEqual({ major: 1, minor: 59 });
+    expect(entry[1].versions[60].contract).toBe(chatSubscribeV160);
+    expect(entry[1].versions[61].contract).toBe(chatSubscribeV161);
+    expect(entry[1].versions[62].contract).toBe(chatSubscribeV162);
+    expect(entry[1].versions[63].contract).toBe(chatSubscribeV163);
+    expect(entry[1].versions[64].contract).toBe(chatSubscribeV164);
     expect(chatSubscribeV17.schemaVersion).toEqual({ major: 1, minor: 7 });
     expect(chatSubscribeV18.schemaVersion).toEqual({ major: 1, minor: 8 });
     expect(chatSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });

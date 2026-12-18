@@ -6,13 +6,12 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A Tasks-list row holds up to three marks together, left to right: the agent
 // meter, the Needs you label, the Failed label, and its time only when none
-// shows. In real Chrome: nothing is clipped at the desktop's 1280, on the
-// phone's 390 (the list in its drawer, each row's marks inside the card
-// opener) and in a list only 192 wide, where the labels fold to their glyphs,
-// the meter is never cut and the name keeps a readable floor.
+// shows. In real Chrome: nothing is clipped at the desktop's 1280 and in a
+// list only 192 wide, where the labels fold to their glyphs, the meter is
+// never cut and the name keeps a readable floor.
 //
 // The fixture is the real strip's task list with one task for each
-// combination (`?tasks=marks`). Pictures: dark, at 1280 and 390, are attached;
+// combination (`?tasks=marks`). Pictures: dark, at 1280, are attached;
 // TASK_LIST_ROW_MARKS_SHOTS_DIR=<dir> also writes them into <dir>.
 
 const SHOTS_DIR = process.env.TASK_LIST_ROW_MARKS_SHOTS_DIR;
@@ -52,30 +51,21 @@ const PIPS: Readonly<Record<RowId, ReadonlyArray<string>>> = {
   quiet: [],
 };
 
-/** Where a form draws the list: the strip's task list, or the phone's drawer. */
+/** A strip form the task list is measured at. */
 interface Form {
   readonly name: string;
   readonly width: number;
   readonly height: number;
-  /** The strip's width; the phone's drawer sizes itself. */
-  readonly list: number | null;
+  /** The strip's width. */
+  readonly list: number;
 }
 
 async function openList(page: Page, form: Form, query: string): Promise<void> {
-  if (form.list === null) {
-    await page.goto(`${fixture("mobile-task-list-drawer")}?marks=1${query}`);
-    await page.waitForFunction(
-      "window.__mobileTaskListDrawerProbe?.ready === true",
-    );
-  } else {
-    await page.goto(
-      `${fixture("side-tab-strip")}?edge=left&tasks=marks${query}`,
-    );
-    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
-    await page.evaluate(
-      `window.__sideTabStripProbe.setWidth(${String(form.list)})`,
-    );
-  }
+  await page.goto(`${fixture("side-tab-strip")}?edge=left&tasks=marks${query}`);
+  await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+  await page.evaluate(
+    `window.__sideTabStripProbe.setWidth(${String(form.list)})`,
+  );
   await expect(page.getByTestId("tab-epic-fixture-quiet")).toBeVisible();
   await page.mouse.move(1, form.height - 10);
   await nextFrames(page, 6);
@@ -261,10 +251,8 @@ const DEFAULT: Form = {
   height: 800,
   list: 240,
 };
-const PHONE: Form = { name: "390", width: 390, height: 800, list: null };
 const FORMS: ReadonlyArray<Form> = [
   DESKTOP,
-  PHONE,
   { name: "192", width: 1280, height: 800, list: 192 },
 ];
 
@@ -380,6 +368,107 @@ for (const form of FORMS) {
   });
 }
 
+/** Where a row's people icon sits: inside its name's box, after the text, clear of the marks. */
+interface PeopleReading {
+  readonly drawn: boolean;
+  readonly iconLeft: number;
+  readonly iconRight: number;
+  readonly textRight: number;
+  readonly nameRight: number;
+  readonly rowLeft: number;
+  readonly rowRight: number;
+  /** The marks' left edge, or `null` with no marks. */
+  readonly marksLeft: number | null;
+}
+
+function readPeople(row: Locator): Promise<PeopleReading> {
+  return row.evaluate((rowElement) => {
+    const box = (selector: string): DOMRect | null =>
+      rowElement.querySelector(selector)?.getBoundingClientRect() ?? null;
+    const icon = box('[data-testid="task-list-row-people"]');
+    const name = box('[data-testid="task-list-row-name"]');
+    const text = box(
+      '[data-testid="task-list-row-name"] .header-tab-title-text',
+    );
+    const marks = box('[data-testid="task-row-marks"]');
+    const rowBox = rowElement.getBoundingClientRect();
+    return {
+      drawn: icon !== null,
+      iconLeft: icon?.left ?? 0,
+      iconRight: icon?.right ?? 0,
+      textRight: text?.right ?? 0,
+      nameRight: name?.right ?? 0,
+      rowLeft: rowBox.left,
+      rowRight: rowBox.right,
+      marksLeft: marks?.left ?? null,
+    };
+  });
+}
+
+// A team's or shared task draws the people icon after its name (`?viewer=1`
+// lists every row that way). It sits in the name's box, so the name gives up
+// its text before the icon, and the marks beside it still fit the row.
+for (const form of FORMS) {
+  test.describe(`task rows beside the people icon at ${form.name}`, () => {
+    test.use({
+      viewport: { width: form.width, height: form.height },
+      deviceScaleFactor: 1,
+    });
+
+    test.beforeEach(async ({ page }) => {
+      await openList(page, form, "&viewer=1");
+      await expect(
+        rowOf(page, "quiet").getByTestId("task-list-row-people"),
+      ).toBeVisible();
+    });
+
+    test("every row keeps its marks inside it and its icon whole, after the name and clear of the marks", async ({
+      page,
+    }) => {
+      for (const id of ROWS) {
+        const row = rowOf(page, id);
+        const reading = await read(row);
+        expect.soft(reading.parts, `${id}: its marks`).toEqual(MARKS[id]);
+        expect
+          .soft(reading.clipped, `${id}: parts outside the row`)
+          .toEqual([]);
+        expect.soft(reading.markBoxCut, `${id}: the marks cut`).toBe(false);
+        const people = await readPeople(row);
+        expect.soft(people.drawn, `${id}: the people icon`).toBe(true);
+        expect
+          .soft(people.iconLeft, `${id}: the icon's left edge in the row`)
+          .toBeGreaterThanOrEqual(people.rowLeft - 0.5);
+        expect
+          .soft(people.iconRight, `${id}: the icon's right edge in the row`)
+          .toBeLessThanOrEqual(people.rowRight + 0.5);
+        expect
+          .soft(people.iconRight, `${id}: the icon inside the name's box`)
+          .toBeLessThanOrEqual(people.nameRight + 0.5);
+        expect
+          .soft(people.textRight, `${id}: the name's text ends before the icon`)
+          .toBeLessThanOrEqual(people.iconLeft + 0.5);
+        if (people.marksLeft !== null) {
+          expect
+            .soft(people.iconRight, `${id}: the icon ends before the marks`)
+            .toBeLessThanOrEqual(people.marksLeft + 0.5);
+        }
+      }
+    });
+
+    test("the selected row with all three marks folds its labels beside the icon, keeping its meter whole", async ({
+      page,
+    }) => {
+      const row = rowOf(page, "everything");
+      const reading = await read(row);
+      expect.soft(reading.fit, "its fit").toBe("glyphs");
+      expect.soft(reading.chips, "the Failed chip").toBe(0);
+      expect.soft(reading.glyphs, "the failure glyph").toBe(1);
+      expect.soft(reading.pips, "its dots").toEqual(PIPS.everything);
+      expect((await readPeople(row)).drawn).toBe(true);
+    });
+  });
+}
+
 test.describe("a list that is widened or narrowed after its labels folded", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
@@ -412,7 +501,7 @@ test.describe("a list that is widened or narrowed after its labels folded", () =
   });
 });
 
-for (const form of [PHONE, DESKTOP, { ...DESKTOP, name: "192", list: 192 }]) {
+for (const form of [DESKTOP, { ...DESKTOP, name: "192", list: 192 }]) {
   test.describe(`folded labels at ${form.name}`, () => {
     test.use({
       viewport: { width: form.width, height: form.height },
@@ -478,30 +567,7 @@ for (const form of [PHONE, DESKTOP, { ...DESKTOP, name: "192", list: 192 }]) {
   });
 }
 
-test.describe("in the phone's drawer", () => {
-  test.use({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1 });
-
-  test("the marks sit inside the card opener, which they describe", async ({
-    page,
-  }) => {
-    await openList(page, PHONE, "");
-
-    const opener = rowOf(page, "everything").getByTestId(
-      "task-list-row-card-opener",
-    );
-    await expect(opener).toHaveAttribute("aria-label", "Show its card");
-    const marks = opener.getByTestId("task-row-marks");
-    await expect(marks).toHaveCount(1);
-    const id = await marks.getAttribute("id");
-    expect(id).not.toBeNull();
-    await expect(opener).toHaveAttribute("aria-describedby", id ?? "");
-    const box = await opener.boundingBox();
-    expect(box?.width ?? 0).toBeGreaterThanOrEqual(34);
-    expect(box?.height ?? 0).toBeGreaterThanOrEqual(34);
-  });
-});
-
-for (const form of [DESKTOP, PHONE, DEFAULT]) {
+for (const form of [DESKTOP, DEFAULT]) {
   test.describe(`task rows in dark at ${form.name}`, () => {
     test.use({
       viewport: { width: form.width, height: form.height },

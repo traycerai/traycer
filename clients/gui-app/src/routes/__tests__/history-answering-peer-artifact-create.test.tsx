@@ -2,8 +2,6 @@ import {
   mountServingPeer,
   makeWrapper,
   makeBinding,
-  artifactTreeSnapshotMeta,
-  artifactTreeEntry,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -16,7 +14,6 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
-import * as Y from "yjs";
 import { DndContext } from "@dnd-kit/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -38,10 +35,63 @@ import { toast } from "sonner";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
-import { type EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  epicArtifactRecordSchema,
+  type EpicArtifactRecord,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
+
+/** The row the host's records lane carries for an artifact it created. */
+function authoritativeRecord(
+  id: string,
+  kind: "spec" | "canvas",
+  title: string,
+  parentId: string,
+): EpicArtifactRecord {
+  if (kind === "spec") {
+    return {
+      ...laneArtifactRecord({ id, kind, title, parentId, revision: 2 }),
+      createdManually: true,
+    };
+  }
+  return epicArtifactRecordSchema.parse({
+    id,
+    kind,
+    title,
+    parentId,
+    createdAt: 1,
+    updatedAt: 1,
+    folderName: id,
+    createdManually: true,
+    revision: 2,
+    head: {
+      files: {
+        "index.html": {
+          sha256: "a".repeat(64),
+          byteLength: 1,
+          mediaType: "text/html",
+          status: "published",
+        },
+      },
+      capturedAt: 1,
+    },
+  });
+}
 
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
   it.each([
@@ -188,45 +238,36 @@ describe("History routes its loader, hook, and retained pages through one answer
       });
       await mountServingPeer({ kind: "pool" }, [], null);
 
-      const authorityDoc = new Y.Doc();
-      const epic = authorityDoc.getMap<unknown>("epic");
-      const artifacts = new Y.Map<unknown>();
-      artifacts.set(
-        parentId,
-        artifactTreeEntry(parentId, "ticket", "Parent artifact", null),
-      );
-      epic.set("artifacts", artifacts);
-      epic.set("chats", new Y.Map<unknown>());
-
-      const callbacksRef: { current: EpicStreamCallbacks | null } = {
-        current: null,
-      };
-      const streamClientFactory: EpicStreamClientFactory = (
-        _streamEpicId,
-        callbacks,
-      ) => {
-        callbacksRef.current = callbacks;
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        };
-      };
+      const lanes = createLaneSessionDriver({
+        onLanesOpened: null,
+        unaries: answeringWorkspaceContext(
+          emptyWorkspaceContext({
+            epicId,
+            title: "Artifact projection fixture",
+            permissionRole: "editor",
+          }),
+        ),
+      });
       const handle = openStoreForTest({
         epicId,
         userId: null,
-        factories: { streamClientFactory, laneSelection: null },
+        factories: lanes.factories,
         writeCommand: null,
       });
-      const callbacks = callbacksRef.current;
-      if (callbacks === null) throw new Error("stream factory not invoked");
-      callbacks.onConnectionStatus("open", null, false, null);
-      callbacks.onSnapshot(
-        artifactTreeSnapshotMeta(epicId),
-        Y.encodeStateAsUpdate(authorityDoc),
+      lanes.serve(
+        laneTask({
+          title: "Artifact projection fixture",
+          artifactRecords: [
+            laneArtifactRecord({
+              id: parentId,
+              kind: "ticket",
+              status: 0,
+              title: "Parent artifact",
+              parentId: null,
+              revision: 1,
+            }),
+          ],
+        }),
       );
       await handle.flush();
 
@@ -309,22 +350,18 @@ describe("History routes its loader, hook, and retained pages through one answer
       ).toBeNull();
       expect(hasCreatedArtifactTile()).toBe(false);
 
-      const beforeAuthoritativeUpdate = Y.encodeStateVector(authorityDoc);
-      authorityDoc.transact(() => {
-        artifacts.set(
-          authoritativeArtifactId,
-          artifactTreeEntry(
-            authoritativeArtifactId,
-            artifactType,
-            `Authoritative ${artifactType}`,
-            parentId,
-          ),
-        );
-      });
       await act(async () => {
-        callbacks.onUpdate(
-          Y.encodeStateAsUpdate(authorityDoc, beforeAuthoritativeUpdate),
-        );
+        lanes.deliverStateDelta({
+          ...NO_LANE_STATE_CHANGES,
+          artifactUpserts: [
+            authoritativeRecord(
+              authoritativeArtifactId,
+              artifactType,
+              `Authoritative ${artifactType}`,
+              parentId,
+            ),
+          ],
+        });
         await handle.flush();
       });
 
@@ -353,7 +390,6 @@ describe("History routes its loader, hook, and retained pages through one answer
         AnalyticsEvent.ArtifactCreated,
         expect.objectContaining({ kind: artifactType }),
       );
-      authorityDoc.destroy();
     },
   );
 });

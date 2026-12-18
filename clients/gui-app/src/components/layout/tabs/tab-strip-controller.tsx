@@ -9,13 +9,15 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   useActiveHeaderTab,
-  useHeaderStripDropGroupId,
   useHeaderStripDropIndex,
   useHeaderStripOffsets,
 } from "@/components/epic-canvas/dnd/dnd-store";
 import { useTabOpenInNewWindowFlow } from "@/components/layout/tabs/use-tab-open-in-new-window";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
-import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
+import {
+  useCloseTabFlow,
+  type CloseTabFlow,
+} from "@/components/layout/dialogs/use-close-tab-flow";
 import {
   useAnySystemOverlayActive,
   useSystemTabModalActions,
@@ -27,12 +29,12 @@ import {
 } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHostClient } from "@/lib/host";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { tabDuplicate, tabResolveIntent } from "@/stores/tabs/registry";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import type { StripItem } from "@/stores/tabs/layout";
-import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
@@ -81,8 +83,6 @@ export type TaskPinDispatch = (
 export interface TabStripController {
   readonly headerItemIds: ReadonlyArray<string>;
   readonly layoutItems: ReadonlyArray<StripItem>;
-  readonly groups: TabGroups | undefined;
-  readonly customizations: TabCustomizations | undefined;
   readonly tabs: ReadonlyArray<HeaderTab>;
   readonly activeItemId: string | null;
   readonly homeTabDrawn: boolean;
@@ -90,8 +90,6 @@ export interface TabStripController {
   /** Home off, no tabs, on the landing route: the strip has nothing to draw. */
   readonly isEmptyLanding: boolean;
   readonly dropIndicatorIndex: number | null;
-  /** The group the drop under way lands in, which decides where its line sits. */
-  readonly dropGroupId: string | null;
   /** The strip item being dragged, which the drop's line is placed around. */
   readonly dragSourceItemId: string | null;
   readonly offsets: ReadonlyMap<string, number>;
@@ -109,7 +107,6 @@ export interface TabStripController {
   readonly onSetTaskPinned: TaskPinDispatch;
   readonly onNewTab: () => void;
   readonly onHomeTab: () => void;
-  readonly onCloseGroup: (groupId: string) => void;
   /** Returned for the presentation to render, never rendered by the hook. */
   readonly dialogs: ReactNode;
 }
@@ -119,12 +116,8 @@ export function useTabStripController(): TabStripController {
   const headerItemIds = useHeaderStripItemIds();
   const layoutItems = useTabsStore((state) => state.items);
   const allTabs = useHeaderTabs();
-  const groups = useTabsStore((state) => state.groups);
-  const customizations = useTabsStore((state) => state.customizations);
   const openInNewWindowFlow = useTabOpenInNewWindowFlow();
   const closeTabFlow = useCloseTabFlow();
-  const { close: closeModal } = useSystemTabModalActions();
-  const modalActive = useAnySystemOverlayActive();
   const activeItemId = useTabsStore((state) => state.activeItemId);
   const homeTabDrawn = useHomeTabDrawn();
   // `activeItemId === null` over a populated strip means Home holds the
@@ -137,7 +130,6 @@ export function useTabStripController(): TabStripController {
   // Single insertion index covering header-tab reorder AND canvas tear-off
   // hovers - both flow through the root DndContext into the drag store.
   const dropIndicatorIndex = useHeaderStripDropIndex();
-  const dropGroupId = useHeaderStripDropGroupId();
   const dragSourceItemId = useActiveHeaderTab()?.stripItemId ?? null;
   // Explicit per-item displacement resolved by the drag model - the same
   // mechanism the tile strip uses. No provisional CSS `order`, no layout
@@ -152,7 +144,7 @@ export function useTabStripController(): TabStripController {
   const onSetTaskPinned = useTaskPinDispatch(taskPinnedStates);
 
   const onNewTab = useCallback(() => {
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
   }, []);
 
   const onHomeTab = useCallback(() => {
@@ -196,6 +188,56 @@ export function useTabStripController(): TabStripController {
     [closeTabFlow, navigate],
   );
 
+  useTabStripCommands(closeTabFlow);
+
+  return {
+    headerItemIds,
+    layoutItems,
+    tabs: allTabs,
+    activeItemId,
+    homeTabDrawn,
+    homeIsActive,
+    // Home is a fixed tab, so with it drawn there is always something to
+    // render: the one control that gets the user back to Home must not
+    // disappear exactly when it is the only surface open.
+    isEmptyLanding:
+      !homeTabDrawn && allTabs.length === 0 && activePathname === "/",
+    dropIndicatorIndex,
+    dragSourceItemId,
+    offsets,
+    indicators,
+    onClose: closeTabFlow.requestCloseTab,
+    onCloseOtherTabs: closeTabFlow.closeOtherTabs,
+    canCloseOtherTabs: headerItemIds.length > 1,
+    onDuplicateTab,
+    onOpenInNewWindow: openInNewWindowFlow.requestOpen,
+    canOpenInNewWindow: openInNewWindowFlow.isAvailable,
+    onSplitCommand,
+    taskPinnedStates,
+    pendingSetPinnedEpicIds,
+    onSetTaskPinned,
+    onTaskPinMenuOpen,
+    onNewTab,
+    onHomeTab,
+    dialogs: (
+      <>
+        {closeTabFlow.unsyncedDialog}
+        <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />
+      </>
+    ),
+  };
+}
+
+/**
+ * The strip's keybindings that act on the active tab: `tab.split.*`, and
+ * `epic.close` through the close flow, so a task with unsynced edits asks
+ * before it closes. The controller registers them for whichever strip is
+ * drawn; where none is (the phone held upright), the shell registers them
+ * alone. Exactly one owner is mounted at a time.
+ */
+export function useTabStripCommands(closeTabFlow: CloseTabFlow): void {
+  const { close: closeModal } = useSystemTabModalActions();
+  const modalActive = useAnySystemOverlayActive();
   const executeActiveSplitCommand = useCallback(
     (id: TabSplitCommandId): void => {
       if (id === "close-left" || id === "close-right") {
@@ -248,13 +290,10 @@ export function useTabStripController(): TabStripController {
     };
   }, [executeActiveSplitCommand]);
 
-  // The strip mounts inside every signed-in route, so it's the right
-  // home for the universal "close active strip tab" chord. Registers
-  // a dynamic handler for `epic.close` (default ⇧⌘W) so the chord
-  // closes the active strip tab regardless of kind - epic, draft,
-  // history, or settings - by routing through the close-flow. The
-  // system-tab modal takes precedence: if it's open, the chord closes
-  // the modal first instead of the underlying strip tab.
+  // `epic.close` (default ⇧⌘W) closes the active tab whatever its kind -
+  // epic, draft, history or settings - through the close flow. The
+  // system-tab modal takes precedence: while it is open, the chord closes
+  // the modal first instead of the tab under it.
   const closeActiveStripTab = closeTabFlow.closeActiveTab;
   useEffect(() => {
     return registerDynamicActionHandler("epic.close", () => {
@@ -265,47 +304,6 @@ export function useTabStripController(): TabStripController {
       closeActiveStripTab();
     });
   }, [closeActiveStripTab, closeModal, modalActive]);
-
-  return {
-    headerItemIds,
-    layoutItems,
-    groups,
-    customizations,
-    tabs: allTabs,
-    activeItemId,
-    homeTabDrawn,
-    homeIsActive,
-    // Home is a fixed tab, so with it drawn there is always something to
-    // render: the one control that gets the user back to Home must not
-    // disappear exactly when it is the only surface open.
-    isEmptyLanding:
-      !homeTabDrawn && allTabs.length === 0 && activePathname === "/",
-    dropIndicatorIndex,
-    dropGroupId,
-    dragSourceItemId,
-    offsets,
-    indicators,
-    onClose: closeTabFlow.requestCloseTab,
-    onCloseOtherTabs: closeTabFlow.closeOtherTabs,
-    canCloseOtherTabs: headerItemIds.length > 1,
-    onDuplicateTab,
-    onOpenInNewWindow: openInNewWindowFlow.requestOpen,
-    canOpenInNewWindow: openInNewWindowFlow.isAvailable,
-    onSplitCommand,
-    taskPinnedStates,
-    pendingSetPinnedEpicIds,
-    onSetTaskPinned,
-    onTaskPinMenuOpen,
-    onNewTab,
-    onHomeTab,
-    onCloseGroup: closeTabFlow.closeGroup,
-    dialogs: (
-      <>
-        {closeTabFlow.unsyncedDialog}
-        <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />
-      </>
-    ),
-  };
 }
 
 /** The one pin dispatch site for the whole tab tree, Undo included. */
@@ -329,23 +327,27 @@ function useTaskPinDispatch(
       // host's disk and spends no cloud capability, so it is admissible with
       // no verdict; everything else still needs one.
       const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
-      const reading = poolConfigured
-        ? addressedReading
-        : taskPinnedStatesRef.current.get(epicId);
+      const reading = resolveDispatchPinReading(
+        poolConfigured,
+        addressedReading,
+        taskPinnedStatesRef.current.get(epicId),
+      );
       const isLocalHome = reading?.home === "local";
-      const sessionHostId = poolConfigured
-        ? getEpicSessionHostId(epicId)
+      const poolHostId = poolConfigured
+        ? resolvePoolTaskPinHostId(
+            getEpicSessionHostId(epicId),
+            addressedReading,
+            hostClient.getActiveHostId(),
+          )
         : null;
-      if (
-        poolConfigured &&
-        (sessionHostId === null || addressedReading?.hostId !== sessionHostId)
-      )
-        return;
+      if (poolConfigured && poolHostId === null) return;
       // Local-home pins must reach the owning computer. On another host,
       // epicHomeVerdict would fall through to a cloud write for a missing row.
       // When a pool is configured, a cloud pin follows this open task's session
-      // so the app's serving computer cannot act on its behalf.
-      const hostId = isLocalHome ? reading.hostId : sessionHostId;
+      // (or the peer answering `epic.listPinned` for a restored/parked pinned
+      // tab with no live session) so an unrelated serving computer cannot act
+      // on its behalf.
+      const hostId = isLocalHome ? reading.hostId : poolHostId;
       const variables = { epicId, pinned, isLocalHome, hostId };
       // Fail closed on the CAPABILITY, not just in the menu. The Undo action
       // below is a second entry into this dispatch that no menu gate can
@@ -405,8 +407,43 @@ function getHeaderTab(ref: TabRef): HeaderTab | null {
   );
 }
 
+function resolvePoolTaskPinHostId(
+  sessionHostId: string | null,
+  addressedReading: TaskPinnedState | null,
+  callerHostId: string | null,
+): string | null {
+  if (addressedReading === null || addressedReading.hostId === null) {
+    return null;
+  }
+  if (sessionHostId !== null) {
+    return addressedReading.hostId === sessionHostId ? sessionHostId : null;
+  }
+  // Restored or parked pinned open tab with no live session: allow unpinning
+  // through the peer currently answering `epic.listPinned`.
+  if (!addressedReading.pinnedKnown || !addressedReading.pinned) {
+    return null;
+  }
+  const pinnedPeerId = readServingTierHostId(
+    "epic.listPinned",
+    callerHostId,
+    null,
+    null,
+  );
+  return pinnedPeerId !== null && addressedReading.hostId === pinnedPeerId
+    ? pinnedPeerId
+    : null;
+}
+
+function resolveDispatchPinReading(
+  poolConfigured: boolean,
+  addressedReading: TaskPinnedState | null,
+  cachedReading: TaskPinnedState | undefined,
+): TaskPinnedState | null | undefined {
+  if (poolConfigured) return addressedReading;
+  if (cachedReading?.pinnedKnown === true) return cachedReading;
+  return addressedReading ?? cachedReading;
+}
+
 function pinConfirmationMessage(displayName: string, pinned: boolean): string {
-  return pinned
-    ? `Pinned “${displayName}” to the top of History`
-    : `Unpinned “${displayName}” from History`;
+  return pinned ? `Pinned “${displayName}”` : `Unpinned “${displayName}”`;
 }

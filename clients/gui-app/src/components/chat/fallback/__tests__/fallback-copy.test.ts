@@ -251,12 +251,12 @@ const REFUSAL_TABLE: ReadonlyArray<{
   { kind: "routing_active", text: null, remaining: "none" },
   {
     kind: "worktree_missing",
-    text: `This worker's worktree no longer exists on ${HOST_LABEL}. Start a new agent from this task.`,
+    text: `This worker's worktree no longer exists on ${HOST_LABEL}. Start a new bot from this task.`,
     remaining: "none",
   },
   {
     kind: "no_workspace",
-    text: "This worker has no folder to run in any more. Start a new agent from this task.",
+    text: "This worker has no folder to run in any more. Start a new bot from this task.",
     remaining: "none",
   },
   {
@@ -349,10 +349,10 @@ describe("describeRefusalDetail", () => {
       retryable: false,
     };
     expect(describeRefusalDetail(detail, "Surya's MacBook", "agent").text).toBe(
-      "This worker's worktree no longer exists on Surya's MacBook. Start a new agent from this task.",
+      "This worker's worktree no longer exists on Surya's MacBook. Start a new bot from this task.",
     );
     expect(describeRefusalDetail(detail, null, "agent").text).toBe(
-      "This worker's worktree no longer exists on its host. Start a new agent from this task.",
+      "This worker's worktree no longer exists on its host. Start a new bot from this task.",
     );
   });
 
@@ -691,12 +691,12 @@ describe("the chat is named by its kind", () => {
       describeRefusalDetail(detail("worktree_missing"), HOST_LABEL, "thread")
         .text,
     ).toBe(
-      `This thread's worktree no longer exists on ${HOST_LABEL}. Start a new agent from this task.`,
+      `This thread's worktree no longer exists on ${HOST_LABEL}. Start a new bot from this task.`,
     );
     expect(
       describeRefusalDetail(detail("no_workspace"), null, "bot").text,
     ).toBe(
-      "This bot has no folder to run in any more. Start a new agent from this task.",
+      "This bot has no folder to run in any more. Start a new bot from this task.",
     );
     expect(
       describeRefusalDetail(detail("host_unavailable"), null, "thread").text,

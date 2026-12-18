@@ -1,10 +1,5 @@
 import type { ReactNode } from "react";
 import {
-  abandonTaskOpen,
-  commitOpeningPane,
-  selectRoute,
-} from "@/lib/perf/task-open";
-import {
   act,
   fireEvent,
   render,
@@ -834,7 +829,7 @@ function holdMigrationResult(result: Partial<ChatMigrationResult>): void {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [],
         setAsideChatIds: [],
         counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -1928,72 +1923,6 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("does not credit a seeded landing while the real landing waits for a late chat", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    localStorage.setItem("traycer:perf:telemetry", "1");
-    try {
-      await withRealCanvas(
-        "Pending landing",
-        async ({ store, tabId, mount }) => {
-          testState.records = [];
-          testState.chatRecordListAuthoritative = false;
-          act(() => store.getState().ensureEmptyPaneInTab(tabId));
-          const group = activePaneIdOf(store, tabId);
-          selectRoute({ epicId: EPIC_ID, tabId }, "link");
-          const opener = document.createElement("div");
-          opener.dataset.confirmedOpener = "true";
-          opener.innerHTML = '<button data-slot="command-item">Open</button>';
-          document.body.append(opener);
-          const disposeOpener = commitOpeningPane({
-            element: opener,
-            epicId: EPIC_ID,
-            tabId,
-            seeded: true,
-            node: { id: group, instanceId: group, type: "blank" },
-          });
-          const hook = mount(routeIntent(tabId, group, undefined));
-          const stages = () =>
-            warn.mock.calls.map(([line]) => String(line)).join("\n");
-          expect(stages()).not.toContain('"stage":"shell"');
-          expect(stages()).not.toContain('"stage":"useful-paint"');
-
-          testState.records = [{ id: "chat-1" }];
-          testState.autoOpenTarget = {
-            id: "chat-1",
-            type: "chat",
-            name: "First chat",
-          };
-          testState.chatRecordListAuthoritative = true;
-          hook.rerender(routeIntent(tabId, group, undefined));
-          await waitFor(() =>
-            expect(openedTileRefs()).toMatchObject([
-              { id: "chat-1", type: "chat" },
-            ]),
-          );
-          expect(stages()).not.toContain('"stage":"useful-paint"');
-          disposeOpener?.();
-          const chat = document.createElement("div");
-          document.body.append(chat);
-          const disposeChat = commitOpeningPane({
-            element: chat,
-            epicId: EPIC_ID,
-            tabId,
-            node: { id: "chat-1", instanceId: "chat-slot", type: "chat" },
-          });
-          expect(stages()).toContain('"stage":"shell"');
-          expect(stages()).not.toContain('"stage":"useful-paint"');
-          disposeChat?.();
-          opener.remove();
-          chat.remove();
-        },
-      );
-    } finally {
-      abandonTaskOpen();
-      localStorage.removeItem("traycer:perf:telemetry");
-      warn.mockRestore();
-    }
-  });
-
   it("opens the chat that arrives after a first batch the landing could not choose from", async () => {
     await withRealCanvas("First task", async ({ store, tabId, mount }) => {
       testState.records = [];
@@ -2221,7 +2150,9 @@ describe("useEpicRouteSynchronization", () => {
           { ...settledBotChat("bot-old"), updatedAt: 1 },
         ],
         result: {
-          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "bot-new" }],
+          uncheckedChatIds: [
+            { ownerUserId: "user-1", chatId: "bot-new", reason: "no-evidence" },
+          ],
         },
         cloudListed: false,
         later: null,
@@ -2239,7 +2170,9 @@ describe("useEpicRouteSynchronization", () => {
         result: {},
         cloudListed: true,
         later: {
-          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "main" }],
+          uncheckedChatIds: [
+            { ownerUserId: "user-1", chatId: "main", reason: "no-evidence" },
+          ],
         },
         check: (botsPane) => {
           expect(botsPane).toEqual(["main"]);
@@ -2256,27 +2189,14 @@ describe("useEpicRouteSynchronization", () => {
         ],
         result: {
           setAsideChatIds: [{ ownerUserId: "user-1", chatId: "set-aside" }],
-          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "child" }],
+          uncheckedChatIds: [
+            { ownerUserId: "user-1", chatId: "child", reason: "no-evidence" },
+          ],
         },
         cloudListed: true,
         later: null,
         check: (botsPane) => {
           expect(botsPane).toEqual(["bot-old"]);
-        },
-      });
-    });
-
-    it("opens a bot with no kind made while the task's chats are being updated", async () => {
-      await landWith({
-        chats: [{ ...kindlessBotChat("bot-made-now"), updatedAt: 3 }],
-        result: {
-          kindlessAreUpdating: true,
-          exemptChatIds: [{ ownerUserId: "user-1", chatId: "bot-made-now" }],
-        },
-        cloudListed: false,
-        later: null,
-        check: (botsPane) => {
-          expect(botsPane).toEqual(["bot-made-now"]);
         },
       });
     });
@@ -2473,7 +2393,11 @@ describe("useEpicRouteSynchronization", () => {
         };
         holdMigrationResult({
           uncheckedChatIds: [
-            { ownerUserId: "user-1", chatId: "cloud-unchecked" },
+            {
+              ownerUserId: "user-1",
+              chatId: "cloud-unchecked",
+              reason: "no-evidence",
+            },
           ],
         });
 
@@ -2518,23 +2442,6 @@ describe("useEpicRouteSynchronization", () => {
             ...openedTileIds(),
           ]).toEqual(["bot-remembered"]);
         });
-      });
-    });
-
-    it("keeps a landing made while the chat was open after a reason arrives", async () => {
-      await landWith({
-        chats: [{ ...kindlessBotChat("bot-1"), updatedAt: 1 }],
-        result: {
-          exemptChatIds: [{ ownerUserId: "user-1", chatId: "bot-1" }],
-        },
-        cloudListed: false,
-        later: {
-          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "bot-1" }],
-        },
-        check: (botsPane) => {
-          expect(botsPane).toEqual(["bot-1"]);
-          expect(openedTileIds()).toEqual([]);
-        },
       });
     });
   });
@@ -2620,6 +2527,7 @@ describe("useEpicRouteSynchronization", () => {
               createdAt: 1,
               updatedAt: 2,
               userId: "env_team",
+              chatKind: "bot",
               ownedByViewer: true,
               hostId: owner.hostId,
               isTitleEditedByUser: false,
@@ -2681,6 +2589,7 @@ describe("useEpicRouteSynchronization", () => {
               createdAt: 1,
               updatedAt: 2,
               userId: "env_team",
+              chatKind: "bot",
               ownedByViewer: true,
               hostId: owner.hostId,
               isTitleEditedByUser: false,
@@ -3240,11 +3149,14 @@ describe("useEpicRouteSynchronization", () => {
       testState.chatRecordListAuthoritative = false;
       testState.records = [];
       const focusedAt = 4_101;
-      markOptionalFocusRequest({
-        epicId: EPIC_ID,
-        artifactId: "chat-converted",
-        focusedAt,
-      });
+      markOptionalFocusRequest(
+        {
+          epicId: EPIC_ID,
+          artifactId: "chat-converted",
+          focusedAt,
+        },
+        null,
+      );
       const intent = coldFocusIntent(tabId, "chat-converted", focusedAt);
       const hook = mount(intent);
       await act(async () => {
@@ -3269,11 +3181,14 @@ describe("useEpicRouteSynchronization", () => {
       testState.chatRecordListAuthoritative = false;
       testState.records = [];
       const focusedAt = 4_102;
-      markOptionalFocusRequest({
-        epicId: EPIC_ID,
-        artifactId: "pty-gone",
-        focusedAt,
-      });
+      markOptionalFocusRequest(
+        {
+          epicId: EPIC_ID,
+          artifactId: "pty-gone",
+          focusedAt,
+        },
+        null,
+      );
       const intent = coldFocusIntent(tabId, "pty-gone", focusedAt);
       const hook = mount(intent);
       await act(async () => {
@@ -3334,11 +3249,14 @@ describe("useEpicRouteSynchronization", () => {
       "tile-current",
     );
     const focusedAt = 4_201;
-    markOptionalFocusRequest({
-      epicId: EPIC_ID,
-      artifactId: "pty-absent",
-      focusedAt,
-    });
+    markOptionalFocusRequest(
+      {
+        epicId: EPIC_ID,
+        artifactId: "pty-absent",
+        focusedAt,
+      },
+      null,
+    );
     const optional = coldFocusIntent(TAB_ID, "pty-absent", focusedAt);
     const hook = renderHook(
       (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
@@ -3380,16 +3298,22 @@ describe("useEpicRouteSynchronization", () => {
       testState.records = [];
       const firstAt = 4_301;
       const secondAt = 4_302;
-      markOptionalFocusRequest({
-        epicId: EPIC_ID,
-        artifactId: "pty-first",
-        focusedAt: firstAt,
-      });
-      markOptionalFocusRequest({
-        epicId: EPIC_ID,
-        artifactId: "pty-second",
-        focusedAt: secondAt,
-      });
+      markOptionalFocusRequest(
+        {
+          epicId: EPIC_ID,
+          artifactId: "pty-first",
+          focusedAt: firstAt,
+        },
+        null,
+      );
+      markOptionalFocusRequest(
+        {
+          epicId: EPIC_ID,
+          artifactId: "pty-second",
+          focusedAt: secondAt,
+        },
+        null,
+      );
       const hook = mount(coldFocusIntent(tabId, "pty-second", secondAt));
       await act(async () => {
         await Promise.resolve();

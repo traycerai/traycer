@@ -18,6 +18,8 @@ import type {
   TodoItem,
   ToolCallQuotedPersonMessage,
   ToolCallPersonReaction,
+  ToolCallNextSteps,
+  ToolCallSkillChange,
   WorkflowActivityEntry,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/schemas";
@@ -229,6 +231,20 @@ function withQuotedPersonMessage(
   quote: ToolCallQuotedPersonMessage | undefined,
 ): { quotedPersonMessage?: ToolCallQuotedPersonMessage } {
   return quote === undefined ? {} : { quotedPersonMessage: quote };
+}
+
+/** The block's `nextSteps` key: present only when there are some. */
+function withNextSteps(steps: ToolCallNextSteps | undefined): {
+  nextSteps?: ToolCallNextSteps;
+} {
+  return steps === undefined ? {} : { nextSteps: steps };
+}
+
+/** The block's `skillChange` key: present only when there is one. */
+function withSkillChange(change: ToolCallSkillChange | undefined): {
+  skillChange?: ToolCallSkillChange;
+} {
+  return change === undefined ? {} : { skillChange: change };
 }
 
 // THE single rule for how a turn's terminal outcome maps to the status its
@@ -478,7 +494,7 @@ function toolInputDisplay(
 
 // A Codex command approval is named, in its input and its description alike,
 // by the shell Codex runs it under; the card shows the command its model typed.
-function approvalDisplay(
+export function approvalDisplay(
   toolName: string,
   description: string,
   input: unknown,
@@ -1107,6 +1123,9 @@ export function accumulateEvent(
           ...(event.connectorProposal === undefined
             ? {}
             : { connectorProposal: event.connectorProposal }),
+          ...(event.triggerProposal === undefined
+            ? {}
+            : { triggerProposal: event.triggerProposal }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1130,6 +1149,8 @@ export function accumulateEvent(
           ...withPersonReaction(
             event.personReaction ?? existing.personReaction,
           ),
+          ...withNextSteps(event.nextSteps ?? existing.nextSteps),
+          ...withSkillChange(event.skillChange ?? existing.skillChange),
           ...(event.externalReply === undefined
             ? {}
             : {
@@ -1171,6 +1192,9 @@ export function accumulateEvent(
           ...(event.connectorProposal === undefined
             ? {}
             : { connectorProposal: event.connectorProposal }),
+          ...(event.triggerProposal === undefined
+            ? {}
+            : { triggerProposal: event.triggerProposal }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,
@@ -1182,6 +1206,8 @@ export function accumulateEvent(
           request: null,
           ...withQuotedPersonMessage(event.quotedPersonMessage),
           ...withPersonReaction(event.personReaction),
+          ...withNextSteps(event.nextSteps),
+          ...withSkillChange(event.skillChange),
           ...(event.externalReply === undefined
             ? {}
             : { externalReply: event.externalReply }),

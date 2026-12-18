@@ -7,7 +7,6 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -19,18 +18,10 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TaskRailBotsContext } from "../task-rail-context";
 import { TaskRailScope } from "../task-rail-scope";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "rail-scope-epic";
 const TAB_ID = "rail-scope-tab";
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const openedSessions: Array<{ readonly dispose: () => void }> = [];
 
@@ -38,10 +29,7 @@ function openSession() {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const chats = [chatProjection("bot-1", { chatKind: "bot", createdAt: 1 })];
@@ -107,14 +95,14 @@ describe("<TaskRailScope />", () => {
     expect(screen.getByTestId("bots-reader").textContent).toBe("bot-1");
   });
 
-  it("opens the panel a pending request names, with its Threads filter, and takes the request", () => {
+  it("opens the panel a pending request names, with its threads filter, and takes the request", () => {
     useTaskPanelStore
       .getState()
-      .requestView(EPIC_ID, { view: "threads", threadFilter: "all" });
+      .requestView(EPIC_ID, { view: "bots", threadFilter: "all" });
 
     renderScope();
 
-    expect(activePanel()).toBe("threads");
+    expect(activePanel()).toBe("bots");
     expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
     expect(useTaskPanelStore.getState().threadFilterByTabId[TAB_ID]).toBe(
       "all",
@@ -122,20 +110,6 @@ describe("<TaskRailScope />", () => {
     expect(
       useTaskPanelStore.getState().pendingViewByEpicId[EPIC_ID],
     ).toBeUndefined();
-  });
-
-  it("opens Bots for a pending Threads request while Threads is switched off", () => {
-    useLayoutStore
-      .getState()
-      .setRegionValues("railThreads", { shown: "hidden" });
-    useTaskPanelStore
-      .getState()
-      .requestView(EPIC_ID, { view: "threads", threadFilter: null });
-
-    renderScope();
-
-    expect(activePanel()).toBe("bots");
-    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
   });
 
   it("applies a request that arrives after it mounted", () => {

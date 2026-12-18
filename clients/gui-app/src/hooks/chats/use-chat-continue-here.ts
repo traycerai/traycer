@@ -28,6 +28,9 @@ import {
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 
 const CONTINUE_METHOD = "chat.continueHere";
 
@@ -91,8 +94,7 @@ function continueTargetHostId(
     ) {
       return false;
     }
-    const methods = getNegotiatedHostMethods(entry.hostId);
-    return methods === null || methods.has(CONTINUE_METHOD);
+    return canReceiveChat(entry.hostId);
   });
   return target === undefined ? null : target.hostId;
 }
@@ -132,11 +134,12 @@ function invalidateTaskLists(queryClient: QueryClient, epicId: string): void {
  * authority there and the new host hydrates it from its published copy.
  *
  * The target is found from the chat's environment, not from the app-wide
- * host, which is never a team's. The tab stays bound to its host for life,
- * so a continue opens a NEW tab on the new host, which says it is catching up
- * until the chat is live there; this tab stays as it is. A refusal for
- * another environment, a target without the method, or a chat that never was
- * a team sandbox's falls back to `fallback`, the dead tile's Clone.
+ * host, which is never a team's. Each tile instance stays bound to its host
+ * for life, so a continue swaps the old tab in place for a fresh instance on
+ * the new host (or opens one if the old tab was already closed), which says it
+ * is catching up until the chat is live there. A refusal for another
+ * environment, a target without the method, or a chat that never was a team
+ * sandbox's falls back to `fallback`, the dead tile's Clone.
  */
 export function useChatContinueHere(args: {
   readonly epicId: string;
@@ -175,12 +178,179 @@ export function useChatContinueHere(args: {
     [directory, targetHostId],
   );
   const sourceEntry = useHostDirectoryEntry(args.sourceHostId);
+  const action = useContinueMutation(args, targetHostId, null);
+  return {
+    eligible: targetHostId !== null && sourceIsRemoved(sourceEntry),
+    targetLabel,
+    ...action,
+  };
+}
+
+function sameTransferOwner(
+  source: HostDirectoryEntry,
+  target: HostDirectoryEntry,
+): boolean {
+  if (
+    !source.owner ||
+    !target.owner ||
+    source.owner.kind !== target.owner.kind ||
+    source.owner.id !== target.owner.id
+  )
+    return false;
+  return (
+    source.owner.kind === "user" ||
+    (isRemoteHostDirectoryEntry(target) &&
+      target.sandbox?.state === "awake" &&
+      !target.sandbox.frozen)
+  );
+}
+
+// A first pick can precede the destination's first handshake.
+function canReceiveChat(hostId: string): boolean {
+  return getNegotiatedHostMethods(hostId)?.has(CONTINUE_METHOD) !== false;
+}
+
+function moveCandidate(
+  source: HostDirectoryEntry | null,
+  target: HostDirectoryEntry,
+  offline: boolean,
+): boolean {
+  if (source === null || sourceIsRemoved(source)) return false;
+  // An offline source may have no handshake yet. The destination still
+  // asks for a Give before taking over from the saved transcript.
+  const gives = getNegotiatedHostMethods(source.hostId)?.has("chat.give");
+  return (
+    (gives ?? offline) &&
+    target.hostId !== source.hostId &&
+    target.transportDialability === "dialable" &&
+    sameTransferOwner(source, target) &&
+    canReceiveChat(target.hostId)
+  );
+}
+
+export function useOfflineMoveTargets(sourceHostId: string) {
+  const source = useHostDirectoryEntry(sourceHostId);
+  const directory = useHostDirectoryList();
+  const entries = directory.data ?? NO_ENTRIES;
+  // One flag per directory row keeps the snapshot stable across unrelated handshakes.
+  const readSupport = useCallback(
+    () =>
+      entries
+        .map((entry) => (moveCandidate(source, entry, true) ? "1" : "0"))
+        .join(""),
+    [entries, source],
+  );
+  const support = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    readSupport,
+    readSupport,
+  );
+  return {
+    loading: directory.isLoading,
+    targets: entries.filter((_, index) => support[index] === "1"),
+  };
+}
+
+export function useLiveChatContinueHere(args: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly targetHostId: string;
+  readonly offline?: boolean;
+  readonly name: string;
+  readonly onClose: () => void;
+}) {
+  const source = useHostDirectoryEntry(args.sourceHostId);
+  const target = useHostDirectoryEntry(args.targetHostId);
+  const readTarget = useCallback(() => {
+    return target !== null &&
+      moveCandidate(source, target, args.offline === true)
+      ? target.hostId
+      : null;
+  }, [args.offline, source, target]);
+  const targetHostId = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    readTarget,
+    readTarget,
+  );
+  const targetLabel = target?.label;
+  const action = useContinueMutation(
+    { ...args, fallback: null },
+    targetHostId,
+    args.onClose,
+  );
+  return { targetHostId, targetLabel, ...action };
+}
+
+function liveMoveUnavailable(): void {
+  toast("This chat can't move to that computer right now.");
+}
+
+/**
+ * Swaps every chat tile for `(chatId, sourceHostId)` in `epicId`'s task tabs
+ * for a fresh instance bound to `ownerHostId`, keeping its pane, index, and
+ * active state without mutating the old instance's bound host.
+ */
+function replaceMovedChatTabs(args: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly ownerHostId: string;
+  readonly name: string;
+}): boolean {
+  const { epicId, chatId, sourceHostId, ownerHostId, name } = args;
+  if (ownerHostId === sourceHostId) return false;
+  const state = useEpicCanvasStore.getState();
+  let replaced = false;
+  for (const tab of Object.values(state.tabsById)) {
+    if (tab === undefined || tab.epicId !== epicId) continue;
+    const canvas = state.canvasByTabId[tab.tabId];
+    if (canvas === undefined) continue;
+    for (const pane of collectPanes(canvas.root)) {
+      for (const instanceId of pane.tabInstanceIds) {
+        const tile = canvas.tilesByInstanceId[instanceId];
+        if (
+          tile?.type !== "chat" ||
+          tile.id !== chatId ||
+          tile.hostId !== sourceHostId
+        ) {
+          continue;
+        }
+        state.replacePublishedChatTileInTab(
+          tab.tabId,
+          pane.id,
+          instanceId,
+          makeOpenableNodeRef({
+            id: chatId,
+            instanceId: crypto.randomUUID(),
+            type: "chat",
+            name,
+            hostId: ownerHostId,
+          }),
+        );
+        replaced = true;
+      }
+    }
+  }
+  return replaced;
+}
+
+function useContinueMutation(
+  args: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly sourceHostId: string;
+    readonly name: string;
+    readonly fallback: (() => void) | null;
+  },
+  targetHostId: string | null,
+  onClose: (() => void) | null,
+) {
   const namedClient = useHostClientForHostId(targetHostId);
   const targetClient = targetHostId === null ? null : namedClient;
   const { openTile } = useEpicTileNavigation();
   const queryClient = useQueryClient();
-  const eligible = targetHostId !== null && sourceIsRemoved(sourceEntry);
-  const { epicId, chatId, name, fallback } = args;
+  const { epicId, chatId, sourceHostId, name, fallback } = args;
   const noun = chatNoun(useChatTitleKind(chatId));
   const mutation = useHostMutation({
     client: targetClient,
@@ -193,14 +363,76 @@ export function useChatContinueHere(args: {
     }),
     options: {
       mutationKey: chatContinueMutationKeys.continueHere(epicId, chatId),
+      // A Give can close the source session before the reply arrives.
+      // Mutation-level callbacks survive the source tile unmounting.
+      onSuccess: (answer) => {
+        if (answer.kind === "refused") {
+          if (answer.reason === "other-environment") {
+            (fallback ?? liveMoveUnavailable)();
+            return;
+          }
+          if (answer.reason === "source-live") {
+            if (fallback === null) liveMoveUnavailable();
+            else
+              toast(`This ${noun}'s sandbox still exists. Resume it instead.`);
+            return;
+          }
+          if (answer.reason === "never-published") {
+            toast(`This ${noun} has nothing saved to continue from.`);
+            return;
+          }
+        }
+        // Accepted, ready, or already moved by another press: open the
+        // chat where it now belongs.
+        const ownerHostId = answer.ownerHostId;
+        if (ownerHostId === null) return;
+        invalidateTaskLists(queryClient, epicId);
+        if (
+          replaceMovedChatTabs({
+            epicId,
+            chatId,
+            sourceHostId,
+            ownerHostId,
+            name,
+          })
+        ) {
+          return;
+        }
+        openTile(
+          {
+            node: {
+              id: chatId,
+              instanceId: crypto.randomUUID(),
+              type: "chat",
+              name,
+              hostId: ownerHostId,
+            },
+            target: { epicId },
+            gesture: "explicit",
+            modifiers: null,
+            placement: null,
+            // Dedupe is per host so a second press focuses the destination tab
+            // when the source tab was already closed before the move answered.
+            dedupe: true,
+            source: "direct_ui",
+          },
+          "user",
+        );
+      },
       onError: (error) => {
         if (isUnservedMethodCode(error.code)) {
-          fallback();
+          (fallback ?? liveMoveUnavailable)();
           return;
         }
         // The target refuses before the chat moves when its store cannot keep
-        // the chat's kind or thread: the chat stays where it was.
-        if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+        // the chat's kind or thread, or when the chat states no kind for a
+        // copy to carry: the chat stays where it was. The latter rides
+        // `RPC_ERROR` with a machine prefix that is never shown.
+        if (
+          error.code === "CHAT_STORE_FEATURE_UNAVAILABLE" ||
+          (error.code === "RPC_ERROR" &&
+            error.message.startsWith("KIND_UNSTATED:"))
+        ) {
           toast(`This ${noun} can't continue here yet.`);
           return;
         }
@@ -219,60 +451,8 @@ export function useChatContinueHere(args: {
     // it, so the server moves the chat at most once for this press.
     mutate(
       { operationId: crypto.randomUUID() },
-      {
-        onSuccess: (answer) => {
-          if (answer.kind === "refused") {
-            if (answer.reason === "other-environment") {
-              fallback();
-              return;
-            }
-            if (answer.reason === "source-live") {
-              toast(`This ${noun}'s sandbox still exists. Resume it instead.`);
-              return;
-            }
-            if (answer.reason === "never-published") {
-              toast(`This ${noun} has nothing saved to continue from.`);
-              return;
-            }
-          }
-          // Accepted, ready, or already moved by another press: open the
-          // chat where it now belongs.
-          const ownerHostId = answer.ownerHostId;
-          if (ownerHostId === null) return;
-          invalidateTaskLists(queryClient, epicId);
-          openTile(
-            {
-              node: {
-                id: chatId,
-                instanceId: crypto.randomUUID(),
-                type: "chat",
-                name,
-                hostId: ownerHostId,
-              },
-              target: { epicId },
-              gesture: "explicit",
-              modifiers: null,
-              placement: null,
-              // Dedupe is per host: the dead tab on the old host never matches,
-              // and a second press focuses the tab the first one opened.
-              dedupe: true,
-              source: "direct_ui",
-            },
-            "user",
-          );
-        },
-      },
+      onClose === null ? undefined : { onSettled: onClose },
     );
-  }, [
-    targetHostId,
-    mutate,
-    fallback,
-    openTile,
-    queryClient,
-    epicId,
-    chatId,
-    name,
-    noun,
-  ]);
-  return { eligible, targetLabel, continueHere, continuing: isPending };
+  }, [targetHostId, mutate, onClose]);
+  return { continueHere, continuing: isPending };
 }

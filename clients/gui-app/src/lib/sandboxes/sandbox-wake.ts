@@ -5,22 +5,36 @@ import {
 import { toast } from "sonner";
 import {
   ensureSandboxAwake,
+  sandboxCapacityWait,
+  isSandboxAsleep,
+  isSandboxFrozenInEffect,
   SANDBOX_OUT_OF_CREDITS,
-  sandboxWakeCapacityRefusalMessage,
-  type EnsureSandboxAwakeDeps,
-  type SandboxDialFacts,
+  sandboxWakeRefusalMessage,
+  type SandboxLifecycleVerbFetchResult,
   type SandboxWakeBudget,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import type {
+  SandboxSummary,
+  SandboxVerbGesture,
+} from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { hostChoiceWakeTermsKey } from "@/components/settings/host-scope/host-choice-consequence";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  sandboxStateOfSnapshotAgainstEntry,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
 import type { HostDirectoryService } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
 import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
   sandboxCreditShortLine,
@@ -60,8 +74,8 @@ function wakeKey(startedBy: string | null, hostId: string): string {
 }
 
 /**
- * A started wake: its `outcome`, and `settled`, which resolves once the
- * outcome is known AND the lifecycle request it sent (if any) has settled.
+ * Keep a wake joinable while its request is pending, except after
+ * cancellation or sign-out, when a new press gets a fresh observation.
  */
 interface SandboxWakeAttempt {
   readonly outcome: Promise<SandboxWakeOutcome>;
@@ -86,7 +100,7 @@ type SandboxFactsRead =
   | { readonly kind: "unread" }
   | {
       readonly kind: "listed";
-      readonly facts: SandboxDialFacts | null;
+      readonly facts: SandboxSummary | null;
       readonly wakeBudgetMs: number;
     };
 
@@ -136,23 +150,19 @@ async function readSandboxFacts(
 function startWakeAttempt(
   auth: AuthService,
   hostId: string,
-  current: () => boolean,
+  origin: WakeOrigin,
   gesture: SandboxVerbGesture | null,
 ): SandboxWakeAttempt {
   let verbRequest: Promise<unknown> = Promise.resolve();
-  const outcome = wakeSandboxHost(
-    auth,
-    hostId,
-    current,
-    (sandboxId, verb, timeoutMs) => {
-      assertStillSignedIn(current);
-      const request = auth.runSandboxVerb(sandboxId, verb, gesture, timeoutMs);
+  const outcome = wakeSandboxHost(auth, hostId, {
+    ...origin,
+    gesture,
+    onRequest: (request) => {
       verbRequest = request;
-      return request;
     },
-  );
+  });
   const settled = outcome
-    .then(() => verbRequest)
+    .then((answer) => (answer.kind === "stopped" ? undefined : verbRequest))
     .then(
       () => undefined,
       () => undefined,
@@ -163,10 +173,14 @@ function startWakeAttempt(
 async function wakeSandboxHost(
   auth: AuthService,
   hostId: string,
-  current: () => boolean,
-  wake: EnsureSandboxAwakeDeps["wake"],
+  origin: WakeOrigin & {
+    readonly gesture: SandboxVerbGesture | null;
+    readonly onRequest: (
+      request: Promise<SandboxLifecycleVerbFetchResult>,
+    ) => void;
+  },
 ): Promise<SandboxWakeOutcome> {
-  const first = await readSandboxFacts(auth, hostId, current);
+  const first = await readSandboxFacts(auth, hostId, origin.current);
   // The directory already said this host is a sandbox, so a failed first
   // read is a failure to retry, never "it no longer exists".
   if (first.kind === "unread") {
@@ -175,22 +189,78 @@ async function wakeSandboxHost(
   if (first.facts === null) {
     return { kind: "not-wakeable", state: null };
   }
+  if (origin.acceptsPick?.(first.facts) === false) {
+    return {
+      kind: "failed",
+      detail: "the selected sandbox's wake terms changed",
+    };
+  }
+  const initial = first.facts;
+  const supportsCapacityWait =
+    !origin.automaticTileOpen &&
+    initial.capacityWaitSupported === true &&
+    auth.supportsCapacityWait();
+  const list = supportsCapacityWait
+    ? sandboxListQueryOptions(auth, origin.userId, true)
+    : null;
+  const controller = new AbortController();
+  const unsubscribe = useAuthStore.subscribe(() => {
+    if (!origin.current()) controller.abort();
+  });
   return ensureSandboxAwake({
-    initial: first.facts,
-    wake,
+    supportsCapacityWait,
+    onCapacityWait: (sandboxId, operationId) => {
+      if (list === null || !origin.current()) return;
+      // The initial offer check reads directly. A joined queue needs to
+      // reach the UI even before the next poll.
+      if (
+        sandboxCapacityWait(initial)?.operationId === operationId &&
+        initial.id === sandboxId
+      ) {
+        void origin.client.invalidateQueries({
+          queryKey: list.queryKey,
+          exact: true,
+        });
+      }
+    },
+    initial,
+    wake: (_sandboxId, verb, timeoutMs, waitForCapacity) => {
+      assertStillSignedIn(origin.current);
+      const request = requestSandboxWake({
+        auth,
+        row: initial,
+        verb,
+        gesture: origin.gesture,
+        timeoutMs,
+        waitForCapacity,
+        answerOnceRecorded: false,
+      });
+      origin.onRequest(request);
+      return request;
+    },
     readFacts: async () => {
-      const read = await readSandboxFacts(auth, hostId, current);
-      return read.kind === "unread" ? undefined : read.facts;
+      if (list === null) {
+        const read = await readSandboxFacts(auth, hostId, origin.current);
+        return read.kind === "unread" ? undefined : read.facts;
+      }
+      assertStillSignedIn(origin.current);
+      const answer = await origin.client
+        .fetchQuery({ ...list, staleTime: 0, retry: false })
+        .catch(() => undefined);
+      assertStillSignedIn(origin.current);
+      if (answer === undefined || answer === null) return undefined;
+      return answer.sandboxes.find((row) => row.hostId === hostId) ?? null;
     },
     sleep,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
     limit: {
       kind: "budget",
+      signal: controller.signal,
       timeoutMs: first.wakeBudgetMs,
       now: () => Date.now(),
       startBudget,
     },
-  });
+  }).finally(unsubscribe);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -206,14 +276,19 @@ function startBudget(ms: number): SandboxWakeBudget {
   return { elapsed, cancel: () => stop() };
 }
 
+interface WakeOrigin {
+  readonly automaticTileOpen: boolean;
+  readonly client: QueryClient;
+  readonly userId: string | null;
+  readonly current: () => boolean;
+  readonly acceptsPick: ((summary: SandboxSummary) => boolean) | null;
+}
+
 async function runSharedWake(
   auth: AuthService,
   hostId: string,
   gesture: SandboxVerbGesture | null,
-  origin: {
-    readonly userId: string | null;
-    readonly current: () => boolean;
-  },
+  origin: WakeOrigin,
 ): Promise<SandboxWakeRun> {
   const { current, userId } = origin;
   assertStillSignedIn(current);
@@ -222,7 +297,7 @@ async function runSharedWake(
   if (running?.current()) {
     return { outcome: await running.answer, joined: true };
   }
-  const attempt = startWakeAttempt(auth, hostId, current, gesture);
+  const attempt = startWakeAttempt(auth, hostId, origin, gesture);
   const flight = { answer: attempt.outcome, current };
   wakesInFlight.set(key, flight);
   void attempt.settled.then(() => {
@@ -278,7 +353,7 @@ function toastWakeOutcome(
       });
       return;
     case "failed": {
-      const message = sandboxWakeCapacityRefusalMessage(outcome.failureCode);
+      const message = sandboxWakeRefusalMessage(outcome.failureCode);
       if (message === null) toastWakeFailed();
       else toast.error(message);
       return;
@@ -328,13 +403,50 @@ export function toastWakeFailed(): void {
 
 /** What a wake reads from the host runtime binding. */
 interface SandboxWakeBinding {
+  readonly automaticTileOpen?: true;
   readonly auth: AuthService;
   readonly directory: HostDirectoryService;
 }
 
+/** Capture the offer before the mutation starts. Its normal list read supplies the fresh price. */
+function pickerWakeCheck(
+  pick: HostScopeOption,
+  binding: SandboxWakeBinding,
+  client: QueryClient,
+  userId: string | null,
+): (row: SandboxSummary) => boolean {
+  const offeredTerms = hostChoiceWakeTermsKey(pick);
+  const sandboxId = pick.sandbox?.summary?.id;
+  return (row) => {
+    if (row.id !== sandboxId) return false;
+    // These outcomes send no verb. Preserve the frozen refusal and an already-awake success.
+    if (row.frozen || !isSandboxAsleep(row.state)) return true;
+    const registry = client.getQueryData<HostListResponse | null>(
+      authQueryKeys.registeredHosts(binding.auth, userId),
+    );
+    const item =
+      registry?.hosts.find((host) => host.hostId === pick.hostId) ?? null;
+    const entry = binding.directory.findById(pick.hostId);
+    const currentTerms = hostChoiceWakeTermsKey({
+      ...pick,
+      item,
+      entry,
+      sandbox: {
+        state: row.state,
+        frozen: row.frozen,
+        summary: row,
+        // The summary identifies a team's creator but carries no owner principal.
+        teamOwned: row.createdBy !== null,
+        ownerKind: row.createdBy === null ? "unknown" : "team",
+      },
+    });
+    return offeredTerms !== null && currentTerms === offeredTerms;
+  };
+}
+
 /**
- * Starts waking a sandbox host: the one wake behind a tab open and a pick in
- * a host picker. Runs as a mutation under `sandboxMutationKeys.wake(hostId)`,
+ * Starts a sandbox wake for a tab open or Send. Picker wakes share this
+ * mutation path after capturing their offer. Runs under `sandboxMutationKeys.wake(hostId)`,
  * so a tile on that host shows "Resuming" while it runs, joins a wake already
  * in flight for the host rather than resuming it twice, and reports the
  * outcome once, from the call that started it. On any answer the directory
@@ -363,6 +475,7 @@ export function startSandboxWake(
     binding,
     hostId,
     gesture,
+    pickedHost: null,
     report: (show) => show(),
     onOriginSignIn: null,
   });
@@ -373,6 +486,7 @@ function startSandboxWakeWithNotice(input: {
   readonly binding: SandboxWakeBinding | null;
   readonly hostId: string;
   readonly gesture: SandboxVerbGesture | null;
+  readonly pickedHost: HostScopeOption | null;
   readonly report: (show: () => void) => void;
   readonly onOriginSignIn: (() => boolean) | null;
 }): Promise<SandboxWakeOutcome | null> {
@@ -399,6 +513,7 @@ function startSandboxWakeWithNotice(input: {
     hostId,
     configuration,
     gesture,
+    pickedHost: input.pickedHost,
     report,
     onOriginSignIn,
   });
@@ -410,6 +525,7 @@ function runSandboxWake(input: {
   readonly hostId: string;
   readonly configuration: SandboxConfigurationCopy | null;
   readonly gesture: SandboxVerbGesture | null;
+  readonly pickedHost: HostScopeOption | null;
   readonly report: (show: () => void) => void;
   readonly onOriginSignIn: (() => boolean) | null;
 }): Promise<SandboxWakeOutcome | null> {
@@ -423,10 +539,19 @@ function runSandboxWake(input: {
   const startedBy = chosen.userId;
   const current = (): boolean =>
     auth.signInCurrent(chosen) && input.onOriginSignIn?.() !== false;
+  const origin: WakeOrigin = {
+    automaticTileOpen: binding.automaticTileOpen === true,
+    client,
+    userId: startedBy,
+    current,
+    acceptsPick:
+      input.pickedHost === null
+        ? null
+        : pickerWakeCheck(input.pickedHost, binding, client, startedBy),
+  };
   const observer = new QueryMutationObserver<SandboxWakeRun>(client, {
     mutationKey: sandboxMutationKeys.wake(hostId),
-    mutationFn: () =>
-      runSharedWake(auth, hostId, gesture, { userId: startedBy, current }),
+    mutationFn: () => runSharedWake(auth, hostId, gesture, origin),
     onSuccess: (run) => {
       if (run.joined || !current()) return;
       void directory.refresh();
@@ -448,7 +573,7 @@ function runSandboxWake(input: {
   return observer
     .mutate()
     .then(
-      (run) => run.outcome,
+      (run) => (current() ? run.outcome : null),
       () => null,
     )
     .finally(unsubscribe);
@@ -470,28 +595,49 @@ export function wakeSandboxOnPick(
   host: HostScopeOption,
   gesture: SandboxVerbGesture | null,
 ): void {
-  if (!isSleepingSandboxPick(host)) return;
-  void startSandboxWake(
-    queryClient,
-    getHostBindingSnapshot(),
-    host.hostId,
+  void wakeSandboxOnPickWithOutcome(host, gesture);
+}
+
+/** For pickers that must wait for the named sandbox before reading its workspaces. */
+export function wakeSandboxOnPickWithOutcome(
+  host: HostScopeOption,
+  gesture: SandboxVerbGesture | null,
+): Promise<SandboxWakeOutcome | null> {
+  if (!isSleepingSandboxPick(host)) return Promise.resolve(null);
+  return startSandboxWakeWithNotice({
+    client: queryClient,
+    binding: getHostBindingSnapshot(),
+    hostId: host.hostId,
     gesture,
-  );
+    pickedHost: host,
+    report: (show) => show(),
+    onOriginSignIn: null,
+  });
 }
 
 /** The pool start owns the notice while its readiness deadline is running. */
 export function wakeSandboxOnPickWithNotice(
-  host: HostScopeOption,
+  entry: HostDirectoryEntry,
+  sandbox: SandboxSummary,
   report: (show: () => void) => void,
   onOriginSignIn: () => boolean,
-): void {
-  if (!onOriginSignIn()) return;
-  if (!isSleepingSandboxPick(host)) return;
-  void startSandboxWakeWithNotice({
+): Promise<SandboxWakeOutcome | null> | null {
+  if (!onOriginSignIn() || !isRemoteHostDirectoryEntry(entry)) return null;
+  const state = sandboxStateOfSnapshotAgainstEntry(
+    entry.sandbox?.state ?? null,
+    sandbox,
+  );
+  if (
+    !isSandboxAsleep(state) ||
+    isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? sandbox.frozen)
+  )
+    return null;
+  return startSandboxWakeWithNotice({
     client: queryClient,
     binding: getHostBindingSnapshot(),
-    hostId: host.hostId,
+    hostId: entry.hostId,
     gesture: null,
+    pickedHost: null,
     report,
     onOriginSignIn,
   });

@@ -62,9 +62,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-a",
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-a",
   useDerivedEffectiveHostId: () => "host-a",
@@ -107,7 +105,6 @@ import {
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import type {
   EpicCommunicationGraphEvent,
   HostCommunicationGraphCloudFeedEvent,
@@ -137,7 +134,11 @@ import {
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import type { CommGraphTileRef } from "@/stores/epics/canvas/types";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
-import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 const EPIC_ID = "epic-comm-timeline";
@@ -255,55 +256,61 @@ const openedByHost = new Map<string, CommGraphSubscriptionHandlers>([
   [HOST_B, adapterFor(HOST_B)],
 ]);
 
-function seedDoc(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ID);
-  chat.set("title", "Orchestrator");
-  chat.set("parentId", null);
-  chat.set("createdAt", 1);
-  chat.set("updatedAt", 1);
-  chat.set("hostId", HOST_A);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(CHAT_ID, chat);
-
-  // Created long after the first events - a replay must not show it early.
-  const late = new Y.Map<unknown>();
-  late.set("id", LATE_CHAT_ID);
-  late.set("title", "Latecomer");
-  late.set("parentId", null);
-  late.set("createdAt", LATE_CREATED_AT);
-  late.set("updatedAt", LATE_CREATED_AT);
-  late.set("hostId", HOST_A);
-  late.set("messages", new Y.Array<unknown>());
-  chats.set(LATE_CHAT_ID, late);
-
-  const tui = new Y.Map<unknown>();
-  tui.set("id", TUI_ID);
-  tui.set("title", "Reviewer");
-  tui.set("parentId", CHAT_ID);
-  tui.set("createdAt", 2);
-  tui.set("updatedAt", 2);
-  tui.set("hostId", HOST_A);
-  tui.set("messages", new Y.Array<unknown>());
-  chats.set(TUI_ID, tui);
-
-  const tuiB = new Y.Map<unknown>();
-  tuiB.set("id", TUI_B_ID);
-  tuiB.set("title", "Remote reviewer");
-  tuiB.set("parentId", CHAT_ID);
-  tuiB.set("createdAt", 3);
-  tuiB.set("updatedAt", 3);
-  tuiB.set("hostId", HOST_B);
-  tuiB.set("messages", new Y.Array<unknown>());
-  chats.set(TUI_B_ID, tuiB);
-
-  epic.set("title", "Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic",
+  artifactRecords: [],
+  chats: [
+    {
+      ...listedChatRecord({
+        chatId: CHAT_ID,
+        title: "Orchestrator",
+        parentChatId: null,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_A,
+        docResident: true,
+      }),
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    // Created long after the first events - a replay must not show it early.
+    {
+      ...listedChatRecord({
+        chatId: LATE_CHAT_ID,
+        title: "Latecomer",
+        parentChatId: null,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_A,
+        docResident: true,
+      }),
+      createdAt: LATE_CREATED_AT,
+      updatedAt: LATE_CREATED_AT,
+    },
+    {
+      ...listedChatRecord({
+        chatId: TUI_ID,
+        title: "Reviewer",
+        parentChatId: CHAT_ID,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_A,
+        docResident: true,
+      }),
+      createdAt: 2,
+      updatedAt: 2,
+    },
+    {
+      ...listedChatRecord({
+        chatId: TUI_B_ID,
+        title: "Remote reviewer",
+        parentChatId: CHAT_ID,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_B,
+        docResident: true,
+      }),
+      createdAt: 3,
+      updatedAt: 3,
+    },
+  ],
+};
 
 function message(
   overrides: Partial<EpicCommunicationGraphEvent> & {
@@ -488,7 +495,7 @@ beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  harness.install(seedDoc, "owner");
+  harness.install(SEED, "owner");
   openRequests.length = 0;
   __setCommGraphCloudSubscriptionOpenerForTests((request) => {
     openRequests.push(request);

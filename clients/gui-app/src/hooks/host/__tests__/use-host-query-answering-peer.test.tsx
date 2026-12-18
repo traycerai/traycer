@@ -277,7 +277,7 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
     const rendered = renderHook(
       () => {
         return {
-          servingDecision: useAppServingDecision(),
+          servingDecision: useAppServingDecision(null),
           autoPolicy: useAutoPolicyQuery(),
           guide: useConfigurationGuideQuery(),
           title: useHostQuery({
@@ -326,7 +326,7 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
       const teamPeer = hostById.get("team-computer");
       if (teamPeer === undefined) throw new Error("team fixture must exist");
       const currentManifest = accountWideManifestFixtures().current;
-      expect(currentManifest.size).toBe(19);
+      expect(currentManifest.size).toBe(21);
       const teamManifest: ConnectionManifest = Object.fromEntries(
         [...currentManifest].map((method) => [
           method,

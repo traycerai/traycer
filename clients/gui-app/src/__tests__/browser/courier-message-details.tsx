@@ -15,8 +15,7 @@ import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-op
 import { ChatFindForceStoreProvider } from "@/stores/chats/chat-find-force-store";
 import { ChatOpenStoreScopeProvider } from "@/stores/chats/open-store-scope";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   EpicSessionContext,
@@ -36,6 +35,11 @@ import type {
 } from "@/stores/composer/chat-store";
 import "@/lib/theme-applier";
 import "@/index.css";
+
+/** The conversation's view needs no holding here: nothing follows its end. */
+function noHold(): () => void {
+  return () => undefined;
+}
 
 /**
  * A BOT'S BUBBLE WITH ITS MESSAGE DETAILS, in real Chrome.
@@ -61,13 +65,8 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -88,15 +87,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -225,7 +222,7 @@ export function DetailsFixture(): ReactNode {
                       tileInstanceId={TILE_INSTANCE_ID}
                     >
                       <div className="relative flex h-safe-dvh w-full flex-col justify-center bg-background p-4 text-foreground">
-                        <CourierTouchLayer>
+                        <CourierTouchLayer holdView={noHold}>
                           <TabHostProvider hostId={HOST_ID}>
                             <Bubble />
                           </TabHostProvider>

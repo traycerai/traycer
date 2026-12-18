@@ -7,7 +7,8 @@
  * primary-button + pointer-capture bookkeeping with pointerId matching, the
  * global `traycer-panel-resizing` freeze (see
  * `lib/layout/panel-resizing-class.ts`), per-frame axis deltas,
- * commit-on-pointer-up vs restore-on-pointer-cancel (and on Escape),
+ * commit-on-pointer-up vs restore-on-pointer-cancel (and on Escape, blur
+ * and a lost pointer capture),
  * double-click reset, and the axis-aware arrow-key nudge.
  *
  * Consumers keep ONLY their clamp math and DOM mutation: resolve drag
@@ -74,9 +75,13 @@ export interface UsePointerDragCommitArgs {
    * mutation only - zero React renders while the pointer moves.
    */
   readonly onDragFrame: (deltaPx: number) => void;
-  /** Pointer-up: commit the session's latest value to the store (once). */
-  readonly onDragCommit: () => void;
-  /** Pointer-cancel, blur or Escape: restore the pre-drag DOM state; nothing is committed. */
+  /**
+   * Pointer-up: commit the session's value to the store (once). `deltaPx` is
+   * the release position's delta, which can differ from the last frame's
+   * when no move was dispatched between them.
+   */
+  readonly onDragCommit: (deltaPx: number) => void;
+  /** Pointer-cancel, blur, Escape or a lost capture: restore the pre-drag DOM state; nothing is committed. */
   readonly onDragCancel: () => void;
   /** Double-click reset (committed immediately - no drag phase). */
   readonly onReset: () => void;
@@ -204,8 +209,8 @@ export function usePointerDragCommit(
 
     // Declared as hoisted function declarations (not consts) so they can
     // reference each other regardless of textual order - `finish` needs
-    // `detach`, `detach` needs the four handlers, three of the handlers need
-    // `finish`. All close over `pointerId`/`startCoordinate`/`handleElement`/
+    // `detach`, `detach` needs every handler, and every handler but the move
+    // needs `finish`. All close over `pointerId`/`startCoordinate`/`handleElement`/
     // `interactionId` from THIS `onPointerDown` invocation, never a
     // different render's.
     function handleMove(moveEvent: PointerEvent): void {
@@ -218,13 +223,25 @@ export function usePointerDragCommit(
     }
     function handleUp(upEvent: PointerEvent): void {
       if (dragRef.current === null || upEvent.pointerId !== pointerId) return;
-      finish(true);
+      finish(
+        (horizontal ? upEvent.clientX : upEvent.clientY) - startCoordinate,
+      );
     }
     function handlePointerCancelEvent(cancelEvent: PointerEvent): void {
       if (dragRef.current === null || cancelEvent.pointerId !== pointerId) {
         return;
       }
-      finish(false);
+      finish(null);
+    }
+    // The handle losing its capture with no pointer-up (the browser or
+    // another element took it) ends the drag as a cancel would: nothing else
+    // would end it, and a later pointer-up with the same id would commit it.
+    // `finish` detaches this listener before releasing capture itself.
+    function handleLostCapture(lostEvent: PointerEvent): void {
+      if (dragRef.current === null || lostEvent.pointerId !== pointerId) {
+        return;
+      }
+      finish(null);
     }
     // Blur is a terminal event this hook owns directly:
     // `beginPanelResizeInteraction`'s own blur listener only clears the
@@ -233,7 +250,7 @@ export function usePointerDragCommit(
     // mutate geometry on a later move. Blur always cancels, never commits;
     // it carries no pointerId to match against.
     function handleBlur(): void {
-      finish(false);
+      finish(null);
     }
     // Escape cancels the drag and nothing else: captured at the window and
     // stopped there, so no other Escape handler (a layout session, a dialog)
@@ -242,7 +259,7 @@ export function usePointerDragCommit(
       if (keyEvent.key !== "Escape") return;
       keyEvent.preventDefault();
       keyEvent.stopPropagation();
-      finish(false);
+      finish(null);
     }
     function detach(): void {
       window.removeEventListener("pointermove", handleMove);
@@ -250,8 +267,14 @@ export function usePointerDragCommit(
       window.removeEventListener("pointercancel", handlePointerCancelEvent);
       window.removeEventListener("blur", handleBlur);
       window.removeEventListener("keydown", handleEscape, true);
+      handleElement.removeEventListener(
+        "lostpointercapture",
+        handleLostCapture,
+      );
     }
-    function finish(commit: boolean): void {
+    // `releaseDeltaPx` is the release position's delta for a commit, `null`
+    // for a cancel.
+    function finish(releaseDeltaPx: number | null): void {
       if (dragRef.current === null) return;
       dragRef.current = null;
       detach();
@@ -260,8 +283,8 @@ export function usePointerDragCommit(
       }
       const active = activePointerResizeInteractionId === interactionId;
       stopPanelResizeInteraction();
-      if (commit && active) {
-        onDragCommit();
+      if (releaseDeltaPx !== null && active) {
+        onDragCommit(releaseDeltaPx);
         return;
       }
       onDragCancel();
@@ -277,6 +300,7 @@ export function usePointerDragCommit(
     window.addEventListener("pointercancel", handlePointerCancelEvent);
     window.addEventListener("blur", handleBlur);
     window.addEventListener("keydown", handleEscape, true);
+    handleElement.addEventListener("lostpointercapture", handleLostCapture);
     const stopPanelResizeInteraction = beginPanelResizeInteraction(
       pointerId,
       () => {
@@ -287,7 +311,7 @@ export function usePointerDragCommit(
     dragRef.current = {
       pointerId,
       handleElement,
-      cancel: () => finish(false),
+      cancel: () => finish(null),
     };
   };
 

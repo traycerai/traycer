@@ -1,12 +1,19 @@
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import { v4 as uuidv4 } from "uuid";
+import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { ChevronDown, Plus } from "lucide-react";
 import { toast } from "sonner";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   type SandboxCatalogue,
+  type SandboxCreateRequest,
   type SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -23,13 +30,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useMakeActiveHost } from "@/components/settings/host-scope/use-host-scope";
+import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
@@ -37,7 +45,11 @@ import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environm
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useEpicAttachEnvironment } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
-import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import {
+  authQueryKeys,
+  sandboxMutationKeys,
+  sandboxQueryKeys,
+} from "@/lib/query-keys";
 import { sandboxStateAllowsPoolActions } from "@/lib/sandboxes/chat-sandbox-state";
 import {
   stageConfigurationCopy,
@@ -64,7 +76,19 @@ import {
 } from "@/lib/persist/preference-storage";
 import { toastWakeFailed } from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { HandoffOwnerWatch } from "@/stores/composer/staged-sandbox-store";
+import {
+  useStagedSandboxStore,
+  type HandoffOwnerWatch,
+} from "@/stores/composer/staged-sandbox-store";
+import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import {
+  composerSurfaceKey,
+  newConversationSurfaceKey,
+  stagedSandboxPinSurfaceKey,
+  subscribeSurfaceHostSelection,
+} from "@/stores/host/surface-host-selection-store";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import {
   catalogueStateOf,
   newRowFacts,
@@ -72,11 +96,7 @@ import {
   type NewRowFacts,
 } from "@/components/composer/new-sandbox-rows";
 
-/**
- * Where a sandbox started from a message box lands: that composer's surface.
- * The two-button group without one (Settings, the tour) starts a Personal
- * sandbox and makes it the app's computer.
- */
+/** The composer that requested the sandbox owns its placement. */
 export interface ComposerSandboxPlacement {
   readonly epicId: string | null;
   readonly surfaceKey: string;
@@ -94,10 +114,7 @@ export interface ComposerSandboxPlacement {
    * connects take the surface.
    */
   readonly releaseNamedHostOnConnect: (() => boolean) | null;
-  /**
-   * Runs once a sandbox started here serves: the app's for a Personal start,
-   * or placed here for a team's.
-   */
+  /** Runs when the ready sandbox is placed on this surface. */
   readonly afterSandboxReady: (() => void) | null;
 }
 
@@ -117,7 +134,60 @@ function chatCreateAllowed(
   return sandboxStateAllowsPoolActions(sandbox?.state);
 }
 
+interface PlacementWatch {
+  readonly canPlace: () => boolean;
+  readonly stop: () => void;
+}
+
+// The flight belongs to the button, but an unavailable chat places its
+// sandbox in New bot. A named landing draft also shares the window's pin.
+function watchSandboxPlacement(
+  placement: ComposerSandboxPlacement,
+  windowId: string | undefined,
+): PlacementWatch {
+  const stageKey =
+    placement.epicId === null
+      ? placement.surfaceKey
+      : newConversationSurfaceKey(placement.epicId);
+  const pinKey =
+    placement.epicId === null
+      ? stagedSandboxPinSurfaceKey(
+          stageKey,
+          composerSurfaceKey(windowId ?? browserTabId()),
+        )
+      : stageKey;
+  let superseded = false;
+  const supersede = (): void => {
+    superseded = true;
+  };
+  const stopOwner = placement.watchPlacement?.(supersede);
+  const stopPin = subscribeSurfaceHostSelection(pinKey, supersede);
+  // Catalogue suggestions may appear while the start is pending. Recheck
+  // at completion too, since confirming a suggestion keeps its target.
+  const keys = stageKey === pinKey ? [stageKey] : [stageKey, pinKey];
+  const choice = (key: string) => {
+    const stage = useStagedSandboxStore.getState().bySurface[key];
+    return stage && !suggestionIsEditable(stage) ? stage : null;
+  };
+  const initial = keys.map(choice);
+  const changed = () =>
+    keys.some((key, index) => choice(key) !== initial[index]);
+  const stopStage = useStagedSandboxStore.subscribe(() => {
+    if (changed()) superseded = true;
+  });
+  return {
+    canPlace: () => !superseded && !changed(),
+    stop: () => {
+      stopOwner?.();
+      stopPin();
+      stopStage();
+    },
+  };
+}
+
 interface PressGuard {
+  readonly destination: PlacementWatch | null;
+  readonly clientRequestId: string;
   readonly operation: EnvironmentCloud;
   /** The press's sign-in and account preferences are both still the live ones. */
   readonly current: () => boolean;
@@ -166,77 +236,32 @@ function claimSandboxFlight(
   };
 }
 
-function watchTeamPlacement(
-  personal: boolean,
-  place: (hostId: string) => void,
-  watch: HandoffOwnerWatch | null,
-) {
-  if (personal || watch === null) return { place, stop: null };
-  let current = true;
-  const stop = watch(() => {
-    current = false;
-  });
-  return {
-    place: (hostId: string) => {
-      if (current) place(hostId);
-    },
-    stop,
-  };
-}
-
-const UNPLACED: ComposerSandboxPlacement = {
-  epicId: null,
-  surfaceKey: "computer-needed",
-  place: () => undefined,
-  watchPlacement: null,
-  releaseNamedHostOnConnect: null,
-  afterSandboxReady: null,
-};
-
-/**
- * "Start a sandbox" and "Connect a computer": what stands where Traycer cloud
- * serves and the work needs a computer. A message box passes its placement; a
- * page with no composer passes `null`, and offers the Personal sandbox alone,
- * since a team's sandbox can only be placed on a composer's surface.
- */
 export function ComputerNeededActions(props: {
   readonly placement: ComposerSandboxPlacement | null;
 }): ReactNode {
   const binding = useHostBinding();
-  const placement = props.placement ?? UNPLACED;
+  const { placement } = props;
   return (
     <div className="flex flex-wrap items-center gap-2">
       {binding !== null ? (
-        <StartSandbox
-          {...placement}
-          binding={binding}
-          teamRows={props.placement !== null}
-        />
+        <StartSandbox binding={binding} placement={placement} />
       ) : null}
       <ConnectComputerAction
-        beforeOpen={placement.releaseNamedHostOnConnect}
+        beforeOpen={placement?.releaseNamedHostOnConnect ?? null}
         size="default"
       />
     </div>
   );
 }
 
-function StartSandbox(
-  props: ComposerSandboxPlacement & {
-    readonly binding: HostRuntimeBinding<HostRpcRegistry>;
-    /** The chevron with every configuration's row, or Personal alone. */
-    readonly teamRows: boolean;
-  },
-): ReactNode {
-  const {
-    binding,
-    epicId,
-    originatingChatHostId,
-    releaseNamedHost,
-    place,
-    surfaceKey,
-    watchPlacement,
-  } = props;
+function StartSandbox(props: {
+  readonly binding: HostRuntimeBinding<HostRpcRegistry>;
+  readonly placement: ComposerSandboxPlacement | null;
+}): ReactNode {
+  const { binding, placement } = props;
+  const windowId = useWindowsBridge()?.windowId;
+  const surfaceKey = placement?.surfaceKey ?? "computer-needed";
+  const epicId = placement?.epicId ?? null;
   const { auth, directory } = binding;
   const queryClient = useQueryClient();
   const user = useAuthUser().data ?? null;
@@ -246,7 +271,17 @@ function StartSandbox(
   const catalogueState = catalogueStateOf(catalogueQuery);
   const defaults = useSandboxDefaultsLookup(true);
   const attach = useEpicAttachEnvironment(null, "pool-sandbox");
-  const { makeActiveWithWakeNotice } = useMakeActiveHost([]);
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const create = useMutation({
+    mutationKey: sandboxMutationKeys.create(userId),
+    mutationFn: async (input: {
+      readonly request: SandboxCreateRequest;
+      readonly canStart: () => boolean;
+    }) => {
+      if (!input.canStart()) return null;
+      return auth.createSandbox(input.request);
+    },
+  });
   const openTransport = useDurableStreamTransportFactory();
   const pending = useSyncExternalStore(
     subscribeFlights,
@@ -277,18 +312,6 @@ function StartSandbox(
     return undefined;
   };
 
-  // Taken when the press lands, before anything is awaited: the start belongs
-  // to the sign-in and the preferences of the click, not of whatever answers.
-  const pressGuard = (): PressGuard => {
-    const operation = auth.environmentCloud();
-    const lifetime = captureAccountWriteLifetime();
-    return {
-      operation,
-      current: () =>
-        operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime),
-    };
-  };
-
   const start = async (
     row: NewRowFacts,
     offer: SandboxCatalogue,
@@ -301,11 +324,9 @@ function StartSandbox(
       auth,
       surfaceKey,
       current,
-      releaseNamedHost,
+      placement?.releaseNamedHost,
     );
     if (release === null) return;
-    const personal = configuration.kind === "personal";
-    const placement = watchTeamPlacement(personal, place, watchPlacement);
     try {
       const environmentId =
         configuration.kind === "team"
@@ -313,61 +334,69 @@ function StartSandbox(
           : null;
       if (environmentId === undefined) return;
       if (!current()) return;
-      if (!chatCreateAllowed(originatingChatHostId, queryClient, auth)) return;
-      const result = await auth
-        .createSandbox({
-          ...shape,
-          displayName: stagedSandboxName(""),
-          burst: false,
-          destroyAfterRestingMinutes: shape.destroyAfterRestingMinutes ?? 0,
-          createdByHostId: null,
-          createdByAgentId: null,
-          createdByTaskId: null,
-          clientRequestId: null,
-          environmentId,
+      const request = stagedSandboxCreateRequest(
+        shape,
+        stagedSandboxName(""),
+        environmentId,
+        null,
+        guard.clientRequestId,
+      );
+      const result = await create
+        .mutateAsync({
+          request,
+          canStart: () =>
+            current() &&
+            chatCreateAllowed(
+              placement?.originatingChatHostId,
+              queryClient,
+              auth,
+            ),
         })
         .catch((): SandboxCreateFetchResult => ({
           kind: "network-error",
           detail: "",
         }));
       // A Clear drops the placement but not the account's sandbox lists.
-      if (!operation.onOriginSignIn()) return;
-      if (!current()) {
-        refreshSandboxCreateLists(queryClient, directory, result);
+      if (result === null || !operation.onOriginSignIn()) return;
+      const listBoundary = sandboxListReadBoundary();
+      refreshSandboxCreateLists(queryClient, directory, result);
+      if (!current()) return;
+      if (result.kind !== "ok") {
+        toast.error(createFailureLine(result, { configuration, shape }, offer));
         return;
       }
 
-      const finishing =
-        result.kind === "ok"
-          ? finishPoolSandboxStart({
-              accepted: result.accepted,
-              current,
-              directory,
-              personal,
-              activate: makeActiveWithWakeNotice,
-              openTransport,
-              place: placement.place,
-              served: props.afterSandboxReady,
-            })
-          : null;
-      refreshSandboxCreateLists(queryClient, directory, result);
-      if (result.kind === "ok") {
-        await finishing;
-      } else {
-        toast.error(createFailureLine(result, { configuration, shape }, offer));
-      }
+      await finishPoolSandboxStart({
+        accepted: result.accepted,
+        current,
+        directory,
+        openTransport,
+        onReady: () => {
+          if (guard.destination?.canPlace() === false) return;
+          if (placement === null) {
+            openSandboxDetails({
+              summary: result.accepted.sandbox,
+              listBoundary,
+            });
+            return;
+          }
+          placement.place(result.accepted.hostId);
+          placement.afterSandboxReady?.();
+        },
+      });
     } catch {
       if (current()) toastWakeFailed();
     } finally {
-      placement.stop?.();
       release();
     }
   };
 
   // After a failed read, the press reads the catalogue again and starts on
   // what it answers; presses while that read runs join it.
-  const startAfterRead = async (row: NewRowFacts): Promise<void> => {
-    const guard = pressGuard();
+  const startAfterRead = async (
+    row: NewRowFacts,
+    guard: PressGuard,
+  ): Promise<void> => {
     if (catalogue !== null) return start(row, catalogue, guard);
     const read = await catalogueQuery.refetch({ cancelRefetch: false });
     if (!guard.current()) return;
@@ -387,14 +416,29 @@ function StartSandbox(
     if (fresh !== undefined) await start(fresh, read.data, guard);
   };
 
+  // Start watching at the press, including while the catalogue reloads.
+  const pressStart = (row: NewRowFacts): Promise<void> => {
+    const operation = auth.environmentCloud();
+    const lifetime = captureAccountWriteLifetime();
+    const destination =
+      placement === null ? null : watchSandboxPlacement(placement, windowId);
+    return startAfterRead(row, {
+      destination,
+      clientRequestId: uuidv4(),
+      operation,
+      current: () =>
+        operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime),
+    }).finally(destination?.stop);
+  };
+
   const rereading = catalogueState === "error" && catalogueQuery.isFetching;
   const startButton = (
     <Button
       type="button"
-      className={cn(props.teamRows && "rounded-r-none")}
+      className={cn(placement !== null && "rounded-r-none")}
       disabled={pending || catalogueState === "loading" || personal.uncreatable}
       aria-busy={rereading}
-      onClick={() => void startAfterRead(personal)}
+      onClick={() => void pressStart(personal)}
     >
       {catalogueState === "loading" || rereading ? (
         <AgentSpinningDots
@@ -419,7 +463,7 @@ function StartSandbox(
   ) : (
     startButton
   );
-  if (!props.teamRows) return personalButton;
+  if (placement === null) return personalButton;
 
   return (
     <div className="inline-flex">
@@ -446,7 +490,7 @@ function StartSandbox(
               <DropdownMenuItem
                 key={presentation.configurationKey}
                 disabled={presentation.disabled}
-                onSelect={() => void startAfterRead(row)}
+                onSelect={() => void pressStart(row)}
               >
                 <Plus aria-hidden />
                 <span className="flex min-w-0 flex-col whitespace-normal">

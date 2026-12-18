@@ -23,7 +23,6 @@ import {
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
-import { ContinueOnOpencodeTwoTabMenu } from "@/components/epic-canvas/canvas/continue-on-opencode-two-menu";
 
 export interface TabStripContextMenuProps {
   readonly groupId: string;
@@ -43,7 +42,7 @@ export interface TabStripContextMenuProps {
   /**
    * The task panel row a chat tab's reveal lands on; `null` for every other
    * tab. A tab offers the reveal only while the panel has a row for its chat:
-   * a bot, or a thread while Threads can be shown. No panel lists a worker.
+   * a bot, or a thread, under its bot. No panel lists a worker.
    */
   readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
@@ -67,7 +66,7 @@ export interface TabStripContextMenuProps {
   readonly onOpenUsage: (() => void) | null;
   /**
    * The chat this tab shows, for the per-agent "On a usage limit or error"
-   * setting and "Continue on OpenCode 2". `null` for every non-chat tab.
+   * setting. `null` for every non-chat tab.
    */
   readonly chatRouting: {
     readonly epicId: string;
@@ -203,7 +202,6 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         <>
           <ContextMenuSeparator />
           <ChatRoutingTabMenu {...chatRouting} />
-          <ContinueOnOpencodeTwoTabMenu {...chatRouting} tabId={tabId} />
         </>
       )}
       {onOpenUsage === null ? null : (

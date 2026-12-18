@@ -14,7 +14,10 @@ import {
   settleLandingAppliesForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
-import { typed } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
+  listDraftsOnHost,
+  typed,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
@@ -22,9 +25,9 @@ import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import {
   applyLandingHostDocuments,
   applyLandingHostDocument,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 
 const HOST_ID = "host-held-batch";
 const DRAFT_ID = "draft-held-batch";
@@ -66,9 +69,11 @@ const EMPTY_VIEW: LandingSendsView = {
 /** Main's landing sends, with a pre-upgrade delivery that has no delete route. */
 function installMain(): {
   readonly deliver: () => void;
+  readonly loseNextCheck: (draftId: string) => void;
   readonly resolvedTargets: () => readonly LandingSendsRequest[];
 } {
   let delivered = false;
+  let loseCheck: string | null = null;
   let view = EMPTY_VIEW;
   let listener: ((next: LandingSendsView) => void) | null = null;
   const call = vi.fn((request: LandingSendsRequest): LandingSendsResponse => {
@@ -76,9 +81,21 @@ function installMain(): {
       case "retirement-view":
         return {
           kind: "retirement-view",
+          deliveries: view,
           snapshot: { revision: 1, retiredIds: delivered ? [DRAFT_ID] : [] },
         };
+      case "check-drafts":
+        return {
+          kind: "drafts-checked",
+          allowedIds: request.draftIds.filter(
+            (id) => !delivered || id !== DRAFT_ID,
+          ),
+        };
       case "check-draft":
+        if (request.draftId === loseCheck) {
+          loseCheck = null;
+          return { kind: "unavailable", reason: "reply lost" };
+        }
         return { kind: "draft-checked", delivered };
       case "list":
         return { kind: "listed", view };
@@ -97,6 +114,9 @@ function installMain(): {
     onRetirementsChange: () => ({ dispose: () => undefined }),
   });
   return {
+    loseNextCheck: (id) => {
+      loseCheck = id;
+    },
     deliver: () => {
       delivered = true;
       view = {
@@ -121,10 +141,10 @@ function signInAs(userId: string): void {
 
 beforeEach(() => {
   installFreshIndexedDb();
-  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetLandingDraftRetirementsForTests();
   resetDraftMirrorCoordinatorForTests();
   signInAs("account-a");
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
 });
 
 afterEach(() => {
@@ -369,12 +389,13 @@ it("rejects a failed dirty merge without rejecting or skipping its neighbours", 
   const failure = new DOMException("Quota exceeded", "QuotaExceededError");
   const setItem = Storage.prototype.setItem.bind(window.localStorage);
   let failed = false;
+  const draftStorageKey = browserLandingDraftKey();
   const storage = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation((key, value) => {
       if (
         !failed &&
-        key === LANDING_DRAFT_PERSIST_KEY &&
+        key === draftStorageKey &&
         value.includes("quota-test-host")
       ) {
         failed = true;
@@ -405,4 +426,39 @@ it("rejects a failed dirty merge without rejecting or skipping its neighbours", 
     "quota-before",
     "quota-after",
   ]);
+});
+
+it("does not acknowledge an unsent landing edit on a lost listing admission reply", async () => {
+  const main = installMain();
+  const local = typed("local change");
+  const unsubscribe = useLandingDraftStore.subscribe(({ drafts }) => {
+    if (!drafts.some((entry) => entry.id === DRAFT_ID)) return;
+    unsubscribe();
+    useLandingDraftStore.setState({
+      drafts: drafts.map((entry) =>
+        entry.id === DRAFT_ID
+          ? {
+              ...entry,
+              content: local,
+              generation: entry.syncedGeneration + 1,
+              localContentGeneration: entry.syncedGeneration + 1,
+            }
+          : entry,
+      ),
+    });
+    main.loseNextCheck(DRAFT_ID);
+  });
+  onTestFinished(unsubscribe);
+  await listDraftsOnHost(
+    [{ ...document, draftId: "listed-first" }, document],
+    [],
+    HOST_ID,
+  );
+  const row = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === DRAFT_ID);
+  if (row === undefined) throw new Error("missing listed draft");
+  expect(row.content).toEqual(local);
+  expect(row.generation).toBeGreaterThan(row.syncedGeneration);
+  expect(row.localContentGeneration).toBe(row.generation);
 });

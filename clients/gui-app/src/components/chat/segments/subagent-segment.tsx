@@ -715,11 +715,10 @@ function subagentChildLine(
 ): SubagentCardLine | null {
   switch (child.kind) {
     case "tool": {
-      if (child.connectorProposal !== undefined) {
-        if (child.connectorProposal.dismissed) return null;
-        const proposed = connectorCatalogueName(
-          child.connectorProposal.catalogueId,
-        );
+      const proposal = child.triggerProposal ?? child.connectorProposal;
+      if (proposal !== undefined) {
+        if (proposal.dismissed) return null;
+        const proposed = connectorCatalogueName(proposal.catalogueId);
         return proposed === null ? null : endTruncated(proposed);
       }
       const name = genericToolRowName(child.toolName);

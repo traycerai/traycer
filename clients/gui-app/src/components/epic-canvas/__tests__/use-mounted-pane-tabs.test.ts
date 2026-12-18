@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { act, renderHook } from "@testing-library/react";
 import {
   MOUNTED_PANE_HTML_CAP,
   MOUNTED_PANE_TAB_LRU_CAP,
   useMountedPaneTabs,
   type UseMountedPaneTabsInput,
 } from "@/components/epic-canvas/canvas/use-mounted-pane-tabs";
+import {
+  setTileVideoFloating,
+  useFloatingVideoTilesStore,
+} from "@/stores/epics/canvas/floating-video-tiles-store";
 import { RETAINED_PANE_CHAT_CAP } from "@/stores/epics/canvas/retained-pane-chats";
 import type { EpicCanvasTileRef, TilePane } from "@/stores/epics/canvas/types";
 
@@ -27,6 +31,17 @@ function scriptedTab(kind: "html" | "canvas", n: number): EpicCanvasTileRef {
     instanceId: `inst-${kind}-${n}`,
     type: kind,
     name: `${kind} ${n}`,
+    hostId: "host-A",
+  };
+}
+
+/** A file tab: a video file's body is what floats in picture-in-picture. */
+function fileTab(n: number): EpicCanvasTileRef {
+  return {
+    id: `file-${n}`,
+    instanceId: `inst-file-${n}`,
+    type: "file",
+    name: `File ${n}`,
     hostId: "host-A",
   };
 }
@@ -105,6 +120,10 @@ function renderMounted(initial: HookProps) {
     },
   };
 }
+
+afterEach(() => {
+  useFloatingVideoTilesStore.setState({ instanceIds: new Set() });
+});
 
 describe("useMountedPaneTabs", () => {
   it("mounts a newly active tab in the same render and keeps recent tabs up to the cap", () => {
@@ -440,5 +459,37 @@ describe("useMountedPaneTabs", () => {
       id.startsWith("inst-spec-"),
     );
     expect(mountedSpecs.length).toBe(MOUNTED_PANE_TAB_LRU_CAP);
+  });
+
+  // A body that unmounts under a floating video leaves the detached video
+  // playing in its window with nothing to stop it.
+  it("keeps a floating file tab mounted while it is not active and the pane is hidden, until it stops floating", () => {
+    const tabs = [specTab(1), fileTab(1)];
+    const { result } = renderMounted({
+      activeTabId: "inst-spec-1",
+      tabs,
+      paneVisible: false,
+    });
+    expect([...result.current]).toEqual(["inst-spec-1"]);
+
+    act(() => setTileVideoFloating("inst-file-1", true));
+    expect(new Set(result.current)).toEqual(
+      new Set(["inst-spec-1", "inst-file-1"]),
+    );
+
+    act(() => setTileVideoFloating("inst-file-1", false));
+    expect([...result.current]).toEqual(["inst-spec-1"]);
+  });
+
+  it("mounts nothing for a floating tile that is not one of the pane's tabs", () => {
+    const { result } = renderMounted({
+      activeTabId: "inst-spec-1",
+      tabs: [specTab(1), fileTab(1)],
+      paneVisible: false,
+    });
+
+    act(() => setTileVideoFloating("inst-file-in-another-pane", true));
+
+    expect([...result.current]).toEqual(["inst-spec-1"]);
   });
 });

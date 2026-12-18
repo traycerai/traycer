@@ -1,3 +1,5 @@
+import { useChatDockOpenStore } from "@/stores/chats/chat-dock-open-store";
+import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import {
   act,
   cleanup,
@@ -58,12 +60,22 @@ vi.mock(
   }),
 );
 
+vi.mock("@/components/chat/agent-stop-button", () => ({
+  AgentStopButton: (props: { readonly label: string }) => (
+    <button type="button">{props.label}</button>
+  ),
+}));
+
 vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
   StopChildrenDialog: () => null,
 }));
 
 vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
   useAgentStop: () => ({ mutate: () => undefined }),
+}));
+
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
+  useFleetNotificationIndicators: () => [],
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -191,7 +203,6 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -219,6 +230,7 @@ import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state"
 import { QUEUED_MESSAGE_PAUSED_LABEL } from "@/components/chat/queued-message-surface";
 import {
   ChatLowerInteractionSurfaces,
+  ChatTileLowerSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -230,11 +242,93 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  CourierSkinContext,
+  CourierWorkingContext,
+} from "@/components/courier/courier-skin-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
 const CHAT_ID = "chat-1";
 const HOST_ID = "host-1";
+
+const PULL_REQUEST: PrLightItem = {
+  githubHost: "github.com",
+  base: { owner: "acme", repo: "app", prNumber: 42 },
+  prUrl: "https://github.com/acme/app/pull/42",
+  state: "open",
+  liveness: "live",
+  observedAt: 1_000,
+  isDraft: false,
+  title: "Add the thing",
+  baseRefName: "main",
+  headRefName: "feature/thing",
+  additions: 10,
+  deletions: 2,
+  checksRollup: { total: 1, failure: 0, success: 0, pending: 1 },
+  reviewDecision: null,
+  commentCount: 0,
+  updatedAt: null,
+  repoIdentifier: { owner: "acme", repo: "app" },
+  repoRole: "superproject",
+  linkGroupKey: null,
+  owners: [{ ownerId: CHAT_ID, ownerKind: "chat" }],
+};
+
+const prList = vi.hoisted(() => ({
+  items: new Array<PrLightItem>(),
+  phone: false,
+  // A cold cache: the subscription has returned nothing yet.
+  pending: false,
+  // The subscription has failed with an error it recovers from on its own.
+  recoverableError: false,
+  openLink: vi.fn(),
+}));
+vi.mock("@/lib/host/stream-auth-revalidator", () => ({
+  useStreamAuthRevalidator: () => null,
+}));
+vi.mock("@/hooks/host/use-host-stream-client-for", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/host/use-host-stream-client-for")
+  >()),
+  useHostStreamClientFor: () => null,
+}));
+vi.mock("@/hooks/pr/use-pr-list-subscription", () => ({
+  usePrListSubscriptionForClient: (args: {
+    enabled: boolean;
+    hostId: string;
+    epicId: string;
+  }) => ({
+    data:
+      !prList.pending &&
+      !prList.recoverableError &&
+      args.enabled &&
+      args.hostId === HOST_ID &&
+      args.epicId === EPIC_ID
+        ? { items: prList.items }
+        : null,
+    error: prList.recoverableError
+      ? {
+          kind: "error",
+          hasBinaryPayload: false,
+          message: "offline",
+          isFatal: false,
+        }
+      : null,
+    isPending: prList.pending,
+  }),
+}));
+vi.mock("@/lib/links/open-link", async (original) => ({
+  ...(await original<typeof import("@/lib/links/open-link")>()),
+  useOpenLink: () => prList.openLink,
+}));
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => prList.phone,
+}));
 
 // U+2212 MINUS SIGN, not a hyphen - `DiffLineDeltas` prints deletions
 // with it, and a plain "-" would silently pass a test that checked the wrong
@@ -265,15 +359,6 @@ const EMPTY_RESTORE: ChatRestoreContextValue = {
   accumulatedSetComplete: true,
   revertFileChanges: () => null,
 };
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 let epicHandle: OpenedStoreForTest;
 let managedCommandSession: ManagedCommandChatSessionStub;
@@ -464,6 +549,8 @@ function surfacesProps(patch: {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -507,10 +594,6 @@ function surfacesProps(patch: {
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [...patch.queueItems] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -519,6 +602,7 @@ function surfacesProps(patch: {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {
@@ -597,10 +681,7 @@ beforeEach(() => {
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -617,6 +698,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  prList.items = [];
+  prList.phone = false;
+  prList.pending = false;
+  prList.recoverableError = false;
+  prList.openLink.mockClear();
+  useChatDockOpenStore.setState(useChatDockOpenStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   cleanup();
   disposeManagedCommandChatSessions();
@@ -628,6 +715,129 @@ afterEach(() => {
 });
 
 describe("useChatDockChrome via ChatDockCompactStrip", () => {
+  function conversation() {
+    const props = surfacesProps({
+      restoreContext: {
+        ...EMPTY_RESTORE,
+        accumulatedFileChanges: [fileChangeRow("/repo/src/a.ts", 5, 0)],
+      },
+      queueItems: [],
+      backgroundItems: [],
+    });
+    return (
+      <EpicSessionContext.Provider value={epicHandle}>
+        <TabHostProvider hostId={HOST_ID}>
+          <TooltipProvider>
+            <CourierSkinContext value>
+              <ChatTileLowerSurfaces {...props} courierChat />
+            </CourierSkinContext>
+          </TooltipProvider>
+        </TabHostProvider>
+      </EpicSessionContext.Provider>
+    );
+  }
+
+  it("lists each associated PR once beside Files changed and updates checks in place", () => {
+    useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
+    const second: PrLightItem = {
+      ...PULL_REQUEST,
+      base: { owner: "acme", repo: "app", prNumber: 43 },
+      prUrl: "https://github.com/acme/app/pull/43",
+      title: "Update docs",
+      checksRollup: null,
+    };
+    prList.items = [
+      { ...second, owners: [] },
+      PULL_REQUEST,
+      PULL_REQUEST,
+      second,
+    ];
+    const { rerender } = render(conversation(), {
+      wrapper: WithTestQueryClient,
+    });
+    const chip = screen.getByRole("button", { name: "2 pull requests" });
+    const files = screen.getByTestId("chat-dock-chip-filesChanged");
+    expect(
+      files.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(chipWorking("pullRequests")).toBe(false);
+    fireEvent.click(chip);
+    expect(screen.getByText("Checks · 1 running")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Update docs/u }));
+    expect(prList.openLink).toHaveBeenCalledWith(
+      second.prUrl,
+      "github",
+      expect.anything(),
+    );
+
+    prList.items = [
+      {
+        ...PULL_REQUEST,
+        checksRollup: { total: 1, failure: 1, success: 0, pending: 0 },
+      },
+    ];
+    rerender(conversation());
+    expect(
+      screen
+        .getByRole("button", { name: "1 pull request, checks failing" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    // `destructive-foreground` is for text on a solid fill; on the dock's
+    // light surface it is nearly invisible, so the label uses the red-text token.
+    const failingLabel = screen.getByText("Checks · 1 failing");
+    expect(failingLabel.classList.contains("text-destructive")).toBe(true);
+    expect(failingLabel.classList.contains("text-destructive-foreground")).toBe(
+      false,
+    );
+    prList.items = [];
+    rerender(conversation());
+    expect(screen.queryByTestId("chat-dock-chip-pullRequests")).toBeNull();
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+  });
+
+  it("restores the open pull request panel once a cold list loads, but not over a loaded empty one", () => {
+    useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
+    prList.items = [PULL_REQUEST];
+    const first = render(conversation(), { wrapper: WithTestQueryClient });
+    fireEvent.click(screen.getByRole("button", { name: "1 pull request" }));
+    expect(screen.getByTestId("pull-requests-list")).toBeTruthy();
+    first.unmount();
+
+    prList.pending = true;
+    const second = render(conversation(), { wrapper: WithTestQueryClient });
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+    prList.pending = false;
+    prList.recoverableError = true;
+    second.rerender(conversation());
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+    prList.recoverableError = false;
+    second.rerender(conversation());
+    expect(screen.getByTestId("pull-requests-list")).toBeTruthy();
+
+    prList.items = [];
+    second.rerender(conversation());
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+    prList.items = [PULL_REQUEST];
+    second.rerender(conversation());
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+  });
+
+  it("switches from changed files to pull requests on a phone", () => {
+    useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
+    prList.items = [PULL_REQUEST];
+    prList.phone = true;
+    render(conversation(), { wrapper: WithTestQueryClient });
+    fireEvent.click(screen.getByTestId("chat-dock-chip-filesChanged"));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Pull requests/u }), {
+      button: 0,
+    });
+    expect(screen.getByText("acme/app #42")).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Files changed/u }), {
+      button: 0,
+    });
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+  });
+
   it("prints the files-changed chip from the accumulated line counts and names the file count in its label", () => {
     useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
 
@@ -742,7 +952,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
   });
 
-  it("prints the active-agents chip from the same arithmetic ActiveAgentsPanel uses for its own running count", () => {
+  it("counts only the chat's workers on the Workers chip and row header, excluding the chat itself", () => {
     useLayoutStore
       .getState()
       .setRegionValues("runningAgents", { size: "chip" });
@@ -752,11 +962,8 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       agentRow("child-2", "Child two", "background"),
     ];
     setAgentStopControls({ self, descendants });
-    // ActiveAgentsPanel's own header: descendants.length + (self.activity === false ? 0 : 1)
-    const expectedRunningCount =
-      descendants.length + (self.activity === false ? 0 : 1);
 
-    renderSurfaces(
+    const { rerender } = renderSurfaces(
       surfacesProps({
         restoreContext: EMPTY_RESTORE,
         queueItems: [],
@@ -765,14 +972,32 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    expect(chipText("activeAgents")).toBe(`${expectedRunningCount}`);
-    // The panel's row list, folded into the tooltip: who, and in what state.
+    expect(chipText("activeAgents")).toBe("2");
     expect(chip.getAttribute("aria-label")).toBe(
-      `Active agents. ${expectedRunningCount} running. This chat working, Child one working, Child two in background.`,
+      "Workers. 2 working. Child one working, Child two in background.",
     );
+
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("runningAgents", { size: "full" });
+    });
+    rerender(
+      tile(
+        surfacesProps({
+          restoreContext: EMPTY_RESTORE,
+          queueItems: [],
+          backgroundItems: [],
+        }),
+      ),
+    );
+    const panel = screen.getByTestId("active-agents-panel");
+    expect(
+      within(panel).getByRole("button", { name: /Workers.*2 working/i }),
+    ).not.toBeNull();
   });
 
-  it("lights the active-agents icon while any agent is mid-turn, and rests it when every one is background-only", () => {
+  it("lights the Workers icon only while a worker is mid-turn, not when only the chat itself is mid-turn", () => {
     useLayoutStore
       .getState()
       .setRegionValues("runningAgents", { size: "chip" });
@@ -789,24 +1014,25 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     renderSurfaces(props);
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    // The icon stays `Bot` throughout - only the live treatment comes and
-    // goes. Nothing the chip PRINTS changes with the state: the count is the
-    // whole of its text either way, and the state it is in is the icon's to
-    // say (and the sentence's).
     expect(chipWorking("activeAgents")).toBe(true);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
-    expect(chipText("activeAgents")).toBe("2");
+    expect(chipText("activeAgents")).toBe("1");
 
+    // Descendants in background only while the chat itself is mid-turn:
+    // counted, but not lit.
     setAgentStopControls({
-      self: agentRow("chat-1", "This chat", "background"),
-      descendants: [agentRow("child-1", "Child one", "background")],
+      self: agentRow("chat-1", "This chat", "turn"),
+      descendants: [
+        agentRow("child-1", "Child one", "background"),
+        agentRow("child-2", "Child two", "background"),
+      ],
     });
 
     expect(chipWorking("activeAgents")).toBe(false);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
     expect(chipText("activeAgents")).toBe("2");
     expect(chip.getAttribute("aria-label")).toBe(
-      "Active agents. 2 running. This chat in background, Child one in background.",
+      "Workers. 2 working. Child one in background, Child two in background.",
     );
   });
 
@@ -1243,9 +1469,9 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    expect(chipText("activeAgents")).toBe("5");
+    expect(chipText("activeAgents")).toBe("4");
     expect(chip.getAttribute("aria-label")).toBe(
-      "Active agents. 5 running. This chat working, Child one working, Child two in background, and 2 more.",
+      "Workers. 4 working. Child one working, Child two in background, Child three working, and 1 more.",
     );
   });
 
@@ -1364,7 +1590,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     expect(within(queueRows).getAllByTestId("queued-message-row")).toHaveLength(
       1,
     );
-    expect(within(queueRows).getByTestId("pause-queue-button")).not.toBeNull();
+    expect(within(queueRows).queryByTestId("pause-queue-button")).toBeNull();
 
     // A real dock member's pill still renders in the strip beside the queue.
     expect(screen.getByTestId("chat-dock-chip-todo")).not.toBeNull();
@@ -1513,23 +1739,21 @@ describe("each pill's tooltip", () => {
       }),
     );
 
-    // Plain running count, no "· N" split for received rows any more.
-    expect(chipText("activeAgents")).toBe("2");
+    // Plain working count, no "· N" split for received rows any more.
+    expect(chipText("activeAgents")).toBe("1");
     expect(chipText("activeAgents")).not.toContain("·");
     expect((await tooltipFor("activeAgents")).textContent).toBe(
-      "Active agents2 runningClick to open",
+      "Workers1 workingClick to open",
     );
-    // The ROSTER - who is running, by name - stays on the accessible
-    // sentence. A tooltip that named three agents and "and 2 more" under a
+    // The ROSTER - who is working, by name - stays on the accessible
+    // sentence. A tooltip that named three workers and "and 2 more" under a
     // heading would stop being the small block L-153 asks for, and the panel
     // one click away is the list.
     expect(
       screen
         .getByTestId("chat-dock-chip-activeAgents")
         .getAttribute("aria-label"),
-    ).toBe(
-      "Active agents. 2 running. This chat working, Child one in background.",
-    );
+    ).toBe("Workers. 1 working. Child one in background.");
 
     // The received row still sits in the queue, with no click needed.
     const queueRows = screen.getByTestId("queued-message-rows");
@@ -1766,5 +1990,184 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
       expect(screen.queryByTestId("sandboxes-panel")).toBeNull(),
     );
     expect(composerSpacing()).toBe("normal");
+  });
+});
+
+describe("a bot's worker line vs the dock Workers row across Focus and Detailed views", () => {
+  let failureSeq = 0;
+
+  function seedChats(chatKind: "bot" | "agent"): void {
+    const chats = [
+      chatProjection(CHAT_ID, { chatKind, hostId: HOST_ID }),
+      chatProjection("worker-working", {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: HOST_ID,
+        title: "Working child",
+      }),
+      chatProjection("worker-failed", {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: HOST_ID,
+        title: "Failed child",
+      }),
+    ];
+    epicHandle.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+    });
+    const failureId = `dock-chrome-worker-failure-${String(++failureSeq)}`;
+    act(() => {
+      __setAgentActivityStateForTests(
+        {
+          [EPIC_ID]: {
+            working: ["worker-working"],
+            turn: ["worker-working"],
+          },
+        },
+        "local",
+        "connected",
+      );
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer");
+      local.upsert({
+        id: failureId,
+        originHostId: HOST_ID,
+        updatedAt: 10 + failureSeq,
+        readAt: null,
+        kind: "stream.transport.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: "worker-failed" },
+        message: "The connection to the chat dropped",
+        detail: null,
+      });
+    });
+    setAgentStopControls({
+      self: agentRow(CHAT_ID, "This chat", "turn"),
+      descendants: [agentRow("worker-working", "Working child", "turn")],
+    });
+  }
+
+  afterEach(() => {
+    act(() => {
+      __setAgentActivityStateForTests({}, "local", "connected");
+      useAppLocalNotificationsStore.setState(
+        useAppLocalNotificationsStore.getInitialState(),
+        true,
+      );
+    });
+  });
+
+  it.each([
+    { skin: false, label: "Detailed view (skin off)" },
+    { skin: true, label: "Focus view (skin on)" },
+  ])(
+    "renders the bot's working status, Workers and Failed segments, and no dock Workers chip or row in $label",
+    ({ skin }) => {
+      seedChats("bot");
+      useLayoutStore
+        .getState()
+        .setRegionValues("runningAgents", { size: "chip" });
+
+      render(
+        <CourierSkinContext value={skin}>
+          <CourierWorkingContext value>
+            {tile(
+              surfacesProps({
+                restoreContext: EMPTY_RESTORE,
+                queueItems: [],
+                backgroundItems: [],
+              }),
+            )}
+          </CourierWorkingContext>
+        </CourierSkinContext>,
+        { wrapper: WithTestQueryClient },
+      );
+
+      expect(screen.getByTestId("courier-working-status")).not.toBeNull();
+      expect(screen.getByTestId("courier-workers-chip").textContent).toBe("1");
+      expect(
+        screen.getByTestId("courier-failed-workers-chip").textContent,
+      ).toBe("1");
+      expect(screen.queryByTestId("chat-dock-chip-activeAgents")).toBeNull();
+      expect(screen.queryByTestId("active-agents-panel")).toBeNull();
+    },
+  );
+
+  it("suppresses the full-size Workers row in a bot's chat even in Detailed view", () => {
+    seedChats("bot");
+    useLayoutStore
+      .getState()
+      .setRegionValues("runningAgents", { size: "full" });
+
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps({
+              restoreContext: EMPTY_RESTORE,
+              queueItems: [],
+              backgroundItems: [],
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+      { wrapper: WithTestQueryClient },
+    );
+
+    expect(screen.getByTestId("courier-workers-chip")).not.toBeNull();
+    expect(screen.queryByTestId("active-agents-panel")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-chip-activeAgents")).toBeNull();
+  });
+
+  it("still renders the Workers chip and full row in a non-bot chat with the skin off", () => {
+    seedChats("agent");
+    useLayoutStore
+      .getState()
+      .setRegionValues("runningAgents", { size: "chip" });
+
+    const { rerender } = render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps({
+              restoreContext: EMPTY_RESTORE,
+              queueItems: [],
+              backgroundItems: [],
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+      { wrapper: WithTestQueryClient },
+    );
+
+    expect(screen.getByTestId("chat-dock-chip-activeAgents")).not.toBeNull();
+    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+    expect(screen.queryByTestId("courier-failed-workers-chip")).toBeNull();
+    expect(screen.queryByTestId("courier-working-status")).toBeNull();
+
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("runningAgents", { size: "full" });
+    });
+    rerender(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps({
+              restoreContext: EMPTY_RESTORE,
+              queueItems: [],
+              backgroundItems: [],
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    expect(screen.getByTestId("active-agents-panel")).not.toBeNull();
+    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
 });

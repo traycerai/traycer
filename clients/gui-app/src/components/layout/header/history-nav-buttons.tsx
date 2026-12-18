@@ -10,7 +10,7 @@ import {
   useHistoryNavState,
 } from "@/lib/history-navigation";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 
 /**
  * In-app back/forward arrows for the desktop title bar. Walk the global
@@ -44,8 +44,8 @@ function HistoryNavArrows() {
   const sizeClass = useTaskListTopButtonClass();
   const router = useRouter();
   const { canGoBack, canGoForward } = useHistoryNavState();
-  const backChord = useBindingForAction("nav.back");
-  const forwardChord = useBindingForAction("nav.forward");
+  const backChord = useShownChord("nav.back");
+  const forwardChord = useShownChord("nav.forward");
   const backTooltip =
     backChord === null
       ? "Go back"

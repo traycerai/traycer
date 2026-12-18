@@ -23,9 +23,8 @@ export function useEffectiveHostId(): string | null {
 }
 
 /**
- * The selection authority's derived effective computer, serving or not. For
- * readers of the derivation itself - window narration, a door cover, the
- * account menu's checked row - never for choosing where work is sent.
+ * The authority's choice can still be connecting. Use it for readiness
+ * indicators and door covers. Send work to the serving peer.
  */
 export function useDerivedEffectiveHostId(): string | null {
   return useSelectionAuthorityStore((state) => state.effectiveHostId);

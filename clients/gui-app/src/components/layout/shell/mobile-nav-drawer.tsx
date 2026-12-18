@@ -1,4 +1,3 @@
-import { withTaskInput } from "@/lib/perf/task-open";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -58,8 +57,10 @@ import {
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
-import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
-import { useSkillReviewNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
+import {
+  useBellState,
+  useChangedWithoutApprovalCount,
+} from "@/stores/notifications/needs-you-task-count-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -124,7 +125,7 @@ export function MobileNavDrawer(): ReactNode {
   };
   const handleNewTask = () => {
     close();
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
   };
   const handleHome = () => {
     close();
@@ -334,8 +335,8 @@ export function MobileNavDrawer(): ReactNode {
 
 /**
  * The strip's Notifications row in the drawer: it opens the notifications sheet
- * and picks its mark as the phone header's bell does (the count of skill
- * changes waiting for the person, else of what needs attention, else a dot
+ * and picks its mark as the phone header's bell does (the skills count,
+ * else the count of what needs attention, else a dot
  * for anything unread, and none while the status is unavailable, which its
  * name alone says), drawn neutral as the strip's row draws it, and it is gated
  * as the strip's row is.
@@ -344,8 +345,10 @@ function MobileNavNotificationsRow(props: {
   readonly onOpen: () => void;
 }): ReactNode {
   const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
-  const bellState = useNotificationBellState();
-  const needsYouCount = useSkillReviewNeedsYouCount();
+  const bellState = useBellState();
+  const changedWithoutApproval = useChangedWithoutApprovalCount();
+  // The phone counts no tasks: its amber count is the changed lines alone.
+  const needsYouCount = changedWithoutApproval;
   const mark = bellMarkOf(bellState, needsYouCount);
   const openNotifications = useOpenMobileNotificationCenter();
   if (!admitted) return null;
@@ -355,7 +358,11 @@ function MobileNavNotificationsRow(props: {
       variant="ghost"
       className={cn(ROW_CLASS, "mb-1 shrink-0")}
       data-testid="mobile-nav-notifications"
-      aria-label={bellAccessibleLabel(bellState, needsYouCount)}
+      aria-label={bellAccessibleLabel(
+        bellState,
+        needsYouCount,
+        changedWithoutApproval,
+      )}
       onClick={() => {
         props.onOpen();
         openNotifications();
@@ -510,39 +517,37 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
   const openItem = (item: HistoryItem) => {
     // Same refusal as every History list: this drawer lists the same tasks,
     // and a delete confirmed there is still running while the row is here.
-    withTaskInput("touch", undefined, undefined, () => {
-      if (isEpicDeleteInFlight(item.epicId)) return;
-      props.onNavigate();
-      // The end of the mobile "your tasks" branch of the first-task guide: it
-      // asked the user to pick up where they left off, and this is them doing
-      // it. Read imperatively - the drawer has no reason to re-render on the
-      // guide's state, and every other row in this list is a task too.
-      const guide = useFirstTaskGuideStore.getState();
-      if (guide.status === "active") guide.dismiss();
-      if (item.taskType === "phase") {
-        activateTabIntent(
-          navigate,
-          openPhaseMigrationIntent({
-            phaseId: item.epicId,
-            name: item.title,
-            focus: {
-              focusedAt: undefined,
-              focusArtifactId: undefined,
-              focusAgentPublicId: undefined,
-              focusThreadId: undefined,
-              migrationSource: "phase",
-            },
-          }),
-          undefined,
-        );
-        return;
-      }
-      // Passing the row's raw title threads it through tab creation so the
-      // cold-open canvas skeleton renders the real epic title immediately.
-      openEpicFromList(navigate, item.epicId, pathname, {
-        title: item.title,
-        source: "direct_ui",
-      });
+    if (isEpicDeleteInFlight(item.epicId)) return;
+    props.onNavigate();
+    // The end of the mobile "your tasks" branch of the first-task guide: it
+    // asked the user to pick up where they left off, and this is them doing
+    // it. Read imperatively - the drawer has no reason to re-render on the
+    // guide's state, and every other row in this list is a task too.
+    const guide = useFirstTaskGuideStore.getState();
+    if (guide.status === "active") guide.dismiss();
+    if (item.taskType === "phase") {
+      activateTabIntent(
+        navigate,
+        openPhaseMigrationIntent({
+          phaseId: item.epicId,
+          name: item.title,
+          focus: {
+            focusedAt: undefined,
+            focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
+            focusThreadId: undefined,
+            migrationSource: "phase",
+          },
+        }),
+        undefined,
+      );
+      return;
+    }
+    // Passing the row's raw title threads it through tab creation so the
+    // cold-open canvas skeleton renders the real epic title immediately.
+    openEpicFromList(navigate, item.epicId, pathname, {
+      title: item.title,
+      source: "direct_ui",
     });
   };
 

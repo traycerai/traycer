@@ -10,7 +10,10 @@ import {
   isRemoteHostDirectoryEntry,
   type RemoteHostSandboxFacts,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  isSandboxFrozenInEffect,
+  sandboxCapacityWait,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
@@ -47,7 +50,7 @@ export interface HostScopeOption {
   readonly name: string;
   /** This client's own machine — the one whose service we can install/restart. */
   readonly isLocalMachine: boolean;
-  /** The app-wide active host: where new work lands, what the bell reads. */
+  /** Whether the authority currently resolves to this computer. */
   readonly isActive: boolean;
   /** In the runtime directory with a dialable URL — i.e. administrable. */
   readonly connectable: boolean;
@@ -106,12 +109,17 @@ export interface HostScopeSandbox {
   readonly frozen: boolean;
   readonly summary: SandboxSummary | null;
   /**
-   * A team owns it: the registry row's `owner`, or the
-   * directory entry's copy of it for a row the registry has not answered
-   * for yet. Decides the card's team lines and whether a wake asks first.
+   * The state and frozen above came from the registry because the list's
+   * latest read failed: the summary is older than they are, so what it says
+   * of the lifecycle (a wait for capacity) is not current.
+   */
+  readonly lifecycleFromRegistry?: true;
+  /**
+   * The registry, directory or control plane identifies this as a team
+   * sandbox. Decides the card's team lines and whether a wake asks first.
    */
   readonly teamOwned: boolean;
-  /** Unknown until the registry or directory identifies the owner. */
+  /** Absent ownership metadata cannot establish a personal sandbox. */
   readonly ownerKind: "user" | "team" | "unknown";
 }
 
@@ -161,6 +169,12 @@ export interface BuildHostScopeOptionsInput {
    * unknown rather than inventing "not burst".
    */
   readonly sandboxes: readonly SandboxSummary[] | null;
+  /**
+   * The list's latest read failed, so its rows are older than the registry's
+   * answer: the registry then speaks for a sandbox's state and frozen, and the
+   * rows keep only the facts the registry does not carry.
+   */
+  readonly sandboxListFailed: boolean;
   readonly nowMs: number;
 }
 
@@ -203,12 +217,19 @@ export function buildHostScopeOptions(
       updateState: item?.status.updateState ?? null,
       entry,
       item,
-      ...sandboxFactsOf(entry, item, sandboxes?.get(hostId) ?? null),
+      ...sandboxFactsOf(
+        entry,
+        item,
+        sandboxes?.get(hostId) ?? null,
+        input.sandboxListFailed,
+      ),
     };
   });
   const listed = new Set(hostIds);
   const unenrolled = (input.sandboxes ?? [])
-    .filter((summary) => !listed.has(summary.hostId))
+    .filter(
+      (summary) => !listed.has(summary.hostId) && summary.state !== "destroyed",
+    )
     .map((summary) => unenrolledSandboxOption(summary, input));
   return [...options, ...unenrolled].sort(compareHostOptions);
 }
@@ -268,11 +289,7 @@ function unenrolledSandboxOption(
       state: summary.state,
       frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
       summary,
-      // The server names a creator only on a team agent sandbox. The summary
-      // carries no team, so a team's sandbox lists in the top-level group
-      // until its registry row names the team.
-      teamOwned: summary.createdBy !== null,
-      ownerKind: summary.createdBy === null ? "unknown" : "team",
+      ...sandboxOwnership(undefined, null, summary),
     },
   };
 }
@@ -288,14 +305,37 @@ export function isUnenrolledSandboxOption(host: HostScopeOption): boolean {
 }
 
 /**
- * The registry kind and sandbox facts of one row. The registry row speaks
- * first (it is what `include=sandboxState` answered); a directory-only row
- * falls back to its entry's own copy of the same answer.
+ * The registry kind and sandbox facts of one row. The control plane's row is
+ * the record: while its list's latest read stands, it speaks for the row's
+ * state and frozen together, and the registry's answer (a projection of it,
+ * and the only one a failed list leaves current) stands in only when the list
+ * has no row or its latest read failed.
  */
+function scopeSandboxRow(
+  known: Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null,
+  summary: SandboxSummary | null,
+  listFailed: boolean,
+  ownership: Pick<HostScopeSandbox, "ownerKind" | "teamOwned">,
+): HostScopeSandbox {
+  const record = listFailed ? null : summary;
+  const state = record === null ? (known?.state ?? null) : record.state;
+  const frozen = record === null ? (known?.frozen ?? false) : record.frozen;
+  return {
+    state,
+    frozen: isSandboxFrozenInEffect(state, frozen),
+    summary,
+    ...(listFailed && summary !== null
+      ? { lifecycleFromRegistry: true as const }
+      : {}),
+    ...ownership,
+  };
+}
+
 function sandboxFactsOf(
   entry: HostDirectoryEntry | null,
   item: HostListItem | null,
   summary: SandboxSummary | null,
+  listFailed: boolean,
 ): Pick<HostScopeOption, "kind" | "sandbox"> {
   const entryFacts =
     entry !== null && isRemoteHostDirectoryEntry(entry) ? entry.sandbox : null;
@@ -305,42 +345,43 @@ function sandboxFactsOf(
   }
   const listed = item === null ? null : listedSandboxFacts(item);
   const known = listed ?? entryFacts;
-  const state = sandboxStateOf(known?.state ?? null, summary);
   return {
     kind,
-    sandbox: {
-      state,
-      frozen: isSandboxFrozenInEffect(
-        state,
-        known?.frozen ?? summary?.frozen ?? false,
-      ),
+    sandbox: scopeSandboxRow(
+      known,
       summary,
-      teamOwned: isTeamOwned(item, entryFacts),
-      ownerKind: sandboxOwnerKind(item, entry, summary),
-    },
+      listFailed,
+      sandboxOwnership(
+        item?.owner?.kind ?? entry?.owner?.kind,
+        entryFacts,
+        summary,
+      ),
+    ),
   };
 }
 
 /**
- * The row's sandbox state: the registry's word, or the control plane's row
- * while it is still on its way to the destination the registry already reads
- * (`transitDestinationOf`) or once it has left a `creating` the registry still
- * reads, or the row's when the registry has said nothing.
+ * The state of a row snapshot taken at one moment (the answer to a create)
+ * set against the directory entry's later word: the entry's word, or the
+ * snapshot's while it is still on its way to the destination the entry already
+ * reads (`transitDestinationOf`) or once it has left a `creating` the entry
+ * still reads, or the snapshot's when the entry has said nothing. The snapshot
+ * is older than the entry by construction, so this is not the list's rule.
  */
-function sandboxStateOf(
-  knownState: HostSandboxState | null,
-  summary: SandboxSummary | null,
-): HostSandboxState | null {
-  if (summary === null) return knownState;
-  if (knownState === null) return summary.state;
-  // A sandbox is created once, so a row past `creating` is newer than a
-  // registry still reading it and never moves the card backwards.
-  if (knownState === "creating" && summary.state !== "creating") {
-    return summary.state;
+export function sandboxStateOfSnapshotAgainstEntry(
+  entryState: HostSandboxState | null,
+  snapshot: SandboxSummary,
+): HostSandboxState {
+  if (entryState === null || sandboxCapacityWait(snapshot) !== null)
+    return snapshot.state;
+  // A sandbox is created once, so a row past `creating` is newer than an
+  // entry still reading it and never moves the card backwards.
+  if (entryState === "creating" && snapshot.state !== "creating") {
+    return snapshot.state;
   }
-  return transitDestinationOf(summary.state) === knownState
-    ? summary.state
-    : knownState;
+  return transitDestinationOf(snapshot.state) === entryState
+    ? snapshot.state
+    : entryState;
 }
 
 /**
@@ -367,31 +408,22 @@ function transitDestinationOf(
   }
 }
 
-function sandboxOwnerKind(
-  item: HostListItem | null,
-  entry: HostDirectoryEntry | null,
-  summary: SandboxSummary | null,
-): HostScopeSandbox["ownerKind"] {
-  if (item?.owner !== undefined) return item.owner.kind;
-  if (
-    entry !== null &&
-    isRemoteHostDirectoryEntry(entry) &&
-    entry.owner !== null
-  )
-    return entry.owner.kind;
-  return summary !== null && summary.createdBy !== null ? "team" : "unknown";
-}
-
 /**
- * Whether a team owns the row: the registry row's `owner`, or the directory
- * entry's copy for a row the registry has not answered for yet.
+ * Only team sandboxes can name a creator or wake payer. A keeper can appear
+ * on personal sandboxes too, and older servers can omit all three.
  */
-function isTeamOwned(
-  item: HostListItem | null,
+function sandboxOwnership(
+  principalKind: "user" | "team" | undefined,
   entryFacts: RemoteHostSandboxFacts | null,
-): boolean {
-  if (item?.owner?.kind === "team") return true;
-  return entryFacts !== null && entryFacts.ownerTeamName !== null;
+  summary: SandboxSummary | null,
+): Pick<HostScopeSandbox, "ownerKind" | "teamOwned"> {
+  const teamEvidence =
+    entryFacts?.ownerTeamId ||
+    entryFacts?.ownerTeamName ||
+    summary?.createdBy ||
+    summary?.wakePayer;
+  const ownerKind = principalKind ?? (teamEvidence ? "team" : "unknown");
+  return { ownerKind, teamOwned: ownerKind === "team" };
 }
 
 function kindOfEntryFacts(
@@ -486,14 +518,11 @@ export function resolveHostName(
 }
 
 /**
- * Stable ordering: this machine, then the active host, then everything else
- * alphabetically. Deliberately NOT sorted by health — a list that reorders
- * itself when a host blinks would move a row out from under the pointer mid-
- * click, and the registry keeps polling underneath it.
+ * Keep this machine first, then sort by name. Changes in connectivity must
+ * never move a row under the pointer while the registry is polling.
  */
 function compareHostOptions(a: HostScopeOption, b: HostScopeOption): number {
   if (a.isLocalMachine !== b.isLocalMachine) return a.isLocalMachine ? -1 : 1;
-  if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
   return a.name.localeCompare(b.name);
 }
 

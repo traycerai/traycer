@@ -1,9 +1,3 @@
-import {
-  trackGuestPresses,
-  watchGuestFrame,
-  type GuestFrameOpening,
-  type GuestFrameStatus,
-} from "./guest-frame-presentation";
 import { resolveMatchingChord } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
@@ -74,7 +68,6 @@ export interface BrowserGuestTilePlacement {
   readonly viewTabKind: HostedTileViewTabKind;
   readonly paneId: string;
   readonly presented: boolean;
-  readonly opening?: GuestFrameOpening | undefined;
   readonly viewport: {
     readonly width: number;
     readonly height: number;
@@ -290,17 +283,13 @@ interface GuestRecord {
     readonly resolve: (applied: boolean) => void;
     observer: ResizeObserver | null;
   } | null;
+  displayScale: number;
   retainedSize: { readonly width: number; readonly height: number } | null;
   /** Main's read in flight on this guest; while set, an unshown guest draws. */
   drawHoldId: string | null;
   /** Chromium drops this guest's keys and scrolls; they are taken here instead. */
   inputHeld: boolean;
   dialogInputHeld: boolean;
-  frame: {
-    opening: GuestFrameOpening;
-    status: GuestFrameStatus;
-    dispose: () => void;
-  } | null;
   /** Made at the first hold; keys are taken here only while one lasts. */
   keyCatcher: HTMLElement | null;
   /** The catcher's focus as main last heard it. */
@@ -353,6 +342,11 @@ export function subscribeBrowserGuestViewport(
 ): () => void {
   viewportListeners.add(listener);
   return () => viewportListeners.delete(listener);
+}
+
+/** The transform actually applied, even while a new placement awaits layout. */
+export function browserGuestScale(registrationId: string): number {
+  return guests.get(registrationId)?.displayScale ?? 1;
 }
 
 export function readBrowserGuestViewport(
@@ -431,7 +425,6 @@ export function startPersistentBrowserGuestHost(
   nextOnActivate: BrowserGuestActivate,
 ): () => void {
   onActivate = nextOnActivate;
-  const stopPresses = trackGuestPresses();
   const hostElement = createHostElement();
   document.body.appendChild(hostElement);
   const mountSub = bridge.onGuestMountRequested(handleMount);
@@ -486,7 +479,6 @@ export function startPersistentBrowserGuestHost(
   return () => {
     if (running !== host) return;
     running = null;
-    stopPresses();
     onActivate = null;
     mountSub.dispose();
     releaseSub.dispose();
@@ -520,22 +512,12 @@ export function setBrowserGuestTilePlacement(
     // cannot resize the guest while React is still rendering the new frame.
     if (
       placement.presented &&
-      placement.opening === guest.frame?.opening &&
       guest.pendingViewport !== null &&
       placement.viewport?.requestId !== guest.viewportRequest?.requestId
     )
       return;
     applyGuestPresentation(guest, placement);
     observeViewportLayout(guest);
-  }
-}
-
-/** A task guest composites outside its pane. Retire its placement in
- * the same turn as its pixels, even while its React owner is unmounting. */
-export function parkTaskGuests(): void {
-  for (const [registrationId, { owner, placement }] of placements) {
-    if (placement.viewTabKind === "epic")
-      clearBrowserGuestTilePlacement(owner, registrationId);
   }
 }
 
@@ -596,11 +578,11 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     viewportRequest: null,
     viewportAcknowledged: false,
     pendingViewport: null,
+    displayScale: 1,
     retainedSize: null,
     drawHoldId: null,
     inputHeld: false,
     dialogInputHeld: false,
-    frame: null,
     keyCatcher: null,
     catcherFocused: false,
     overlayObserver: new MutationObserver(() => {
@@ -635,8 +617,6 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   wrapper.addEventListener(
     "focus",
     (event) => {
-      // Electron may finish an earlier focus request after the tile left.
-      if (!isPresented(wrapper)) return relinquishGuestFocus(guest);
       handleGuestFocus(guest, event);
       if (guest.inputHeld && event.target === webview) catchKeys(guest);
     },
@@ -960,7 +940,6 @@ function removeGuest(registrationId: string): void {
   const guest = guests.get(registrationId);
   if (guest === undefined) return;
   guests.delete(registrationId);
-  guest.frame?.dispose();
   guest.overlayObserver.disconnect();
   guest.sizeObserver.disconnect();
   guest.detachPressRelay();
@@ -1040,63 +1019,11 @@ function createGuestClipper(registrationId: string): HTMLElement {
   return clipper;
 }
 
-function syncGuestFrame(
-  guest: GuestRecord,
-  opening: GuestFrameOpening | undefined,
-): void {
-  if (guest.frame?.opening === opening) return;
-  guest.frame?.dispose();
-  guest.frame = null;
-  if (!opening || running === null) return;
-  const frame = {
-    opening,
-    status: "waiting" as GuestFrameStatus,
-    dispose: (): void => undefined,
-  };
-  guest.frame = frame;
-  frame.dispose = watchGuestFrame(
-    guest.webview,
-    running.bridge,
-    opening,
-    (status) => {
-      if (frame !== guest.frame || frame.status === status) return;
-      frame.status = status;
-      const placement = placements.get(guest.registrationId)?.placement;
-      if (placement?.opening !== opening || !placement.presented) return;
-      applyGuestPresentation(guest, placement);
-      opening.report(status);
-    },
-  );
-}
-
-function presentInTile(
-  guest: GuestRecord,
-  placement: BrowserGuestTilePlacement,
-  waiting: boolean,
-): void {
-  applyGuestPosture(
-    guest.wrapper,
-    waiting ? "waiting" : "presented",
-    presentedCssText(guest.registrationId),
-    waiting ? null : placement,
-  );
-  applyGuestViewport(guest, placement);
-  if (waiting) {
-    guest.wrapper.style.pointerEvents = "none";
-    return;
-  }
-  for (const handOff of handOffs) {
-    if (handOff.registrationId === guest.registrationId) handOff.run();
-  }
-}
-
 function applyGuestPresentation(
   guest: GuestRecord,
   placement: BrowserGuestTilePlacement | null,
 ): void {
   const nextPresented = placement !== null && placement.presented;
-  syncGuestFrame(guest, nextPresented ? placement.opening : undefined);
-  const waiting = guest.frame !== null && guest.frame.status !== "ready";
   // The sheet and stage clips intersect. Both follow CSS anchors, including
   // moves without a resize, while the fixed guest keeps its containing block.
   if (nextPresented) {
@@ -1119,10 +1046,18 @@ function applyGuestPresentation(
   guest.overlay.style.cssText = nextPresented
     ? OVERLAY_CSS_TEXT
     : "display: none";
-  if (isPresented(guest.wrapper) && (!nextPresented || waiting))
-    relinquishGuestFocus(guest);
+  if (isPresented(guest.wrapper) && !nextPresented) relinquishGuestFocus(guest);
   if (placement !== null && placement.presented) {
-    presentInTile(guest, placement, waiting);
+    applyGuestPosture(
+      guest.wrapper,
+      "presented",
+      presentedCssText(guest.registrationId),
+      placement,
+    );
+    applyGuestViewport(guest, placement);
+    for (const handOff of handOffs) {
+      if (handOff.registrationId === guest.registrationId) handOff.run();
+    }
     return;
   }
   // A guest's surface is copied only while the compositor draws it.
@@ -1168,6 +1103,10 @@ function applyGuestViewport(
     request ??
     placement?.viewport ??
     (placement === null ? guest.retainedSize : null);
+  // A remote size can arrive while a hidden tile still has its old placement.
+  guest.displayScale = placement?.presented
+    ? (placement.viewport?.scale ?? 1)
+    : 1;
   if (dimensions === null) {
     guest.webview.style.width = "100%";
     guest.webview.style.height = "100%";
@@ -1182,8 +1121,7 @@ function applyGuestViewport(
   guest.webview.style.width = `${dimensions.width}px`;
   guest.webview.style.height = `${dimensions.height}px`;
   guest.webview.style.transformOrigin = "top left";
-  const scale = placement?.viewport?.scale ?? 1;
-  guest.webview.style.transform = `scale(${scale})`;
+  guest.webview.style.transform = `scale(${guest.displayScale})`;
 }
 
 function relinquishGuestFocus(guest: GuestRecord): void {
@@ -1193,14 +1131,6 @@ function relinquishGuestFocus(guest: GuestRecord): void {
   }
   runPresentationLossBlur(() => {
     active.blur();
-    // Electron can keep its inner frame focused across webview.blur().
-    // Return focus to the app document before the page goes inert.
-    if (document.activeElement === guest.webview) {
-      guest.sheetClipper.tabIndex = -1;
-      guest.sheetClipper.focus({ preventScroll: true });
-      guest.sheetClipper.blur();
-      guest.sheetClipper.removeAttribute("tabindex");
-    }
   });
 }
 
@@ -1233,7 +1163,7 @@ const OVERLAY_CSS_TEXT = [
 
 function applyGuestPosture(
   wrapper: HTMLElement,
-  state: "presented" | "waiting" | "retained" | "unbound",
+  state: "presented" | "retained" | "unbound",
   cssText: string,
   ownership: BrowserGuestTilePlacement | null,
 ): void {

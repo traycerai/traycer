@@ -355,9 +355,11 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     // Every draft in this suite is this window's own: none is another
     // host's replica, so an edit never forks it.
     landingRowIsForeign: () => false,
-    // No desktop projection bridge is installed: the draft mirror's sign-in
-    // watcher reads this when a case signs the window in.
+    // No desktop projection bridge is installed.
     landingDraftsUseDesktopProjection: () => false,
+    // The draft mirror's sign-in watcher calls this when a case signs the
+    // window in; off desktop the real one restores nothing.
+    restoreLandingMirrorsAfterAccountChange: () => undefined,
     // Every draft in this suite is an ordinary one: none was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
     // Off desktop no draft holds an account-scoped run selection.
@@ -773,6 +775,8 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     return {
       resolveOwnerForCreate: testState.resolveOwnerForCreate,
       admitIntroDraft: () => null,
+      // The press reserves the task's ids before the submit, as the real one does.
+      beginTask: () => true,
       submit: (args: LandingComposerSubmitArgs) => {
         const refusal: unknown = testState.submit(args);
         // The real submit tells `settled` once its create went out.
@@ -1246,13 +1250,11 @@ function StagedHostChip(): ReactElement {
     },
     memoryHostId: "host-test",
     hosts: CHIP_HOSTS,
-    forkOnNew: null,
   });
   return (
     <HostSwitcher
       hosts={CHIP_HOSTS}
       selected={CHIP_HOST}
-      activeHostId="host-test"
       onSelect={() => undefined}
       action={null}
       surface="inline"
@@ -2583,6 +2585,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };

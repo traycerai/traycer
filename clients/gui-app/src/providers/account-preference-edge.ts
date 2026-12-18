@@ -2,6 +2,8 @@ import {
   composerHarnessMemoryKey,
   composerRunSettingsKey,
   githubMentionFiltersKey,
+  historySearchKey,
+  settingsSkillsPickKey,
   surfaceHostSelectionKey,
   worktreeIntentMemoryKey,
   worktreeIntentStagingKey,
@@ -34,6 +36,8 @@ import {
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
@@ -88,6 +92,12 @@ function accountStore<State>(input: {
 /** The stores that persist through `accountPreferenceStorage`. */
 const ACCOUNT_STORES: readonly AccountStore[] = [
   accountStore({
+    store: useHistorySearchStore,
+    nameOf: historySearchKey,
+    emailNamed: false,
+    mergesServedRecord: false,
+  }),
+  accountStore({
     store: useComposerRunSettingsStore,
     nameOf: composerRunSettingsKey,
     emailNamed: true,
@@ -116,6 +126,12 @@ const ACCOUNT_STORES: readonly AccountStore[] = [
     store: useGithubMentionFilterStore,
     nameOf: githubMentionFiltersKey,
     emailNamed: true,
+    mergesServedRecord: false,
+  }),
+  accountStore({
+    store: useSkillsPickStore,
+    nameOf: settingsSkillsPickKey,
+    emailNamed: false,
     mergesServedRecord: false,
   }),
   // Pending picks: an email-named bucket of these is declined, as on main.

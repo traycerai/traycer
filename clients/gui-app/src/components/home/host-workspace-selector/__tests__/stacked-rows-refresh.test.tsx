@@ -142,12 +142,19 @@ vi.mock("@/lib/host", () => {
     findById: () => null,
     onChange: () => ({ dispose: () => undefined }),
     getLocalHostId: () => null,
+    isRefreshing: () => false,
+    onRefreshStateChange: () => ({ dispose: () => undefined }),
   } satisfies Pick<
     HostDirectoryService,
-    "findById" | "onChange" | "getLocalHostId"
+    | "findById"
+    | "onChange"
+    | "getLocalHostId"
+    | "isRefreshing"
+    | "onRefreshStateChange"
   >;
   return {
     useHostBinding: () => ({
+      auth: null,
       directory: {
         selectById: mocks.selectHost,
         refresh: mocks.refreshDirectory,
@@ -203,7 +210,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: [hostScopeOptionFixture({ hostId: mocks.activeHostId.current })],
-        activeHostId: mocks.activeHostId.current,
       }),
   };
 });
@@ -418,19 +424,14 @@ describe("stacked host heading", () => {
     expect(screen.queryByLabelText("Run location")).toBeNull();
   });
 
-  it("keeps Folders and Empty sandbox visible for a newly staged sandbox", () => {
+  it("drops the Folders block for a newly staged sandbox, keeping Host and its gear", () => {
     const surfaceKey = "stacked-rows:new-sandbox";
     stageNewPersonalSandbox(surfaceKey);
     renderStackedStaging(surfaceKey);
 
-    const folders = screen.getByTestId(
-      "host-workspace-selector-folders-section",
-    );
-    expect(within(folders).getByText("Folders")).toBeDefined();
     expect(
-      within(folders).getByTestId("workspace-summary-empty-sandbox")
-        .textContent,
-    ).toBe("Empty sandbox");
+      screen.queryByTestId("host-workspace-selector-folders-section"),
+    ).toBeNull();
     const hostSection = screen.getByTestId(
       "host-workspace-selector-host-section",
     );
@@ -442,9 +443,15 @@ describe("stacked host heading", () => {
     expect(screen.queryByLabelText("Run location")).toBeNull();
 
     fireEvent.click(within(hostSection).getByTestId("settings-host-switcher"));
+    expect(
+      screen
+        .getByTestId("host-switcher-new-sandbox-personal")
+        .getAttribute("aria-current"),
+    ).toBe("true");
     const bound = screen.getByTestId("settings-host-switcher-option-host-home");
-    expect(bound.getAttribute("aria-current")).toBe("true");
-    expect(bound.textContent).toContain("host-home");
+    expect(bound.getAttribute("aria-current")).toBeNull();
+    expect(bound.textContent).toContain("the host");
+    expect(bound.textContent).not.toContain("host-home");
   });
 });
 

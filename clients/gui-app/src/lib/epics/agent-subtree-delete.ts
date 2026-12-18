@@ -7,7 +7,6 @@ import { isSurfacePinDeposed } from "@/stores/host/surface-host-selection-store"
 import { agentActivityTiers } from "@/lib/agent-activity";
 import { getEpicAgentActivity } from "@/stores/agent-activity-store";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import { readBoundChatSessions } from "@/lib/chats/chat-tile-surface-owner";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
 import { displayTitle } from "@/lib/display-title";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
@@ -17,7 +16,6 @@ import {
   botDeleteBlock,
   describeBotDeleteBlock,
 } from "@/lib/task-bots/bot-delete-guard";
-import { leavingBotIds } from "@/stores/task-bots/bot-leaving-store";
 
 export interface AgentDeleteTarget {
   readonly id: string;
@@ -47,24 +45,6 @@ export function agentSubtreeDeleteTargets(
   });
 }
 
-/** A local send in any mounted pane can precede task-wide activity. */
-export function agentDeleteSessions(
-  state: OpenEpicState,
-  epicId: string,
-  target: AgentDeleteTarget,
-) {
-  if (target.hostId === null) return [];
-  const sessions = readBoundChatSessions({
-    epicId,
-    chatId: target.id,
-    hostId: target.hostId,
-    ownerUserId: state.chats.byId[target.id]?.userId ?? null,
-  }).map(({ handle }) => handle);
-  const warm = getChatSessionRegistry().peek(epicId, target.id, target.hostId);
-  if (warm !== null) sessions.push(warm);
-  return sessions;
-}
-
 /** The same raw running tier as the archive gate, before attention-kind folding. */
 export function agentSubtreeDeleteBlockedReason(
   state: OpenEpicState,
@@ -74,18 +54,22 @@ export function agentSubtreeDeleteBlockedReason(
 ): string | null {
   if (!selectNestedAgentsKnown(state))
     return "Nested agents are still loading.";
-  const bots = botDeleteBlock(state, ids, leavingBotIds(epicId));
+  const bots = botDeleteBlock(state, ids);
   if (bots !== null) return describeBotDeleteBlock(state, bots);
   const awareness = agentActivityTiers(getEpicAgentActivity(epicId));
   const fleet = readSelectionFleetSnapshot();
   for (const target of agentSubtreeDeleteTargets(state, ids, sessionHostId)) {
-    if (
-      awareness.has(target.id) ||
-      agentDeleteSessions(state, epicId, target).some(
-        (session) => chatActivityIndicator(session.store.getState()) !== null,
-      )
-    )
-      return `“${target.name}” is working. Stop it first.`;
+    const session =
+      target.hostId === null
+        ? null
+        : getChatSessionRegistry().peek(epicId, target.id, target.hostId);
+    const running =
+      (session === null
+        ? null
+        : chatActivityIndicator(session.store.getState())) ??
+      awareness.get(target.id) ??
+      false;
+    if (running !== false) return `“${target.name}” is working. Stop it first.`;
     const notReady = notReadyReason(state, target);
     if (notReady !== null) return notReady;
     const route = readChatWriteRoute({

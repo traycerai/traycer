@@ -481,7 +481,7 @@ describe("a pending chat create", () => {
         await waitFor(() => {
           expect(
             screen.getByTestId("pending-sandbox-dispatch").textContent,
-          ).toContain("Couldn't confirm the agent was created.");
+          ).toContain("Couldn't confirm the bot was created.");
         });
       }
       const firstCalls = createChatCalls();
@@ -2431,6 +2431,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     teamName: "Acme",
     environmentId: "env-acme",
   };
+  // The host makes every chat it creates here a bot, a fork included.
+  const CREATING_LINE = "Creating bot…";
+  const UNCERTAIN_LINE = "Couldn't confirm the bot was created.";
   const RESTING = ["suspended", "stopped"] as const;
   const GONE = ["failed", "destroying", "destroyed", "gone"] as const;
   const byKind = <T,>(values: ReadonlyArray<T>) =>
@@ -2743,7 +2746,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
   /** The claim ends: a chat's message waits in a closed Draft, a fork just ends. */
   function expectClaimReleased(kind: Kind): void {
-    expect(screen.queryByText("Creating agent…")).toBeNull();
+    expect(screen.queryByText(CREATING_LINE)).toBeNull();
     expect(mocks.wake).not.toHaveBeenCalled();
     expectSendRecovered(kind);
   }
@@ -2816,7 +2819,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
       expect(
         screen.getByTestId("pending-sandbox-dispatch").textContent,
-      ).toContain("Couldn't confirm the agent was created.");
+      ).toContain(UNCERTAIN_LINE);
       await waitFor(() => {
         expect(
           usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
@@ -2838,6 +2841,24 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
+  it("shows Applying settings while a claimed message waits for a pending receipt", async () => {
+    await seedClaim("chat", "sending", SANDBOX_ID);
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "pending" }],
+    };
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
+    expect(createChatCalls()).toEqual([]);
+  });
+
   it("offers Retry only once the stored claim reads uncertain, so a click is never lost to a view that runs ahead", async () => {
     await seedClaim("chat", "sending", SANDBOX_ID);
     answerSandboxRows([rowIn("suspended")], FRESH);
@@ -2855,7 +2876,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("pending-sandbox-dispatch").textContent,
-      ).toContain("Couldn't confirm the agent was created.");
+      ).toContain("Couldn't confirm the bot was created.");
     });
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
@@ -3420,6 +3441,94 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     });
   });
 
+  it("holds a claimed send on 'Wake cancelled' after its queued wait is cancelled, keeps it through settings loading and a ready Awake, and wakes again only on Retry", async () => {
+    await seedClaim("chat", "uncertain", SANDBOX_ID);
+    const queued: SandboxSummary = {
+      ...rowIn("suspended"),
+      state: "resuming",
+      wakeOperationId: "operation-queued",
+      capacityWaitSupported: true,
+      capacityWait: { operationId: "operation-queued", since: Date.now() },
+    };
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    // The cancellation's answer is held until the list has shown the queue and
+    // then a fresh resting row.
+    const cancelled = deferred<SandboxWakeOutcome | null>();
+    mocks.wake.mockReturnValueOnce(cancelled.promise);
+    mount();
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
+
+    answerSandboxRows([queued], FRESH);
+    await settleAsyncWork();
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    await settleAsyncWork();
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+    expect(storedClaim()).not.toMatchObject({ blocker: "wake" });
+
+    await act(async () => {
+      cancelled.resolve({ kind: "stopped", detail: "capacity-wait-cancelled" });
+      await cancelled.promise;
+    });
+    await settleAsyncWork();
+
+    await waitFor(() =>
+      expect(storedClaim()).toMatchObject({
+        blocker: "wake",
+        wakeFailureCode: "capacity-wait-cancelled",
+      }),
+    );
+    const line = screen.getByTestId("pending-sandbox-dispatch");
+    expect(within(line).getByText("Wake cancelled")).toBeTruthy();
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+
+    // Settings loading, then a ready Awake: the message stays held, unasked.
+    answerSandboxRows([{ ...rowIn("awake"), guestConfigured: false }], FRESH);
+    await settleAsyncWork();
+    expect(storedClaim()).toMatchObject({ blocker: "wake" });
+    answerSandboxRows([{ ...rowIn("awake"), guestConfigured: true }], FRESH);
+    await settleAsyncWork();
+    expect(storedClaim()).toMatchObject({
+      blocker: "wake",
+      wakeFailureCode: "capacity-wait-cancelled",
+    });
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+    expect(mocks.runSandboxVerb).not.toHaveBeenCalled();
+    // The message is still the person's own text, kept and shown.
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.text).toBe(
+      "fix the login bug",
+    );
+    expect(screen.getByText("fix the login bug")).toBeTruthy();
+
+    // Only the person's Retry wakes again: through the real wake, over a
+    // recording lifecycle route, on a resting row that supports waiting.
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    mocks.realWake = true;
+    mocks.capacityWaitSupported = true;
+    mocks.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [{ ...rowIn("suspended"), capacityWaitSupported: true }],
+      },
+    });
+    mocks.runSandboxVerb.mockReturnValue(new Promise<never>(() => undefined));
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await waitFor(() => expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(1));
+    // The explicit Retry opts in to waiting for capacity.
+    expect(mocks.runSandboxVerb).toHaveBeenCalledWith(
+      SANDBOX_ID,
+      "resume",
+      expect.objectContaining({ waitForCapacity: true }),
+      expect.any(Number),
+    );
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+  });
+
   it("drops the recorded failure code once the blocker is no longer wake", async () => {
     await failClaimedWake(
       { ...rowIn("stopped"), failureCode: NO_ROOM_CODE },
@@ -3839,9 +3948,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         mount();
 
         const line = await screen.findByTestId("pending-sandbox-dispatch");
-        expect(line.textContent).toContain(
-          "Couldn't confirm the agent was created.",
-        );
+        expect(line.textContent).toContain(UNCERTAIN_LINE);
         answerSandboxRows([rowIn("awake")], FRESH + 1);
         expect(createChatCalls()).toEqual([]);
         expect(mocks.wake).not.toHaveBeenCalled();
@@ -4576,7 +4683,7 @@ it("shows refusal and keeps the picked destination when dispatch Retry cannot be
   await waitFor(() => {
     expect(
       screen.getByTestId("pending-sandbox-dispatch").textContent,
-    ).toContain("Couldn't confirm the agent was created.");
+    ).toContain("Couldn't confirm the bot was created.");
   });
   const retryKeyPrefix = recordMapStoragePrefix(
     persistKey(STORE_KEYS.pendingSandboxSend),
@@ -5010,9 +5117,9 @@ describe("the record of an accepted create and the row it was seen as", () => {
 describe("a task with no chat whose message came back to its own composer on a sandbox at rest", () => {
   const FRESH = Date.now() + 60_000;
   const EXACT_SUSPENDED =
-    "build-box is suspended. Your message wasn't sent; it's in Add agent.";
+    "build-box is suspended. Your message wasn't sent; it's in Add bot.";
   const EXACT_STOPPED =
-    "build-box is stopped. Your message wasn't sent; it's in Add agent.";
+    "build-box is stopped. Your message wasn't sent; it's in Add bot.";
   const LINE = "rested-task-message-line";
 
   afterEach(() => {
@@ -5044,7 +5151,7 @@ describe("a task with no chat whose message came back to its own composer on a s
     ["suspended", EXACT_SUSPENDED],
     ["stopped", EXACT_STOPPED],
   ] as const)(
-    "says the message is in Add agent on a %s sandbox, with the action and no toast",
+    "says the message is in Add bot on a %s sandbox, with the action and no toast",
     async (state, exact) => {
       openTask(true, []);
       messageBackOn(RESUME_TARGET);
@@ -5054,7 +5161,7 @@ describe("a task with no chat whose message came back to its own composer on a s
       const line = await screen.findByTestId(LINE);
       expect(line.textContent).toContain(exact);
       expect(
-        within(line).getByRole("button", { name: "Add agent" }),
+        within(line).getByRole("button", { name: "Add bot" }),
       ).toBeDefined();
       expect(toastSpies.show).not.toHaveBeenCalled();
     },
@@ -5071,7 +5178,7 @@ describe("a task with no chat whose message came back to its own composer on a s
     expect(line.textContent).toContain(EXACT_SUSPENDED);
   });
 
-  it("opens this task's new-conversation modal on Add agent, unnamed, with the message in place", async () => {
+  it("opens this task's new-conversation modal on Add bot, unnamed, with the message in place", async () => {
     openTask(true, []);
     messageBackOn(RESUME_TARGET);
     atRest("suspended");
@@ -5079,7 +5186,7 @@ describe("a task with no chat whose message came back to its own composer on a s
 
     fireEvent.click(
       within(await screen.findByTestId(LINE)).getByRole("button", {
-        name: "Add agent",
+        name: "Add bot",
       }),
     );
 

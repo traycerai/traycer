@@ -153,6 +153,12 @@ const testState = vi.hoisted<TestState>(() => ({
   permissionRole: "owner",
 }));
 
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
+
 // The panel re-provides its own `StreamRuntimeContext` for the host its pin
 // resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
 // to the ambient binding this suite supplies - the client every assertion here
@@ -545,6 +551,7 @@ vi.mock("@/stores/epics/epic-sidebar-expansion-store", () => ({
       collapse: vi.fn(),
       collapseAll: vi.fn(),
       expand: vi.fn(),
+      forgetCollapsed: vi.fn(),
     }),
 }));
 
@@ -586,7 +593,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useChildIds: (parentId: string) =>
     testState.tree.childrenByParent[parentId] ?? [],
   useEpicActiveAgentIds: () => new Set<string>(),
-  useEpicAgentRoleClaims: () => [],
   useEpicArtifact: (artifactId: string | null) => {
     if (artifactId === null) return null;
     const node = testState.tree.nodeById[artifactId];
@@ -752,6 +758,7 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
       ticket: undefined,
     },
     tilePlacement: actual.DEFAULT_TILE_PLACEMENT_SETTINGS,
+    uiFontSize: actual.DEFAULT_UI_FONT_SIZE,
   };
   return {
     ...actual,

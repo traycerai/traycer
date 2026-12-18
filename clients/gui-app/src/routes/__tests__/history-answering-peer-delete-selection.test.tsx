@@ -89,13 +89,13 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     const authority = await mountServingPeer(
@@ -122,14 +122,19 @@ describe("History routes its loader, hook, and retained pages through one answer
     const confirmation = screen.getByTestId("delete-tasks-confirm");
 
     const scopeMatches = vi.spyOn(rowPeer, "historyActionScopeMatches");
-    await act(async () => {
+    act(() => {
       authority.connectComputer(PERSONAL_HOST_ID);
-      const activation = authority.activate(PERSONAL_HOST_ID);
+      const remaining = authority
+        .fleetComputers()
+        .filter((host) => host.hostId !== TEAM_HOST_ID);
+      expect(authority.publishFleet(remaining, null).servingPeer).toEqual({
+        kind: "computer",
+        hostId: PERSONAL_HOST_ID,
+      });
       expect(confirmation.isConnected).toBe(true);
       scopeMatches.mockClear();
       fireEvent.click(confirmation);
       expect(scopeMatches).toHaveReturnedWith(false);
-      expect(await activation).toEqual({ ok: true });
     });
 
     await waitFor(() =>
@@ -178,7 +183,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     });
     const binding = await makeBinding(queryClient, messenger, null, undefined);
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer({ kind: "pool" }, [], null);
@@ -279,7 +284,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     });
     const binding = await makeBinding(queryClient, messenger, null, undefined);
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer({ kind: "pool" }, [], null);
@@ -372,7 +377,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     });
     const binding = await makeBinding(queryClient, messenger, null, undefined);
     recordNegotiatedHostManifest(PERSONAL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
@@ -464,7 +469,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     });
     const binding = await makeBinding(queryClient, messenger, null, undefined);
     recordNegotiatedHostManifest(PERSONAL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
@@ -592,13 +597,13 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     const authority = await mountServingPeer(

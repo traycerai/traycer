@@ -67,12 +67,28 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  readTerminalRequest,
+  swapTerminalRequest,
+} from "@/lib/sandboxes/pending-stage-storage";
 
 const sandboxInputs = vi.hoisted(() => ({
   catalogue: null as SandboxCatalogue | null,
 }));
 const hostOptionsInputs = vi.hoisted(() => ({
   hosts: null as HostScopeOption[] | null,
+}));
+const stagedSendInput = vi.hoisted(() => ({
+  current: null as {
+    readonly terminal: {
+      readonly open: (
+        target: { readonly hostId: string; readonly cwd: string },
+        provenance: "user" | "automatic",
+      ) => void;
+    } | null;
+  } | null,
 }));
 const sandboxWake = vi.hoisted(() => ({ pick: vi.fn() }));
 vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
@@ -128,16 +144,11 @@ const bindingsQuery = vi.hoisted(() => ({
   current: null as BindingsQueryStub | null,
 }));
 
-/** The staged sandbox the picker's staging reads. */
-const staged = vi.hoisted(() => ({
-  staging: null as object | null,
-}));
-
 /** The staged sandbox's host: dialable, with its own folderless cwd. */
 const SANDBOX_HOST = "host-new";
 
-// Sandbox staging has its own suites (`composer/__tests__`): here the picker
-// stages nothing and the send is never intercepted.
+// The task identity stays inert here; useSandboxStaging and its store are real
+// so host choices exercise the terminal's stage-only path.
 vi.mock(
   "@/hooks/sandboxes/use-task-sandbox-placement",
   async (importOriginal) => ({
@@ -155,12 +166,12 @@ vi.mock(
       typeof import("@/components/composer/use-sandbox-staging")
     >()),
     useInTaskSandboxStagingSurface: () => null,
-    useSandboxStagingTask: () => ({
+    useSandboxStagingTask: (epicId: string) => ({
+      epicId,
       hosts: null,
       groups: [],
       collaborators: null,
     }),
-    useSandboxStaging: () => staged.staging,
   }),
 );
 vi.mock(
@@ -169,7 +180,17 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/composer/use-staged-sandbox-send")
     >()),
-    useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+    useStagedSandboxSend: (input: {
+      readonly terminal: {
+        readonly open: (
+          target: { readonly hostId: string; readonly cwd: string },
+          provenance: "user" | "automatic",
+        ) => void;
+      } | null;
+    }) => {
+      stagedSendInput.current = input;
+      return { intercept: () => false, line: null };
+    },
   }),
 );
 
@@ -263,7 +284,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
     hostOptionsFixture({
       hosts: offeredHostOptions(),
       readHosts: offeredHostOptions,
-      activeHostId: "host-1",
     }),
 }));
 
@@ -313,7 +333,10 @@ vi.mock("@/lib/host", async () => ({
     directory: {
       refresh: refreshDirectory,
       selectById,
+      findById: () => null,
       onChange: () => ({ dispose() {} }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
       getLocalHostId: () => null,
     },
   }),
@@ -453,9 +476,9 @@ describe("<NewTerminalPicker />", () => {
     useSurfaceHostSelectionStore.getState().resetForTests();
     useSelectionAuthorityStore.getState().reset();
     stubLoadedBindings();
-    staged.staging = null;
     sandboxInputs.catalogue = null;
     hostOptionsInputs.hosts = null;
+    stagedSendInput.current = null;
     sandboxWake.pick.mockReset();
     sandboxDirectoryReady = true;
     useStagedSandboxStore.setState({ bySurface: {} });
@@ -502,6 +525,148 @@ describe("<NewTerminalPicker />", () => {
     );
     expect(launched.map(launchedTerminalCwd)).toEqual(["/home/sandbox"]);
     expect(readStagedSandbox(surfaceKey)).toBeNull();
+  });
+
+  it("sends the same create key when Open terminal is pressed after a restart, a replay, a Cancel and another restart", async () => {
+    const previousAuth = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "A" },
+    });
+    onTestFinished(() => {
+      useAuthStore.setState({
+        status: previousAuth.status,
+        profile: previousAuth.profile,
+        contextMetadata: previousAuth.contextMetadata,
+      });
+    });
+    const locks = installFakeWebLocks();
+    onTestFinished(() => {
+      locks.releaseAll();
+      locks.restore();
+    });
+    mountTestSelectionAuthority({ hosts: [] });
+    sandboxInputs.catalogue = readinessCatalogue({
+      warm: 0,
+      coldCreateMeasuredMs: 60_000,
+    });
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    const press = async () => {
+      const { auth, deps } = stagedSandboxHarness(
+        {
+          createSandbox: () => ({
+            kind: "network-error",
+            detail: "reply lost",
+          }),
+        },
+        true,
+        Date.now(),
+      );
+      useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
+      await act(async () => {
+        await runStagedSandbox(
+          surfaceKey,
+          false,
+          { taskId: "task-1", resume: false },
+          { ...deps, userId: "user-a" },
+        );
+      });
+      return auth.requests.map((request) => request.clientRequestId);
+    };
+    // The app restarts: every stage and open menu goes, the store reloads,
+    // and the picker opens.
+    const restart = async () => {
+      cleanup();
+      usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
+      useStagedSandboxStore.getState().clearAll();
+      await useStagedSandboxStore.persist.rehydrate();
+      renderWithClient(
+        <TooltipProvider>
+          <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+        </TooltipProvider>,
+      );
+      fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+    };
+
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const [key] = await press();
+    expect(key).toBeTruthy();
+
+    await restart();
+    expect(await press()).toEqual([key]);
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+    await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
+
+    await restart();
+    expect(await press()).toEqual([key]);
+  });
+
+  it("retires the saved request when the setup line opens the terminal, so a reopened picker restores nothing", async () => {
+    const previousAuth = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "A" },
+    });
+    const locks = installFakeWebLocks();
+    onTestFinished(() => {
+      useAuthStore.setState({
+        status: previousAuth.status,
+        profile: previousAuth.profile,
+        contextMetadata: previousAuth.contextMetadata,
+      });
+      locks.releaseAll();
+      locks.restore();
+    });
+    mountTestSelectionAuthority({ hosts: [] });
+    sandboxInputs.catalogue = readinessCatalogue({
+      warm: 0,
+      coldCreateMeasuredMs: 60_000,
+    });
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    const saved = {
+      target: PERSONAL_NEW,
+      clientRequestId: "key-booting-terminal",
+      userId: "user-a",
+    };
+    expect(await swapTerminalRequest("user-a", surfaceKey, null, saved)).toBe(
+      true,
+    );
+    renderWithClient(
+      <TooltipProvider>
+        <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+    expect(readStagedSandbox(surfaceKey)?.clientRequestId).toBe(
+      saved.clientRequestId,
+    );
+    // The setup line's Open terminal, as the picker hands it to the line.
+    await act(async () => {
+      stagedSendInput.current?.terminal?.open(
+        { hostId: SANDBOX_HOST, cwd: "/home/sandbox" },
+        "user",
+      );
+      await Promise.resolve();
+    });
+
+    expect(
+      tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+    ).toHaveLength(1);
+    await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
+    cleanup();
+    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
+    useStagedSandboxStore.getState().clearAll();
+    await useStagedSandboxStore.persist.rehydrate();
+    renderWithClient(
+      <TooltipProvider>
+        <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(readTerminalRequest("user-a", surfaceKey)).toBeNull();
   });
 
   it("keeps New terminal enabled on the pool when a Personal New sandbox row can be staged", () => {
@@ -677,16 +842,21 @@ describe("<NewTerminalPicker />", () => {
     );
 
     fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
-    expect(screen.getByTestId("settings-host-switcher").textContent).toContain(
-      "Alpha terminal",
-    );
+    const hostTrigger = screen.getByTestId("settings-host-switcher");
+    expect(hostTrigger.textContent).toContain("Alpha terminal");
+    fireEvent.click(hostTrigger);
+    expect(
+      screen
+        .getByTestId("settings-host-switcher-option-host-1")
+        .getAttribute("aria-current"),
+    ).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Launch" }));
 
     const launched = tabTiles(tabId).filter((tile) => tile.type === "terminal");
     expect(launched.map((tile) => tile.hostId)).toEqual(["host-1"]);
   });
 
-  it("wakes an offered stopped sandbox from the desktop picker and launches after it is ready", () => {
+  it("stages an offered stopped sandbox without waking it, then launches on that destination", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -714,29 +884,29 @@ describe("<NewTerminalPicker />", () => {
 
     const tabId = openPicker();
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
-    fireEvent.click(
-      within(screen.getByTestId("settings-host-switcher-sandboxes")).getByRole(
-        "option",
-        { name: /Stopped sandbox/ },
-      ),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    fireEvent.click(screen.getByRole("option", { name: /Stopped sandbox/ }));
 
-    expect(sandboxWake.pick).toHaveBeenCalledWith(stopped, null);
-    expect(
-      useSurfaceHostSelectionStore.getState().selections[
-        tabSurfaceKey("new-terminal", tabId)
-      ],
-    ).toBe(SANDBOX_HOST);
+    expect(sandboxWake.pick).not.toHaveBeenCalled();
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      phase: "staged",
+      target: { kind: "existing", hostId: SANDBOX_HOST },
+    });
+    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
+      SANDBOX_HOST,
+    );
     act(() => {
       authority.connectComputer(SANDBOX_HOST);
     });
-    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
 
     const launched = tabTiles(tabId).filter((tile) => tile.type === "terminal");
     expect(launched).toHaveLength(1);
     const terminal = launched[0];
     expect(terminal.hostId).toBe(SANDBOX_HOST);
     expect(launchedTerminalCwd(terminal)).toBe("/home/sandbox");
+    expect(sandboxWake.pick).not.toHaveBeenCalled();
   });
 
   it("does not open from an enabled trigger after the last offered host is removed before render", () => {
@@ -999,7 +1169,6 @@ describe("<NewTerminalPicker />", () => {
         },
       ],
       authenticatedSessions: true,
-      savedPick: "host-1",
       readyComputers: ["host-1"],
     });
     openPicker();

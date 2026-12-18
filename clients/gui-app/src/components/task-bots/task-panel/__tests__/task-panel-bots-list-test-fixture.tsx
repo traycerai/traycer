@@ -51,10 +51,9 @@ import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { BotSettingsDialogMount } from "../../bot-settings-dialog";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
-import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import type { TeammateTaskBot } from "../teammate-task-chats";
-import { useOpenTaskBots } from "../use-task-bots";
+import { useFrontBotChatId, useOpenTaskBots } from "../use-task-bots";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelScrollerContext } from "../task-rail-context";
@@ -101,7 +100,6 @@ export interface BotsListState {
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
   closeDrawer: () => void;
-  panelTab: "bots" | "threads";
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
   starters: Readonly<Record<string, string>>;
@@ -112,7 +110,6 @@ export const botsListState: BotsListState = {
   inDrawer: false,
   unreadFailures: new Set(),
   closeDrawer: vi.fn<() => void>(),
-  panelTab: "bots",
   teammates: [],
   starters: {},
 };
@@ -137,15 +134,7 @@ function indicators() {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
-  if (botsListState.panelTab === "threads") {
-    return (
-      <TaskPanelThreadsTab
-        epicId={EPIC_ID}
-        tabId={botsListState.tabId}
-        bots={bots}
-      />
-    );
-  }
+  const frontBotId = useFrontBotChatId(botsListState.tabId);
   return (
     <TeammateTaskBotsContext value={botsListState.teammates}>
       <TaskPanelDrawerContext
@@ -156,7 +145,7 @@ function Panel(): ReactNode {
           tabId={botsListState.tabId}
           sessionHostId={HOST}
           bots={bots}
-          frontBotId={null}
+          frontBotId={frontBotId}
         />
       </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
@@ -196,10 +185,11 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   const { chats: chatsSlice, artifacts } = handle.store.getState();
   handle.store.setState({
     snapshotLoaded: true,
+    chatRecordListAuthoritative: true,
     permissionRole: "editor",
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
-        chatRecordKey(OWNER, chatId),
+        chatRecordKey(OWNER, HOST, chatId),
         starter,
       ]),
     ),
@@ -315,7 +305,6 @@ export function resetBotsListBeforeEach(): void {
   botsListState.inDrawer = false;
   botsListState.unreadFailures = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
-  botsListState.panelTab = "bots";
   botsListState.teammates = [];
 }
 

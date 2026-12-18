@@ -222,6 +222,11 @@ function fakeHostController(
       getStatusCalls += 1;
       return status;
     },
+    async readTimedStatus() {
+      return { status: await this.getStatus(), expiresAtMs: null };
+    },
+    statusInputFiles: () => [],
+    onStatusInputsChanged: () => () => undefined,
     async applyStaged(
       trigger: ApplyStagedTrigger,
       force: boolean,
@@ -253,11 +258,6 @@ function fakeHostController(
     installVersion: () => {
       throw new Error(
         "fakeHostController.installVersion: not used by these tests",
-      );
-    },
-    installVersionFromSettingsFallback: () => {
-      throw new Error(
-        "fakeHostController.installVersionFromSettingsFallback: not used by these tests",
       );
     },
     registerService: () => {
@@ -1949,5 +1949,103 @@ describe("refreshHostRegistryIfNotRemoved", () => {
       maxAgeMs: null,
     });
     expect(menu.setHostUpdateAvailableVersion).toHaveBeenCalledWith("1.4.1");
+  });
+
+  function refreshTestController(status: HostControllerStatus) {
+    return fakeHostController(
+      status,
+      {
+        kind: "ok",
+        value: {
+          appliedVersion: "1.4.1",
+          runningActivated: true,
+          applied: true,
+        },
+      },
+      { kind: "ok", value: { activated: true } },
+    );
+  }
+
+  it("keeps a newer broadcast stage on the menu when an older healthy refresh read finishes late", async () => {
+    const oldHealthy = fakeStatus(false, "activated", false);
+    const newerStaged = fakeStatus(true, "unavailable", false);
+    const controller = refreshTestController(newerStaged);
+    const oldReadStarted = Promise.withResolvers<void>();
+    const oldReadResult = Promise.withResolvers<HostControllerStatus>();
+    vi.spyOn(controller, "getStatus").mockImplementationOnce(() => {
+      oldReadStarted.resolve();
+      return oldReadResult.promise;
+    });
+    refreshRegistryUpdateStateMock.mockResolvedValue(fakeRegistryState());
+    const menu = fakeMenu();
+
+    const refreshPromise = refreshHostRegistryIfNotRemoved(controller, menu, {
+      force: false,
+      maxAgeMs: 60 * 60 * 1000,
+    });
+    await oldReadStarted.promise;
+
+    // Broadcast delivers the newly staged version before the held read returns.
+    applyHostUpdateMenuState(menu, newerStaged);
+    expect(
+      menu.setHostUpdateAvailableVersion.mock.calls.map(([version]) => version),
+    ).toEqual(["1.4.1"]);
+
+    oldReadResult.resolve(oldHealthy);
+    await refreshPromise;
+
+    expect(
+      menu.setHostUpdateAvailableVersion.mock.calls.map(([version]) => version),
+    ).toEqual(["1.4.1"]);
+
+    // Control: a later uncontested update still clears the menu normally.
+    applyHostUpdateMenuState(menu, oldHealthy);
+    expect(
+      menu.setHostUpdateAvailableVersion.mock.calls.map(([version]) => version),
+    ).toEqual(["1.4.1", null]);
+  });
+
+  it("drops an older overlapping direct refresh read once a newer refresh settles", async () => {
+    const oldHealthy = fakeStatus(false, "activated", false);
+    const newerStaged = fakeStatus(true, "unavailable", false);
+    const controller = refreshTestController(newerStaged);
+    const firstReadStarted = Promise.withResolvers<void>();
+    const firstReadResult = Promise.withResolvers<HostControllerStatus>();
+    vi.spyOn(controller, "getStatus")
+      .mockImplementationOnce(async () => oldHealthy)
+      .mockImplementationOnce(() => {
+        firstReadStarted.resolve();
+        return firstReadResult.promise;
+      });
+    refreshRegistryUpdateStateMock.mockResolvedValue(fakeRegistryState());
+    const menu = fakeMenu();
+
+    // Control: uncontested refresh updates the menu before any overlap.
+    await refreshHostRegistryIfNotRemoved(controller, menu, {
+      force: false,
+      maxAgeMs: 60 * 60 * 1000,
+    });
+    expect(
+      menu.setHostUpdateAvailableVersion.mock.calls.map(([version]) => version),
+    ).toEqual([null]);
+
+    const olderRefresh = refreshHostRegistryIfNotRemoved(controller, menu, {
+      force: false,
+      maxAgeMs: 60 * 60 * 1000,
+    });
+    await firstReadStarted.promise;
+
+    const newerRefresh = refreshHostRegistryIfNotRemoved(controller, menu, {
+      force: true,
+      maxAgeMs: null,
+    });
+    await newerRefresh;
+
+    firstReadResult.resolve(oldHealthy);
+    await olderRefresh;
+
+    expect(
+      menu.setHostUpdateAvailableVersion.mock.calls.map(([version]) => version),
+    ).toEqual([null, "1.4.1"]);
   });
 });

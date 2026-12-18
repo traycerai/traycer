@@ -18,7 +18,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import {
   SECRET_DATABASE_LOGIN_ADVICE,
   SECRET_DIALECT_LABEL,
@@ -346,11 +345,7 @@ function VariableFields(props: {
   );
 }
 
-function SandboxFields(props: {
-  readonly state: SecretFormState;
-  readonly onChange: FormChange;
-}): ReactNode {
-  const { state, onChange } = props;
+function SandboxFields(): ReactNode {
   return (
     <fieldset className="flex flex-col gap-2">
       <legend className="text-ui-sm font-medium">On a sandbox</legend>
@@ -358,19 +353,6 @@ function SandboxFields(props: {
         Agents use it without seeing it: the sandbox holds a stand-in and the
         real value is attached as a request leaves it.
       </p>
-      <div className="flex items-center gap-2 text-ui-sm">
-        <Switch
-          id="secret-sandboxes-by-default"
-          checked={state.sandboxesByDefault}
-          onCheckedChange={(checked) =>
-            onChange({ ...state, sandboxesByDefault: checked })
-          }
-          data-testid="secret-form-sandboxes-by-default"
-        />
-        <Label htmlFor="secret-sandboxes-by-default">
-          Every sandbox gets it
-        </Label>
-      </div>
     </fieldset>
   );
 }
@@ -439,7 +421,7 @@ export function SecretIntakeFields(props: {
       <ValueField state={state} onChange={onChange} />
       <SwapSiteFields state={state} onChange={onChange} />
       <VariableFields state={state} onChange={onChange} />
-      <SandboxFields state={state} onChange={onChange} />
+      <SandboxFields />
       <ConsentField state={state} onChange={onChange} />
     </div>
   );

@@ -1,15 +1,14 @@
-import { createContext, use, useMemo } from "react";
+import { createContext, useMemo } from "react";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
 
 /**
  * The open task's teammates' bots, from the same cloud chat list the side
  * list shows them from (one cached read, no request of its own). Empty while
- * the list has not answered and when the session's host cannot serve it. A
- * host whose list states no kinds lists none by position.
+ * the list has not answered and when the session's host cannot serve it.
  */
 export function useTeammateTaskBots(
   epicId: string,
@@ -21,20 +20,10 @@ export function useTeammateTaskBots(
     enabled: epicId.length > 0,
   });
   const rows = list.data?.chats;
-  const statesKinds = useCloudChatRowsStateKinds({
-    taskId: epicId,
-    dataUpdatedAt: list.dataUpdatedAt,
-    isFetching: list.isFetching,
-    hasData: rows !== undefined,
-    refetch: list.refetch,
-  });
   const artifactIds = useTaskArtifactIds();
   return useMemo(
-    () =>
-      rows === undefined
-        ? []
-        : teammateTaskBots(rows, { statesKinds, artifactIds }),
-    [artifactIds, rows, statesKinds],
+    () => (rows === undefined ? [] : teammateTaskBots(rows, { artifactIds })),
+    [artifactIds, rows],
   );
 }
 
@@ -44,9 +33,15 @@ export function useTeammateTaskBots(
  * loaded, while an empty list would say the task has none.
  */
 export function useTaskArtifactIds(): ReadonlyArray<string> | null {
-  const loaded = useEpicStore((state) => state.snapshotLoaded);
-  const live = useEpicStore((state) => state.artifacts.allIds);
-  const deleted = useEpicStore((state) => state.deletedArtifacts.allIds);
+  const loaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
+  const live = useMaybeEpicStore(
+    (state) => state.artifacts.allIds,
+    EMPTY_PROJECTED_SLICES.artifacts.allIds,
+  );
+  const deleted = useMaybeEpicStore(
+    (state) => state.deletedArtifacts.allIds,
+    EMPTY_PROJECTED_SLICES.deletedArtifacts.allIds,
+  );
   return useMemo(
     () => (loaded ? [...live, ...deleted] : null),
     [deleted, live, loaded],
@@ -54,14 +49,9 @@ export function useTaskArtifactIds(): ReadonlyArray<string> | null {
 }
 
 /**
- * The open task's teammates' bots, given by the panel to its Bots and Threads
- * tabs. Empty where no panel gives it.
+ * The open task's teammates' bots, given by the panel to its Bots list.
+ * Empty where no panel gives it.
  */
 export const TeammateTaskBotsContext = createContext<
   ReadonlyArray<TeammateTaskBot>
 >([]);
-
-/** Whether any teammate's bot in the task has a thread to list. */
-export function useTeammateThreadsListed(): boolean {
-  return use(TeammateTaskBotsContext).some((bot) => bot.threads.length > 0);
-}

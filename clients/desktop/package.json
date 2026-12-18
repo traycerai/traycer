@@ -4,7 +4,7 @@
   "private": true,
   "description": "Traycer standalone desktop shell (Electron) hosting the gui-app renderer; host lifecycle is delegated to the Traycer CLI.",
   "homepage": "https://traycer.ai",
-  "license": "MIT",
+  "license": "MIT AND Unicode-3.0",
   "author": {
     "name": "Traycer AI",
     "email": "support@traycer.ai"
@@ -88,9 +88,16 @@
       "buildResources": "resources/bundle",
       "output": "release"
     },
+    "afterExtract": "scripts/prepack/package-main.cjs",
     "afterPack": "scripts/prepack/inject-host-launch-agent.cjs",
     "files": [
       "dist/**/*",
+      "!dist/main/index.js",
+      "!dist/packaged-main/**/*",
+      {
+        "from": "dist/packaged-main/${os}-${arch}",
+        "to": "dist/main"
+      },
       "package.json",
       "!**/*.map",
       "node_modules/font-list/**/*"

@@ -27,7 +27,6 @@ import {
   serveChat,
   serving,
   servingChatSubscribe,
-  setAgentRolesEnabled,
   state,
   statePublicIds,
   toastError,
@@ -587,7 +586,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     });
 
-    it("never lets a refusal of the tile's open clear the expectation, with the chip unmounted and agent roles changed since", async () => {
+    it("never lets a refusal of the tile's open clear the expectation, with the chip unmounted", async () => {
       const client = serveChat(AT_THE_LINE - 1);
       resetNegotiatedStreamVersions();
       attemptRecords(AT_THE_LINE);
@@ -601,9 +600,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       const filed = readChatOpenExpectation(addressOf(CHAT_A_ID));
       expect(filed?.checked).toBe(false);
       held.view.unmount();
-      act(() => {
-        setAgentRolesEnabled(false);
-      });
+      act(() => {});
       const retire = vi.fn();
 
       renderHook(() =>

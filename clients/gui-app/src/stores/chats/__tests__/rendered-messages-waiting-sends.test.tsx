@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
+  ChatActiveTurn,
   ChatQueuedItem,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -20,6 +21,7 @@ import {
   type RenderedMessagesDisplayContext,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
+import { createWaitingSendHarness } from "./waiting-send-harness";
 
 /**
  * In a bot's or a thread's chat the person's messages sent while a turn ran
@@ -489,5 +491,150 @@ describe("the same waiting message as the view of its chat switches", () => {
     expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
     expect(drawn(false)).toEqual({ transcript: 0, panel: 1 });
     expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
+  });
+});
+
+describe("waitingForTurn on a message held for the next turn", () => {
+  const ACTIVE_TURN: ChatActiveTurn = {
+    agentMode: "regular",
+    sameTurnSteeringSupported: true,
+    turnId: "turn-1",
+    status: "running",
+    harnessId: "claude",
+    model: "claude-sonnet",
+    profileId: null,
+    userMessageId: "message-first",
+    startedAt: 2000,
+    updatedAt: 2000,
+    reasoningEffort: null,
+    serviceTier: null,
+  };
+
+  it.each(["pending", "fallback"] as const)(
+    "sets waitingForTurn for a host next_turn %s item while a turn runs",
+    (status) => {
+      const { result } = render(
+        inputWith({
+          activeTurn: ACTIVE_TURN,
+          waitingPersonSends: [
+            waiting("message-waiting", "after this", 3000, {
+              delivery: "next_turn",
+              status,
+            }),
+          ],
+        }),
+      );
+
+      const row = result.current.find(
+        (message) => message.id === "message-waiting",
+      );
+      expect(row?.waitingForTurn).toEqual({
+        queueItemId: "queue-message-waiting",
+      });
+    },
+  );
+
+  it("keeps statusLabel Sent without waitingForTurn for a same_turn steer_requested item", () => {
+    const { result } = render(
+      inputWith({
+        activeTurn: ACTIVE_TURN,
+        waitingPersonSends: [
+          waiting("message-steer", "steer this", 3000, {
+            delivery: "same_turn",
+            status: "steer_requested",
+          }),
+        ],
+      }),
+    );
+
+    const row = result.current.find(
+      (message) => message.id === "message-steer",
+    );
+    expect(row?.statusLabel).toBe("Sent");
+    expect(row?.waitingForTurn).toBeUndefined();
+  });
+
+  it("omits waitingForTurn for an optimistic queue echo", () => {
+    const { result } = render(
+      inputWith({
+        activeTurn: ACTIVE_TURN,
+        waitingPersonSends: [
+          waiting("message-echo", "local echo", 3000, {
+            queueItemId: optimisticQueuedItemId("action-1"),
+            delivery: "next_turn",
+            status: "pending",
+          }),
+        ],
+      }),
+    );
+
+    const row = result.current.find((message) => message.id === "message-echo");
+    expect(row?.waitingForTurn).toBeUndefined();
+  });
+
+  it("keeps statusLabel Sent without waitingForTurn when no turn is running", () => {
+    const { result } = render(
+      inputWith({
+        activeTurn: null,
+        waitingPersonSends: [
+          waiting("message-idle", "when idle", 3000, {
+            delivery: "next_turn",
+            status: "pending",
+          }),
+        ],
+      }),
+    );
+
+    const row = result.current.find((message) => message.id === "message-idle");
+    expect(row?.statusLabel).toBe("Sent");
+    expect(row?.waitingForTurn).toBeUndefined();
+  });
+
+  it("keeps statusLabel Sent without waitingForTurn on a draining copy after the host removes the item from the queue", () => {
+    const harness = createWaitingSendHarness();
+    harness.open(true);
+    harness.queueAdd("message-waiting", 3000);
+
+    const waitingRow = harness
+      .rows()
+      .find((row) => row.id === "message-waiting");
+    expect(waitingRow?.waitingForTurn).toEqual({
+      queueItemId: "queue-message-waiting",
+    });
+
+    // The host removes the item from its queue before storing the message:
+    // queueWithDrainingPrompts keeps the row on screen as a draining copy,
+    // which still carries statusLabel Sent (plain "Waiting") without waitingForTurn.
+    harness.queueRemove("message-waiting");
+    const drainingRow = harness
+      .rows()
+      .find((row) => row.id === "message-waiting");
+    expect(drainingRow?.statusLabel).toBe("Sent");
+    expect(drainingRow?.waitingForTurn).toBeUndefined();
+  });
+
+  it("draws exactly one row with the edited remote text while a reconnected queued prompt drains before storage", () => {
+    const harness = createWaitingSendHarness();
+    harness.open(false);
+    const sent = harness.send("original local text");
+    harness.ack(sent.clientActionId, "accepted");
+
+    harness.disconnect();
+    harness.reconnectWithQueued(sent.messageId, "edited remote text", 3000);
+
+    // Host removes the queue item (now draining) one frame before storing it.
+    harness.queueRemove(sent.messageId);
+    const drainingRows = harness
+      .rows()
+      .filter((row) => row.id === sent.messageId);
+    expect(drainingRows).toHaveLength(1);
+    expect(drainingRows[0]?.content).toBe("edited remote text");
+
+    harness.accept(sent.messageId, 4000);
+    const storedRows = harness
+      .rows()
+      .filter((row) => row.id === sent.messageId);
+    expect(storedRows).toHaveLength(1);
+    expect(storedRows[0]?.content).toBe("edited remote text");
   });
 });

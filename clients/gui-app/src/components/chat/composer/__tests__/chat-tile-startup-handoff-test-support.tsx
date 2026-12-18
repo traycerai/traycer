@@ -213,7 +213,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     if (hostId === null) return null;
     if (method === "epic.create" || method === "epic.createChat")
       return { major: 1, minor: 4 };
-    if (method === "epic.updateChatRunSettings") return { major: 1, minor: 2 };
+    if (method === "epic.updateChatRunSettings") return { major: 1, minor: 3 };
     return null;
   },
 }));
@@ -317,14 +317,17 @@ vi.mock("../composer-attachment-drop-zone", () => ({
   ComposerAttachmentDropZone: (props: { readonly children: ReactNode }) =>
     props.children,
 }));
-// The shell keeps only its editor slot: the toolbar and menus around it need a
-// host runtime and say nothing about where a draft is saved.
+// The shell keeps only its attachment strip and editor slots: the toolbar and
+// menus around it need a host runtime and say nothing about where a draft is
+// saved.
 vi.mock("@/components/home/composer/composer-shell", () => ({
   ComposerShell: (props: {
+    readonly attachmentsStrip: ReactNode;
     readonly editor: ReactNode;
     readonly toolbar: ReactNode;
   }) => (
     <>
+      {props.attachmentsStrip}
       {props.editor}
       {answers.showToolbar ? props.toolbar : null}
     </>
@@ -523,6 +526,8 @@ export function surfaceProps(
       readOnlyNotice: null,
       messageInput: options?.messageInput ?? true,
       sandboxesReadOnly: false,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -565,10 +570,6 @@ export function surfaceProps(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -577,6 +578,7 @@ export function surfaceProps(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {

@@ -30,7 +30,7 @@ interface SharedClock {
   readonly getSnapshot: () => number;
   /**
    * The instant sampled at construction, subscription, or the last fire - and
-   * the snapshot every hook in this file hands `useSyncExternalStore`, so
+   * the snapshot hooks pass to `useSyncExternalStore` when displaying time, so
    * each one renders from the value that call RETURNS.
    *
    * Never from a second read of the clock beside a tick snapshot. The desktop
@@ -153,7 +153,7 @@ export function createSharedClock(intervalMs: number): SharedClock {
       // high (a 5s window paints "6s"), and a row mounting 50s into the minute
       // clock's renders "Just now" for something a minute old.
       //
-      // Re-sampling IS the correction: every hook's snapshot is `sampledNow`,
+      // When a hook displays time, re-sampling corrects its snapshot,
       // and `useSyncExternalStore` re-reads the snapshot right after
       // subscribe for exactly this case, a store that moved between render
       // and effect. The tick is bumped too, because the coalesced refresh
@@ -298,7 +298,19 @@ export function useRelativeTimestamp(createdAt: number): string {
 }
 
 export function useSampledNow(): number {
-  return useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
+  return useSampledNowForDisplay(true);
+}
+
+const noDisplayedTime = (): number => 0;
+
+/**
+ * Return the current minute sample when the view has a time to display,
+ * otherwise a stable zero. Keep the subscription in both states so mounting
+ * still refreshes sibling labels, and showing a time reads their same sample.
+ */
+export function useSampledNowForDisplay(displaysTime: boolean): number {
+  const snapshot = displaysTime ? sampledNowOf : noDisplayedTime;
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 const noClockSubscription = (): (() => void) => () => {};
@@ -555,10 +567,8 @@ export function formatFullTimestamp(timestamp: number): string {
  * rather than the transcript row around it.
  */
 export function useMessageTime(timestamp: number): string {
-  // The instance's accessor as the SNAPSHOT, like every hook in this file.
-  // This hook arrived from `origin/main`, where the sample was a module-level
-  // binding read beside the tick; rendering from the returned value is what
-  // keys the compiled label on the time instead of caching it on `timestamp`.
+  // Using the returned sample lets the React Compiler key the label on
+  // both the current time and `timestamp`.
   const now = useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
   return formatMessageTime(timestamp, now);
 }

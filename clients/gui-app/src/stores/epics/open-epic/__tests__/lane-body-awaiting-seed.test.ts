@@ -124,9 +124,6 @@ function createLaneRig(): LaneRig {
     epicId: "epic-awaiting-seed",
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -191,6 +188,14 @@ describe("a body leased before its seed arrives", () => {
 
   function rigUnderTest(): LaneRig {
     const rig = createLaneRig();
+    expect(
+      rig.handle.store.getState().getArtifactFragment(ARTIFACT),
+    ).toBeNull();
+    expect(
+      rig.handle.store.getState().getArtifactFragment("missing"),
+    ).toBeNull();
+    expect(rig.subscribeCount()).toBe(0);
+
     opened.push(rig.handle);
     return rig;
   }

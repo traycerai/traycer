@@ -54,7 +54,6 @@ import {
   readFeatureSettingsSync,
   readLogLevels,
   readLogLevelsSync,
-  readVisualizationConfig,
   readVisualizationConfigSync,
   readWorktreesConfig,
   setWorktreeRecoverMissing,
@@ -70,10 +69,8 @@ import {
   revertShellArgs,
   setEnvOverride,
   setAgentBrowserAccess,
-  setAgentPages,
   setAgentFeedbackEnabled,
   readAgentFeedbackConfigSync,
-  setAgentRolesEnabled,
   setAgentWorktreeCreatePolicy,
   setLogLevels,
   setShell,
@@ -100,11 +97,9 @@ describe("cli config store", () => {
 
   it("defaults feature settings off when they are missing", async () => {
     expect(await readFeatureSettings()).toEqual({
-      agentRoles: false,
       artifactVersioning: false,
     });
     expect(readFeatureSettingsSync()).toEqual({
-      agentRoles: false,
       artifactVersioning: false,
     });
   });
@@ -120,7 +115,6 @@ describe("cli config store", () => {
       envOverrides: { FOO: "bar" },
       logs: { cliLogLevel: "info" as const, hostLogLevel: "info" as const },
       features: {
-        agentRoles: false,
         artifactVersioning: false,
       },
       browser: { agentAccess: true },
@@ -195,7 +189,6 @@ describe("cli config store", () => {
   it("fails closed for malformed and future-version feature config reads", async () => {
     await writeRaw("{ not json");
     expect(readFeatureSettingsSync()).toEqual({
-      agentRoles: false,
       artifactVersioning: false,
     });
 
@@ -204,11 +197,10 @@ describe("cli config store", () => {
         version: 999,
         shell: { path: null, args: null },
         envOverrides: {},
-        features: { agentRoles: true },
+        features: { artifactVersioning: true },
       }),
     );
     expect(readFeatureSettingsSync()).toEqual({
-      agentRoles: false,
       artifactVersioning: false,
     });
 
@@ -217,11 +209,10 @@ describe("cli config store", () => {
         version: 1,
         shell: { path: null, args: null },
         envOverrides: {},
-        features: { agentRoles: "yes" },
+        features: { artifactVersioning: "yes" },
       }),
     );
     expect(readFeatureSettingsSync()).toEqual({
-      agentRoles: false,
       artifactVersioning: false,
     });
   });
@@ -232,13 +223,12 @@ describe("cli config store", () => {
       await writeRaw(
         JSON.stringify({
           version: 1,
-          features: { agentRoles: true },
+          features: { artifactVersioning: true },
         }),
       );
       await chmod(cliConfigPath(), 0o000);
       try {
         expect(readFeatureSettingsSync()).toEqual({
-          agentRoles: false,
           artifactVersioning: false,
         });
       } finally {
@@ -247,43 +237,16 @@ describe("cli config store", () => {
     },
   );
 
-  it("sets agent roles without changing shell, env, or log settings", async () => {
+  it("ignores a saved agent roles preference and preserves artifact versioning", async () => {
+    await writeRaw(
+      JSON.stringify({
+        version: 1,
+        features: { agentRoles: true, artifactVersioning: true },
+      }),
+    );
+    expect(readFeatureSettingsSync()).toEqual({ artifactVersioning: true });
     await setShell("/bin/fish", ["-l"]);
-    await setEnvOverride("FOO", "bar");
-    await setLogLevels("debug", "warn");
-
-    await setAgentRolesEnabled(true);
-    expect(await readFeatureSettings()).toEqual({
-      agentRoles: true,
-      artifactVersioning: false,
-    });
-    expect(await readCliConfig()).toMatchObject({
-      shell: {
-        path: "/bin/fish",
-        args: ["-l"],
-      },
-      envOverrides: { FOO: "bar" },
-      logs: { cliLogLevel: "debug", hostLogLevel: "warn" },
-      features: { agentRoles: true },
-    });
-
-    await setAgentRolesEnabled(false);
-    expect(await readFeatureSettings()).toEqual({
-      agentRoles: false,
-      artifactVersioning: false,
-    });
-    expect(await readCliConfig()).toMatchObject({
-      shell: {
-        path: "/bin/fish",
-        args: ["-l"],
-      },
-      envOverrides: { FOO: "bar" },
-      logs: { cliLogLevel: "debug", hostLogLevel: "warn" },
-      features: {
-        agentRoles: false,
-        artifactVersioning: false,
-      },
-    });
+    expect(await readFeatureSettings()).toEqual({ artifactVersioning: true });
   });
 
   it("reads agent feedback on with no file and when the block is absent", async () => {
@@ -336,12 +299,10 @@ describe("cli config store", () => {
 
   it("sets agent feedback at top level and preserves other settings", async () => {
     await setShell("/bin/fish", ["-l"]);
-    await setAgentRolesEnabled(true);
 
     await setAgentFeedbackEnabled(false);
     expect(readAgentFeedbackConfigSync()).toEqual({ enabled: false });
     expect(await readFeatureSettings()).toEqual({
-      agentRoles: true,
       artifactVersioning: false,
     });
     const raw = JSON.parse(await readFile(cliConfigPath(), "utf8"));
@@ -353,21 +314,20 @@ describe("cli config store", () => {
 
     await setAgentFeedbackEnabled(true);
     expect(readAgentFeedbackConfigSync()).toEqual({ enabled: true });
-    expect(await readFeatureSettings()).toMatchObject({ agentRoles: true });
   });
 
   it("keeps an agent feedback opt-out through unrelated updates and a features-only parse", async () => {
     await writeRaw(
       JSON.stringify({ version: 1, agentFeedback: { enabled: false } }),
     );
-    await setAgentRolesEnabled(true);
+    await setShell("/bin/fish", ["-l"]);
     expect(readAgentFeedbackConfigSync()).toEqual({ enabled: false });
 
     // A binary that does not know the key parses and rewrites via the features schema.
     const stripped = featureSettingsSchema.parse(
       JSON.parse(await readFile(cliConfigPath(), "utf8")).features,
     );
-    expect(stripped).toEqual({ agentRoles: true, artifactVersioning: false });
+    expect(stripped).toEqual({ artifactVersioning: false });
     const raw = JSON.parse(await readFile(cliConfigPath(), "utf8"));
     await writeRaw(JSON.stringify({ ...raw, features: stripped }));
     expect(readAgentFeedbackConfigSync()).toEqual({ enabled: false });
@@ -385,7 +345,7 @@ describe("cli config store", () => {
     await writeRaw(
       JSON.stringify({
         version: 1,
-        features: { agentRoles: "no" },
+        features: { artifactVersioning: "no" },
         agentFeedback: { enabled: true },
       }),
     );
@@ -600,7 +560,6 @@ describe("cli config store", () => {
       envOverrides: {},
       logs: { cliLogLevel: "info", hostLogLevel: "info" },
       features: {
-        agentRoles: false,
         artifactVersioning: false,
       },
       browser: { agentAccess: true },
@@ -640,34 +599,7 @@ describe("visualization config (agent pages)", () => {
 
   it("reads agent pages as on from a file with no visualization block", async () => {
     await writeRaw(JSON.stringify(BASE));
-    expect(await readVisualizationConfig()).toEqual({ agentPages: true });
     expect(readVisualizationConfigSync()).toEqual({ agentPages: true });
-  });
-
-  it("round-trips the switch and keeps every other block", async () => {
-    await setShell("/bin/fish", ["-l"]);
-    await setEnvOverride("FOO", "bar");
-    await setAgentBrowserAccess(false);
-
-    await setAgentPages(false);
-    expect(await readVisualizationConfig()).toEqual({ agentPages: false });
-    expect(readVisualizationConfigSync()).toEqual({ agentPages: false });
-    expect(await readCliConfig()).toMatchObject({
-      shell: { path: "/bin/fish", args: ["-l"] },
-      envOverrides: { FOO: "bar" },
-      browser: { agentAccess: false },
-      visualization: { agentPages: false },
-    });
-
-    await setAgentPages(true);
-    expect(await readVisualizationConfig()).toEqual({ agentPages: true });
-  });
-
-  it("surfaces a malformed block to the async reader", async () => {
-    await writeRaw(
-      JSON.stringify({ ...BASE, visualization: { agentPages: "no" } }),
-    );
-    await expect(readVisualizationConfig()).rejects.toThrow();
   });
 
   it("fails OPEN for unparseable and malformed sync reads", async () => {
@@ -893,11 +825,10 @@ describe("agent worktree create policy", () => {
     }
   });
 
-  it("sets the policy without changing shell, env, log, feature, or browser settings", async () => {
+  it("sets the policy without changing shell, env, log, or browser settings", async () => {
     await setShell("/bin/fish", ["-l"]);
     await setEnvOverride("FOO", "bar");
     await setLogLevels("debug", "warn");
-    await setAgentRolesEnabled(true);
     await setAgentBrowserAccess(false);
 
     await setAgentWorktreeCreatePolicy("never");
@@ -906,7 +837,6 @@ describe("agent worktree create policy", () => {
       shell: { path: "/bin/fish", args: ["-l"] },
       envOverrides: { FOO: "bar" },
       logs: { cliLogLevel: "debug", hostLogLevel: "warn" },
-      features: { agentRoles: true },
       browser: { agentAccess: false },
       worktrees: { agentCreate: "never" },
     });

@@ -3,7 +3,11 @@
 // `configuration-hosts.ts`'s.
 import { z } from "zod";
 import {
+  environmentA2aScreeningPolicySchema,
   environmentConfigurationRevisionResponseSchema,
+  type EnvironmentA2aScreeningPolicy,
+  type EnvironmentA2aScreeningPolicyPutRequest,
+  type EnvironmentA2aScreeningPolicyPutResponse,
   type environmentConfigurationMcpServerDeleteRequestSchema,
   type environmentConfigurationMcpServerSetEnabledRequestSchema,
   type EnvironmentConfigurationItemDeleteRequest,
@@ -54,6 +58,7 @@ import {
   parseSettings,
   readSettingsWithCapabilities,
   sendSettings,
+  SETTINGS_REFUSED_MESSAGE,
   settingsRefusal,
   writeSettingsForHost,
   type EnvironmentAnswer,
@@ -61,6 +66,7 @@ import {
 } from "./environment-cloud";
 import { readConfigurationHistory } from "./configuration-hosts";
 import { isHostNotBound } from "./expected-host";
+import { ConnectorStartRefusal } from "./configuration-connectors";
 
 function mutationOutcome(answer: EnvironmentAnswer): {
   outcome: "saved" | "forbidden" | "refused";
@@ -71,6 +77,14 @@ function mutationOutcome(answer: EnvironmentAnswer): {
   // Any other answer, a 401 or 5xx too, is the write's refusal.
   if (isRedirect(answer)) throw settingsRefusal(answer);
   return { outcome: "refused", reason: errorBodyCode(answer.body) };
+}
+
+function mcpServerCreateOutcome(
+  answer: EnvironmentAnswer,
+): EnvironmentConfigurationWriteResponse {
+  if (answer.status === 401)
+    return { outcome: "refused", reason: "unauthorized" };
+  return mutationOutcome(answer);
 }
 
 /** Authoritative even with zero hosts; never derived from a host or item rows. */
@@ -619,7 +633,7 @@ export async function putConfigurationMcpServer(
     `${path}/mcp-servers`,
     withRenderedFence({ ...body, ...credentialBody(credential, true) }, fence),
   );
-  const written = mutationOutcome(answer);
+  const written = mcpServerCreateOutcome(answer);
   if (written.outcome !== "saved") return { ...written, serverId: null };
   const saved = parseSettings(answer, authnMcpServerResponseSchema).server;
   // The row reaches hosts only through its item: a row whose item cannot be written
@@ -654,6 +668,13 @@ export async function putConfigurationMcpServer(
     return { outcome: "saved", reason: null, serverId: saved.id };
   }
   await rollBack();
+  if (itemAnswer.status === 401 || itemAnswer.status === 403) {
+    return {
+      outcome: "refused",
+      reason: itemAnswer.status === 401 ? "unauthorized" : "forbidden",
+      serverId: null,
+    };
+  }
   if (isRedirect(itemAnswer)) throw settingsRefusal(itemAnswer);
   return {
     outcome: "refused",
@@ -682,14 +703,25 @@ export async function connectConfigurationMcpServer(
           actionSnapshot: fence.actionSnapshot,
         },
   );
-  if (answer.status === 409) {
+  if (!isSuccess(answer)) {
     const reason = errorBodyCode(answer.body);
     if (
-      reason === "connector_credential_conflict" ||
-      reason === "oauth_client_unconfigured" ||
-      reason === "revision_conflict"
+      (answer.status === 403 && reason === "environment_action_forbidden") ||
+      (answer.status === 404 && reason === "environment_not_found")
     ) {
-      return { authorizationUrl: null, reason };
+      const refusal = settingsRefusal(answer);
+      throw new ConnectorStartRefusal(refusal.kind, reason, refusal.message);
+    }
+    switch (reason) {
+      case "connector_credential_conflict":
+      case "connector_not_ready":
+      case "mcp_server_not_found":
+      case "oauth_client_unconfigured":
+      case "oauth_not_enabled":
+      case "revision_conflict":
+      case "relay_unavailable":
+      case "broker_unavailable":
+        return { authorizationUrl: null, reason };
     }
   }
   return {
@@ -729,7 +761,7 @@ export async function createConfigurationOAuthMcpServer(
       fence,
     ),
   );
-  const result = mutationOutcome(answer);
+  const result = mcpServerCreateOutcome(answer);
   if (result.outcome !== "saved") return { ...result, serverId: null };
   return {
     ...result,
@@ -897,6 +929,77 @@ export async function putConfigurationPolicy(
       { body: request.body, policyVersion: request.policyVersion },
     ),
   );
+}
+
+function a2aScreeningPolicyPath(environmentId: string): string {
+  return `${environmentPath(environmentId)}/a2a-screening-policy`;
+}
+
+const a2aScreeningPolicyStaleSchema = z.object({
+  code: z.literal("a2a_screening_policy_stale"),
+  current: environmentA2aScreeningPolicySchema,
+});
+
+/**
+ * A team environment's screening policy, for a current Admin. A member who is
+ * not one is `forbidden`; an environment that no longer resolves is
+ * `not_readable`.
+ */
+export async function readA2aScreeningPolicy(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<EnvironmentA2aScreeningPolicy> {
+  const answer = await sendSettings(
+    cloud,
+    "GET",
+    a2aScreeningPolicyPath(environmentId),
+    null,
+  );
+  if (
+    answer.status === 404 &&
+    errorBodyCode(answer.body) === "environment_not_found"
+  ) {
+    throw new EnvironmentCloudError("not_readable", SETTINGS_REFUSED_MESSAGE);
+  }
+  return parseSettings(answer, environmentA2aScreeningPolicySchema);
+}
+
+/**
+ * One change against the revision the editor read. A 200 is `saved` with the
+ * policy as it stands, whether or not its revision moved. Only authn's coded
+ * refusals are answers; any other failure is the caller's error.
+ */
+export async function putA2aScreeningPolicy(
+  cloud: EnvironmentCloud,
+  request: EnvironmentA2aScreeningPolicyPutRequest,
+): Promise<EnvironmentA2aScreeningPolicyPutResponse> {
+  const answer = await sendSettings(
+    cloud,
+    "PUT",
+    a2aScreeningPolicyPath(request.environmentId),
+    { revision: request.revision, change: request.change },
+  );
+  if (isSuccess(answer)) {
+    return {
+      outcome: "saved",
+      policy: parseSettings(answer, environmentA2aScreeningPolicySchema),
+    };
+  }
+  const code = errorBodyCode(answer.body);
+  if (answer.status === 409) {
+    const stale = a2aScreeningPolicyStaleSchema.safeParse(answer.body);
+    if (stale.success) return { outcome: "stale", current: stale.data.current };
+    if (code === "a2a_screening_policy_team_only")
+      return { outcome: "refused", reason: "team_only" };
+  }
+  if (answer.status === 403) return { outcome: "forbidden" };
+  if (answer.status === 400 && code === "a2a_screening_policy_invalid")
+    return { outcome: "refused", reason: "invalid" };
+  if (answer.status === 404 && code === "environment_not_found")
+    return { outcome: "refused", reason: "environment_not_found" };
+  if (answer.status === 401)
+    return { outcome: "refused", reason: "unauthorized" };
+  throw settingsRefusal(answer);
 }
 
 function planStatus(

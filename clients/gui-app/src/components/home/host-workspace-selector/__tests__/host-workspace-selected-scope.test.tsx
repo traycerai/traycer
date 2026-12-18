@@ -4,13 +4,23 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActiveHostWorkspaceControls } from "../host-workspace-selector";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { HostWorkspaceControlsHostScope } from "../host-workspace-controls-scope";
 
 const mocks = vi.hoisted(() => ({
   selectById: vi.fn<(hostId: string) => void>(),
   onSelect: vi.fn<(hostId: string) => void>(),
   pinSetSelection: vi.fn<(selection: string | null) => void>(),
+  wakeSandboxOnPick: vi.fn(),
+  extraHosts: [] as HostScopeOption[],
+}));
+
+vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sandboxes/sandbox-wake")>()),
+  wakeSandboxOnPick: mocks.wakeSandboxOnPick,
 }));
 
 // The picker's sandbox staging reads the account and the catalogue; this suite
@@ -38,6 +48,8 @@ vi.mock("@/lib/host", () => ({
       refresh: () => Promise.resolve([]),
       getLocalHostId: () => null,
       onChange: () => ({ dispose: () => undefined }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
     },
   }),
   useHostClient: () => ({
@@ -56,14 +68,15 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 
-// The active-scope arm resolves the composer surface pin now (pin ??
-// effective) - the reactive-active module died with the redesign.
+// A gesture reads the newly written pin before the next render.
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostPin: () => ({
     selection: null,
     honoredSelection: null,
     setSelection: mocks.pinSetSelection,
     resolvedHostId: "tab-host-id",
+    readResolvedHostId: () =>
+      mocks.pinSetSelection.mock.lastCall?.[0] ?? "tab-host-id",
     isPinned: false,
     latchOnFirstUse: () => undefined,
   }),
@@ -95,6 +108,8 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture, hostScopeOptionFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
+  const { sandboxSummaryFixture } =
+    await import("@/hooks/sandboxes/__tests__/sandbox-fixtures");
   return {
     useHostOptions: () =>
       hostOptionsFixture({
@@ -103,9 +118,30 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
           hostScopeOptionFixture({
             hostId: "other-host-id",
             name: "Other host",
+            isLocalMachine: false,
+            isActive: false,
           }),
+          hostScopeOptionFixture({
+            hostId: "selected-automation-id",
+            name: "Selected automation",
+            isLocalMachine: false,
+            isActive: false,
+            kind: "sandbox",
+            sandbox: {
+              state: "awake",
+              frozen: false,
+              ownerKind: "user",
+              teamOwned: false,
+              summary: sandboxSummaryFixture({
+                id: "sbx-selected-automation",
+                hostId: "selected-automation-id",
+                kind: "automation",
+                state: "awake",
+              }),
+            },
+          }),
+          ...mocks.extraHosts,
         ],
-        activeHostId: "tab-host-id",
       }),
   };
 });
@@ -206,10 +242,14 @@ function renderStacked(hostScope: HostWorkspaceControlsHostScope): void {
   );
 }
 
-function pickOtherHost(): void {
-  fireEvent.click(screen.getByRole("button", { name: "Host: Tab host" }));
-  fireEvent.click(
-    screen.getByTestId("settings-host-switcher-option-other-host-id"),
+function browseHosts(): HostScopeOption[] {
+  return Array.from({ length: 5 }, (_, index) =>
+    hostScopeOptionFixture({
+      hostId: `browse-host-${index}`,
+      name: `Browse host ${index}`,
+      isLocalMachine: false,
+      isActive: false,
+    }),
   );
 }
 
@@ -217,32 +257,59 @@ describe("ActiveHostWorkspaceControls selected scope", () => {
   afterEach(() => {
     mocks.selectById.mockReset();
     mocks.onSelect.mockReset();
+    mocks.pinSetSelection.mockReset();
+    mocks.wakeSandboxOnPick.mockReset();
+    mocks.extraHosts = [];
     cleanup();
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
 
-  it("routes a selected-scope pick to onSelect and never to directory.selectById", () => {
-    renderStacked({
-      kind: "selected",
-      hostId: "tab-host-id",
-      hostClient: null,
-      onSelect: mocks.onSelect,
-      refusalByHostId: NO_HOST_OPTION_REFUSALS,
-      unselectableExceptHostId: null,
-      onlyHostIds: null,
+  it.each(["tab-host-id", null])(
+    "routes a dialog pick from %s to its own selection",
+    (hostId) => {
+      renderStacked({
+        kind: "selected",
+        hostId,
+        hostClient: null,
+        onSelect: mocks.onSelect,
+        refusalByHostId: NO_HOST_OPTION_REFUSALS,
+        unselectableExceptHostId: null,
+        onlyHostIds: null,
+      });
+
+      const trigger = screen.getByTestId("settings-host-switcher");
+      if (hostId === null)
+        expect(trigger.textContent).not.toContain("Tab host");
+      fireEvent.click(trigger);
+      const browse = screen.queryByRole("button", { name: "Browse all hosts" });
+      if (browse !== null) fireEvent.click(browse);
+      fireEvent.click(
+        screen.getByTestId("settings-host-switcher-option-other-host-id"),
+      );
+
+      expect(mocks.onSelect).toHaveBeenCalledWith("other-host-id");
+      expect(mocks.pinSetSelection).not.toHaveBeenCalled();
+      expect(mocks.selectById).not.toHaveBeenCalled();
+    },
+  );
+
+  it("records an accepted composer pin in recents without moving the app-wide directory", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-test", username: "viewer" },
     });
-
-    pickOtherHost();
-
-    expect(mocks.onSelect).toHaveBeenCalledWith("other-host-id");
-    expect(mocks.selectById).not.toHaveBeenCalled();
-  });
-
-  it("writes the composer surface pin from an active scope - never the app-wide directory", () => {
+    mocks.extraHosts = browseHosts();
     renderStacked({ kind: "active" });
 
-    pickOtherHost();
+    const picker = screen.getByTestId("settings-host-switcher");
+    fireEvent.click(picker);
+    expect(screen.queryByRole("option", { name: /Other host/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    fireEvent.click(screen.getByRole("option", { name: /Other host/ }));
 
     expect(mocks.pinSetSelection).toHaveBeenCalledWith("other-host-id");
+    fireEvent.click(picker);
+    expect(screen.getByRole("option", { name: /Other host/ })).toBeDefined();
     expect(mocks.selectById).not.toHaveBeenCalled();
     expect(mocks.onSelect).not.toHaveBeenCalled();
   });
@@ -258,7 +325,9 @@ describe("ActiveHostWorkspaceControls selected scope", () => {
       onlyHostIds: null,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Host: Tab host" }));
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    const browse = screen.queryByRole("button", { name: "Browse all hosts" });
+    if (browse !== null) fireEvent.click(browse);
 
     const otherRow = screen.getByTestId(
       "settings-host-switcher-option-other-host-id",
@@ -266,5 +335,70 @@ describe("ActiveHostWorkspaceControls selected scope", () => {
     expect(otherRow.getAttribute("aria-disabled")).toBe("true");
     expect(otherRow.textContent).not.toContain("needs update");
     expect(mocks.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("keeps a selected-only computer inert outside onlyHostIds", () => {
+    renderStacked({
+      kind: "selected",
+      hostId: "tab-host-id",
+      hostClient: null,
+      onSelect: mocks.onSelect,
+      refusalByHostId: NO_HOST_OPTION_REFUSALS,
+      unselectableExceptHostId: null,
+      onlyHostIds: new Set(["other-host-id"]),
+    });
+
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    const selectedOnly = screen.getByTestId(
+      "settings-host-switcher-option-tab-host-id",
+    );
+    expect(selectedOnly.getAttribute("aria-current")).toBe("true");
+    expect(selectedOnly.getAttribute("aria-disabled")).toBe("true");
+    expect(selectedOnly.textContent).toContain("Current host only");
+    fireEvent.click(selectedOnly);
+
+    expect(mocks.onSelect).not.toHaveBeenCalled();
+    expect(mocks.selectById).not.toHaveBeenCalled();
+    expect(mocks.wakeSandboxOnPick).not.toHaveBeenCalled();
+  });
+
+  it("does not expose a selected Automation host in search or Browse", () => {
+    mocks.extraHosts = browseHosts();
+    renderStacked({
+      kind: "selected",
+      hostId: "selected-automation-id",
+      hostClient: null,
+      onSelect: mocks.onSelect,
+      refusalByHostId: NO_HOST_OPTION_REFUSALS,
+      unselectableExceptHostId: null,
+      onlyHostIds: new Set([
+        "other-host-id",
+        ...mocks.extraHosts.map((host) => host.hostId),
+      ]),
+    });
+
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    expect(
+      screen.queryByTestId(
+        "settings-host-switcher-option-selected-automation-id",
+      ),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    expect(
+      screen.queryByTestId(
+        "settings-host-switcher-option-selected-automation-id",
+      ),
+    ).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Search hosts" }), {
+      target: { value: "Selected automation" },
+    });
+
+    expect(
+      screen.queryByTestId(
+        "settings-host-switcher-option-selected-automation-id",
+      ),
+    ).toBeNull();
+    expect(mocks.onSelect).not.toHaveBeenCalled();
+    expect(mocks.wakeSandboxOnPick).not.toHaveBeenCalled();
   });
 });

@@ -71,6 +71,7 @@ function build(input: {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: input.sandboxes,
+    sandboxListFailed: false,
     nowMs: 0,
   });
 }
@@ -153,7 +154,7 @@ describe("buildHostScopeOptions a listed sandbox with no host row", () => {
     });
   });
 
-  it("marks the row active when the app's active host id is the sandbox's, like any other row", () => {
+  it("sets isActive on the unenrolled sandbox row when its ID matches the supplied computer ID", () => {
     const rows = optionsFor(
       build({
         directory: [],

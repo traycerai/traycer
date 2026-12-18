@@ -25,7 +25,6 @@ import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useEpicNodeHostId, useEpicNodeOwnerKind } from "@/lib/epic-selectors";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { OfficeRect } from "@/lib/comm-graph/office/office-types";
 
 export interface OfficeAgentHoverProps {
@@ -54,7 +53,6 @@ export interface OfficeAgentHoverProps {
    * and a second per-agent subscription opening on hover is a subscription
    * that churns with the pointer.
    */
-  readonly roleClaims: readonly RoleClaim[];
 }
 
 export function OfficeAgentHover(props: OfficeAgentHoverProps) {
@@ -67,7 +65,6 @@ export function OfficeAgentHover(props: OfficeAgentHoverProps) {
     onDoubleClick,
     onPointerDown,
     onSelect,
-    roleClaims,
     screenRect,
   } = props;
   // Resolved exactly as the graph node resolves them, from the node id alone -
@@ -115,7 +112,6 @@ export function OfficeAgentHover(props: OfficeAgentHoverProps) {
       // and `host-starting` are pending states the card renders through.
       ownerHostUnreachable={hoverHostReachability.status === "unreachable"}
       ownerKind={hoverOwnerKind}
-      roleClaims={roleClaims}
       extraContent={extraContent}
       // Upward: the space below a character is the rest of the floor, and the
       // transport bar is docked under the tile.

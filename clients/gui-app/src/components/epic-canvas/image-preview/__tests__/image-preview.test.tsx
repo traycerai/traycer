@@ -24,7 +24,6 @@ interface PreviewFlags {
   readonly compact: boolean;
   readonly servedFromCache: boolean;
   readonly gesturesEnabled: boolean;
-  readonly onPaint?: () => void;
 }
 
 const DEFAULT_FLAGS: PreviewFlags = {
@@ -52,7 +51,6 @@ function renderPreview(
       onTransformChange={null}
       doubleClickOverride={null}
       onDecodeError={null}
-      onPaint={flags.onPaint}
       toolbarActions={null}
       toolbarLabel={null}
     />,
@@ -200,24 +198,5 @@ describe("<ImagePreview />", () => {
     expect(imageClasses.some((value) => value.includes("opacity-0"))).toBe(
       false,
     );
-  });
-
-  it("reports paint readiness only after the cache-hit image itself decodes", () => {
-    const onPaint = vi.fn();
-    renderPreview("ready", META, {
-      ...DEFAULT_FLAGS,
-      servedFromCache: true,
-      onPaint,
-    });
-    const image = screen.getByRole("img", { name: "photo.png" });
-    expect(image.className).toContain("opacity-100");
-    expect(onPaint).not.toHaveBeenCalled();
-
-    Object.defineProperties(image, {
-      naturalWidth: { value: IMAGE_WIDTH },
-      naturalHeight: { value: IMAGE_HEIGHT },
-    });
-    fireEvent.load(image);
-    expect(onPaint).toHaveBeenCalledOnce();
   });
 });

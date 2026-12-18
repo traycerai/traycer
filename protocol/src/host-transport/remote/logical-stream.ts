@@ -1,7 +1,9 @@
+import type { StreamWebSocketLike } from "../stream-websocket";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
   IStreamSession,
+  StreamDialCapture,
   ServerFrameHandler,
   StatusChangeHandler,
   StreamCloseReason,
@@ -113,6 +115,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
    * the "guessed high" failure the consumers of that value parse against.
    */
   private negotiated = false;
+  private handshakeMethodSupport: ((method: string) => boolean) | null = null;
   private poolStreamHandshake: ReadonlyMap<string, SchemaVersion> | null = null;
   private readonly port: LogicalStreamPort;
 
@@ -131,6 +134,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   private held = false;
   /** {@link IStreamSession.hasSentOpenRequest}. */
   private openRequestSent = false;
+  declare private firstDial?: StreamDialCapture;
 
   constructor(init: LogicalStreamInit) {
     this.currentStreamId = init.streamId;
@@ -149,6 +153,10 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
 
   get streamId(): number {
     return this.currentStreamId;
+  }
+
+  captureFirstSubscribeDial(capture: StreamDialCapture): void {
+    if (!this.openRequestSent) this.firstDial = capture;
   }
 
   recordPoolStreamHandshake(
@@ -267,13 +275,18 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     return this.negotiated ? this.schemaVersion : null;
   }
 
-  hasSentOpenRequest(): boolean {
-    return this.openRequestSent;
+  recordHandshakeMethodSupport(supports: (method: string) => boolean): void {
+    this.handshakeMethodSupport = supports;
   }
 
-  /** Only a fresh subscribe can promote a dial. A restore keeps its retry priority. */
-  awaitingFirstDial(): boolean {
-    return this.status === "connecting" && !this.openRequestSent;
+  getHandshakeMethodSupport(method: string): boolean | null {
+    return this.negotiated
+      ? (this.handshakeMethodSupport?.(method) ?? null)
+      : null;
+  }
+
+  hasSentOpenRequest(): boolean {
+    return this.openRequestSent;
   }
 
   isDisposed(): boolean {
@@ -285,7 +298,11 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
    * was queued or while it sealed: a SUBSCRIBE that never reached the socket
    * never reached the host, and its replay is the request the person made.
    */
-  noteOpenRequestSent(): void {
+  noteOpenRequestSent(socket: Pick<StreamWebSocketLike, "dialTiming">): void {
+    if (this.firstDial) {
+      this.firstDial.dial = socket.dialTiming;
+      delete this.firstDial;
+    }
     this.openRequestSent = true;
   }
 

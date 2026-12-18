@@ -1,7 +1,15 @@
 import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
@@ -24,9 +32,15 @@ import {
 import { TaskListInDrawerContext } from "../task-list-in-drawer";
 import { TaskList } from "../task-list";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../../header-strip-geometry";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import type { TabStripController } from "../../tab-strip-controller";
 import { cloudRow, HANDLERS } from "./strip-sections-fixture";
-import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+  titleWarmEpic,
+  warmEpic,
+} from "./warm-epic-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
@@ -48,6 +62,26 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     currentUserId: null,
     hostId: null,
   }),
+}));
+vi.mock("@/hooks/epic/use-epic-list-pinned-query", () => ({
+  useEpicListPinned: () => ({ data: undefined }),
+  useEpicListPinnedPeerId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
+  useEpicReorderPinned: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-set-pinned-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
+    >()),
+    useEpicSetPinned: () => ({ mutate: vi.fn() }),
+  }),
+);
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => ({ getActiveHostId: () => null }),
 }));
 
 /**
@@ -236,15 +270,12 @@ function controller(): TabStripController {
     ...HANDLERS,
     headerItemIds: itemIds,
     layoutItems: ITEMS,
-    groups: undefined,
-    customizations: undefined,
     tabs: TABS,
     activeItemId: itemIds[0] ?? null,
     homeTabDrawn: false,
     homeIsActive: false,
     isEmptyLanding: false,
     dropIndicatorIndex: null,
-    dropGroupId: null,
     dragSourceItemId: null,
     offsets: new Map(),
     indicators: {
@@ -255,7 +286,6 @@ function controller(): TabStripController {
     },
     onNewTab: vi.fn(),
     onHomeTab: vi.fn(),
-    onCloseGroup: vi.fn(),
     dialogs: null,
   };
 }
@@ -659,6 +689,169 @@ describe("the selected row", () => {
 
     expect(marksOf(row)).toEqual([]);
     expect(row.textContent).toMatch(/Idle/);
+  });
+});
+
+describe("a task name floor", () => {
+  it("waits for ResizeObserver to measure, caps at six rem, and drops a longer name on rename", async () => {
+    const draftId = "draft-one";
+    const originalFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = "16px";
+    let naturalWidth = 240;
+    let reads = 0;
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    const scrollWidth = vi
+      .spyOn(HTMLElement.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: HTMLElement): number {
+        if (
+          this.matches("[data-task-row-name-text]") &&
+          this.closest(`[data-task-list-row="${draftId}"]`) !== null
+        ) {
+          reads += 1;
+          return naturalWidth;
+        }
+        return 0;
+      });
+    onTestFinished(() => {
+      document.documentElement.style.fontSize = originalFontSize;
+      scrollWidth.mockRestore();
+      vi.unstubAllGlobals();
+      DeliverableResizeObserver.instances.clear();
+    });
+
+    seedTabs([
+      epicTab(SELECTED),
+      epicTab(OTHER),
+      { ...draftTab(draftId), name: "A draft title longer than six rem" },
+    ]);
+    const view = render(<Mount />);
+    await screen.findByTestId(HEADER_STRIP_SCROLL_TEST_ID);
+    const nameSlot = (): HTMLElement => {
+      const slot = currentRow(draftId).querySelector<HTMLElement>(
+        '[data-testid="task-list-row-name"]',
+      );
+      if (slot === null) throw new Error("draft name slot is missing");
+      return slot;
+    };
+
+    expect(reads).toBe(0);
+    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("");
+
+    act(() => DeliverableResizeObserver.deliver());
+
+    expect(reads).toBe(1);
+    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("96px");
+    const readsAfterLongName = reads;
+
+    naturalWidth = 32;
+    act(() => {
+      seedTabs([
+        epicTab(SELECTED),
+        epicTab(OTHER),
+        { ...draftTab(draftId), name: "Short" },
+      ]);
+      view.rerender(<Mount />);
+    });
+
+    expect(reads).toBe(readsAfterLongName);
+    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("");
+
+    act(() => DeliverableResizeObserver.deliver());
+
+    expect(reads).toBeGreaterThan(readsAfterLongName);
+    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("32px");
+  });
+
+  it("updates a marked task's name floor synchronously when its title grows", async () => {
+    const originalFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = "16px";
+    let naturalWidth = 40;
+    let reads = 0;
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    const scrollWidth = vi
+      .spyOn(HTMLElement.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: HTMLElement): number {
+        if (
+          this.matches("[data-task-row-name-text]") &&
+          this.closest(`[data-task-list-row="${OTHER}"]`) !== null
+        ) {
+          reads += 1;
+          return naturalWidth;
+        }
+        return 0;
+      });
+    const clientWidth = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockImplementation(function (this: HTMLElement): number {
+        return this.dataset.testid === "task-row-marks" ? 100 : 0;
+      });
+    const offsetWidth = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockImplementation(function (this: HTMLElement): number {
+        const measure = this.parentElement;
+        if (
+          measure?.hasAttribute("aria-hidden") &&
+          measure.parentElement?.dataset.testid === "task-row-marks"
+        ) {
+          return (
+            [230, 170, 60][Array.from(measure.children).indexOf(this)] ?? 0
+          );
+        }
+        return this.parentElement?.dataset.testid === "task-row-marks" ? 28 : 0;
+      });
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement): DOMRect {
+        return this.dataset.testid === "task-list-row-name"
+          ? new DOMRect(0, 0, 200, 32)
+          : new DOMRect(0, 0, 0, 0);
+      });
+    onTestFinished(() => {
+      document.documentElement.style.fontSize = originalFontSize;
+      scrollWidth.mockRestore();
+      clientWidth.mockRestore();
+      offsetWidth.mockRestore();
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+      DeliverableResizeObserver.instances.clear();
+    });
+
+    stage([
+      {
+        ...NOTHING,
+        task: OTHER,
+        turn: ["bot"],
+        needsYou: true,
+        failed: true,
+      },
+    ]);
+    titleWarmEpic(OTHER, "Short");
+    const row = await rowOf(OTHER);
+    const name = row.querySelector<HTMLElement>("[data-task-row-name-text]");
+    const nameSlot = row.querySelector<HTMLElement>(
+      '[data-testid="task-list-row-name"]',
+    );
+    const marks = row.querySelector<HTMLElement>(
+      '[data-testid="task-row-marks"]',
+    );
+    if (name === null || nameSlot === null || marks === null) {
+      throw new Error("expected a named task row with status marks");
+    }
+
+    expect(marksOf(row)).toEqual(["meter", "needs-you", "failed"]);
+    act(() => DeliverableResizeObserver.deliver());
+    expect(nameSlot.style.getPropertyValue("--task-name-floor")).toBe("40px");
+    expect(marks.dataset.marksFit).toBe("full");
+    const readsBeforeLongTitle = reads;
+
+    naturalWidth = 220;
+    titleWarmEpic(OTHER, "A much longer task title");
+
+    expect(name.textContent).toBe("A much longer task title");
+    expect(nameSlot.style.getPropertyValue("--task-name-floor")).toBe("96px");
+    expect(reads).toBeGreaterThan(readsBeforeLongTitle);
   });
 });
 

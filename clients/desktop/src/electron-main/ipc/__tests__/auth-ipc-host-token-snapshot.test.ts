@@ -131,6 +131,9 @@ class IdleHost extends EventEmitter implements IpcHostLifecycle {
   }
   noteEndpointAnswered(): void {}
   ensureWatcherInstalled(): void {}
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
+  }
   async getRecentLogTail(): Promise<null> {
     return null;
   }

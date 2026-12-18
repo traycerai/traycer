@@ -24,31 +24,23 @@ const COMPUTER_ID = "computer-p";
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
   useRunnerHost: () => ({
-    selectionAuthority: {
-      activate: () => Promise.resolve({ ok: true as const }),
-    },
     hostManagement: null,
   }),
 }));
 
-vi.mock("@/components/settings/host-scope/use-host-options", async () => {
-  const { useDerivedEffectiveHostId } =
-    await import("@/hooks/host/use-effective-host-id");
-  return {
-    useHostOptions: () =>
-      hostOptionsFixture({
-        hosts: [
-          hostScopeOptionFixture({
-            hostId: COMPUTER_ID,
-            isLocalMachine: false,
-            isActive: false,
-            connectable: false,
-          }),
-        ],
-        activeHostId: useDerivedEffectiveHostId(),
-      }),
-  };
-});
+vi.mock("@/components/settings/host-scope/use-host-options", () => ({
+  useHostOptions: () =>
+    hostOptionsFixture({
+      hosts: [
+        hostScopeOptionFixture({
+          hostId: COMPUTER_ID,
+          isLocalMachine: false,
+          isActive: false,
+          connectable: false,
+        }),
+      ],
+    }),
+}));
 
 const ambient = vi.hoisted(() => ({ client: null as object | null }));
 

@@ -1531,6 +1531,53 @@ describe("WsStreamClient", () => {
     expect(observedCode).toBe("INCOMPATIBLE");
   });
 
+  it("publishes local status-lane support before the typed missing-method close", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "t",
+      pingIntervalMs: 25_000,
+      pongTimeoutMs: 50_000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1_000,
+    });
+    const method = "epic.status.subscribe";
+    const events: Array<"unsupported" | "typed close"> = [];
+    const stop = client.subscribeMethodSupport(() => {
+      if (client.getMethodSupport(method) === "unsupported") {
+        events.push("unsupported");
+      }
+    });
+    const session = client.subscribe(method, { epicId: "epic-1" });
+    session.onStatusChange((status, reason) => {
+      if (status !== "closed") return;
+      expect(reason).toMatchObject({
+        kind: "fatalError",
+        details: {
+          code: "INCOMPATIBLE",
+          incompatibleMethods: [{ method, blocking: "host-missing-method" }],
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+        },
+      });
+      events.push("typed close");
+    });
+    try {
+      const socket = await nthSocket(sockets, 0);
+      socket.fireOpen();
+      socket.fireText({
+        kind: "openAck",
+        manifest: { "chat.subscribe": { major: 1, minor: 0 } },
+      });
+      expect(events).toEqual(["unsupported", "typed close"]);
+    } finally {
+      stop();
+      client.close("status lane refusal test complete");
+    }
+  });
+
   describe("subscribeWithParamsProviderAtVersion", () => {
     const PINNED = { major: 1, minor: 49 } as const;
 
@@ -2034,7 +2081,7 @@ describe("WsStreamClient", () => {
     client.close("test");
   });
 
-  it.each([8, 9])("keeps terminal 1.%i without browsers", async (minor) => {
+  it("marks missing browser streams unsupported without poisoning terminal.subscribe", async () => {
     const {
       "browser.sessions": browserSessionsRegistry,
       "browser.screencast": browserScreencastRegistry,
@@ -2043,15 +2090,13 @@ describe("WsStreamClient", () => {
     void browserSessionsRegistry;
     void browserScreencastRegistry;
 
-    // Missing browser methods do not constrain the terminal minor.
-    const manifest = buildStreamManifest(
+    // What an old host acks: its own manifest intersected with the client's.
+    // This client names every method the old host does, so the intersection is
+    // the old host's manifest verbatim - browser methods simply absent.
+    const oldHostOpenAckManifest = buildStreamManifest(
       oldHostStreamRpcRegistry,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    const oldHostOpenAckManifest =
-      minor === 8
-        ? { ...manifest, "terminal.subscribe": { major: 1, minor: 8 } }
-        : manifest;
     const { factory, sockets } = makeFactory();
     const client = makeClient({
       factory,
@@ -2115,13 +2160,11 @@ describe("WsStreamClient", () => {
     expect(parseText(terminalSocket.textSent[1])).toEqual({
       kind: "subscribe",
       method: "terminal.subscribe",
-      schemaVersion: { major: 1, minor },
+      schemaVersion: { major: 1, minor: 8 },
       params: {
         sessionId: "terminal-session-1",
         cols: 80,
         rows: 24,
-        // Downgrading parses the older open request, applying its default.
-        ...(minor === 8 ? { viewer: "presentation" } : {}),
       },
     });
 
@@ -2564,58 +2607,57 @@ describe("WsStreamClient", () => {
       maxBackoffMs: 1_000,
     });
 
-    let capturedBrowserSessionsVersion: {
+    let capturedListVersion: {
       major: number;
       minor: number;
     } | null = null;
-    const browserSessionsSession = client.subscribeWithParamsProvider(
-      "browser.sessions",
+    const listSession = client.subscribeWithParamsProvider(
+      "terminal.plain.subscribeList",
       (onWireVersion) => {
-        capturedBrowserSessionsVersion = onWireVersion;
-        // `browser.sessions@1` addresses by epicId; `@2` by scope - the same
-        // branch the real wrapper (`browser-sessions-stream-client.ts`) takes.
-        return onWireVersion?.major === 1
-          ? { epicId: "epic-1" }
-          : { scope: { kind: "epic" as const, epicId: "epic-1" } };
+        capturedListVersion = onWireVersion;
+        return { scope: { kind: "epic" as const, epicId: "epic-1" } };
       },
     );
 
-    // Host restricts `browser.sessions` to `@1` only (a v1.3.0 host): every
-    // other method keeps the client's own unrestricted manifest, echoed back
+    // Host restricts `terminal.plain.subscribeList` to `@1` only: every other
+    // method keeps the client's own unrestricted manifest, echoed back
     // verbatim, exactly like `completeHandshake` does.
-    completeHandshakeWithMethodOverride(sockets[0].socket, "browser.sessions", {
+    completeHandshakeWithMethodOverride(
+      sockets[0].socket,
+      "terminal.plain.subscribeList",
+      {
+        major: 1,
+        minor: 0,
+        supportedMajors: [1],
+      },
+    );
+    expect(capturedListVersion).toMatchObject({
       major: 1,
       minor: 0,
-      supportedMajors: [1],
     });
-    expect(capturedBrowserSessionsVersion).toMatchObject({
-      major: 1,
-      minor: 0,
-    });
-    browserSessionsSession.close();
+    listSession.close();
 
     // A host that offers both installed majors: the client's own canonical
     // (major 2 at its latest installed minor) is what gets declared, since
     // neither side is older here.
-    let capturedBrowserSessionsBothMajorsVersion: {
+    let capturedListBothMajorsVersion: {
       major: number;
       minor: number;
     } | null = null;
-    const browserSessionsBothMajorsSession = client.subscribeWithParamsProvider(
-      "browser.sessions",
+    const listBothMajorsSession = client.subscribeWithParamsProvider(
+      "terminal.plain.subscribeList",
       (onWireVersion) => {
-        capturedBrowserSessionsBothMajorsVersion = onWireVersion;
-        return onWireVersion?.major === 1
-          ? { epicId: "epic-1" }
-          : { scope: { kind: "epic" as const, epicId: "epic-1" } };
+        capturedListBothMajorsVersion = onWireVersion;
+        return { scope: { kind: "epic" as const, epicId: "epic-1" } };
       },
     );
     completeHandshake(sockets[1].socket);
-    expect(capturedBrowserSessionsBothMajorsVersion).toMatchObject({
+    expect(capturedListBothMajorsVersion).toMatchObject({
       major: 2,
-      minor: hostStreamRpcRegistry["browser.sessions"][2].latestMinor,
+      minor:
+        hostStreamRpcRegistry["terminal.plain.subscribeList"][2].latestMinor,
     });
-    browserSessionsBothMajorsSession.close();
+    listBothMajorsSession.close();
 
     // Same-major MINOR downgrade: `chat.subscribe`'s client canonical is its
     // newest installed minor, but a host that only installs up through

@@ -32,11 +32,13 @@ export function settingsRouteOptions(section: SettingsSectionId) {
 }
 
 /**
- * Module for `kind: "settings"` tabs: the phone's Settings page. A window
- * wider than a phone shows Settings only as the modal and closes this tab
- * (`showSettingsModal` in the tab navigation controller), so it never opens
- * in a window of its own. Singleton; no duplication. Route defaults to the
- * last remembered sub-path, or the general section fallback.
+ * Module for `kind: "settings"` tabs: the phone's Settings page, and the tab
+ * the person opens from the modal ("Open Settings as a tab", marked
+ * `openedAsTab`). A window wider than a phone otherwise shows Settings as the
+ * modal and closes this tab (`showSystemModal` in the tab navigation
+ * controller). It never opens in a window of its own. Singleton; no
+ * duplication. Route defaults to the last remembered sub-path, or the general
+ * section fallback.
  */
 export const settingsTabModule: TabKindModule<"settings", SystemTab> = {
   kind: "settings",

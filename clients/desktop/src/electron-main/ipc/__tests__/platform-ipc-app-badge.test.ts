@@ -83,12 +83,10 @@ vi.mock("../../app/desktop-log-level", () => ({
   setDesktopLogLevel: vi.fn(),
 }));
 vi.mock("@traycer/protocol/config/store", () => ({
-  readFeatureSettings: vi.fn(() => ({ agentRolesEnabled: false })),
   readLogLevels: vi.fn(async () => ({
     cliLogLevel: "info",
     hostLogLevel: "info",
   })),
-  setAgentRolesEnabled: vi.fn(),
   setLogLevel: vi.fn(),
   setLogLevels: vi.fn(),
 }));

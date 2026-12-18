@@ -2,29 +2,46 @@ import {
   use,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type RefObject,
 } from "react";
-import { BotMessageSquare, Hourglass } from "lucide-react";
+import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
-import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
-import { ChatDockChipIcon } from "@/components/chat/chat-dock-compact-strip";
-import { chatDockPillClass } from "@/components/chat/chat-dock-compact-context";
+import {
+  CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
+  CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
+  useChatDockListFit,
+} from "@/components/chat/chat-dock-overlay-list";
+import {
+  ChatDockLineSegment,
+  ChatDockPhoneChip,
+  ChatDockPhoneRowLine,
+  ChatDockPhoneSwitcher,
+} from "@/components/chat/chat-dock-compact-strip";
+import {
+  ChatDockPhoneLineContext,
+  chatDockPillClass,
+} from "@/components/chat/chat-dock-compact-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   courierWorkingLineState,
   courierWorkingLineText,
   type CourierWorkingLineState,
 } from "@/components/courier/courier-bot-doing";
 import { useCourierBotDoing } from "@/components/courier/courier-skin-context";
-import type {
-  CourierWorker,
-  CourierWorkerLists,
+import {
+  NO_WORKER_MODELS,
+  workerModel,
+  type CourierWorker,
+  type CourierWorkerLists,
+  type WorkerModels,
 } from "@/components/courier/courier-worker-lists";
 import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { FAILURE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -32,7 +49,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { displayTitle } from "@/lib/display-title";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { cn } from "@/lib/utils";
-import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -41,6 +57,11 @@ import {
   type WorkerList,
 } from "@/stores/task-bots/working-agents-open-store";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import {
+  courierWorkerSections,
+  workerSegmentId,
+} from "@/components/courier/courier-worker-sections";
+import { WorkerModelsReader } from "@/components/courier/worker-models";
 
 /**
  * The least time one wording of the line stays up, so a turn moving quickly
@@ -64,19 +85,36 @@ export function CourierWorkingLine(props: {
   readonly epicId: string;
   /** The bot's or thread's own chat, whose lists these are. */
   readonly chatId: string;
+  /**
+   * That chat's own agent, which the working list's Stop all stops; `null`
+   * before it is known, when nothing is listed.
+   */
+  readonly self: AgentRow | null;
   readonly workers: CourierWorkerLists;
   /** The chat's own working descendants, each with the host its Stop goes to. */
   readonly stopTargets: ReadonlyArray<AgentRow>;
   /** Whether this chat's own turn is running, or a message is queued to start one. */
   readonly working: boolean;
+  /** Whether the line says what the chat is doing. */
+  readonly stepShown: boolean;
 }) {
   const { epicId, chatId, workers } = props;
   const listId = useId();
+  const phone = useIsMobileViewport();
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  useCardFitsPane(card);
   const open = useWorkerListOpen(epicId, chatId);
+  const { self } = props;
   // The list asked for, while it has workers to list.
   const shownList = open !== null && workers[open].length > 0 ? open : null;
-  const counted = workers.working.length > 0 || workers.failed.length > 0;
-  return (
+  const sections = courierWorkerSections({
+    epicId,
+    chatId,
+    workers,
+    shownList,
+    listId,
+  });
+  const row = (
     // `contents`, so the line, the pill and the list lay out in the row that
     // holds them: the line takes the slack on the left, the pill stands at
     // the right end, and the list takes a line of its own under them.
@@ -88,35 +126,95 @@ export function CourierWorkingLine(props: {
       data-mobile-shell-touch-scope=""
     >
       <div className="pointer-events-none flex min-w-0 flex-1">
-        <CourierWorkingStatus
-          working={props.working}
-          workers={workers.working.length}
-        />
+        {props.stepShown ? (
+          <CourierWorkingStatus
+            working={props.working}
+            workers={workers.working.length}
+          />
+        ) : null}
       </div>
-      {counted ? (
+      {sections.length === 0 ? null : (
         <span className={chatDockPillClass("none")}>
-          <CourierWorkerSegments
+          {/* On a phone, one chip here too. */}
+          {phone ? (
+            <ChatDockPhoneChip sections={sections} wordsShown={false} />
+          ) : (
+            sections.map((section) => (
+              <ChatDockLineSegment
+                key={section.key}
+                section={section}
+                wordsShown={false}
+              />
+            ))
+          )}
+        </span>
+      )}
+      {shownList === null || self === null ? null : (
+        // A card of its own, with the phone's switcher over the two lists at
+        // its top, no taller than the room its pane has left.
+        <div
+          ref={setCard}
+          className="order-last flex max-h-(--row-card-room) basis-full flex-col overflow-hidden rounded-2xl border border-input bg-card"
+        >
+          <ChatDockPhoneSwitcher />
+          <CourierWorkerList
             epicId={epicId}
             chatId={chatId}
-            workers={workers}
-            shownList={shownList}
+            list={shownList}
             listId={listId}
+            workers={workers[shownList]}
+            stopTargets={props.stopTargets}
+            self={self}
+            surface="card"
           />
-        </span>
-      ) : null}
-      {shownList === null ? null : (
-        <CourierWorkerList
-          epicId={epicId}
-          chatId={chatId}
-          list={shownList}
-          listId={listId}
-          workers={workers[shownList]}
-          stopTargets={props.stopTargets}
-          placement="row"
-        />
+        </div>
       )}
     </div>
   );
+  // On a phone the row's one chip opens one list; the switcher reaches the
+  // other.
+  return phone ? (
+    <ChatDockPhoneRowLine sections={sections}>{row}</ChatDockPhoneRowLine>
+  ) : (
+    row
+  );
+}
+
+/** Room kept clear above the row, so its chip is never flush with the pane. */
+const ROW_CARD_TOP_GAP_PX = 8;
+
+/**
+ * Caps the row's card to the room its pane has left once everything else
+ * below the conversation is drawn: with the keyboard up the pane can be under
+ * 200px, and a list as tall as it likes would push the row's chip and the
+ * switcher off the top of the screen. The list scrolls inside the card.
+ */
+function useCardFitsPane(card: HTMLDivElement | null): void {
+  useLayoutEffect(() => {
+    if (card === null) return undefined;
+    const pane = card.closest("[data-chat-pane]");
+    const surfaces = card.closest("[data-chat-lower-surfaces-overlay]");
+    if (pane === null || surfaces === null) return undefined;
+    const fit = (): void => {
+      // Everything the surfaces draw besides this card, which a capped card
+      // does not change.
+      const rest =
+        surfaces.getBoundingClientRect().height -
+        card.getBoundingClientRect().height;
+      const room = pane.clientHeight - rest - ROW_CARD_TOP_GAP_PX;
+      card.style.setProperty(
+        "--row-card-room",
+        `${String(Math.max(0, room))}px`,
+      );
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(pane);
+    observer.observe(surfaces);
+    return () => {
+      observer.disconnect();
+    };
+  }, [card]);
 }
 
 /**
@@ -181,168 +279,10 @@ export function CourierWorkingStatus(props: {
  */
 const STATUS_DOTS_REST_OPACITY = 0.9;
 
-/** The id of the box around a worker segment, for the list's focus return. */
-function workerSegmentId(listId: string, list: WorkerList): string {
-  return `${listId}-${list}`;
-}
-
-/**
- * The chat's worker counts as segments of a pill: one counting the workers
- * working or waiting, one counting those that failed, each absent at zero. A
- * segment opens its list where the dock opens lists, closing whatever list
- * was open; pressed again, or Escape on it, closes it.
- */
-export function CourierWorkerSegments(props: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly workers: CourierWorkerLists;
-  readonly shownList: WorkerList | null;
-  /** The open list's DOM id, shared with `CourierWorkerList`. */
-  readonly listId: string;
-}) {
-  const { epicId, chatId, shownList, listId } = props;
-  const toggle = (list: WorkerList): void => {
-    setWorkerListOpen(epicId, chatId, shownList === list ? null : list);
-  };
-  return (
-    <>
-      <WorkingChip
-        workers={props.workers.working}
-        segmentId={workerSegmentId(listId, "working")}
-        open={shownList === "working"}
-        listId={listId}
-        onToggle={() => {
-          toggle("working");
-        }}
-      />
-      <FailedChip
-        count={props.workers.failed.length}
-        segmentId={workerSegmentId(listId, "failed")}
-        open={shownList === "failed"}
-        listId={listId}
-        onToggle={() => {
-          toggle("failed");
-        }}
-      />
-    </>
-  );
-}
-
-/** Escape on an open segment closes its list and leaves focus on it. */
-function useEscapeClosesOpenSegment(
-  ref: RefObject<HTMLSpanElement | null>,
-  open: boolean,
-  onToggle: () => void,
-): void {
-  useEffect(() => {
-    const node = ref.current;
-    if (node === null || !open) return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      if (useEpicDndStore.getState().activeSource !== null) return;
-      event.preventDefault();
-      onToggle();
-    };
-    node.addEventListener("keydown", onKeyDown);
-    return () => {
-      node.removeEventListener("keydown", onKeyDown);
-    };
-  }, [ref, open, onToggle]);
-}
-
-/** The segment counting the workers working or waiting; none at zero. */
-function WorkingChip({
-  workers,
-  segmentId,
-  open,
-  listId,
-  onToggle,
-}: {
-  readonly workers: ReadonlyArray<CourierWorker>;
-  readonly segmentId: string;
-  readonly open: boolean;
-  readonly listId: string;
-  readonly onToggle: () => void;
-}) {
-  const ref = useRef<HTMLSpanElement | null>(null);
-  useEscapeClosesOpenSegment(ref, open, onToggle);
-  const count = workers.length;
-  if (count === 0) return null;
-  // The icon moves only while a worker is in a turn.
-  const inTurn = workers.some((worker) => worker.activity === "working");
-  return (
-    <span ref={ref} id={segmentId} className={WORKER_SEGMENT_BOX}>
-      <ChatDockCompactChip
-        icon={<ChatDockChipIcon icon={BotMessageSquare} working={inTurn} />}
-        text={`${count}`}
-        working={inTurn}
-        tone="default"
-        lineDeltas={null}
-        awake={false}
-        label={`${count} working`}
-        tooltipLines={{ name: "Workers", detail: `${count} working` }}
-        pulseToken={null}
-        expanded={open}
-        controls={open ? listId : null}
-        variant="segment"
-        testId="courier-workers-chip"
-        onClick={onToggle}
-      />
-    </span>
-  );
-}
-
-/** The segment counting the workers that failed, in the failure tone; none at zero. */
-function FailedChip({
-  count,
-  segmentId,
-  open,
-  listId,
-  onToggle,
-}: {
-  readonly count: number;
-  readonly segmentId: string;
-  readonly open: boolean;
-  readonly listId: string;
-  readonly onToggle: () => void;
-}) {
-  const ref = useRef<HTMLSpanElement | null>(null);
-  useEscapeClosesOpenSegment(ref, open, onToggle);
-  if (count === 0) return null;
-  return (
-    <span ref={ref} id={segmentId} className={WORKER_SEGMENT_BOX}>
-      <ChatDockCompactChip
-        icon={
-          <FAILURE_TONE.Icon
-            className={cn("size-3.5 shrink-0", FAILURE_TONE.className)}
-            aria-hidden
-          />
-        }
-        text={`${count}`}
-        working={false}
-        tone="failure"
-        lineDeltas={null}
-        awake={false}
-        label={`${count} failed`}
-        tooltipLines={{ name: "Workers", detail: `${count} failed` }}
-        pulseToken={null}
-        expanded={open}
-        controls={open ? listId : null}
-        variant="segment"
-        testId="courier-failed-workers-chip"
-        onClick={onToggle}
-      />
-    </span>
-  );
-}
-
-/** A worker segment's box in the pill: it takes the pointer, as the pill does. */
-const WORKER_SEGMENT_BOX = "pointer-events-auto inline-flex shrink-0";
-
 /**
  * The open list. In the dock it fills the frame where a pill's list opens,
- * which draws its outline (`frame`); where the dock is not drawn it is a card
- * of its own on a line under the row (`row`). Escape anywhere in it closes it
+ * which draws its outline; where the dock is not drawn it stands in a card of
+ * its own on a line under the row. Escape anywhere in it closes it
  * and leaves focus on the segment that opened it, in one press: a worker's
  * title shows a tooltip while it holds focus, and the tooltip's own dismissal
  * of the same key does not keep the list open.
@@ -354,12 +294,23 @@ export function CourierWorkerList(props: {
   readonly listId: string;
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly stopTargets: ReadonlyArray<AgentRow>;
-  readonly placement: "frame" | "row";
+  /** The chat's own agent, which Stop all stops together with its workers. */
+  readonly self: AgentRow;
+  /**
+   * What the list is drawn on: the row's own card, or the dock's frame. Stop
+   * all's row is painted as it, so rows scrolling under it do not show.
+   */
+  readonly surface: WorkerListSurface;
 }) {
   const { epicId, chatId, list, listId } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
-  const { doing } = useEpicAgentActivity(epicId);
+  // Under the phone's switcher the list is its selected tab's panel, named by
+  // that tab.
+  const phoneLine = use(ChatDockPhoneLineContext);
+  const tab = phoneLine === null ? null : phoneLine.tab;
+  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
   const listRef = useRef<HTMLDivElement | null>(null);
+  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useEffect(() => {
     const listNode = listRef.current;
     if (listNode === null) return undefined;
@@ -370,10 +321,17 @@ export function CourierWorkerList(props: {
       if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
       setWorkerListOpen(epicId, chatId, null);
-      listNode.ownerDocument
-        .getElementById(workerSegmentId(listId, list))
-        ?.querySelector("button")
-        ?.focus();
+      // Its own segment, or the phone's one chip, which stands for every
+      // list: in the dock, or in the row drawn above the box where the dock
+      // is not.
+      const segment =
+        listNode.ownerDocument.getElementById(workerSegmentId(listId, list)) ??
+        listNode
+          .closest(
+            '[data-testid="chat-lower-dock"], [data-testid="courier-working-line"]',
+          )
+          ?.querySelector("[data-dock-phone-chip]");
+      segment?.querySelector("button")?.focus();
     };
     listNode.addEventListener("keydown", onKeyDown);
     return () => {
@@ -388,37 +346,58 @@ export function CourierWorkerList(props: {
     <div
       ref={listRef}
       id={listId}
-      role="group"
-      aria-label={LIST_NAMES[list]}
+      role={tab === null ? "group" : "tabpanel"}
+      aria-label={tab === null ? LIST_NAMES[list] : undefined}
+      aria-labelledby={tab ?? undefined}
       data-worker-list={list}
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
-      // Capped, so a long list leaves the conversation and the message box
-      // in view and scrolls on its own. One grid whose columns every row
+      // Capped, and in the dock fitted to the room the pane has left, so a
+      // long list leaves the conversation, its chip and the message box in
+      // view and scrolls on its own. One grid whose columns every row
       // shares (each row is a subgrid of it): the harness icon; the title,
-      // taking what is left; the state, as wide as the widest state up to
-      // 40% of the row, so every state starts at one x; and, in the working
-      // list, Stop, whose column is there on every row so the states do not
-      // move when it shows. The outer columns are sized by their content:
-      // a row's own padding counts as a margin on its first and last cells,
-      // and a fixed column would let it run into the gap.
+      // taking what is left; the state, as wide as its widest word
+      // (`StateWords`) and never as what any row says, so every state starts
+      // at one x whatever the states are; and, in the working list, Stop,
+      // right after the state, whose column is there on every row so the
+      // states do not move when it shows. The outer columns are
+      // sized by their content: a row's own padding counts as a margin on its
+      // first and last cells, and a fixed column would let it run into the
+      // gap.
       className={cn(
-        "pointer-events-auto grid max-h-[40vh] content-start gap-x-2.5 overflow-y-auto p-1.25",
-        props.placement === "row" &&
-          "order-last basis-full rounded-2xl border border-input bg-card",
+        // On touch, where a row may take a second line for its model, a
+        // scrollbar that takes room is kept room for while the list does not
+        // scroll, so a list that comes to scroll moves no state. Overlay
+        // scrollbars take no room.
+        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25 pointer-coarse:[scrollbar-gutter:stable]",
+        CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
         list === "working"
-          ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
-          : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
+          ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]"
+          : "grid-cols-[auto_minmax(0,1fr)_auto]",
       )}
     >
+      {/* Each list's opening is its own read. */}
+      <WorkerModelsReader
+        key={list}
+        epicId={epicId}
+        workers={props.workers}
+        onModels={setModels}
+      />
+      {list === "working" ? (
+        <WorkersStopAll
+          epicId={epicId}
+          self={props.self}
+          surface={props.surface}
+        />
+      ) : null}
       {props.workers.map((worker) => (
         <CourierWorkerRow
           key={worker.id}
           epicId={epicId}
           worker={worker}
           list={list}
-          doing={doing.get(worker.id) ?? null}
+          model={workerModel(models, worker)}
           stopTarget={
             list === "working"
               ? (props.stopTargets.find((agent) => agent.id === worker.id) ??
@@ -431,6 +410,56 @@ export function CourierWorkerList(props: {
     </div>
   );
 }
+
+/**
+ * The working list's Stop all, at the top right of the open list as every
+ * open list's actions are. It is the Stop all a chat's own agent row has
+ * always had (`ActiveAgentsPanel`): one stop of the chat and everything under
+ * it, which its host walks and holds to its own rules. Its tooltip says so.
+ *
+ * On touch it has a row of its own, a finger high, and a clear band under
+ * that row: a phone moves a tap that lands on nothing onto the nearest
+ * control, so a tap on the top of the first worker's row must not find Stop
+ * all within reach.
+ *
+ * Its row stays at the top while the list scrolls, painted as the list's
+ * surface, so a list scrolled part of the way never shows it cut by the top
+ * edge.
+ */
+function WorkersStopAll(props: {
+  readonly epicId: string;
+  readonly self: AgentRow;
+  readonly surface: WorkerListSurface;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "sticky top-0 z-10 col-span-full flex items-center justify-end pointer-coarse:min-h-[calc(44px+0.75rem)] pointer-coarse:pb-3",
+        STOP_ALL_SURFACE[props.surface],
+      )}
+      data-testid="courier-workers-stop-all-row"
+    >
+      <AgentStopButton
+        epicId={props.epicId}
+        agentId={props.self.id}
+        hostId={props.self.hostId}
+        label="Stop all"
+        iconOnly={false}
+        scope="this bot and its workers"
+        testId="courier-workers-stop-all"
+      />
+    </div>
+  );
+}
+
+export type WorkerListSurface = "card" | "dock";
+
+/** Stop all's row painted as each surface the list is drawn on. */
+const STOP_ALL_SURFACE: Readonly<Record<WorkerListSurface, string>> = {
+  card: "bg-card",
+  // The dock frame's own fill (`DOCK_FRAME_CLASS`): the canvas under a tint.
+  dock: "isolate bg-canvas before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3",
+};
 
 interface HeldLine {
   /** `null` while the line has nothing to say. */
@@ -496,8 +525,8 @@ function CourierWorkerRow(props: {
   readonly epicId: string;
   readonly worker: CourierWorker;
   readonly list: WorkerList;
-  /** The line its host reports for the tool it is running, if any. */
-  readonly doing: string | null;
+  /** The model it runs, by name, once its host has said; else `null`. */
+  readonly model: string | null;
   /**
    * The worker as this chat could always stop it, with the host its Stop goes
    * to; `null` draws no Stop.
@@ -507,20 +536,41 @@ function CourierWorkerRow(props: {
 }) {
   const { epicId, worker, list, stopTarget } = props;
   const name = displayTitle(worker.title, "agent");
+  const press = useRowPress();
   return (
     // A row of the list's shared columns. Every cell is at least the row's
     // height and centres its content in it, and the row aligns them at the
-    // top: with a mouse a row is one line of one height. On touch, where no
-    // tooltip can hold the rest, the title and the state may each take two
-    // lines; the row grows to its tallest, never over the next row, and the
-    // icon, both first lines and Stop stay level. A touch row is at least 44px
+    // top: with a mouse a row is one line of one height. On touch the title
+    // is one line with the model on a line under it, and the state may take
+    // two lines; the row grows to its tallest, never over the next row, and
+    // the icon, both first lines and Stop stay level. A touch row is at least 44px
     // and its first line sits in the middle of that, so the 44px a finger gets
     // around its title and its Stop stays inside it: a tap never reaches the
     // next row's worker.
+    //
+    // A press on the row's open area (anything but its title and Stop) opens
+    // the worker, as its title does: see `useRowPress` for what counts as one.
+    // It is a pointer's shortcut to the title: the title stays the row's one
+    // control for the keyboard and a screen reader, which is why the row
+    // itself takes no role, and while the title holds keyboard focus the row
+    // lights up as it does under the pointer.
     <div
-      className="group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5"
+      role="presentation"
+      className={cn(
+        "group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5 has-[[data-worker-open]:focus-visible]:bg-foreground/5",
+        worker.pendingMove ? undefined : "cursor-pointer",
+      )}
       data-testid="courier-worker-row"
       data-worker-state={workerState(worker, list)}
+      onPointerDown={press.onPointerDown}
+      onPointerUp={press.onPointerUp}
+      onPointerCancel={press.onPointerCancel}
+      onClick={(event) => {
+        if (!press.isRowPress(event)) return;
+        // A worker whose chat is still being moved cannot be opened yet.
+        if (worker.pendingMove) return;
+        props.onOpenWorker(worker);
+      }}
     >
       <span className={ROW_CELL}>
         <WorkerHarnessIcon harnessId={worker.harnessId} />
@@ -528,7 +578,8 @@ function CourierWorkerRow(props: {
       <span
         className={cn(
           ROW_CELL,
-          "min-w-0 pointer-coarse:items-start",
+          // On touch the model takes a line of its own under the name.
+          "min-w-0 pointer-coarse:flex-col pointer-coarse:items-start",
           TOUCH_TITLE_PAD,
         )}
       >
@@ -552,7 +603,7 @@ function CourierWorkerRow(props: {
         >
           {worker.pendingMove ? (
             <span
-              className="flex max-w-full min-w-0"
+              className="flex max-w-full min-w-0 shrink-0"
               data-testid="courier-worker-pending-title"
             >
               {workerTitleButton(name, true, () => {
@@ -567,30 +618,50 @@ function CourierWorkerRow(props: {
             })
           )}
         </TooltipWrapper>
+        {/* Its model after it, in quieter text, cut and then gone before the
+            name is cut. */}
+        {props.model === null ? null : <WorkerModelText model={props.model} />}
       </span>
-      <WorkerStateText worker={worker} list={list} doing={props.doing} />
+      <WorkerStateText worker={worker} list={list} />
       {list === "working" ? (
-        <span className={ROW_CELL}>
-          {stopTarget === null ? null : (
-            <span className="flex opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
-              <AgentStopButton
-                epicId={epicId}
-                agentId={stopTarget.id}
-                hostId={stopTarget.hostId}
-                label="Stop"
-                iconOnly
-                testId={undefined}
-              />
-            </span>
-          )}
-        </span>
+        <WorkerStopCell epicId={epicId} stopTarget={stopTarget} />
       ) : null}
     </div>
   );
 }
 
 /**
- * The worker's title, opening its chat. One line (two on touch), cut with an
+ * The working list's last cell: the worker's Stop, or nothing where this chat
+ * could not always stop it. Stop's cell is Stop's, at its full height, also
+ * while Stop is disabled waiting on its reply (a disabled button takes no
+ * pointer, so a second press would land here): a press in it never opens the
+ * worker.
+ */
+function WorkerStopCell(props: {
+  readonly epicId: string;
+  readonly stopTarget: AgentRow | null;
+}): ReactNode {
+  const { stopTarget } = props;
+  if (stopTarget === null) return <span className={ROW_CELL} />;
+  return (
+    <span className={ROW_CELL} data-row-control="">
+      <span className="flex opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
+        <AgentStopButton
+          epicId={props.epicId}
+          agentId={stopTarget.id}
+          hostId={stopTarget.hostId}
+          label="Stop"
+          iconOnly
+          scope={null}
+          testId={undefined}
+        />
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The worker's title, opening its chat. One line, cut with an
  * ellipsis where it runs out of room; the whole name is its tooltip and what a
  * screen reader reads.
  */
@@ -604,15 +675,130 @@ function workerTitleButton(
       type="button"
       variant="ghost"
       size="inline-xs"
-      className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
+      className="max-w-full min-w-0 shrink-0 justify-start"
       disabled={disabled}
       onClick={onOpen}
+      data-worker-open=""
     >
-      <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-        {name}
-      </span>
+      <span className="truncate">{name}</span>
     </Button>
   );
+}
+
+/**
+ * The worker's model, in the state column's quiet text.
+ *
+ * With a mouse it follows the name on its line. The name does not shrink for
+ * it: it takes the room the name leaves, cut with an ellipsis, and where that
+ * room is under a few characters it is not shown at all. Its box is one line
+ * high and clips: the text wraps onto a second line there, past an empty
+ * anchor on the first, rather than show a sliver. Its gap sits inside that
+ * box, so once it is gone the name may use the whole cell. Its 1px padding
+ * matches the title button's border, so the two lines of text sit level.
+ *
+ * On touch, where the name has one line and no tooltip, it has a line of its
+ * own under the name, as wide as the cell and cut with an ellipsis, so every
+ * worker's model shows; its 1px inset matches the name's under the button's
+ * border.
+ */
+function WorkerModelText(props: { readonly model: string }): ReactNode {
+  return (
+    <span className="flex h-[calc(1rem+2px)] min-w-0 flex-wrap gap-y-2 overflow-hidden py-px pointer-coarse:h-auto pointer-coarse:max-w-full pointer-coarse:px-px pointer-coarse:py-0">
+      <span className="h-4 w-0 pointer-coarse:hidden" aria-hidden />
+      <span
+        className="ml-1.5 h-4 max-w-max min-w-10 flex-1 basis-0 truncate text-ui-xs text-muted-foreground pointer-coarse:ml-0 pointer-coarse:min-w-0 pointer-coarse:basis-auto"
+        data-testid="courier-worker-model"
+      >
+        {props.model}
+      </span>
+    </span>
+  );
+}
+
+/** What a press on a worker's row is not the row's own on. */
+const ROW_CONTROL_SELECTOR =
+  "button, a, input, [role='button'], [data-row-control]";
+
+/**
+ * How far a mouse or a pen may move between press and release and still
+ * click a row.
+ */
+const ROW_PRESS_SLOP_PX = 4;
+
+/**
+ * Whether a pointer event on a worker's row is on the row's open area: inside
+ * the row's own DOM (not bubbled through React from something portalled out
+ * of it), not on a control or Stop's cell, and not under an open tooltip. The
+ * app lets a click through a tooltip to what it covers, and a tooltip hangs
+ * over the row above; a press aimed at the hint does not open that row.
+ */
+function onRowOpenArea(event: ReactPointerEvent<HTMLDivElement>): boolean {
+  const { target } = event;
+  if (!(target instanceof Element)) return false;
+  if (!event.currentTarget.contains(target)) return false;
+  if (target.closest(ROW_CONTROL_SELECTOR) !== null) return false;
+  return !underOpenTooltip(target.ownerDocument, event.clientX, event.clientY);
+}
+
+function underOpenTooltip(doc: Document, x: number, y: number): boolean {
+  for (const tooltip of doc.querySelectorAll('[data-slot="tooltip-content"]')) {
+    const box = tooltip.getBoundingClientRect();
+    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Decides a row's open on the press, not on the click: a click lands on the
+ * nearest element both its press and its release were in, so a press that
+ * began on Stop and was let go of on the row, or a drag across the row's
+ * text, would otherwise arrive as a click on the row. The row opens only for
+ * a primary press that began on its open area and was let go of there, with
+ * a mouse that stayed within {@link ROW_PRESS_SLOP_PX} (a finger that moves
+ * further is a scroll, which the browser cancels). A click with no press of
+ * its own (the keyboard, on the title) is never the row's.
+ */
+function useRowPress(): {
+  readonly onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  readonly onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  readonly onPointerCancel: () => void;
+  readonly isRowPress: (event: MouseEvent<HTMLDivElement>) => boolean;
+} {
+  const pressRef = useRef<{
+    readonly x: number;
+    readonly y: number;
+    readonly mouse: boolean;
+  } | null>(null);
+  return {
+    onPointerDown: (event) => {
+      pressRef.current =
+        event.button === 0 && onRowOpenArea(event)
+          ? {
+              x: event.clientX,
+              y: event.clientY,
+              mouse: event.pointerType !== "touch",
+            }
+          : null;
+    },
+    onPointerUp: (event) => {
+      if (!onRowOpenArea(event)) pressRef.current = null;
+    },
+    onPointerCancel: () => {
+      pressRef.current = null;
+    },
+    isRowPress: (event) => {
+      const press = pressRef.current;
+      pressRef.current = null;
+      if (press === null) return false;
+      if (!press.mouse) return true;
+      return (
+        Math.hypot(event.clientX - press.x, event.clientY - press.y) <=
+        ROW_PRESS_SLOP_PX
+      );
+    },
+  };
 }
 
 /**
@@ -664,13 +850,13 @@ const STATE_CELL = cn(
 
 /**
  * What a row says of its worker, in the state column: in the working list,
- * typing dots and the line its host reports (else "Working") while it is in a
- * turn, else "Waiting"; in the failed list, "Failed".
+ * typing dots and "Working" while it is in a turn, else "Waiting"; in the
+ * failed list, "Failed". Never the step a worker is on: only a bot's own line
+ * names that.
  */
 function WorkerStateText(props: {
   readonly worker: CourierWorker;
   readonly list: WorkerList;
-  readonly doing: string | null;
 }) {
   const state = workerState(props.worker, props.list);
   if (state === "failed") {
@@ -686,11 +872,12 @@ function WorkerStateText(props: {
         {/* Where a working row's typing dots stand, so its word lines up
             with theirs. */}
         <span className={cn(TYPING_DOTS_WIDTH, "shrink-0")} aria-hidden />
-        <small className="min-w-0 truncate text-ui-xs">Waiting</small>
+        <StateWords>
+          <small className={STATE_WORDS}>Waiting</small>
+        </StateWords>
       </span>
     );
   }
-  const doing = props.doing ?? "Working";
   return (
     <span className={cn(STATE_CELL, "gap-1.5 text-muted-foreground")}>
       <span className="flex h-4 shrink-0 items-center">
@@ -700,21 +887,30 @@ function WorkerStateText(props: {
           variant="typing"
         />
       </span>
-      <TooltipWrapper
-        label={doing}
-        side="top"
-        sideOffset={undefined}
-        align="start"
-      >
-        {/* Wraps to two lines on touch, where the tooltip that holds the
-            rest cannot open, then is cut. */}
-        <small className="min-w-0 flex-1 truncate text-ui-xs pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
-          {doing}
-        </small>
-      </TooltipWrapper>
+      <StateWords>
+        <small className={STATE_WORDS}>Working</small>
+      </StateWords>
     </span>
   );
 }
+
+/**
+ * The state's words, in a box as wide as the wider of the two words the
+ * working list says ("Working", "Waiting") and no wider: the shown word
+ * counts for no width (`contain: inline-size`), so the column keeps one width
+ * whichever word its rows say. The two words are drawn invisibly by the box's
+ * own pseudo-elements, so they are no text of the row.
+ */
+function StateWords(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <span className="grid min-w-0 flex-1 text-ui-xs before:invisible before:col-start-1 before:row-start-1 before:h-0 before:content-['Working'] after:invisible after:col-start-1 after:row-start-1 after:h-0 after:content-['Waiting']">
+      {props.children}
+    </span>
+  );
+}
+
+const STATE_WORDS =
+  "col-start-1 row-start-1 min-w-0 truncate text-ui-xs [contain:inline-size]";
 
 function workerState(
   worker: CourierWorker,

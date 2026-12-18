@@ -97,10 +97,8 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => activeHostIdRef.value,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The notification streams belong to the local computer. Drive their owner
+// through the same fixture as the notification resolver.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => activeHostIdRef.value,
   useNotificationResolveHost: () => ({
@@ -846,11 +844,6 @@ describe("notification desktop-pass design corrections", () => {
           { kind: "ids", ids: ["blocking-unread"] },
         );
       });
-      expect(
-        hostRequestMock.mock.calls.some(
-          (call) => call[0] === "host.notifications.resolve",
-        ),
-      ).toBe(false);
 
       // Notification consumption never changes the underlying prompt state.
       const stillPending =
@@ -1026,6 +1019,58 @@ describe("notification desktop-pass design corrections", () => {
         document.querySelector('[data-slot="tooltip-content"]'),
       ).toBeNull();
       restore();
+    });
+
+    it("mounts no tooltip on a clipped notification body", async () => {
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.getAttribute("data-testid") === "notification-body"
+            ? 48
+            : 0;
+        },
+      });
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.getAttribute("data-testid") === "notification-body"
+            ? 32
+            : 0;
+        },
+      });
+      try {
+        applyHostSnapshot(
+          [hostDone("clipped-body", Date.now(), null, "Give/Take Control")],
+          { unreadCount: 1, attentionCount: 0 },
+        );
+        renderPopoverRouter(noopFilterMenuOpenChange);
+
+        const body = await screen.findByTestId("notification-body");
+        vi.useFakeTimers();
+        fireEvent.pointerMove(body);
+        fireEvent.focus(body);
+        fireEvent.mouseEnter(body);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+        });
+        expect(
+          screen.queryByRole("tooltip", { name: body.textContent }),
+        ).toBeNull();
+        expect(
+          document.querySelector('[data-slot="tooltip-content"]'),
+        ).toBeNull();
+      } finally {
+        vi.useRealTimers();
+        Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+          configurable: true,
+          get: () => 0,
+        });
+        Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+          configurable: true,
+          get: () => 0,
+        });
+      }
     });
   });
 

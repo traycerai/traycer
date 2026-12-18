@@ -158,6 +158,7 @@ function renderSwitcher(input: {
   readonly selected: HostScopeOption;
   readonly action: HostSwitcherAction;
   readonly intent: HostPickIntent;
+  readonly browseAll?: boolean;
 }): void {
   render(
     <HostSwitcher
@@ -165,7 +166,6 @@ function renderSwitcher(input: {
       inertExceptHostId={null}
       hosts={input.hosts}
       selected={input.selected}
-      activeHostId={PERSONAL.hostId}
       onSelect={onSelect}
       action={input.action}
       surface="field"
@@ -182,14 +182,20 @@ function renderSwitcher(input: {
     />,
   );
   fireEvent.click(screen.getByTestId("settings-host-switcher"));
+  const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+  if (input.browseAll !== false && browse !== null) fireEvent.click(browse);
 }
 
 function row(hostId: string): HTMLElement {
   return screen.getByTestId(`settings-host-switcher-option-${hostId}`);
 }
 
-describe("<HostSwitcher /> sandbox grouping", () => {
-  it("lists personal hosts, then the user's sandboxes in their own group, and never a burst sandbox in a picker", () => {
+vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
+  useRefreshHostDirectoryOnOpen: () => undefined,
+}));
+
+describe("<HostSwitcher /> sandbox choices", () => {
+  it("shows permitted personal and sandbox rows in one flat list, and never an unconfirmed or burst sandbox", () => {
     renderSwitcher({
       hosts: [PERSONAL, AWAKE, BURST, UNKNOWN_BURST],
       selected: PERSONAL,
@@ -197,10 +203,8 @@ describe("<HostSwitcher /> sandbox grouping", () => {
       intent: "bind",
     });
 
-    expect(screen.getByText("Host")).toBeDefined();
-    const group = screen.getByTestId("settings-host-switcher-sandboxes");
-    expect(group.contains(row("sbx-awake"))).toBe(true);
-    expect(group.contains(row("laptop"))).toBe(false);
+    expect(screen.getByTestId("settings-host-switcher-list")).toBeDefined();
+    expect(row("sbx-awake")).toBeDefined();
     expect(row("laptop")).toBeDefined();
 
     // A burst sandbox is for one agent's task: never offered here. A sandbox
@@ -213,7 +217,9 @@ describe("<HostSwitcher /> sandbox grouping", () => {
       screen.queryByTestId("settings-host-switcher-option-sbx-unknown"),
     ).toBeNull();
     expect(
-      screen.queryByTestId("settings-host-switcher-agent-sandboxes"),
+      document.querySelector(
+        '[data-testid^="settings-host-switcher-agent-sandboxes"]',
+      ),
     ).toBeNull();
   });
 
@@ -224,35 +230,43 @@ describe("<HostSwitcher /> sandbox grouping", () => {
       action: PICKER_ACTION,
       intent: "bind",
     });
-    expect(
-      screen
-        .getByTestId("settings-host-switcher-sandboxes")
-        .contains(row("sbx-burst")),
-    ).toBe(true);
+    expect(row("sbx-burst")).toBeDefined();
   });
 
-  it("shows the host list's burst sandboxes in a sub-group that starts collapsed", () => {
+  it("keeps burst sandboxes searchable outside the opening shortlist", () => {
+    const otherComputers = Array.from({ length: 4 }, (_, index) =>
+      hostScopeOptionFixture({
+        hostId: `catalog-${index}`,
+        name: `Catalog ${index}`,
+        isLocalMachine: false,
+        isActive: false,
+      }),
+    );
     renderSwitcher({
-      hosts: [PERSONAL, AWAKE, BURST],
+      hosts: [PERSONAL, ...otherComputers, AWAKE, BURST],
       selected: PERSONAL,
       action: HOST_LIST_ACTION,
       intent: "view",
+      browseAll: false,
     });
 
-    const agentGroup = screen.getByTestId(
-      "settings-host-switcher-agent-sandboxes",
-    );
-    expect(agentGroup.textContent).toContain("Agent sandboxes");
+    expect(row("laptop")).toBeDefined();
     expect(
       screen.queryByTestId("settings-host-switcher-option-sbx-burst"),
     ).toBeNull();
-    // The user's own sandbox is open by default.
-    expect(row("sbx-awake")).toBeDefined();
+    const search = screen.getByRole("combobox", { name: "Search hosts" });
+    fireEvent.change(search, { target: { value: "Task box" } });
 
-    fireEvent.click(
-      screen.getByTestId("settings-host-switcher-agent-sandboxes-toggle"),
-    );
-    expect(agentGroup.contains(row("sbx-burst"))).toBe(true);
+    expect(row("sbx-burst")).toBeDefined();
+    expect(row("sbx-burst").textContent).toContain("Task box");
+    expect(
+      screen.queryByTestId("settings-host-switcher-option-laptop"),
+    ).toBeNull();
+    expect(
+      document.querySelector(
+        '[data-testid^="settings-host-switcher-agent-sandboxes"]',
+      ),
+    ).toBeNull();
   });
 });
 
@@ -445,12 +459,13 @@ describe("<HostSwitcher /> a sandbox no host row stands for", () => {
           environmentId: "env_1",
         }),
       ],
+      sandboxListFailed: false,
       nowMs: 0,
     });
     return [PERSONAL, ...built];
   }
 
-  it("lists a failed sandbox the registry and directory do not list, by name, in the host list's sandboxes group", () => {
+  it("lists a failed sandbox the registry and directory do not list by name in Browse", () => {
     renderSwitcher({
       hosts: hostsWithBrokenBox(),
       selected: PERSONAL,
@@ -458,9 +473,7 @@ describe("<HostSwitcher /> a sandbox no host row stands for", () => {
       intent: "view",
     });
 
-    const group = screen.getByTestId("settings-host-switcher-sandboxes");
     const brokenRow = row("sbx-never-enrolled");
-    expect(group.contains(brokenRow)).toBe(true);
     expect(brokenRow.textContent).toContain("Broken box");
   });
 

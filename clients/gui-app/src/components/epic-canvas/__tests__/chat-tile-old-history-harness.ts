@@ -10,8 +10,7 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatQueuedItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatOldHistory,
-  ChatRecordSummaryV110,
-  ChatRecordSummaryV17,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { TurnCheckpointManifest } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import {
@@ -66,8 +65,7 @@ export function publishBot(
 ): void {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected live epic handle");
-  const record: ChatRecordSummaryV17 &
-    Pick<ChatRecordSummaryV110, "chatKind" | "oldHistory"> = {
+  const record: CompatibleChatRecordSummary = {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: "owner-1",
     originHostId: laneHostId(),
@@ -86,6 +84,7 @@ export function publishBot(
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     chatKind: "bot",
     ...(oldHistory === undefined ? {} : { oldHistory }),
   };
@@ -212,6 +211,9 @@ export async function openTile(
   oldHistory: ChatOldHistory | undefined,
   options: { readonly newMessage: boolean; readonly render: () => void },
 ): Promise<void> {
+  if (oldHistory === undefined || oldHistory.state === "unavailable") {
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
+  }
   options.render();
   await waitFor(() => {
     expect(
@@ -232,7 +234,7 @@ export async function openTile(
 /** The menu trigger of the person's first message, or `null` while it offers none. */
 export function messageMenuTrigger(messageId: string): HTMLElement | null {
   const row = document.querySelector<HTMLElement>(
-    `[data-message-id="${messageId}"]`,
+    `[data-message-id="${messageId}"][data-row-key]`,
   );
   return row === null
     ? null

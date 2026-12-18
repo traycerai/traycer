@@ -22,6 +22,7 @@ import {
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { DEFAULT_BROWSER_TILE_URL } from "@/stores/epics/canvas/tile-schema/browser-tile";
 
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
@@ -296,6 +297,55 @@ describe("useLandingBrowserOpenTab", () => {
     expect(ref.titleSource).toBe("default");
     // The default title falls back to the url while the page has no title.
     expect(ref.name).toBe("about:blank");
+  });
+
+  it("opens on the accepted remote desktop window and adds the ref it placed", async () => {
+    const placed = {
+      ok: true as const,
+      placement: "placed" as const,
+      sessionId: "window-minted-session",
+      tabId: "window-minted-tab",
+      handoffToken: null,
+    };
+    const openTab = vi.fn(() => Promise.reject(new Error("must not be used")));
+    const openTabOnWindow = vi.fn(() => Promise.resolve(placed));
+    const onOpened = vi.fn();
+    const { result } = renderOpener({
+      sessions: sessionsState({
+        remoteDesktopAcceptance: {
+          desktopWindowId: "win-1",
+          accepted: true,
+          refusalReason: null,
+        },
+        openTab,
+        openTabOnWindow,
+      }),
+      onOpened,
+    });
+
+    act(() => {
+      result.current.open({ placeholderInstanceId: null });
+    });
+    await waitFor(() => {
+      expect(onOpened).toHaveBeenCalledTimes(1);
+    });
+
+    expect(openTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      DEFAULT_BROWSER_TILE_URL,
+      "win-1",
+    );
+    expect(openTab).not.toHaveBeenCalled();
+    expect(onOpened).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "browser",
+        hostId: HOST_ID,
+        sessionId: "window-minted-session",
+        tabId: "window-minted-tab",
+      }),
+      { placeholderInstanceId: null },
+    );
   });
 
   // One mutation per device: the chord and the chooser share the mutation key,

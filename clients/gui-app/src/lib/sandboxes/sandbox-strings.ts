@@ -32,6 +32,8 @@ import {
  */
 export const CONSEQUENCES_WORDING_VERSION = 4;
 
+export const WAITING_FOR_CAPACITY = "Waiting for capacity";
+
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
 
@@ -138,7 +140,6 @@ export function sandboxDefiningLine(): string {
 }
 
 export const YOURS_GROUP_LABEL = "Yours";
-export const SANDBOXES_YOU_STARTED_LABEL = "Sandboxes you started";
 export const IN_THIS_TASK_LABEL = "In this task";
 export const MANAGE_SANDBOXES_IN_SETTINGS = "Manage sandboxes in Settings";
 
@@ -235,6 +236,8 @@ export function costLine(
   return `${awakePriceDollars(priceMcPerHour, offer)} an hour while awake · ${usesCreditsClause(configuration)}`;
 }
 
+export const UNPRICED_AWAKE_RATE = "Billed by the hour while awake";
+
 /**
  * The cost line where this server prices no shape: what it costs is said
  * on the created sandbox's own row.
@@ -242,7 +245,7 @@ export function costLine(
 export function unpricedCostLine(
   configuration: SandboxConfigurationCopy,
 ): string {
-  return `Billed by the hour while awake · ${usesCreditsClause(configuration)}`;
+  return `${UNPRICED_AWAKE_RATE} · ${usesCreditsClause(configuration)}`;
 }
 
 /** Under this, a rate or a cost reads `under $0.01`, never a rounded zero. */
@@ -506,9 +509,6 @@ export const SANDBOXES_CANT_BE_CREATED =
 /** The sandbox catalogue read failed: the New rows and the Start a sandbox press. */
 export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
 
-/** The workspace slot of a sandbox that starts empty. */
-export const EMPTY_SANDBOX = "Empty sandbox";
-
 // ── Shape sheet ───────────────────────────────────────────────────────────
 
 export const SHAPE_SHEET_DESCRIPTION =
@@ -711,8 +711,8 @@ export function stoppedSandboxLine(
   return `Stopped ${name}. ${returnedSandboxMessageLine(savedInDrafts)}`;
 }
 /** A Stop on a task with no chat: its composer isn't on screen. */
-export function stoppedAddAgentLine(name: string): string {
-  return `Stopped ${name}. Your message wasn't sent; it's in Add agent.`;
+export function stoppedAddBotLine(name: string): string {
+  return `Stopped ${name}. Your message wasn't sent; it's in Add bot.`;
 }
 export function returnedSandboxMessageLine(savedInDrafts: boolean): string {
   return `Your message wasn't sent; ${savedInDrafts ? "it's saved in your drafts." : "it's back in the composer."}`;
@@ -723,7 +723,7 @@ export function restedDraftLine(restingLine: string): string {
 }
 /** A task with no chat, whose message waits in a composer that isn't on screen. */
 export function restedTaskMessageLine(name: string, stopped: boolean): string {
-  return `${name} is ${stopped ? "stopped" : "suspended"}. Your message wasn't sent; it's in Add agent.`;
+  return `${name} is ${stopped ? "stopped" : "suspended"}. Your message wasn't sent; it's in Add bot.`;
 }
 export function couldntStopLine(name: string): string {
   return `Couldn't stop ${name}`;

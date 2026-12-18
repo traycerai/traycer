@@ -225,7 +225,9 @@ const RESTORE: ChatRestoreContextValue = {
 };
 
 function renderDock(withChip: boolean): void {
-  const lead = withChip ? null : { status: null, segments: null, list: null };
+  const lead = withChip
+    ? null
+    : { status: null, workerSections: [], list: null };
   render(
     <TooltipProvider delayDuration={0}>
       <ChatDockRowLeadContext value={lead}>
@@ -267,18 +269,15 @@ function renderDock(withChip: boolean): void {
             backgroundSessionStopPending={false}
             activeTurnStatus={null}
             canAct={false}
-            queueResumeRequested={false}
-            queueKeepPausedRequested={false}
             readOnly
             editingQueueItemId={null}
             topSpacing="normal"
             scrollRegionMaxHeightClass="max-h-96"
-            onQueuePause={() => null}
-            onQueueResume={() => null}
             onQueueEdit={() => undefined}
             onQueueCancel={() => undefined}
             onQueueAbortSteer={() => undefined}
             onQueueReorder={() => undefined}
+            onQueueLegacyResume={null}
             onQueueSteerNow={() => undefined}
             onBackgroundItemClick={() => undefined}
             onBackgroundItemStop={() => null}

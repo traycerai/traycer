@@ -1,5 +1,10 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
@@ -166,6 +171,50 @@ export function dispatchCaptured(first: Renderer) {
   return dispatched.messageId;
 }
 
+/** The host withdraws the opening `messageId` before it started, handing `restore` back. */
+export function withdrawOpening(
+  renderer: Renderer,
+  messageId: string,
+  restore: JsonContent,
+): void {
+  renderer.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "withdrawn",
+        code: "MESSAGE_START_INTERRUPTED",
+        reason: "The opening message was not sent. Retry when ready.",
+        missingHashes: [],
+        restore: { content: restore },
+        restoreClaimed: false,
+      },
+      worktreeIntent: null,
+    },
+  });
+}
+
+/** The host's `setup.failed` for `messageId`, in a workspace. */
+export function setupFailedEvent(messageId: string): ChatEvent {
+  return {
+    eventId: `setup-failed-${messageId}`,
+    type: "setup.failed",
+    timestamp: 5,
+    clientActionId: null,
+    actor: null,
+    message: null,
+    turnId: null,
+    messageId,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "error",
+    metadata: { workspacePath: "/repo", setupExitCode: 2 },
+  };
+}
+
 export function holdComposerProjections(
   main: DesktopStateTestMain,
   windowId: string,
@@ -214,6 +263,7 @@ export function holdComposerProjections(
  * returned `emitDelete` is the stream's delete frame.
  */
 export function mountEchoHost(renderer: Renderer, hostId: string) {
+  const deletes: string[] = [];
   const upserts: DraftWrite[] = [];
   const revisions = new Map<string, number>();
   const subscribed = Promise.withResolvers<void>();
@@ -251,8 +301,10 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
           };
           return Promise.resolve({ draft: document });
         }
-        if (method === "drafts.delete")
+        if (method === "drafts.delete") {
+          deletes.push((params as { draftId: string }).draftId);
           return Promise.resolve({ deleted: true });
+        }
         return Promise.reject(new Error(`unexpected ${String(method)}`));
       },
     }) as never,
@@ -262,6 +314,7 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
   return {
     session,
     upserts,
+    deletes,
     subscribed: subscribed.promise,
     emitDelete: (draftId: string, revision: number) => {
       revisions.set(draftId, revision);
@@ -283,4 +336,62 @@ export function parkComposerProjection(
   const held = holdComposerProjections(main, windowId);
   held.hold();
   return () => held.release();
+}
+
+/**
+ * Makes main publish an authoritative projection of the drafts record to every
+ * other window: a second window authors an edit of an unrelated chat's draft.
+ * Nothing about the slot the caller restores into changes.
+ */
+export async function publishDraftProjection(
+  harness: {
+    openRenderer: (
+      main: DesktopStateTestMain,
+      ledger: LandingSendsTestMain,
+      windowId: string,
+    ) => Promise<Renderer>;
+  },
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  windowId: string,
+): Promise<void> {
+  const other = await harness.openRenderer(main, ledger, windowId);
+  const elsewhere = { epicId: identity.epicId, chatId: "unrelated-chat" };
+  other.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(elsewhere, composerDoc("unrelated"), null);
+  other.composer.recordComposerAuthoredEdit(elsewhere);
+  await main.flush();
+}
+
+export interface SavedComposerState {
+  readonly drafts: Record<string, string | undefined>;
+  readonly draftSlotsByAddress: Record<
+    string,
+    { draftId: string; used: boolean; released?: boolean } | undefined
+  >;
+}
+
+/** The composer record state main has saved, once main has written what it holds. */
+export async function savedComposerState(main: {
+  flush: () => Promise<void>;
+  directory: string;
+}): Promise<SavedComposerState> {
+  await main.flush();
+  const record = JSON.parse(
+    await readFile(
+      join(main.directory, "composer-drafts-by-task.json"),
+      "utf8",
+    ),
+  ) as { body: { state: SavedComposerState } };
+  return record.body.state;
+}
+
+/** The lease main's saved composer record holds for the test's chat. */
+export async function savedLease(
+  main: Parameters<typeof savedComposerState>[0],
+) {
+  return (await savedComposerState(main)).draftSlotsByAddress[
+    chatDraftKey(address)
+  ];
 }

@@ -8,7 +8,7 @@ import {
 import { Globe, TerminalSquare } from "lucide-react";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { cn } from "@/lib/utils";
 
@@ -113,8 +113,8 @@ export function LandingNewTabChooser(
   // `Ctrl+Shift+…` off a Mac, and either can be rebound or unbound entirely -
   // so a literal is wrong for most readers and goes stale for the rest. The
   // line's shape stays the same; only the literal symbols were wrong.
-  const terminalChord = useBindingForAction("app.terminal.new");
-  const browserChord = useBindingForAction("app.browser.new");
+  const terminalChord = useShownChord("app.terminal.new");
+  const browserChord = useShownChord("app.browser.new");
   const shortcutHint = [
     // Not a binding: focus starts on a card and Enter activates it.
     "Enter opens Terminal",

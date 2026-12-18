@@ -15,7 +15,7 @@ import {
   DEVICE_PREFERENCE_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
-import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { useLeftPanelStore as useSeedLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTeamHostDisclosureSeenStore } from "@/stores/hosts/team-host-disclosure-seen-store";
 import { useLocalSnapshotClearStore } from "@/stores/settings/local-snapshot-clear-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -61,13 +61,12 @@ const LAYOUT_KEY = deviceKey("layout");
 const LEFT_PANEL_KEY = deviceKey("left-panel");
 const STAGING_KEY = "traycer-gui-app:worktree-intent-staging";
 const THEME_KEY = deviceKey("theme-library");
-const HISTORY_KEY = deviceKey("history-search");
 const SEEN_KEY = deviceKey("team-host-disclosure-seen");
 const CLEARS_KEY = deviceKey("local-snapshot-clears");
 const SEEDED_KEYS: readonly string[] = [
   SETTINGS_KEY,
   THEME_KEY,
-  HISTORY_KEY,
+  LEFT_PANEL_KEY,
   SEEN_KEY,
   CLEARS_KEY,
 ];
@@ -75,7 +74,7 @@ const SEEDED_KEYS: readonly string[] = [
 interface SeededInstall {
   readonly theme: string;
   readonly themeIds: readonly string[];
-  readonly query: string;
+  readonly sidebarWidthPx: number;
   readonly disclosureSeen: boolean;
   readonly clearedAt: number | null;
 }
@@ -83,7 +82,7 @@ interface SeededInstall {
 const SEEDED: SeededInstall = {
   theme: "dark",
   themeIds: [THEME_ID],
-  query: "kept-query",
+  sidebarWidthPx: 417,
   disclosureSeen: true,
   clearedAt: CLEARED_AT,
 };
@@ -742,11 +741,11 @@ async function openWindow(
 async function readInstall(): Promise<SeededInstall> {
   const settings = await import("@/stores/settings/settings-store");
   const themes = await import("@/stores/settings/theme-library-store");
-  const history = await import("@/stores/home/history-search-store");
+  const panel = await import("@/stores/epics/left-panel-store");
   const seen = await import("@/stores/hosts/team-host-disclosure-seen-store");
   const clears = await import("@/stores/settings/local-snapshot-clear-store");
   await settings.useSettingsStore.persist.rehydrate();
-  await history.useHistorySearchStore.persist.rehydrate();
+  await panel.useLeftPanelStore.persist.rehydrate();
   await seen.useTeamHostDisclosureSeenStore.persist.rehydrate();
   await clears.useLocalSnapshotClearStore.persist.rehydrate();
   return {
@@ -754,7 +753,7 @@ async function readInstall(): Promise<SeededInstall> {
     themeIds: themes.useThemeLibraryStore
       .getState()
       .themes.map((item) => item.id),
-    query: history.useHistorySearchStore.getState().search.query,
+    sidebarWidthPx: panel.useLeftPanelStore.getState().sidebarWidthPx,
     disclosureSeen: seen.teamHostDisclosureSeen(
       seen.useTeamHostDisclosureSeenStore.getState().seen,
       "alice",
@@ -1035,7 +1034,7 @@ describe("desktop preference import", () => {
       .getState()
       .saveTheme(theme(THEME_ID));
     if (!saved) throw new Error("the theme was not saved");
-    useHistorySearchStore.getState().update({ query: "kept-query" });
+    useSeedLeftPanelStore.getState().setSidebarWidthPx(SEEDED.sidebarWidthPx);
     useTeamHostDisclosureSeenStore.getState().markSeen("alice", "host-1");
     useLocalSnapshotClearStore
       .getState()
@@ -1340,7 +1339,7 @@ describe("desktop preference import", () => {
     await deadline;
     clock.advance(OPEN_IMPORT_WAIT_MS);
     await opening;
-    expect(await servesLocal(HISTORY_KEY)).toBe(true);
+    expect(await servesLocal(LEFT_PANEL_KEY)).toBe(true);
     expect(await servesLocal(SETTINGS_KEY)).toBe(false);
     const opened = await import("@/stores/settings/settings-store");
     await opened.useSettingsStore.persist.rehydrate();
@@ -1493,29 +1492,29 @@ describe("desktop preference import", () => {
   });
 
   it("holds both windows off a retired legacy bucket when a clear is refused", async () => {
-    const history = JSON.stringify({
-      state: { recent: ["before"] },
+    const panel = JSON.stringify({
+      state: { sidebarWidthPx: 403 },
       version: 0,
     });
     const fs = new MemoryFs();
     const clock = new FakeClock();
-    window.localStorage.setItem(HISTORY_KEY, history);
+    window.localStorage.setItem(LEFT_PANEL_KEY, panel);
     const earlier = createService(fs, clock);
     await openWindow(earlier, new SaveGate());
     await earlier.removeItem({
       requestId: "earlier-delete",
       clearRevision: 0,
-      id: { key: HISTORY_KEY, accountId: null },
+      id: { key: LEFT_PANEL_KEY, accountId: null },
     });
     // A window which was closed for the delete can still report the old bucket.
-    window.localStorage.setItem(HISTORY_KEY, history);
+    window.localStorage.setItem(LEFT_PANEL_KEY, panel);
 
     vi.resetModules();
     fs.unreadableFile = "import.json";
     const service = createService(fs, clock);
     await openWindow(service, new SaveGate());
     const preferencesA = await import("@/lib/persist/preference-storage");
-    expect(preferencesA.preferenceStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(preferencesA.preferenceStorage.getItem(LEFT_PANEL_KEY)).toBeNull();
 
     fs.unreadableFile = null;
     fs.listingFails = true;
@@ -1529,16 +1528,16 @@ describe("desktop preference import", () => {
     vi.resetModules();
     await openWindow(service, new SaveGate());
     const preferencesB = await import("@/lib/persist/preference-storage");
-    expect(window.localStorage.getItem(HISTORY_KEY)).toBe(history);
-    expect(preferencesB.preferenceStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(window.localStorage.getItem(LEFT_PANEL_KEY)).toBe(panel);
+    expect(preferencesB.preferenceStorage.getItem(LEFT_PANEL_KEY)).toBeNull();
 
     fs.listingFails = false;
     await service.flush();
     vi.resetModules();
     await openWindow(createService(fs, clock), new SaveGate());
     const fresh = await import("@/lib/persist/preference-storage");
-    expect(fresh.preferenceStorage.getItem(HISTORY_KEY)).toBeNull();
-    expect(window.localStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(fresh.preferenceStorage.getItem(LEFT_PANEL_KEY)).toBeNull();
+    expect(window.localStorage.getItem(LEFT_PANEL_KEY)).toBeNull();
   });
 
   it("serves filed records when a later scan fails", async () => {
@@ -1972,6 +1971,8 @@ describe("desktop preference import", () => {
         .sort();
     expect(keysOf("device")).toEqual([...DEVICE_PREFERENCE_KEYS].sort());
     expect(keysOf("account")).toEqual([...ACCOUNT_PREFERENCE_KEYS].sort());
+    expect(keysOf("account")).toContain("traycer-gui-app:history-search");
+    expect(keysOf("device")).not.toContain("traycer-gui-app:history-search");
   });
 
   it("an empty scan's onboarding default stays unmarked, and the next launch imports the user's value over it", async () => {

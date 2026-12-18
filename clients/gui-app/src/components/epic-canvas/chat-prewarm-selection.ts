@@ -16,7 +16,7 @@ interface ChatPrewarmRef {
   readonly instanceId: string;
 }
 
-export function activeRefInPane(
+function activeRefInPane(
   canvas: EpicCanvasState,
   pane: TilePane,
 ): EpicCanvasTileRef | null {

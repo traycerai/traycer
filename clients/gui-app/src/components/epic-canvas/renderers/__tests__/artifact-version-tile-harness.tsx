@@ -1,5 +1,4 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import * as Y from "yjs";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -21,6 +20,15 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+import { epicArtifactRecordSchema } from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneServedSession,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -205,32 +213,35 @@ export async function showOlderVersions(user: UserEvent): Promise<void> {
 }
 
 /**
- * An open-epic session over the real runtime and projector, its wire silent.
- * Its artifacts are whatever the test writes into the replica's doc.
+ * An open-epic session over the real runtime and projector, serving an empty
+ * task. Its artifacts are whatever the test delivers on the records lane.
  */
-function openTileSession(): OpenedStoreForTest {
-  return openStoreForTest({
+function openTileSession(): LaneServedSession {
+  const lanes = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Task",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
+  const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     writeCommand: null,
   });
+  lanes.serve(laneTask({ title: "Task", permissionRole: "editor" }));
+  return { handle, lanes };
 }
 
 export function versionTileHarness(state: VersionTileState) {
-  let opened: OpenedStoreForTest | null = null;
+  let opened: LaneServedSession | null = null;
+  const rows = new Map<string, Record<string, unknown>>();
 
-  function session(): OpenedStoreForTest {
+  function session(): LaneServedSession {
     if (opened === null) throw new Error("prepare() opens the session");
     return opened;
   }
@@ -243,30 +254,25 @@ export function versionTileHarness(state: VersionTileState) {
     artifactId: string,
     fields: Partial<ArtifactProjection>,
   ): void {
-    const { doc } = session();
+    const { lanes } = session();
+    const previous = rows.get(artifactId);
+    const row = {
+      id: artifactId,
+      title: "Untitled",
+      parentId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      createdManually: false,
+      ...previous,
+      ...fields,
+      revision:
+        (typeof previous?.revision === "number" ? previous.revision : 0) + 1,
+    };
+    rows.set(artifactId, row);
     act(() => {
-      doc.transact(() => {
-        const root = doc.getMap<unknown>("epic");
-        const known = root.get("artifacts");
-        const artifacts: Y.Map<unknown> =
-          known instanceof Y.Map ? known : new Y.Map();
-        if (artifacts !== known) root.set("artifacts", artifacts);
-        const found: unknown = artifacts.get(artifactId);
-        const entry: Y.Map<unknown> =
-          found instanceof Y.Map ? found : new Y.Map();
-        if (entry !== found) artifacts.set(artifactId, entry);
-        const written = {
-          id: artifactId,
-          title: "Untitled",
-          parentId: null,
-          artifactRoomId: null,
-          createdAt: 0,
-          updatedAt: 0,
-          createdManually: false,
-          ...fields,
-        };
-        for (const [key, value] of Object.entries(written))
-          entry.set(key, value);
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        artifactUpserts: [epicArtifactRecordSchema.parse(row)],
       });
     });
   }
@@ -352,7 +358,7 @@ export function versionTileHarness(state: VersionTileState) {
   }
 
   function mountTileIn(node: EpicArtifactRef, surface: "view-tab" | "preview") {
-    return mountTileOver(session(), node, surface);
+    return mountTileOver(session().handle, node, surface);
   }
 
   function mountTile(node: EpicArtifactRef) {
@@ -388,8 +394,9 @@ export function versionTileHarness(state: VersionTileState) {
       cleanup();
       resetNegotiatedManifests();
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
-      session().dispose();
+      session().handle.dispose();
       opened = null;
+      rows.clear();
       state.client = null;
     },
   };

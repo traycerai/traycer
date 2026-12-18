@@ -5,15 +5,10 @@ import {
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import {
-  TILE_KIND_PUBLISHED_CHAT,
-  TILE_KIND_SNAPSHOT_DIFF,
-} from "@/stores/epics/canvas/tile-kinds";
+import { tileChatIdentity } from "@/components/task-bots/chat-authority";
+import { TILE_KIND_PUBLISHED_CHAT } from "@/stores/epics/canvas/tile-kinds";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import {
-  isLeftPanelSwitchedOff,
-  useLeftPanelStore,
-} from "@/stores/epics/left-panel-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -21,45 +16,31 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { recordedStarter } from "./task-bots-model";
 import { startedByViewer } from "./task-thread-state";
 
-/** The chat a tile shows, whose row a reveal lands on; null for any other tile. */
-export function revealedChatIdOf(tab: EpicCanvasTileRef): string | null {
-  switch (tab.type) {
-    case "chat":
-      return tab.id;
-    case TILE_KIND_PUBLISHED_CHAT:
-      return tab.chatId;
-    case TILE_KIND_SNAPSHOT_DIFF:
-      return tab.diff.chatId;
-    default:
-      return null;
-  }
-}
-
 /** The task panel row a tile's reveal lands on; null for any other tile. */
 export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
-  const chatId = revealedChatIdOf(tab);
-  return chatId === null
+  const identity = tileChatIdentity(tab);
+  return identity === null
     ? null
     : {
+        ...identity,
         kind: "chat",
-        id: chatId,
         published: tab.type === TILE_KIND_PUBLISHED_CHAT,
       };
 }
 
 /**
- * Shows the list that has a row for a chat and asks it to reveal the row: a
- * bot in Bots, a thread in Threads, switching Threads to every thread when
- * the person did not start this one. Only a chat with such a row is
- * revealed ({@link revealableTaskChat}): no list has one for a worker, for a
- * thread nobody has written in, or for any thread while Threads is switched
- * off on the desktop.
+ * Shows Bots and asks it to reveal a chat's row: a bot's own, or a thread's
+ * under its bot, switching the list to All threads when the person did not
+ * start this one. Only a chat with such a row is revealed
+ * ({@link revealableTaskChat}): Bots has none for a worker.
  */
 export function revealChatInTaskPanel(
   handle: OpenEpicStoreHandle,
   tabId: string,
-  chatId: string,
+  row: PanelRowRef,
 ): void {
+  if (row.published) return;
+  const chatId = row.id;
   const state = handle.store.getState();
   const phone = isMobileViewport();
   // The menu offers a reveal only where a row is (`useTaskPanelHasRow`);
@@ -67,20 +48,21 @@ export function revealChatInTaskPanel(
   if (
     !revealableTaskChat(
       state,
-      chatId,
-      phone || !isLeftPanelSwitchedOff("threads"),
+      row,
+      handle.hostId,
       (chat) => readChatPowers(handle, chat.id, chat.hostId) === "set-aside",
     )
   ) {
     return;
   }
-  const list = taskPanelChatList(state, chatId);
-  if (list !== "bots" && list !== "threads") return;
-  if (list === "threads") {
+  const chatList = taskPanelChatList(state, chatId);
+  if (chatList !== "bots" && chatList !== "threads") return;
+  if (chatList === "threads") {
     const chat = state.chats.byId[chatId];
     const starterUserId = recordedStarter(
       state.chatRecordStarters,
       chat.userId,
+      chat.hostId,
       chat.id,
     );
     if (
@@ -93,10 +75,10 @@ export function revealChatInTaskPanel(
     }
   }
   if (phone) {
-    useLeftPanelStore.getState().setActivePanelId(tabId, list);
+    useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
     useLeftPanelStore.getState().setMainCollapsed(tabId, false);
   } else {
-    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, list);
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "bots");
   }
-  requestPanelChatReveal(tabId, chatId, list);
+  requestPanelChatReveal(tabId, chatId);
 }

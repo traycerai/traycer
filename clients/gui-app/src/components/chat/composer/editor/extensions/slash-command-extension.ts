@@ -207,6 +207,7 @@ function suggestionForTrigger(args: {
     editor: args.editor,
     pluginKey: args.pluginKey,
     char: args.trigger,
+    allow: () => !args.pickerStore.getState().textOnly,
     allowSpaces: false,
     startOfLine: false,
     decorationTag: "span",

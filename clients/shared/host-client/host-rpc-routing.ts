@@ -2,7 +2,6 @@ import type {
   HostRpcRegistry,
   HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import type { PROFILE_SYNC_LINK_RPC_METHODS } from "@traycer/protocol/host/profile-sync-link-contracts";
 import type {
   RpcErrorCode,
   SchemaVersion,
@@ -34,10 +33,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `sender-host` - `agent.sendMessage`: the host that runs the SENDING
  *   agent's chat. The send contract authorizes only a local sender, and
  *   cross-host delivery happens from there; the pool refuses it.
- * - `selected-host` - RPCs about the person's input devices (`speech.*`):
- *   the person's own selected single-tenant host, whatever the caller's
- *   target is. Never a sandbox and never the pool, so audio and on-device
- *   models never leave the person's machines.
+ * - `selected-host` - Input-device RPCs (`speech.*`) go to the effective
+ *   computer regardless of the caller's target. Sandboxes and the pool
+ *   cannot serve input devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
@@ -59,15 +57,15 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
- *   (`chat.serving.subscribe`), and the owner-qualified at-rest stream
- *   (`chat.boundAtRest`). Always the pool in a build with one.
+ *   (`chat.serving.subscribe`), the server's published fact. Always the pool
+ *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
- *   the method, except for the session-floor methods `host.status` and
- *   `host.getRuntimeCapabilities`. Cloud-feed mutations use this route to
- *   follow the peer selected for their stream. `host.usage.summary` too: the
- *   account's usage, which Settings asks of whoever serves the app, while a
- *   chat's usage and a session with no cloud verdict ask one computer's.
+ *   the method, except for the session-floor method `host.status`.
+ *   Cloud-feed mutations use this route to follow the peer selected for their
+ *   stream. Settings addresses model and sandbox usage summaries to the peer
+ *   serving the app. A computer-bound requester continues to ask that
+ *   computer.
  *   And the task records the cloud holds, which a computer relays and the
  *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
  *   titles and contexts (`epic.getTaskContexts`), its host list
@@ -97,8 +95,7 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * computer and the pool is the serving peer and that peer's manifest, never a
  * refusal or an outage of the call itself.
  *
- * Exhaustive over client-routable names by type and test. Legacy profile-sync
- * methods remain on the wire for released peers, with no client route.
+ * Exhaustive over client-routable names by type and test.
  */
 export type HostRpcRoute =
   | "target-host"
@@ -122,8 +119,7 @@ export const RETAINED_SKILL_CONFIGURATION_METHODS = [
 
 export type ClientHostUnaryRpcMethod = Exclude<
   HostUnaryRpcMethod,
-  | keyof typeof PROFILE_SYNC_LINK_RPC_METHODS
-  | (typeof RETAINED_SKILL_CONFIGURATION_METHODS)[number]
+  (typeof RETAINED_SKILL_CONFIGURATION_METHODS)[number]
 >;
 export type HostStreamRpcMethod = keyof HostStreamRpcRegistry & string;
 
@@ -334,11 +330,10 @@ function streamFamilyAnswerer(
 }
 
 /**
- * Where one unary call of `method` goes. `target` is the host the caller's
- * requester names, or `null` for a requester bound to no host (the app served
- * by the pool has no effective computer), and `targetMethods` what that peer
- * negotiated (`null` before its first handshake); `selectedHost` is the
- * person's selected host, for `selected-host`; `serving` and
+ * Where one unary call of `method` goes. `target` is the requester's host
+ * or `null` if unbound. `targetMethods` lists the methods that peer negotiated
+ * (`null` before its first handshake). `selectedHost` is the effective
+ * computer for `selected-host` calls. `serving` and
  * `callEnvironmentId` decide an `account-wide` call.
  */
 export function decideHostRpcDispatch(
@@ -414,7 +409,6 @@ export function decideHostRpcDispatch(
         target !== null &&
         isPoolHostDirectoryEntry(target) &&
         method !== "host.status" &&
-        method !== "host.getRuntimeCapabilities" &&
         targetMethods !== null &&
         !targetMethods.has(method)
       ) {
@@ -491,8 +485,8 @@ export function decideHostStreamDispatch(
  * cache entry are filed under it, so a list's key names the peer that answers
  * it and a move between peers is one refetch; within a session the answer is
  * stable, since it moves only with the serving peer or that peer's manifest.
- * An input-device answer is filed under the person's selected host when the
- * reader knows it (`null` keeps the caller's).
+ * An input-device answer is filed under the effective computer when the
+ * reader knows it (`null` keeps the caller's host id).
  */
 export function hostRpcServingTierHostId(
   method: string,
@@ -626,6 +620,10 @@ export function chatServingHostId(
 }
 
 export const HOST_UNARY_RPC_ROUTES = {
+  "a2aReview.decide": "target-host",
+  "a2aReview.list": "target-host",
+  "a2aReview.read": "target-host",
+  "a2aReview.screening.status": "target-host",
   "agent.archive": "target-host",
   "agent.configure": "target-host",
   "agent.create": "target-host",
@@ -642,9 +640,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.listProviderProfiles": "target-host",
   "agent.resolveMessagePeer": "target-host",
   "agent.resolveReference": "addressed-peer",
-  "agent.roles.claim": "target-host",
-  "agent.roles.list": "target-host",
-  "agent.roles.relinquish": "target-host",
   "agent.selectionGuide": "target-host",
   "agent.selectionGuide.getGlobal": "target-host",
   "agent.selectionGuide.getGlobalOnboardingDraft": "target-host",
@@ -666,6 +661,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // The sandbox host the person continues a removed sandbox's chat on.
   "chat.continueHere": "target-host",
   "chat.connectorProposal": "target-host",
+  "chat.triggerProposal": "target-host",
   "chat.give": "target-host",
   "chat.prestartRuntime": "target-host",
   "chat.fallback.cancel": "target-host",
@@ -678,7 +674,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.feedbackDraft.preview": "target-host",
   "chat.locateRow": "target-host-live-pool-at-rest",
   "chat.mcpApp.callTool": "target-host",
-  "chat.mcpApp.describeTool": "target-host",
   "chat.mcpApp.readResource": "target-host",
   "chat.mcpApp.updateModelContext": "target-host",
   "chat.readAccumulatedFileChange": "target-host",
@@ -708,8 +703,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "config.shell.set": "target-host",
   "config.simulator.get": "target-host",
   "config.simulator.set": "target-host",
-  "config.visualization.get": "target-host",
-  "config.visualization.set": "target-host",
   "config.worktrees.get": "target-host",
   "config.worktrees.set": "target-host",
   "diagnostics.logs.list": "target-host",
@@ -750,14 +743,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.mcpServers.put": "account-wide",
   "environment.configuration.mcpServers.setEnabled": "account-wide",
   "environment.configuration.policy.put": "account-wide",
-  "environment.configuration.skills.import": "target-host",
-  "environment.configuration.skills.restoreBundled": "target-host",
-  "environment.configuration.skills.search": "target-host",
-  "environment.configuration.skills.state": "target-host",
-  "environment.configuration.skills.update": "target-host",
+  "environment.configuration.a2aScreeningPolicy.get": "account-wide",
+  "environment.configuration.a2aScreeningPolicy.put": "account-wide",
   "environment.configuration.skills.upload": "account-wide",
   "environment.history": "account-wide",
-  "environment.host.bind": "target-host",
   "environment.host.list": "account-wide",
   // Host-local for good: its request names no host, and it answers "the
   // environment THIS host is bound to". The pool-served form is a separate
@@ -776,7 +765,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.members.seats": "account-wide",
   "environment.members.setRole": "account-wide",
   "environment.move.accept": "target-host",
-  "environment.move.outcome": "target-host",
   "environment.move.plan": "target-host",
   "environment.move.stage": "target-host",
   "environment.move.start": "target-host",
@@ -787,7 +775,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.plans.unlink": "account-wide",
   "environment.plans.unlinkPreview": "account-wide",
   "environment.previewLocalFacts": "target-host",
-  "environment.proposals": "target-host",
   "environment.reachDiagnostics": "target-host",
   "environment.readNow": "target-host",
   "environment.review": "target-host",
@@ -864,6 +851,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   // local-homed rows, preserved orphans and tombstones - comes from that
   // host's own `epic.localHistory.read`, and the app composes the two.
   "epic.listTasks": "account-wide",
+  // Pinned tasks and their saved order: account-wide so the serving computer
+  // appends its local-homed pins and the pool covers hosts without the method.
+  "epic.listPinned": "account-wide",
+  "epic.reorderPinned": "account-wide",
   // The host's local History contribution, from the host that holds it.
   "epic.localHistory.read": "target-host",
   "epic.mentionArtifacts": "target-host",
@@ -881,6 +872,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   // (`CHAT_INDEX_UNAVAILABLE` on `chat.subscribe`).
   "epic.readCloudChatPart": "target-host-live-pool-at-rest",
   "epic.readCloudChatPayload": "target-host",
+  // Only the host that owns a bot can say whether a thread's starting message
+  // is still in its chat; the pool holds no answer for it.
+  "epic.readThreadStarts": "target-host",
   "epic.recordViewed": "addressed-peer",
   "epic.removeRepo": "target-host",
   "epic.renameArtifact": "addressed-peer",
@@ -914,7 +908,14 @@ export const HOST_UNARY_RPC_ROUTES = {
   "git.listChangedFiles": "target-host",
   "host.agent.createFromRemoteSender": "target-host",
   "host.chatFork.get": "target-host",
+  // A pair's page follows the feed it resumes: the same peer serves both.
+  "host.communicationGraph.readPairPage": "addressed-peer",
   "host.doctor": "target-host",
+  "host.factory.dashboard.get": "target-host",
+  "host.factory.dashboard.reset": "target-host",
+  "host.factory.metrics": "target-host",
+  "host.factory.metrics.custom": "target-host",
+  "host.factory.metrics.publish": "target-host",
   "host.fileCopy.cancel": "target-host",
   "host.fileCopy.start": "target-host",
   "host.fileCopy.status": "target-host",
@@ -924,28 +925,21 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.fileTransfer.readChunk": "target-host",
   "host.getInstallationInfo": "target-host",
   "host.getRateLimitUsage": "target-host",
-  "host.getRuntimeCapabilities": "addressed-peer",
   "host.identity.get": "target-host",
   "host.identity.set": "target-host",
   "host.accountSettings.refresh": "target-host",
   "host.previousAccount.read": "target-host",
   "host.previousAccount.remove": "target-host",
-  "host.notificationHooks.save": "target-host",
-  "host.notificationHooks.status": "target-host",
-  "host.notificationHooks.test": "target-host",
   "host.notifications.clearAll": "target-host",
   "host.notifications.cloudFeed.clear": "addressed-peer",
   "host.notifications.cloudFeed.clearAll": "addressed-peer",
   "host.notifications.cloudFeed.markAllRead": "addressed-peer",
   "host.notifications.cloudFeed.markRead": "addressed-peer",
   "host.notifications.cloudFeed.resolve": "addressed-peer",
-  "host.notifications.getConfig": "target-host",
   "host.notifications.indicatorState": "target-host",
   "host.notifications.list": "target-host",
   "host.notifications.markAllRead": "target-host",
   "host.notifications.markRead": "target-host",
-  "host.notifications.resolve": "target-host",
-  "host.notifications.setConfig": "target-host",
   "host.oneOffShell.run": "target-host",
   "host.portForward.acquireLease": "target-host",
   "host.portForward.leaseEnded": "target-host",
@@ -958,14 +952,16 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.service.register": "target-host",
   "host.service.status": "target-host",
   "host.status": "addressed-peer",
-  "host.status.refresh": "target-host",
   "host.update.activate": "target-host",
   "host.update.check": "target-host",
   "host.update.continue": "target-host",
   "host.update.install": "target-host",
   "host.usage.sandboxResources": "target-host",
-  "host.usage.sandboxSummary": "target-host",
+  "host.usage.sandboxSummary": "addressed-peer",
   "host.usage.summary": "addressed-peer",
+  "host.work.items.attention": "target-host",
+  "host.work.items.list": "target-host",
+  "host.work.items.read": "target-host",
   "lifecycle.claimShutdown": "target-host",
   "lifecycle.commitShutdown": "target-host",
   "lifecycle.releaseShutdown": "target-host",
@@ -990,6 +986,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "organization.refresh": "account-wide-stream",
   "permissionAllows.list": "target-host",
   "permissionAllows.remove": "target-host",
+  "permissionAllows.removeRule": "target-host",
   "phase.migrateToEpic": "target-host",
   "portForward.cutLease": "target-host",
   "portForward.listForHost": "target-host",
@@ -1004,7 +1001,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "providers.awaitModelProviderAuth": "target-host",
   "providers.beginApiKeyChange": "target-host",
   "providers.cancelLogin": "target-host",
-  "providers.cancelMcpAuth": "target-host",
   "providers.cancelModelProviderAuth": "target-host",
   "providers.clearApiKey": "target-host",
   "providers.clearProfileApiKey": "target-host",
@@ -1087,8 +1083,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "terminal.readOutput": "target-host",
   "terminal.rename": "target-host",
   "workspace.browseFolders": "target-host",
-  "workspace.listDirectory": "target-host",
-  "workspace.listFileTree": "target-host",
   "workspace.mentionFiles": "target-host",
   "workspace.mentionFolders": "target-host",
   "workspace.mentionGitBranches": "target-host",
@@ -1127,12 +1121,9 @@ export const HOST_UNARY_RPC_ROUTES = {
 export const HOST_STREAM_RPC_ROUTES = {
   "agent.activity.subscribe": "target-host",
   "artifact.subscribe": "addressed-peer",
-  "bot.listChanged": "target-host",
-  "bot.subscribe": "target-host",
   "browser.screencast": "target-host",
   "browser.sessions": "target-host",
   "canvas.subscribe": "target-host",
-  "chat.boundAtRest": "pool-only",
   "chat.draftPrestart.subscribe": "target-host",
   "chat.serving.subscribe": "pool-only",
   "chat.subscribe": "target-host-live-pool-at-rest",
@@ -1141,7 +1132,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "cloud.recovered.subscribe": "target-host",
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
-  "epic.openView": "addressed-peer",
+  "epic.create.subscribe": "target-host",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",
@@ -1161,7 +1152,6 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.notifications.feed.subscribe": "target-host",
   "host.notifications.subscribe": "target-host",
   "host.sandbox.egress.subscribe": "target-host",
-  "host.taskAccess.watch": "target-host",
   "host.tunnel.open": "target-host",
   "loopbackTunnel.openForSession": "target-host",
   "managedCommand.subscribeOutput": "target-host",

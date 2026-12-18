@@ -108,6 +108,14 @@ describe("navigationSource", () => {
     expect(entry?.shortcut).toBeNull();
   });
 
+  it("Open Settings shortcut is null in a browser tab when rebound to a browser-reserved chord", () => {
+    useKeybindingStore
+      .getState()
+      .setBinding("app.settings.open", "mod+shift+n");
+    const entry = captureRoot("/").find((i) => i.id === "nav:settings");
+    expect(entry?.shortcut).toBeNull();
+  });
+
   // The OFFERED list, not the whole table: the palette presents a choice, so
   // it must list exactly what this build's sidebar lists. Sweeping
   // `SETTINGS_SECTIONS` here would demand a row for a section the build does
@@ -176,16 +184,16 @@ describe("navigationSource", () => {
     }
   });
 
-  it("lists the Connectors, Skills and Agents pages in the settings sub-page", () => {
+  it("lists the Connectors, Skills and Agents pages in the settings sub-page, Skills under Account", () => {
     const items = captureSettingsSubpage("/");
-    for (const [id, label] of [
-      ["mcp-servers", "Connectors"],
-      ["skills", "Skills"],
-      ["agents", "Agents"],
+    for (const [id, label, badge] of [
+      ["mcp-servers", "Connectors", "Environment"],
+      ["skills", "Skills", "Account"],
+      ["agents", "Agents", "Environment"],
     ] as const) {
       const item = items.find((i) => i.id === `nav:settings/${id}`);
       expect(item?.label, id).toBe(label);
-      expect(item?.statusBadge, id).toBe("Environment");
+      expect(item?.statusBadge, id).toBe(badge);
     }
   });
 

@@ -38,8 +38,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
-import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -75,7 +73,6 @@ import {
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useTerminalDisplayTitle } from "@/hooks/terminal/use-terminal-display-title";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -83,7 +80,6 @@ import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import { useAgentRolesEnabled } from "@/hooks/runner/use-runner-feature-settings-query";
 import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
@@ -125,10 +121,9 @@ import type {
 } from "@/stores/epics/open-epic/types";
 import {
   EMPTY_ARRAY,
-  EMPTY_TREE_SLICE,
   hasUnprovenArtifactBody,
 } from "@/stores/epics/open-epic/types";
-import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
+import { isChatPendingMoveOnHost } from "@/stores/epics/open-epic/projection-helpers";
 import {
   chatTitleKind,
   type ChatTitleKind,
@@ -174,10 +169,6 @@ const EMPTY_NODES_AS_ARTIFACTS: ReadonlyArray<ArtifactProjection> =
 const EMPTY_NODE_RECENCY: Readonly<Record<string, number>> = Object.freeze({});
 const EMPTY_TREE_ID_ARRAY: readonly string[] = EMPTY_ARRAY;
 const EMPTY_TREE_ID_SET: ReadonlySet<string> = new Set<string>();
-const EMPTY_ROLE_CLAIMS: readonly RoleClaim[] = Object.freeze([]);
-const EMPTY_ROLE_CLAIMS_BY_AGENT_ID: Readonly<
-  Record<string, readonly RoleClaim[]>
-> = Object.freeze({});
 
 export { EMPTY_TREE_ID_ARRAY, EMPTY_TREE_ID_SET };
 
@@ -188,7 +179,7 @@ export function useEpicSnapshotMeta(): SnapshotMetaEpic | null {
 }
 
 export function useEpicConnectionStatus(): StreamConnectionStatus {
-  return useEpicStore((s) => s.connectionStatus);
+  return useMaybeEpicStore((s) => s.connectionStatus, "connecting");
 }
 
 // Maybe-scoped rather than throwing outside <EpicSessionProvider>: the
@@ -552,7 +543,7 @@ export function useEpicDurabilityPromotionState(): NonNullable<
  * `reconnecting` verdict and must not get the same grace.
  */
 export function useEpicHostTransportStatus(): StreamConnectionStatus {
-  return useEpicStore((s) => s.hostTransportStatus);
+  return useMaybeEpicStore((s) => s.hostTransportStatus, "connecting");
 }
 
 /**
@@ -904,33 +895,43 @@ export function useEpicHasFreshCloudSyncStatus(): boolean {
 }
 
 export function useEpicPermissionRole(): PermissionRole | null {
-  return useEpicStore((s) => s.permissionRole);
+  return useMaybeEpicStore((s) => s.permissionRole, null);
 }
 
 export function useEpicSnapshotLoaded(): boolean {
-  return useEpicStore((s) => s.snapshotLoaded);
+  return useMaybeEpicStore((s) => s.snapshotLoaded, false);
 }
 
 export function useEpicChatRecordListAuthoritative(): boolean {
-  return useEpicStore((s) => s.chatRecordListAuthoritative);
+  return useMaybeEpicStore((s) => s.chatRecordListAuthoritative, false);
 }
 
 export function useEpicChatRecordListFailed(): boolean {
-  return useEpicStore((s) => s.chatRecordListFailed);
+  return useMaybeEpicStore((s) => s.chatRecordListFailed, false);
 }
 
 export function useEpicChatPublicationRedirectRevision(): string | null {
-  return useEpicStore((s) => s.chatPublicationRedirectRevision);
+  return useMaybeEpicStore((s) => s.chatPublicationRedirectRevision, null);
 }
 
 export function useEpicChatPublicationRedirectRevisionSupported():
   | boolean
   | null {
-  return useEpicStore((s) => s.chatPublicationRedirectRevisionSupported);
+  return useMaybeEpicStore(
+    (s) => s.chatPublicationRedirectRevisionSupported,
+    null,
+  );
 }
 
 export function useEpicSnapshotFetchError(): SnapshotFetchError | null {
-  return useEpicStore((s) => s.snapshotFetchError);
+  return useMaybeEpicStore(
+    (s) =>
+      s.migration.status === "error" &&
+      s.snapshotFetchError?.code === "INCOMPATIBLE"
+        ? null
+        : s.snapshotFetchError,
+    null,
+  );
 }
 
 export function useEpicRequestFreshSnapshot(): () => void {
@@ -1295,13 +1296,12 @@ export function epicNodeRecency(
  * adoption check. Single source of truth: the epic Y.Doc projection.
  */
 export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
-  const handle = useOpenEpicHandle();
-  return useStore(
-    handle.store,
+  return useMaybeEpicStore(
     useShallow((s): ReadonlyArray<ChatProjection> => {
       if (s.chats.allIds.length === 0) return EMPTY_CHAT_PROJECTIONS;
       return s.chats.allIds.map((id) => s.chats.byId[id]);
     }),
+    EMPTY_CHAT_PROJECTIONS,
   );
 }
 
@@ -1325,56 +1325,6 @@ export function useEpicArchivedNodeIds(): ReadonlyArray<string> {
       if (archived.length === 0) return EMPTY_TREE_ID_ARRAY;
       return archived.sort();
     }),
-  );
-}
-
-const maybeArchivedNodeIdsCache = new WeakMap<
-  OpenEpicStoreHandle,
-  { readonly ids: readonly string[]; readonly key: string }
->();
-
-/**
- * `useShallow` is not available under `useSyncExternalStore` - the snapshot has
- * to be reference-stable already, not stabilized after the fact - so the
- * bail-out the strict hook gets from it is preserved here by caching the array
- * against the handle under its own join key, the same shape as
- * {@link useRegisteredEpicLiveAgentIds}'s snapshot. Without it the constant
- * churn of chat projections would hand back a new array on every read and
- * re-walk the tree downstream.
- */
-function archivedNodeIdsSnapshot(
-  handle: OpenEpicStoreHandle | null,
-): readonly string[] {
-  if (handle === null) return EMPTY_TREE_ID_ARRAY;
-  const s = handle.store.getState();
-  const archived = [
-    ...s.chats.allIds.filter((id) => s.chats.byId[id].archivedAt !== null),
-  ];
-  if (archived.length === 0) return EMPTY_TREE_ID_ARRAY;
-  const ids = archived.sort();
-  const key = ids.join("\x00");
-  const cached = maybeArchivedNodeIdsCache.get(handle);
-  if (cached !== undefined && cached.key === key) return cached.ids;
-  const entry = { ids, key };
-  maybeArchivedNodeIdsCache.set(handle, entry);
-  return entry.ids;
-}
-
-/**
- * The archived ids, or none when there is no open-epic session.
- *
- * The provider-optional sibling of {@link useEpicArchivedNodeIds}, and it
- * exists for the same reason as {@link useMaybeEpicTreeIndex}: the chat picker
- * resolves send targets both inside the canvas and inside a Start Page browser
- * tile, which has no session. Same guidance - prefer the strict hook wherever
- * the provider is structurally guaranteed.
- */
-export function useMaybeEpicArchivedNodeIds(): readonly string[] {
-  const handle = useMaybeOpenEpicHandle();
-  return useSyncExternalStore(
-    (listener) => handle?.store.subscribe(listener) ?? noopSubscribe,
-    () => archivedNodeIdsSnapshot(handle),
-    () => EMPTY_TREE_ID_ARRAY,
   );
 }
 
@@ -1420,10 +1370,9 @@ export function useEpicChatIdsNamedByCloudRows(
  * re-render on every one of those.
  */
 export function useEpicChatIds(): ReadonlyArray<string> {
-  const handle = useOpenEpicHandle();
-  return useStore(
-    handle.store,
+  return useMaybeEpicStore(
     useShallow((s) => sortedChatIds(s.chats.allIds)),
+    EMPTY_TREE_ID_ARRAY,
   );
 }
 
@@ -1463,7 +1412,7 @@ export function useEpicAgentNodeIds(): ReadonlyArray<string> {
 export function useEpicArtifact(
   artifactId: string | null,
 ): ArtifactProjection | ChatProjection | null {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.artifacts.byId, artifactId)) {
       return s.artifacts.byId[artifactId];
@@ -1472,7 +1421,7 @@ export function useEpicArtifact(
       return s.chats.byId[artifactId];
     }
     return null;
-  });
+  }, null);
 }
 
 const MIN_AGENT_REFERENCE_PREFIX_LENGTH = 4;
@@ -1530,7 +1479,7 @@ export function useEpicAgentReference(
 export function useEpicLiveArtifactTitle(
   artifactId: string | null,
 ): string | null {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.artifacts.byId, artifactId)) {
       const title = s.artifacts.byId[artifactId].title;
@@ -1541,7 +1490,7 @@ export function useEpicLiveArtifactTitle(
       return title.length > 0 ? title : null;
     }
     return null;
-  });
+  }, null);
 }
 
 /**
@@ -1848,17 +1797,22 @@ function titleSourceVerdict(
 
 /** Whether the task's record list holds a chat of `ownerUserId` under `chatId`. */
 function useNamesakeRecorded(chatId: string): (ownerUserId: string) => boolean {
-  const refs = useEpicStore((s) => s.chatRecordRefs.byKey);
+  const refs = useMaybeEpicStore((s) => s.chatRecordRefs.byKey, null);
   return (ownerUserId) =>
-    Object.hasOwn(refs, chatRecordKey(ownerUserId, chatId));
+    refs !== null &&
+    Object.values(refs).some(
+      (ref) => ref.chatId === chatId && ref.ownerUserId === ownerUserId,
+    );
 }
 
 /** The owner of the projection row a chat's live title is read from. */
 function useEpicLiveChatTitleOwner(chatId: string | null): string | null {
-  return useEpicStore((s) =>
-    chatId !== null && Object.hasOwn(s.chats.byId, chatId)
-      ? s.chats.byId[chatId].userId
-      : null,
+  return useMaybeEpicStore(
+    (s) =>
+      chatId !== null && Object.hasOwn(s.chats.byId, chatId)
+        ? s.chats.byId[chatId].userId
+        : null,
+    null,
   );
 }
 
@@ -1908,8 +1862,9 @@ function useCloudChatTitleForAbsentRecord(
   node: EpicTabDisplayTitleNode,
   epicId: string,
 ): OwnedTitle | null {
-  const chatRecordAbsent = useEpicStore(
+  const chatRecordAbsent = useMaybeEpicStore(
     (s) => node.type === "chat" && !Object.hasOwn(s.chats.byId, node.id),
+    false,
   );
   const sessionHostClient = useEpicSessionHostClient();
   const cloudChats = useCloudChatList({
@@ -1979,7 +1934,7 @@ function useArmChatTitle(
   boundHostId: string | null,
 ): OwnedTitle | null {
   const hostId = boundHostId === UNKNOWN_HOST_PLACEHOLDER ? null : boundHostId;
-  const held = useEpicStore(
+  const held = useMaybeEpicStore(
     useShallow((s): ArmTitleHeld => {
       if (chatId === null) return ARM_TITLE_HELD_TITLED;
       if (!Object.hasOwn(s.chats.byId, chatId)) return ARM_TITLE_HELD_ABSENT;
@@ -1993,6 +1948,7 @@ function useArmChatTitle(
       if (chat.title.length > 0) return ARM_TITLE_HELD_TITLED;
       return { kind: "untitled", hostId: chat.hostId, userId: chat.userId };
     }),
+    ARM_TITLE_HELD_TITLED,
   );
   const armChats = useEnvironmentArmChats(
     chatId === null || held.kind === "titled" ? "" : epicId,
@@ -2190,23 +2146,23 @@ export function useEpicLiveArtifactTitleGenerating(
   epicId: string,
   boundHostId: string | null,
 ): boolean {
-  const projectedTitle = useEpicStore((s) => {
+  const projectedTitle = useMaybeEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.chats.byId, artifactId)) {
       const chat = s.chats.byId[artifactId];
       return chat.title.length > 0 ? chat.title : null;
     }
     return null;
-  });
+  }, null);
   const armTitle = useArmChatTitle(epicId, artifactId, boundHostId);
   const currentTitle = projectedTitle ?? armTitle?.title ?? null;
-  const currentUpdatedAt = useEpicStore((s) => {
+  const currentUpdatedAt = useMaybeEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.chats.byId, artifactId)) {
       return s.chats.byId[artifactId].updatedAt;
     }
     return null;
-  });
+  }, null);
   return useEpicCanvasStore((s) => {
     if (artifactId === null) return false;
     const entry = Object.hasOwn(s.pendingChatTitles, artifactId)
@@ -2421,7 +2377,7 @@ const registeredLiveAgentIdsCache = new WeakMap<
  * The set of agents currently "working" (executing right now) anywhere in the
  * epic, unioned across every host publishing into the user's notification room
  * - so it is cross-host and reactive (re-renders when any host's working set
- * changes). Replaces the `agent.list` 2s poll for the Active Agents / stop
+ * changes). Replaces the `agent.list` 2s poll for the Workers / stop
  * panels.
  */
 export function useEpicActiveAgentIds(): ReadonlySet<string> {
@@ -2517,32 +2473,6 @@ export function useEpicTreeIndex(): TreeSlice {
   return useEpicStore((s) => s.tree);
 }
 
-/**
- * The tree, or the shared empty one when there is no open-epic session.
- *
- * The provider-optional sibling of {@link useEpicTreeIndex}, for the chat
- * picker: the same picker resolves send targets inside the canvas AND inside a
- * Start Page browser tile, which mounts at the app shell with no
- * `<EpicSessionProvider>` because a Start Page browser tab belongs to no epic.
- * The strict hook cannot be called conditionally to cover both, so the
- * tolerance has to live in the read.
- *
- * Prefer {@link useEpicTreeIndex} anywhere the provider is structurally
- * guaranteed - a missing session is a bug there, and the throw is how it gets
- * found. Reach for this one only where "no epic" is a real, expected state.
- *
- * Returns {@link EMPTY_TREE_SLICE} rather than an empty tree of its own so the
- * snapshot is reference-stable across renders. See RENDER_PERF_INVARIANTS.md.
- */
-export function useMaybeEpicTreeIndex(): TreeSlice {
-  const handle = useMaybeOpenEpicHandle();
-  return useSyncExternalStore(
-    (listener) => handle?.store.subscribe(listener) ?? noopSubscribe,
-    () => (handle === null ? EMPTY_TREE_SLICE : handle.store.getState().tree),
-    () => EMPTY_TREE_SLICE,
-  );
-}
-
 export function useRootIds(): readonly string[] {
   return useEpicStore((s) => s.tree.rootIds);
 }
@@ -2573,24 +2503,6 @@ export function useMaybeEpicTreeNodeTitle(id: string): string | null {
       Object.hasOwn(s.tree.nodeById, id) ? s.tree.nodeById[id].title : null,
     null,
   );
-}
-
-export function useEpicAgentRoleClaims(agentId: string): readonly RoleClaim[] {
-  const enabled = useAgentRolesEnabled();
-  const claims = useEpicStore((s) =>
-    Object.hasOwn(s.agentRoles.byAgentId, agentId)
-      ? s.agentRoles.byAgentId[agentId]
-      : EMPTY_ROLE_CLAIMS,
-  );
-  return enabled ? claims : EMPTY_ROLE_CLAIMS;
-}
-
-export function useEpicAgentRoleClaimsByAgentId(): Readonly<
-  Record<string, readonly RoleClaim[]>
-> {
-  const enabled = useAgentRolesEnabled();
-  const claims = useEpicStore((s) => s.agentRoles.byAgentId);
-  return enabled ? claims : EMPTY_ROLE_CLAIMS_BY_AGENT_ID;
 }
 
 /**
@@ -2829,7 +2741,9 @@ export function useChatById(id: string | null): ChatProjection | null {
 }
 
 /**
- * WHY a chat's record was retracted from this session, or `null` if it was not.
+ * WHY a chat's record was retracted from this session on `hostId`, the host a
+ * tab binds the chat on, or `null` if it was not. A chat removed from one host
+ * can live on on another: a tab bound there reads `null`.
  *
  * The record table can only say a row is GONE. This says which of the two
  * honest things an open tab may claim about that: `deleted` (the chat is gone
@@ -2839,19 +2753,47 @@ export function useChatById(id: string | null): ChatProjection | null {
  * `host.chatRecords.subscribe`, and the tab keeps the pre-existing
  * reachability-derived end states.
  *
- * A single per-id scalar, so a retraction of one chat re-renders only the tab
- * rendering that chat.
+ * A single per-chat scalar, so a retraction of one chat re-renders only the
+ * tab rendering that chat.
  */
 export function useEpicChatRetraction(
   chatId: string | null,
+  hostId: string,
+  ownerUserId: string | null,
 ): ChatRecordRemovalReason | null {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     if (chatId === null) return null;
-    if (Object.hasOwn(s.chatRetractions, chatId)) {
-      return s.chatRetractions[chatId];
+    if (!Object.hasOwn(s.chatRetractions, chatId)) return null;
+    const byHost = s.chatRetractions[chatId];
+    if (!Object.hasOwn(byHost, hostId)) return null;
+    const byOwner = byHost[hostId];
+    if (ownerUserId !== null) {
+      return Object.hasOwn(byOwner, ownerUserId) ? byOwner[ownerUserId] : null;
     }
-    return null;
-  });
+    if (Object.hasOwn(s.chats.byId, chatId)) {
+      const live = s.chats.byId[chatId];
+      if (live.hostId === hostId && live.userId !== null) {
+        return Object.hasOwn(byOwner, live.userId)
+          ? byOwner[live.userId]
+          : null;
+      }
+    }
+    const reasons = Object.values(byOwner);
+    if (reasons.length === 0) return null;
+    const first = reasons[0];
+    return reasons.every((reason) => reason === first) ? first : null;
+  }, null);
+}
+
+/**
+ * Whether a chat's record was retracted from this session on any host, for a
+ * surface that names the chat by its id alone.
+ */
+export function useEpicChatRetractedOnAnyHost(chatId: string): boolean {
+  return useMaybeEpicStore(
+    (s) => Object.hasOwn(s.chatRetractions, chatId),
+    false,
+  );
 }
 
 /**
@@ -2867,12 +2809,12 @@ export function useEpicChatRetraction(
  * change, so the consuming row bails the render. See RENDER_PERF_INVARIANTS.md.
  */
 export function useEpicNodeHostId(nodeId: string): string | null {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     if (Object.hasOwn(s.chats.byId, nodeId)) {
       return s.chats.byId[nodeId].hostId;
     }
     return null;
-  });
+  }, null);
 }
 
 /**
@@ -2925,9 +2867,12 @@ export function useEpicNodeArchived(nodeId: string): boolean {
   });
 }
 
-/** See {@link isChatPendingMove}. */
-export function useEpicChatPendingMove(chatId: string): boolean {
-  return useEpicStore((s) => isChatPendingMove(s.chats, chatId));
+/** See {@link isChatPendingMoveOnHost}: the agent of `chatId` on `hostId`. */
+export function useEpicChatPendingMove(
+  chatId: string,
+  hostId: string,
+): boolean {
+  return useEpicStore((s) => isChatPendingMoveOnHost(s.chats, chatId, hostId));
 }
 
 /**
@@ -3043,19 +2988,6 @@ export function useEpicNodeUpdatedAt(nodeId: string): number {
       return s.chats.byId[nodeId].updatedAt;
     }
     return 0;
-  });
-}
-
-/**
- * A GUI chat row's persisted harness id, selected as a primitive so unrelated
- * chat projection churn cannot re-render the sidebar icon. New chats normally
- * persist settings at creation; legacy or optimistic records can still have
- * no settings, in which case the caller keeps the generic chat glyph.
- */
-export function useEpicChatHarnessId(nodeId: string): GuiHarnessId | null {
-  return useEpicStore((s) => {
-    if (!Object.hasOwn(s.chats.byId, nodeId)) return null;
-    return s.chats.byId[nodeId].settings?.harnessId ?? null;
   });
 }
 

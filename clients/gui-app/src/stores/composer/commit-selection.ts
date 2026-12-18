@@ -1,4 +1,6 @@
 import type { ProviderId } from "@/components/home/data/landing-options";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 
@@ -67,6 +69,46 @@ export function commitSelection(
     reasoning: resolved.reasoningEffort ?? "",
     serviceTier: resolved.serviceTier ?? "",
   });
+  if (!state.onExplicitPick) return;
+  // A model pick also restores the pair's effort and tier. Compare the
+  // committed tuple, not the clicked row or a later catalog refresh.
+  const before = buildChatRunSettings(state);
+  const record = () => {
+    const committed = store.getState();
+    const after = buildChatRunSettings(committed);
+    if (after.harnessId !== harnessId) return;
+    const changed = Object.fromEntries(
+      CHAT_SETTINGS_OVERRIDE_MASK_KEYS.filter(
+        (key) => before[key] !== after[key],
+      ).map((key) => [key, after[key]]),
+    );
+    committed.onExplicitPick?.({
+      ...changed,
+      ...(modelSlug === null ? { harnessId } : { model: modelSlug }),
+    });
+  };
+  record();
+  // A provider with no remembered model gets its concrete slug only when
+  // its own catalog arrives. Complete this pick, never a later one.
+  const pending = store.getState();
+  if (pending.pendingSettingsEmit) {
+    const unsubscribe = store.subscribe((next) => {
+      if (
+        next.pendingSettingsEmit &&
+        next.values.selection === pending.values.selection &&
+        next.onExplicitPick
+      )
+        return;
+      unsubscribe();
+      if (
+        !next.pendingSettingsEmit &&
+        next.seedKey === pending.seedKey &&
+        next.values.selection.harnessId === harnessId &&
+        next.values.selection.profileId === committedProfileId
+      )
+        record();
+    });
+  }
 }
 
 /**
@@ -86,6 +128,7 @@ export function commitProfileSelection(
 ): void {
   const state = store.getState();
   applyProfileSelection(store, profileId);
+  state.onExplicitPick?.({ profileId });
   store.getState().recordAccountPick();
   if (state.catalog.hostId !== null) {
     useComposerHarnessMemoryStore

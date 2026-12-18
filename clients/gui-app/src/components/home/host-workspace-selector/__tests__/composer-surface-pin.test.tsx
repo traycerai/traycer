@@ -86,6 +86,8 @@ vi.mock("@/lib/host", () => ({
       selectById: mocks.selectById,
       getLocalHostId: () => null,
       onChange: () => ({ dispose: () => undefined }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
     },
   }),
   useHostClient: () => null,
@@ -178,7 +180,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
                 isLocalMachine: false,
               }),
             ],
-        activeHostId: mocks.effectiveHostId.current,
       }),
   };
 });

@@ -11,8 +11,21 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { EpicSweepWorktreeRow } from "@/hooks/epic/use-epic-sweep-worktree-candidates-query";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  hostOptionsFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  sandboxHostEntryFixture,
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
+import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import {
+  installSweepRowObserver,
+  type IntersectSweepRow,
+} from "./sweep-host-row-observer";
 
 /**
  * The host as a CONTROL inside the confirmation - the whole of what replaced
@@ -21,8 +34,7 @@ import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
  * These cases drive the REAL dialog, because every claim here is about the two
  * halves being one surface: the chip names the machine the census in front of
  * it was taken on, switching it re-proves against the other machine's client,
- * and the popover's worktree-count pill is a live question asked of every
- * other selectable host. The flow's own latch and its fallbacks are asserted
+ * and only visible, dialable alternatives can ask for worktree counts. The flow's own latch and its fallbacks are asserted
  * separately, against a captured dialog, in `sweep-worktrees-flow.test.tsx`.
  *
  * Everything is asserted against the client's HOST ID rather than against
@@ -34,15 +46,13 @@ interface SweepCensusClient {
   readonly getActiveHostId: () => string | null;
 }
 
-interface SweepHostWorktreeCountInput {
-  readonly client: SweepCensusClient | null;
-  readonly selectedEpicIds: ReadonlySet<string>;
-  readonly enabled: boolean;
-}
-
 const state = vi.hoisted(() => ({
   connectableHostIds: ["host-a", "host-b"] as readonly string[],
   unresolvableHostIds: [] as readonly string[],
+  hosts: [] as readonly HostScopeOption[],
+  hostReadCount: 0,
+  requesterHostIds: {} as Record<string, string | null>,
+  namedRequesterCalls: [] as string[],
   /** Worktree paths this host would report for the selected Task. */
   pathsByHost: { "host-a": ["/wt/a"], "host-b": ["/wt/b"] } as Record<
     string,
@@ -69,12 +79,15 @@ const state = vi.hoisted(() => ({
    * hook's "not known" answer.
    */
   countByHost: {} as Record<string, number | null>,
+  listingReads: [] as Array<{ hostId: string | null; enabled: boolean }>,
 }));
 
 const captured = vi.hoisted<{
   censusHostIds: (string | null)[];
   openChanges: boolean[];
 }>(() => ({ censusHostIds: [], openChanges: [] }));
+
+let intersect: IntersectSweepRow;
 
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   useConnectableHostIds: () => ({
@@ -90,22 +103,49 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
       : { getActiveHostId: () => hostId },
 }));
 
+vi.mock("@/lib/host/runtime", () => {
+  const binding = () => ({
+    hostClient: {
+      createRequesterForHostId: (hostId: string) => {
+        state.namedRequesterCalls.push(hostId);
+        return state.unresolvableHostIds.includes(hostId)
+          ? null
+          : {
+              getActiveHostId: () =>
+                Object.hasOwn(state.requesterHostIds, hostId)
+                  ? (state.requesterHostIds[hostId] ?? null)
+                  : hostId,
+            };
+      },
+    },
+  });
+  return {
+    useHostBinding: binding,
+    getHostBindingSnapshot: binding,
+  };
+});
+
+vi.mock("@/components/settings/host-scope/host-refresh-buttons", () => ({
+  HostPickerRefreshControl: () => null,
+}));
+
+vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
+  wakeSandboxOnPick: vi.fn(),
+}));
+
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHostsPollLiveness: () => undefined,
 }));
 
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
-  useHostOptions: () => ({
-    hosts: hostOptions(),
-    activeHostId: "host-a",
-    isLoading: false,
-    directoryResolved: true,
-    directoryFailed: false,
-    listsResolved: true,
-    listsFailed: false,
-    retryLists: () => undefined,
-    nowMs: 0,
-  }),
+  useHostOptions: () =>
+    hostOptionsFixture({
+      hosts: state.hosts,
+      readHosts: () => {
+        state.hostReadCount += 1;
+        return state.hosts;
+      },
+    }),
 }));
 
 vi.mock("@/hooks/epic/use-epic-sweep-worktree-candidates-query", () => ({
@@ -143,14 +183,23 @@ vi.mock("@/hooks/epic/use-epic-sweep-worktree-candidates-query", () => ({
   },
 }));
 
-vi.mock("@/hooks/epic/use-epic-sweep-host-worktree-count-query", () => ({
-  useEpicSweepHostWorktreeCount: (
-    input: SweepHostWorktreeCountInput,
-  ): number | null => {
-    if (!input.enabled) return null;
-    const hostId = input.client?.getActiveHostId() ?? null;
-    if (hostId === null) return null;
-    return state.countByHost[hostId] ?? null;
+vi.mock("@/hooks/worktree/use-worktree-host-listing", () => ({
+  useWorktreeHostListingForClient: (
+    client: SweepCensusClient | null,
+    enabled: boolean,
+  ) => {
+    const hostId = client?.getActiveHostId() ?? null;
+    state.listingReads.push({ hostId, enabled });
+    const count = hostId === null ? null : (state.countByHost[hostId] ?? null);
+    return enabled && count !== null
+      ? {
+          isSuccess: true,
+          isFetching: false,
+          worktrees: Array.from({ length: count }, () => ({
+            owners: [{ epicId: "epic-1" }],
+          })),
+        }
+      : { isSuccess: false, isFetching: false, worktrees: [] };
   },
 }));
 
@@ -177,34 +226,56 @@ vi.mock("@/components/worktree/worktree-pr-metadata", () => ({
  * being censused, a dialable one the Task has agents on, and a dead one that
  * must still be LISTED.
  */
-function hostOptions(): readonly HostScopeOption[] {
-  return [
-    hostScopeOptionFixture({
-      hostId: "host-a",
-      name: "Laptop",
-      isLocalMachine: true,
-      isActive: true,
-    }),
-    hostScopeOptionFixture({
-      hostId: "host-b",
-      name: "Studio",
-      isLocalMachine: false,
-      isActive: false,
-    }),
-    hostScopeOptionFixture({
-      hostId: "host-c",
-      name: "Retired box",
-      isLocalMachine: false,
-      isActive: false,
-      connectable: false,
-      health: {
-        state: "offline",
-        label: "Offline",
-        detail: null,
-        tone: "idle",
-      },
-    }),
-  ];
+const BASE_HOSTS: readonly HostScopeOption[] = [
+  hostScopeOptionFixture({
+    hostId: "host-a",
+    name: "Laptop",
+    isLocalMachine: true,
+    isActive: true,
+  }),
+  hostScopeOptionFixture({
+    hostId: "host-b",
+    name: "Studio",
+    isLocalMachine: false,
+    isActive: false,
+  }),
+  hostScopeOptionFixture({
+    hostId: "host-c",
+    name: "Retired box",
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    health: {
+      state: "offline",
+      label: "Offline",
+      detail: null,
+      tone: "idle",
+    },
+  }),
+];
+
+function sleepingSandbox(hostId: string, awakeMc: number): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId,
+    name: "Air sandbox",
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    kind: "sandbox",
+    item: sandboxHostListItemFixture(hostId, "suspended", false),
+    entry: sandboxHostEntryFixture(hostId, "suspended", false),
+    sandbox: {
+      state: "suspended",
+      frozen: false,
+      summary: sandboxSummaryFixture({
+        hostId,
+        state: "suspended",
+        priceMcPerHour: { awakeMc, suspendedMc: 4, stoppedMc: 2 },
+      }),
+      ownerKind: "user",
+      teamOwned: false,
+    },
+  });
 }
 
 function sweepRow(worktreePath: string): EpicSweepWorktreeRow {
@@ -309,14 +380,28 @@ function openHostPopover(): HTMLElement {
   return screen.getByTestId("sweep-host-popover");
 }
 
+function browseHostPopover(): HTMLElement {
+  const popover = openHostPopover();
+  fireEvent.click(
+    within(popover).getByRole("button", { name: "Browse all hosts" }),
+  );
+  return popover;
+}
+
 function lastCensusHostId(): string | null {
   return captured.censusHostIds.at(-1) ?? null;
 }
 
 describe("Sweep host chip", () => {
   beforeEach(() => {
+    intersect = installSweepRowObserver();
+    vi.mocked(wakeSandboxOnPick).mockClear();
     state.connectableHostIds = ["host-a", "host-b"];
     state.unresolvableHostIds = [];
+    state.hosts = BASE_HOSTS;
+    state.hostReadCount = 0;
+    state.requesterHostIds = {};
+    state.namedRequesterCalls = [];
     state.pathsByHost = { "host-a": ["/wt/a"], "host-b": ["/wt/b"] };
     state.sweepingByHost = {};
     state.refreshing = false;
@@ -325,11 +410,13 @@ describe("Sweep host chip", () => {
     state.unproven = false;
     state.fleetResolved = true;
     state.countByHost = {};
+    state.listingReads = [];
     captured.censusHostIds = [];
     captured.openChanges = [];
   });
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
   });
 
   it("renders no host control at all on a single-host fleet", () => {
@@ -355,42 +442,31 @@ describe("Sweep host chip", () => {
     expect(lastCensusHostId()).toBe("host-a");
   });
 
-  it("lists every host flat, with a worktree-count pill for hosts holding some", () => {
+  it("keeps the opening list short, browses the full scope, and reads no counts before rows intersect", () => {
     state.pathsByHost = { "host-a": ["/wt/a"], "host-b": ["/wt/b"] };
     state.countByHost = { "host-b": 3 };
     renderSweep();
     const popover = openHostPopover();
 
-    // Flat: every host is its own row, with no grouping or disclosure between
-    // the censused host and the rest of the fleet.
-    const rows = within(popover).getAllByRole("button", {
-      name: /Laptop|Studio|Retired box/,
-    });
-    expect(rows).toHaveLength(3);
-    expect(
-      within(popover).queryByRole("button", { name: /Other hosts/ }),
-    ).toBeNull();
-
-    // The censused host's pill comes from the dialog's OWN rows (one row on
-    // screen already), never a re-ask of the machine it is already on.
-    const laptopRow = within(popover).getByRole("button", { name: /Laptop/ });
+    const rows = within(popover).getAllByRole("option");
+    expect(rows.length).toBeLessThanOrEqual(4);
+    const laptopRow = within(popover).getByRole("option", { name: /Laptop/ });
     expect(within(laptopRow).getByTestId("sweep-host-count").textContent).toBe(
       "1 worktree",
     );
-
-    // Every other selectable host's pill comes from the count hook, asked
-    // live while the popover is open.
-    const studioRow = within(popover).getByRole("button", { name: /Studio/ });
-    expect(within(studioRow).getByTestId("sweep-host-count").textContent).toBe(
-      "3 worktrees",
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+    fireEvent.click(
+      within(popover).getByRole("button", { name: "Browse all hosts" }),
     );
-
-    // A host with no proven count (here, an inert one nothing can dial) shows
-    // no pill at all - never a claimed zero.
-    const deadRow = within(popover).getByRole("button", {
-      name: /Retired box/,
-    });
-    expect(within(deadRow).queryByTestId("sweep-host-count")).toBeNull();
+    expect(
+      within(popover).getByRole("option", { name: /Retired box/ }),
+    ).toBeDefined();
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+    fireEvent.click(
+      within(popover).getByRole("button", { name: "Close picker" }),
+    );
+    expect(screen.queryByTestId("sweep-host-popover")).toBeNull();
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
   });
 
   it("re-proves against the picked host's client when the host changes", () => {
@@ -398,7 +474,7 @@ describe("Sweep host chip", () => {
     expect(screen.getByText("branch-wt-a")).toBeTruthy();
 
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
 
     // The census moved, judged by the client the query ran on - not by what
     // the chip says.
@@ -419,7 +495,8 @@ describe("Sweep host chip", () => {
     );
 
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
 
     // Nothing has moved yet: the question is the point.
     expect(
@@ -428,10 +505,150 @@ describe("Sweep host chip", () => {
     expect(lastCensusHostId()).toBe("host-a");
 
     fireEvent.click(screen.getByTestId("sweep-host-switch-keep"));
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     expect(lastCensusHostId()).toBe("host-a");
     expect(screen.getByTestId("sweep-worktrees-count").textContent).toContain(
       "0 of 1",
     );
+  });
+
+  it("shows the sleeping sandbox price before the pick, then lets cancel and current-host reselection retain the hand-edited selection", () => {
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", 150)];
+    renderSweep();
+    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+
+    const popover = browseHostPopover();
+    const air = within(popover).getByTestId(
+      "settings-host-switcher-option-air",
+    );
+    expect(air.textContent).toContain("Wakes on switch");
+    expect(air.textContent).toContain("$0.15");
+    fireEvent.click(air);
+
+    const question = screen.getByTestId("sweep-host-switch-confirm");
+    expect(question.textContent).toContain(
+      "Changing hosts clears this selection.",
+    );
+    expect(question.textContent).toContain("Wakes on switch");
+    expect(question.textContent).toContain("$0.15");
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(lastCensusHostId()).toBe("host-a");
+
+    fireEvent.click(screen.getByTestId("sweep-host-switch-keep"));
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(lastCensusHostId()).toBe("host-a");
+    expect(screen.getByTestId("sweep-worktrees-count").textContent).toContain(
+      "0 of 1",
+    );
+
+    const reopened = openHostPopover();
+    fireEvent.click(within(reopened).getByRole("option", { name: /Laptop/ }));
+    expect(screen.queryByTestId("sweep-host-switch-confirm")).toBeNull();
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(lastCensusHostId()).toBe("host-a");
+    expect(screen.getByTestId("sweep-worktrees-count").textContent).toContain(
+      "0 of 1",
+    );
+  });
+
+  it("wakes a sleeping sandbox exactly once after the accepted confirmation, then switches", () => {
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", 150)];
+    renderSweep();
+    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+    fireEvent.click(
+      within(browseHostPopover()).getByTestId(
+        "settings-host-switcher-option-air",
+      ),
+    );
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("sweep-host-switch-confirm-action"));
+
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(wakeSandboxOnPick).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "air" }),
+      null,
+    );
+    expect(lastCensusHostId()).toBe("air");
+    expect(screen.getByTestId("sweep-host-chip").textContent).toContain(
+      "on Air sandbox",
+    );
+  });
+
+  it("rejects a held choice when readHosts no longer includes its destination", () => {
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", 150)];
+    renderSweep();
+    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+    fireEvent.click(
+      within(browseHostPopover()).getByTestId(
+        "settings-host-switcher-option-air",
+      ),
+    );
+    state.hosts = BASE_HOSTS;
+    fireEvent.click(screen.getByTestId("sweep-host-switch-confirm-action"));
+
+    expect(screen.getByRole("status").textContent).toContain("Choose again");
+    expect(state.hostReadCount).toBeGreaterThan(1);
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(lastCensusHostId()).toBe("host-a");
+  });
+
+  it("rejects a held choice when its live requester no longer names the target", () => {
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", 150)];
+    renderSweep();
+    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+    fireEvent.click(
+      within(browseHostPopover()).getByTestId(
+        "settings-host-switcher-option-air",
+      ),
+    );
+    state.requesterHostIds = { air: null };
+    fireEvent.click(screen.getByTestId("sweep-host-switch-confirm-action"));
+
+    expect(screen.getByRole("status").textContent).toContain("Choose again");
+    expect(state.namedRequesterCalls).toContain("air");
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(lastCensusHostId()).toBe("host-a");
+    expect(screen.getByTestId("sweep-worktrees-count").textContent).toContain(
+      "0 of 1",
+    );
+  });
+
+  it("invalidates a held choice at render when the live requester names a different host", () => {
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", 150)];
+    const view = renderSweep();
+    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+    fireEvent.click(
+      within(browseHostPopover()).getByTestId(
+        "settings-host-switcher-option-air",
+      ),
+    );
+    state.requesterHostIds = { air: "host-b" };
+    view.rerender(sweep(SURFACE_ON_A));
+
+    expect(screen.getByRole("status").textContent).toContain("Choose again");
+    expect(state.namedRequesterCalls).toContain("air");
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(lastCensusHostId()).toBe("host-a");
+    expect(screen.getByTestId("sweep-worktrees-count").textContent).toContain(
+      "0 of 1",
+    );
+  });
+
+  it("invalidates a held choice when its wake price changes", () => {
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", 150)];
+    const view = renderSweep();
+    fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
+    fireEvent.click(
+      within(browseHostPopover()).getByTestId(
+        "settings-host-switcher-option-air",
+      ),
+    );
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", 200)];
+    view.rerender(sweep(SURFACE_ON_A));
+
+    expect(screen.getByRole("status").textContent).toContain("Choose again");
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(lastCensusHostId()).toBe("host-a");
   });
 
   it("clears the selection and re-proves once that change is confirmed", () => {
@@ -439,7 +656,7 @@ describe("Sweep host chip", () => {
     fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
 
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
     fireEvent.click(screen.getByTestId("sweep-host-switch-confirm-action"));
 
     expect(lastCensusHostId()).toBe("host-b");
@@ -457,9 +674,10 @@ describe("Sweep host chip", () => {
     // warning that it would clear the list is a lie the popover must not tell.
     fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Laptop/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Laptop/ }));
 
     expect(screen.queryByTestId("sweep-host-switch-confirm")).toBeNull();
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     expect(lastCensusHostId()).toBe("host-a");
     expect(screen.getByTestId("sweep-worktrees-count").textContent).toContain(
       "0 of 1",
@@ -475,10 +693,12 @@ describe("Sweep host chip", () => {
     renderSweep();
     const popover = openHostPopover();
 
-    const row = within(popover).getByRole("button", { name: /Studio/ });
-    expect(row.hasAttribute("disabled")).toBe(true);
-    expect(row.textContent).toContain("unavailable");
+    const row = within(popover).getByRole("option", { name: /Studio/ });
+    intersect(row, true, 1);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(row.textContent).toContain("Unavailable for Sweep");
     fireEvent.click(row);
+    expect(state.hostReadCount).toBe(0);
     expect(lastCensusHostId()).toBe("host-a");
   });
 
@@ -490,8 +710,10 @@ describe("Sweep host chip", () => {
     renderSweep();
     const popover = openHostPopover();
 
-    const row = within(popover).getByRole("button", { name: /Studio/ });
+    const row = within(popover).getByRole("option", { name: /Studio/ });
+    intersect(row, true, 1);
     expect(within(row).queryByTestId("sweep-host-count")).toBeNull();
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
   });
 
   it("keeps the chip reachable while a sweep is streaming on this host", () => {
@@ -515,7 +737,7 @@ describe("Sweep host chip", () => {
     ).toBeTruthy();
 
     const popover = openHostPopover();
-    const studio = within(popover).getByRole("button", { name: /Studio/ });
+    const studio = within(popover).getByRole("option", { name: /Studio/ });
     expect(studio.hasAttribute("disabled")).toBe(false);
     fireEvent.click(studio);
 
@@ -543,11 +765,11 @@ describe("Sweep host chip", () => {
     renderSweep();
 
     fireEvent.click(
-      within(openHostPopover()).getByRole("button", { name: /Studio/ }),
+      within(openHostPopover()).getByRole("option", { name: /Studio/ }),
     );
     expect(lastCensusHostId()).toBe("host-b");
     fireEvent.click(
-      within(openHostPopover()).getByRole("button", { name: /Laptop/ }),
+      within(openHostPopover()).getByRole("option", { name: /Laptop/ }),
     );
 
     expect(lastCensusHostId()).toBe("host-a");
@@ -567,7 +789,7 @@ describe("Sweep host chip", () => {
     renderSweep();
 
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
 
     expect(lastCensusHostId()).toBe("host-b");
     expect(screen.getByTestId("sweep-host-chip").textContent).toContain(
@@ -580,19 +802,28 @@ describe("Sweep host chip", () => {
     renderSweep();
 
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
 
     expect(lastCensusHostId()).toBe("host-b");
   });
 
-  it("puts the chip out of reach while the census is being re-proved", () => {
+  it("blocks switching during a refresh without marking healthy hosts unavailable", () => {
     state.refreshing = true;
     renderSweep();
+    const popover = within(openHostPopover());
+    const studio = () => popover.getByRole("option", { name: /Studio/ });
+    const detail = studio().textContent;
     fireEvent.click(screen.getByTestId("sweep-worktrees-refresh"));
 
     expect(screen.getByTestId("sweep-host-chip").hasAttribute("disabled")).toBe(
       true,
     );
+    expect(popover.getByText("Wait for the refresh to finish.")).toBeDefined();
+    expect(studio().textContent).toBe(detail);
+    expect(studio().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(studio());
+    expect(state.hostReadCount).toBe(0);
+    expect(lastCensusHostId()).toBe("host-a");
   });
 
   it("freezes the host read-only in review, with Back as the only route", async () => {
@@ -641,7 +872,7 @@ describe("Sweep host chip", () => {
   it("says it cannot reach a settled host, rather than that it is clean", () => {
     const view = renderSweep();
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
     expect(lastCensusHostId()).toBe("host-b");
 
     // Studio leaves the directory with its census already on screen.
@@ -664,7 +895,7 @@ describe("Sweep host chip", () => {
     const view = renderSweep();
     fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
     expect(screen.getByTestId("sweep-host-switch-confirm")).toBeTruthy();
 
     // Another surface begins sweeping one of these rows while the question
@@ -685,7 +916,7 @@ describe("Sweep host chip", () => {
     renderSweep();
     fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
     expect(screen.getByTestId("sweep-host-switch-confirm")).toBeTruthy();
 
     // The other cause of the same gap: the census under the question starts
@@ -818,7 +1049,7 @@ describe("Sweep host chip", () => {
     state.unproven = true;
     const view = renderSweep();
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
     fireEvent.click(screen.getByTestId("sweep-worktrees-checkbox"));
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
     expect(
@@ -873,7 +1104,7 @@ describe("Sweep host chip", () => {
     const popover = openHostPopover();
     // The flat list has no grouping while unchosen either - every host,
     // including the window's own machine, is a plain row in the popover.
-    fireEvent.click(within(popover).getByRole("button", { name: /Laptop/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Laptop/ }));
 
     // Answering "which host" with the SAME machine still has to land on
     // Choose. Without an identity of its own, the unchosen detour reads as the
@@ -888,7 +1119,7 @@ describe("Sweep host chip", () => {
     render(sweep({ client: SURFACE_CLIENT, hostId: null }));
 
     const popover = openHostPopover();
-    fireEvent.click(within(popover).getByRole("button", { name: /Studio/ }));
+    fireEvent.click(within(popover).getByRole("option", { name: /Studio/ }));
 
     expect(lastCensusHostId()).toBe("host-b");
     expect(screen.getByText("branch-wt-b")).toBeTruthy();

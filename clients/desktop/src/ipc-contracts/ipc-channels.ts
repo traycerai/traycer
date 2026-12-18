@@ -138,6 +138,7 @@ export const RunnerHostInvoke = {
   updateSandboxVersionPolicy: "runnerHost:sandboxes:updateVersionPolicy",
   keepSandbox: "runnerHost:sandboxes:keep",
   runSandboxVerb: "runnerHost:sandboxes:verb",
+  cancelSandboxWake: "runnerHost:sandboxes:cancelWake",
   getSandboxAutomation: "runnerHost:sandboxes:automation:get",
   openSandboxAutomation: "runnerHost:sandboxes:automation:open",
   // The secrets broker (authn), from Electron main for the same reason.
@@ -145,7 +146,6 @@ export const RunnerHostInvoke = {
   getTeamEnvironment: "runnerHost:environments:team",
   replaceEnvironmentApiKey: "runnerHost:environments:replaceApiKey",
   getEnvironmentProviders: "runnerHost:environments:providers",
-  decideSecretRequest: "runnerHost:sandboxSecrets:decide",
   openExternalLink: "runnerHost:openExternalLink",
   getRegisteredUrlSchemes: "runnerHost:getRegisteredUrlSchemes",
   requestMicrophoneAccess: "runnerHost:requestMicrophoneAccess",
@@ -231,6 +231,7 @@ export const RunnerHostInvoke = {
   perWindowStateGet: "runnerHost:windows:perWindowState:get",
   perWindowStateCapabilities: "runnerHost:windows:perWindowState:capabilities",
   perWindowStateUpdate: "runnerHost:windows:perWindowState:update",
+  perWindowStateRequestWrite: "runnerHost:windows:perWindowState:requestWrite",
   perWindowStateClear: "runnerHost:windows:perWindowState:clear",
   pendingLandingReturnPrepare: "runnerHost:pendingLandingReturn:prepare",
   draftImagesPut: "runnerHost:draftImages:put",
@@ -316,7 +317,6 @@ export const RunnerHostInvoke = {
   // The person's choices kept in files by the main process
   // (`desktop-state-types.ts`): one invoke per operation. Each operation
   // that changes state runs whole, file work included, in arrival order.
-  desktopStateOpeningDraft: "runnerHost:desktopState:openingDraft",
   desktopStateOpen: "runnerHost:desktopState:open",
   desktopStateSetItem: "runnerHost:desktopState:setItem",
   desktopStateRemoveItem: "runnerHost:desktopState:removeItem",
@@ -385,7 +385,6 @@ export const RunnerHostInvoke = {
   hostQuitListening: "runnerHost:hostQuit:listening",
   hostQuitAcknowledge: "runnerHost:hostQuit:acknowledge",
   featureSettingsGet: "runnerHost:featureSettings:get",
-  agentRolesEnabledSet: "runnerHost:featureSettings:agentRoles:set",
   agentFeedbackEnabledSet: "runnerHost:featureSettings:agentFeedback:set",
   // Enumerates fonts installed on this machine for the Appearance font
   // pickers (Settings → Appearance → UI/Code/Terminal font).
@@ -439,25 +438,12 @@ export const RunnerHostInvoke = {
     "runnerHost:traycer:freePortAndRestartIfIdle",
   traycerDoctorRepairQueued: "runnerHost:traycer:doctorRepairQueued",
   traycerCliManifestRead: "runnerHost:traycer:cli:manifestRead",
-  // The `maintenance:*` channels answer the v1.2.0 host maintenance RPCs for
-  // the GUI's local fallback (a local host ≤ 1.1.11 negotiated the family
-  // away). Each handler projects the same CLI JSON / on-disk records the
-  // host's own resolvers project, and resolves PROTOCOL response shapes — CLI
-  // failures are classified into the wire taxonomy in main, because an invoke
-  // rejection loses its error shape at the context-bridge boundary.
-  traycerMaintenanceUpdateCheck: "runnerHost:traycer:maintenance:updateCheck",
-  traycerMaintenanceDoctor: "runnerHost:traycer:maintenance:doctor",
-  traycerMaintenanceInstallationInfo:
-    "runnerHost:traycer:maintenance:installationInfo",
-  // Separate from `host:installVersion` because the lane refusal must be
-  // ATOMIC with the submission: main tests the exclusive mutation lane and
-  // enqueues in one synchronous stretch, which a renderer reading status and
-  // then submitting cannot do.
-  traycerMaintenanceInstallVersion:
-    "runnerHost:traycer:maintenance:installVersion",
-  // Same atomicity, for the respawn. `host:restart` keeps its queueing
-  // semantics for the tray/menu; a Settings restart refuses instead of
-  // firing a kill against state the person never saw.
+  // Separate from `host:restart` because the lane refusal must be ATOMIC with
+  // the submission: main tests the exclusive mutation lane and enqueues in one
+  // synchronous stretch, which a renderer reading status and then submitting
+  // cannot do. `host:restart` keeps its queueing semantics for the tray/menu;
+  // a Settings restart refuses instead of firing a kill against state the
+  // person never saw.
   traycerHostRestartIfIdle: "runnerHost:traycer:host:restartIfIdle",
   // The lifecycle card's idle-gated SERVICE restart: fenced and refusing like
   // the one above, but the host's busy veto stands (no `--force`).
@@ -466,14 +452,11 @@ export const RunnerHostInvoke = {
   traycerDoctorRepairIfIdle: "runnerHost:traycer:doctor:repairIfIdle",
   traycerHostNameGet: "runnerHost:traycer:host:name:get",
   traycerHostNameSet: "runnerHost:traycer:host:name:set",
-  // Selection authority (host-lifecycle redesign, D16 / P1.1). The engine
-  // lives in main; windows claim an attach generation, report connection
-  // evidence, and write Activate through these. Binding rules and the
-  // request/result shapes are in `selection-authority-ipc.ts`; the constants
-  // below are type-linked to its maps by `SelectionAuthorityChannels`.
+  // Windows attach to the authority in main, report connection evidence and
+  // request fleet refreshes. SelectionAuthorityChannels checks these names
+  // against the maps in `selection-authority-ipc.ts`.
   selectionAttach: "runnerHost:selection:attach",
   selectionReportEvidence: "runnerHost:selection:reportEvidence",
-  selectionActivate: "runnerHost:selection:activate",
   selectionRefreshFleet: "runnerHost:selection:refreshFleet",
   zoomGet: "runnerHost:zoom:get",
   zoomSet: "runnerHost:zoom:set",
@@ -489,8 +472,6 @@ export const RunnerHostInvoke = {
   browserViewSessionsOpen: "runnerHost:browserView:sessions:open",
   browserViewSessionsClose: "runnerHost:browserView:sessions:close",
   browserViewSessionsSend: "runnerHost:browserView:sessions:send",
-  browserViewWaitForGuestFrame:
-    "runnerHost:browserView:nativeTab:waitForGuestFrame",
   browserViewAttachSurface: "runnerHost:browserView:nativeTab:attachSurface",
   browserViewDetachSurface: "runnerHost:browserView:nativeTab:detachSurface",
   browserViewControlElectronTab: "runnerHost:browserView:nativeTab:control",
@@ -812,7 +793,6 @@ export const SelectionAuthorityChannels = {
   invoke: {
     attach: RunnerHostInvoke.selectionAttach,
     reportEvidence: RunnerHostInvoke.selectionReportEvidence,
-    activate: RunnerHostInvoke.selectionActivate,
     refreshFleet: RunnerHostInvoke.selectionRefreshFleet,
   },
   event: {

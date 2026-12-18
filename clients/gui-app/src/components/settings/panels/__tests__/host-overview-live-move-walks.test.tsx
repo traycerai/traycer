@@ -134,7 +134,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         isLocalMachine: true,
       }),
     ],
-    activeHostId: "host-a",
   });
   return { useHostOptions: () => options };
 });

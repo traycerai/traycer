@@ -26,6 +26,7 @@ import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos"
 import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierOldHistoryContext } from "@/components/courier/courier-skin-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { useChatTileRevealPaintHold } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -64,12 +65,12 @@ import {
 } from "@/stores/chats/stream-flush-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
 
 /**
@@ -89,10 +90,9 @@ import "@/index.css";
  * `indexChanged` delta.
  */
 
+const options = new URLSearchParams(window.location.search);
 /** `?steps=` sizes the long thread: a test mounts the smallest one its claim needs. */
-const STEPS = Number(
-  new URLSearchParams(window.location.search).get("steps") ?? 200,
-);
+const STEPS = Number(options.get("steps") ?? 200);
 const TAIL_BYTES = 256 * 1024;
 const OWNER_ID = "owner-switch";
 const HOST_ID = "host-switch";
@@ -359,12 +359,14 @@ class ThreadHostDouble {
           isTitleEditedByUser: false,
           settings: null,
           archivedAt: null,
-          lastDeliveredRolesDigest: null,
           activeSessionChain: null,
           claudePendingWakes: [],
           pinnedUserProviderHandle: null,
         },
         access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: this.streaming ? "running" : "idle",
         activeTurn: null,
@@ -556,6 +558,7 @@ function openThread(spec: ThreadSpec, records: Message[]): Thread {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: (request) => host.loadRange(request),
         requestResnapshot: () => host.bootstrap(),
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -573,15 +576,6 @@ const threadByChatId = new Map(
   Object.values(threads).map((thread) => [thread.spec.chatId, thread]),
 );
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function chatTile(spec: ThreadSpec): EpicCanvasTileRef {
   return {
     id: spec.chatId,
@@ -597,10 +591,7 @@ const epicHandles = new Map(
     const handle = openStoreForTest({
       epicId: spec.epicId,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     getOpenEpicRegistry().acquire(spec.epicId, () => handle);
@@ -817,7 +808,25 @@ const DISPLAY_CONTEXT = {
 };
 
 function renderThreadBody(environment: ReadyTileSurfaceEnvironment): ReactNode {
-  return <ThreadBody environment={environment} />;
+  const body = <ThreadBody environment={environment} />;
+  if (
+    environment.identity.instanceId !== THREADS.long.instanceId ||
+    !options.has("foldOnly")
+  )
+    return body;
+  // The cut is known before the first post-cut message reaches this snapshot.
+  return (
+    <CourierOldHistoryContext
+      value={{
+        version: 1,
+        state: "folded",
+        messageId: "next-message",
+        at: Number.MAX_SAFE_INTEGER,
+      }}
+    >
+      {body}
+    </CourierOldHistoryContext>
+  );
 }
 
 /** The epic sidebar column's width and height, as filler rows. */

@@ -36,8 +36,9 @@ for (const form of [
       ).toBe(true);
       await page
         .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-        .getByRole("button", { name: "Bot settings", exact: true })
+        .getByTestId(`epic-sidebar-more-${BOT_ID}`)
         .click();
+      await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog).toBeVisible();
       await nextFrames(page, 6);

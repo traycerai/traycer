@@ -10,8 +10,7 @@
  * Host facts come from the viewer's sandbox list or the task's authorized
  * summary. They survive an unreachable owner host; live workspace metadata
  * does not. A task summary never authorizes a read of the host's disk.
- * Without a sandbox projection or live metadata, the full name and any role
- * claims still remain readable in the plain tooltip.
+ * Without live metadata the plain tooltip still shows the full name.
  *
  * DATA COMES FROM THE EPIC SELECTORS, not from the caller. Both call sites pass
  * only the node's identity; everything SHOWN is read here, so neither surface
@@ -19,13 +18,11 @@
  * and it is not shown - it only chooses between the outcomes. See its own doc.
  */
 import { useState, type ReactElement, type ReactNode } from "react";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import { HoverCard } from "@/components/ui/hover-card";
 import { SandboxKeepDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { WorktreeOwnerMetadataTooltip } from "@/components/worktree/worktree-owner-metadata";
-import { AgentRoleHoverContent } from "@/components/epic-canvas/sidebar/agent-role-badges";
 import { AgentHostSection } from "@/components/epic-canvas/sidebar/agent-host-section";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useAgentHostProjection } from "@/hooks/epic/use-agent-host-projection";
@@ -43,7 +40,6 @@ export interface AgentHoverTooltipProps {
    * these two have owner metadata to read.
    */
   readonly ownerKind: WorktreeBindingOwnerKind | null;
-  readonly roleClaims: readonly RoleClaim[];
   /**
    * Whether the owner host can be reached right now.
    *
@@ -75,14 +71,6 @@ export interface AgentHoverTooltipProps {
   readonly extraContent: ReactElement | null;
 }
 
-/** `null` when there are no claims - an empty roles card is worse than none. */
-function agentRoleHoverContent(
-  roleClaims: readonly RoleClaim[],
-): ReactNode | null {
-  if (roleClaims.length === 0) return null;
-  return <AgentRoleHoverContent claims={roleClaims} />;
-}
-
 /**
  * What the plain tooltip shows when there is no owner card to hang content
  * under.
@@ -90,13 +78,11 @@ function agentRoleHoverContent(
  * The name must survive whatever else is shown: the office's line under it is
  * "Working · large model", which names nothing, and the floor's own tag is
  * truncated - so a card that dropped the title for the posture line would take
- * away the only place the full name was readable. The fallback supplies its
- * own header because the role content only carries roles and scopes.
+ * away the only place the full name was readable.
  */
 function fallbackTooltipLabel(
   nodeName: string,
   mark: ReactNode | null,
-  roleContent: ReactNode | null,
   extraContent: ReactElement | null,
 ): ReactNode {
   const heading =
@@ -108,11 +94,10 @@ function fallbackTooltipLabel(
         <span className="min-w-0 break-words">{nodeName}</span>
       </span>
     );
-  if (roleContent !== null || extraContent !== null) {
+  if (extraContent !== null) {
     return (
       <div className="flex min-w-0 flex-col gap-0.5">
         {heading}
-        {roleContent}
         {extraContent}
       </div>
     );
@@ -151,7 +136,6 @@ function AgentHoverTooltipContent(
     ownerHostUnreachable,
     extraContent,
     ownerKind,
-    roleClaims,
     side,
   } = props;
   const hostProjection = useAgentHostProjection(epicId, hostId);
@@ -165,20 +149,13 @@ function AgentHoverTooltipContent(
         onKeep={props.onKeep}
       />
     );
-  const roleContent = agentRoleHoverContent(roleClaims);
   // `null` is the ONLY way to say "nothing to add", which is why the prop is
   // an element and not a `ReactNode`. `ReactNode` admits `undefined`, `false`
   // and `""`, all of which are absent to a reader and present to a `!== null`
   // test - and a non-null `supplemental` is what the owner card hangs a
   // section under, so each of them bought an empty section. The type makes
   // them unrepresentable instead of guarding for them.
-  const supplemental =
-    roleContent === null && extraContent === null ? null : (
-      <>
-        {roleContent}
-        {extraContent}
-      </>
-    );
+  const supplemental = extraContent;
 
   if (
     hostId !== null &&
@@ -251,7 +228,7 @@ function AgentHoverTooltipContent(
         fallback={null}
       />
     );
-  // Never a bare trigger: a row without roles or owner metadata still exposes
+  // Never a bare trigger: a row without owner metadata still exposes
   // its FULL name on hover - sidebar rows and graph nodes truncate, and the
   // tooltip is the only place the complete title is readable (upstream pinned
   // this for selection mode; the shared component gives it everywhere).
@@ -262,12 +239,7 @@ function AgentHoverTooltipContent(
   return (
     <HoverCard
       trigger={props.trigger}
-      content={fallbackTooltipLabel(
-        nodeName,
-        tooltipMark,
-        roleContent,
-        extraContent,
-      )}
+      content={fallbackTooltipLabel(nodeName, tooltipMark, extraContent)}
       appearance="tooltip"
       semantics={{ role: "tooltip" }}
       side={side}

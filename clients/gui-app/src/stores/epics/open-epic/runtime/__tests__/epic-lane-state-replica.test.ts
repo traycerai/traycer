@@ -28,7 +28,6 @@ import {
   COMMENT_THREAD_REMOVE_REASON,
   EPIC_META_ROW_ID,
   EPIC_STATE_LANE_ID,
-  ROLE_CLAIMS_ROW_ID,
   artifactRowId,
   artifactTombstoneRowId,
   commentThreadRowId,
@@ -104,7 +103,6 @@ function artifactRow(overrides: {
     ],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 10 } },
   });
   const record = frame.artifactRecords[0];
@@ -142,11 +140,6 @@ function metaRows(args: {
   readonly revision: number;
 }): readonly RecordRow<EpicStateRow>[] {
   return [
-    {
-      rowId: ROLE_CLAIMS_ROW_ID,
-      revision: 1,
-      row: { kind: "role-claims", claims: [] },
-    },
     {
       rowId: EPIC_META_ROW_ID,
       revision: args.revision,
@@ -320,7 +313,6 @@ describe("epic.state.subscribe read model - row rules", () => {
       ],
       commentThreadUpserts: [],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     const tombstone = tombstoneFrame.artifactTombstones[0];
@@ -500,7 +492,6 @@ describe("epic.state.subscribe read model - row rules", () => {
           revision: 1,
         },
       ],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 10 } },
     });
     const thread = snapshot.commentThreads[0];
@@ -538,7 +529,6 @@ describe("epic.state.subscribe read model - row rules", () => {
       commentThreadRemovals: [
         { artifactId: "a", threadId: "t-1", revision: 2 },
       ],
-      roleClaims: null,
       epicMeta: null,
     });
     const removal = removalFrame.commentThreadRemovals[0];
@@ -576,7 +566,6 @@ describe("epic.state.subscribe read model - row rules", () => {
       ],
       commentThreadUpserts: [],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     const tombstone = tombstoneFrame.artifactTombstones[0];
@@ -648,7 +637,6 @@ describe("epic.state.subscribe read model - row rules", () => {
           revision: 1,
         },
       ],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 10 } },
     });
     const thread = frame.commentThreads[0];
@@ -1064,7 +1052,6 @@ describe("epic.state.subscribe read model - html, canvas and file artifacts", ()
       artifactRecords: args.artifactRecords,
       deletedArtifacts: args.deletedArtifacts,
       commentThreads: [],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 10 } },
     });
     const rows: RecordRow<EpicStateRow>[] = [
@@ -1108,7 +1095,6 @@ describe("epic.state.subscribe read model - html, canvas and file artifacts", ()
       artifactTombstones: args.artifactTombstones,
       commentThreadUpserts: [],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     const changes: RecordChange<EpicStateRow>[] = [];

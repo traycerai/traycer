@@ -71,6 +71,7 @@ import type {
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type {
   createSandboxViaHttp,
+  cancelSandboxWakeViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
@@ -85,7 +86,6 @@ import type {
   runSandboxVerbViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
-  decideSecretRequestViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
@@ -114,7 +114,6 @@ const liveWindows = vi.hoisted(
   } => ({ current: [] }),
 );
 const featureSettings = vi.hoisted(() => ({
-  agentRoles: false,
   agentFeedback: true,
 }));
 const recordedMainLoggerCalls = vi.hoisted(() => ({
@@ -127,6 +126,9 @@ const runSandboxVerbViaHttpMock = vi.hoisted(() =>
     settled: true,
     state: "awake",
   })),
+);
+const cancelSandboxWakeViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof cancelSandboxWakeViaHttp>(async () => ({ kind: "ok" })),
 );
 /** The IAP token the (mocked) provider mints; every sandbox call must carry it. */
 const IAP_PROXY_TOKEN = "proxy-token-fixture";
@@ -186,13 +188,6 @@ const fetchSandboxGrantsViaHttpMock = vi.hoisted(() =>
     summary: { version: 3, grants: [], github: null },
   })),
 );
-const decideSecretRequestViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof decideSecretRequestViaHttp>(async () => ({
-    kind: "ok",
-    status: "approved",
-    decidedBy: null,
-  })),
-);
 /** The team environment and provider counts the two handlers read, observed. */
 const fetchTeamEnvironmentViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchTeamEnvironmentViaHttp>(async () => ({
@@ -223,6 +218,7 @@ vi.mock(
     patchSandboxViaHttp: patchSandboxViaHttpMock,
     keepSandboxViaHttp: keepSandboxViaHttpMock,
     runSandboxVerbViaHttp: runSandboxVerbViaHttpMock,
+    cancelSandboxWakeViaHttp: cancelSandboxWakeViaHttpMock,
     getSandboxAutomationViaHttp: getSandboxAutomationViaHttpMock,
     openSandboxAutomationViaHttp: openSandboxAutomationViaHttpMock,
   }),
@@ -236,7 +232,6 @@ vi.mock(
     fetchSandboxGrantsViaHttp: fetchSandboxGrantsViaHttpMock,
     fetchTeamEnvironmentViaHttp: fetchTeamEnvironmentViaHttpMock,
     fetchEnvironmentProvidersViaHttp: fetchEnvironmentProvidersViaHttpMock,
-    decideSecretRequestViaHttp: decideSecretRequestViaHttpMock,
   }),
 );
 /**
@@ -247,19 +242,8 @@ vi.mock(
 const appEventState = vi.hoisted(() => ({
   listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
 }));
-const readFeatureSettingsMock = vi.hoisted(() =>
-  vi.fn(async () => ({
-    agentRoles: featureSettings.agentRoles,
-    artifactVersioning: false,
-  })),
-);
 const readAgentFeedbackConfigMock = vi.hoisted(() =>
   vi.fn(() => ({ enabled: featureSettings.agentFeedback })),
-);
-const setAgentRolesEnabledMock = vi.hoisted(() =>
-  vi.fn(async (enabled: boolean) => {
-    featureSettings.agentRoles = enabled;
-  }),
 );
 const setAgentFeedbackEnabledMock = vi.hoisted(() =>
   vi.fn(async (enabled: boolean) => {
@@ -268,9 +252,7 @@ const setAgentFeedbackEnabledMock = vi.hoisted(() =>
 );
 vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
-  readFeatureSettings: readFeatureSettingsMock,
   readAgentFeedbackConfigSync: readAgentFeedbackConfigMock,
-  setAgentRolesEnabled: setAgentRolesEnabledMock,
   setAgentFeedbackEnabled: setAgentFeedbackEnabledMock,
 }));
 
@@ -483,6 +465,9 @@ class FakeHost extends EventEmitter implements IpcHostLifecycle {
   }
   ensureWatcherInstalled(): void {
     this.ensureWatcherCalls += 1;
+  }
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
   }
   async installService(): Promise<void> {}
   async uninstallService(_purge: boolean): Promise<void> {}
@@ -916,10 +901,7 @@ beforeEach(() => {
   recordedMainLoggerCalls.entries.length = 0;
   liveWindows.current = [];
   vi.unstubAllGlobals();
-  featureSettings.agentRoles = false;
   featureSettings.agentFeedback = true;
-  readFeatureSettingsMock.mockClear();
-  setAgentRolesEnabledMock.mockClear();
   setAgentFeedbackEnabledMock.mockClear();
 });
 
@@ -1012,6 +994,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.patchSandbox,
           RunnerHostInvoke.keepSandbox,
           RunnerHostInvoke.runSandboxVerb,
+          RunnerHostInvoke.cancelSandboxWake,
           RunnerHostInvoke.getSandboxAutomation,
           RunnerHostInvoke.openSandboxAutomation,
           // The voice routes, for the same CORS reason.
@@ -1029,7 +1012,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.getTeamEnvironment,
           RunnerHostInvoke.getEnvironmentProviders,
           RunnerHostInvoke.replaceEnvironmentApiKey,
-          RunnerHostInvoke.decideSecretRequest,
           RunnerHostInvoke.listUserSessions,
           RunnerHostInvoke.revokeUserSession,
           RunnerHostInvoke.revokeAllSessions,
@@ -1092,6 +1074,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.backgroundRenderingSet,
           RunnerHostInvoke.perWindowStateGet,
           RunnerHostInvoke.perWindowStateCapabilities,
+          RunnerHostInvoke.perWindowStateRequestWrite,
           RunnerHostInvoke.perWindowStateUpdate,
           RunnerHostInvoke.perWindowStateClear,
           RunnerHostInvoke.authSessionGet,
@@ -1155,14 +1138,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerFreePortAndRestart,
           RunnerHostInvoke.traycerFreePortAndRestartIfIdle,
           RunnerHostInvoke.traycerCliManifestRead,
-          // The maintenance-RPC projections the GUI's local fallback serves
-          // when a local host too old for the v1.2.0 `host.*` maintenance
-          // family negotiated it away. Registered by the same
-          // `registerHostManagementIpc` call as the block above.
-          RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-          RunnerHostInvoke.traycerMaintenanceDoctor,
-          RunnerHostInvoke.traycerMaintenanceInstallationInfo,
-          RunnerHostInvoke.traycerMaintenanceInstallVersion,
           RunnerHostInvoke.traycerHostRestartIfIdle,
           // The lifecycle card's idle-gated SERVICE restart (host-lifecycle-
           // modes), registered by the same call.
@@ -1226,7 +1201,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.logLevelsGet,
           RunnerHostInvoke.logLevelsSet,
           RunnerHostInvoke.featureSettingsGet,
-          RunnerHostInvoke.agentRolesEnabledSet,
           RunnerHostInvoke.agentFeedbackEnabledSet,
           RunnerHostInvoke.fontsList,
           RunnerHostInvoke.zoomGet,
@@ -1249,7 +1223,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewPagePromptAnswer,
           RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,
-          RunnerHostInvoke.browserViewWaitForGuestFrame,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
           RunnerHostInvoke.browserViewControlElectronTab,
@@ -1292,7 +1265,6 @@ describe("RunnerIpcBridge", () => {
           // Selection authority (D16 / P1.1), plus P1.3's fleet-refresh edge.
           RunnerHostInvoke.selectionAttach,
           RunnerHostInvoke.selectionReportEvidence,
-          RunnerHostInvoke.selectionActivate,
           RunnerHostInvoke.selectionRefreshFleet,
         ].sort(),
       );
@@ -1796,50 +1768,6 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("gets and sets agent roles through typed IPC, rejecting non-boolean payloads", async () => {
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-
-    const getHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.featureSettingsGet,
-    );
-    const setHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.agentRolesEnabledSet,
-    );
-    if (getHandler === undefined || setHandler === undefined) {
-      throw new Error("feature-settings IPC handlers were not registered");
-    }
-
-    await expect(getHandler(bareEvent())).resolves.toEqual({
-      agentRoles: false,
-      agentFeedback: true,
-    });
-    await expect(setHandler(bareEvent(), true)).resolves.toEqual({
-      agentRoles: true,
-      agentFeedback: true,
-    });
-    expect(setAgentRolesEnabledMock).toHaveBeenCalledWith(true);
-    await expect(getHandler(bareEvent())).resolves.toEqual({
-      agentRoles: true,
-      agentFeedback: true,
-    });
-    await expect(setHandler(bareEvent(), "yes")).resolves.toMatchObject(
-      INVOKE_FAILURE,
-    );
-    expect(setAgentRolesEnabledMock).toHaveBeenCalledTimes(1);
-    bridge.dispose();
-  });
-
   it("updates agent feedback through the feature-settings IPC channel", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
@@ -1862,7 +1790,6 @@ describe("RunnerIpcBridge", () => {
     }
 
     await expect(setHandler(bareEvent(), false)).resolves.toEqual({
-      agentRoles: false,
       agentFeedback: false,
     });
     expect(setAgentFeedbackEnabledMock).toHaveBeenCalledWith(false);
@@ -1873,7 +1800,7 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("forwards the runSandboxVerb timeout to the control-plane call, and rejects a timeout that is not a number before any request", async () => {
+  it("forwards the capacity-wait flag and timeout, and rejects malformed arguments", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -1899,6 +1826,7 @@ describe("RunnerIpcBridge", () => {
         "resume",
         "open-files",
         119_000,
+        true,
       ),
     ).resolves.toEqual({ kind: "ok", settled: true, state: "awake" });
     expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(1);
@@ -1910,11 +1838,30 @@ describe("RunnerIpcBridge", () => {
       "resume",
       "open-files",
       119_000,
+      true,
+    );
+
+    await expect(
+      handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, 119_000),
+    ).resolves.toEqual({ kind: "ok", settled: true, state: "awake" });
+    expect(runSandboxVerbViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "resume",
+      null,
+      119_000,
     );
 
     for (const bad of ["119000", null, undefined, {}]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, bad),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
+    for (const bad of ["true", null, 1, {}]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, 119_000, bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // The old four-argument call, from a renderer that predates the field.
@@ -1928,7 +1875,161 @@ describe("RunnerIpcBridge", () => {
     await expect(
       handler(bareEvent(), "bearer-1", "sbx_1", "resume", "dance", 119_000),
     ).resolves.toMatchObject(INVOKE_FAILURE);
+    expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(2);
+    bridge.dispose();
+  });
+
+  it("passes destroySandbox's once-recorded flag on to the shared call only when it is true, and refuses a non-boolean", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(RunnerHostInvoke.destroySandbox);
+    if (handler === undefined) {
+      throw new Error("destroySandbox handler missing");
+    }
+    destroySandboxViaHttpMock.mockClear();
+    await handler(bareEvent(), "bearer-1", "sbx_1", true, true);
+    expect(destroySandboxViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      true,
+      true,
+    );
+    await handler(bareEvent(), "bearer-1", "sbx_1", true);
+    expect(destroySandboxViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      true,
+    );
+    for (const bad of ["true", null, 1, {}]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", true, bad),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
+    expect(destroySandboxViaHttpMock).toHaveBeenCalledTimes(2);
+    bridge.dispose();
+  });
+
+  it("passes runSandboxVerb's once-recorded flag on to the shared call only when it is true, and refuses a non-boolean", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(RunnerHostInvoke.runSandboxVerb);
+    if (handler === undefined) {
+      throw new Error("runSandboxVerb handler missing");
+    }
+    runSandboxVerbViaHttpMock.mockClear();
+    await handler(
+      bareEvent(),
+      "bearer-1",
+      "sbx_1",
+      "suspend",
+      null,
+      119_000,
+      false,
+      true,
+    );
+    expect(runSandboxVerbViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "suspend",
+      null,
+      119_000,
+      false,
+      true,
+    );
+    for (const bad of ["true", null, 1, {}]) {
+      await expect(
+        handler(
+          bareEvent(),
+          "bearer-1",
+          "sbx_1",
+          "suspend",
+          null,
+          119_000,
+          false,
+          bad,
+        ),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
     expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(1);
+    bridge.dispose();
+  });
+
+  it("registers and validates cancelSandboxWake arguments before HTTP", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(
+      RunnerHostInvoke.cancelSandboxWake,
+    );
+    if (handler === undefined)
+      throw new Error("cancelSandboxWake handler missing");
+
+    await expect(
+      handler(
+        bareEvent(),
+        "bearer-1",
+        "sbx_1",
+        "550e8400-e29b-41d4-a716-446655440000",
+      ),
+    ).resolves.toEqual({ kind: "ok" });
+    expect(cancelSandboxWakeViaHttpMock).toHaveBeenCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "550e8400-e29b-41d4-a716-446655440000",
+      null,
+    );
+
+    for (const operationId of ["", "not-a-uuid", "../unsafe"]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", operationId),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
+    await expect(
+      handler(
+        bareEvent(),
+        "bearer-1",
+        "..",
+        "550e8400-e29b-41d4-a716-446655440000",
+      ),
+    ).resolves.toMatchObject(INVOKE_FAILURE);
+    expect(cancelSandboxWakeViaHttpMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });
 
@@ -2132,7 +2233,7 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("routes the grants read and the grant decision to the secrets broker on authn with the bearer, and rejects a malformed argument before any request", async () => {
+  it("routes the grants read to the secrets broker on authn with the bearer, and rejects a malformed argument before any request", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -2146,10 +2247,7 @@ describe("RunnerIpcBridge", () => {
     });
     bridge.install();
     const grants = ipcMainState.handlers.get(RunnerHostInvoke.getSandboxGrants);
-    const decide = ipcMainState.handlers.get(
-      RunnerHostInvoke.decideSecretRequest,
-    );
-    if (grants === undefined || decide === undefined) {
+    if (grants === undefined) {
       throw new Error("a secrets handler is missing");
     }
 
@@ -2166,17 +2264,6 @@ describe("RunnerIpcBridge", () => {
       "host-1",
     );
 
-    await expect(
-      decide(bareEvent(), "bearer-2", "env-1", "request-1", "approve_default"),
-    ).resolves.toEqual({ kind: "ok", status: "approved", decidedBy: null });
-    expect(decideSecretRequestViaHttpMock).toHaveBeenLastCalledWith(
-      "http://localhost:5005",
-      "bearer-2",
-      "env-1",
-      "request-1",
-      "approve_default",
-    );
-
     // A null environment (a server that predates environments) crosses as null.
     await grants(bareEvent(), "bearer-1", null, "host-1");
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenLastCalledWith(
@@ -2184,14 +2271,6 @@ describe("RunnerIpcBridge", () => {
       "bearer-1",
       null,
       "host-1",
-    );
-    await decide(bareEvent(), "bearer-2", null, "request-1", "approve");
-    expect(decideSecretRequestViaHttpMock).toHaveBeenLastCalledWith(
-      "http://localhost:5005",
-      "bearer-2",
-      null,
-      "request-1",
-      "approve",
     );
 
     for (const bad of [null, undefined, 7, {}]) {
@@ -2201,12 +2280,6 @@ describe("RunnerIpcBridge", () => {
       await expect(
         grants(bareEvent(), "bearer-1", "env-1", bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), bad, "env-1", "request-1", "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), "bearer-2", "env-1", bad, "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // An environment that is neither a string nor null is refused in the
     // main process, before any request.
@@ -2214,16 +2287,8 @@ describe("RunnerIpcBridge", () => {
       await expect(
         grants(bareEvent(), "bearer-1", bad, "host-1"),
       ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), "bearer-2", bad, "request-1", "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    // A decision outside the three is refused in the main process.
-    await expect(
-      decide(bareEvent(), "bearer-2", "env-1", "request-1", "approve_once"),
-    ).resolves.toMatchObject(INVOKE_FAILURE);
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenCalledTimes(2);
-    expect(decideSecretRequestViaHttpMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
   });
 
@@ -5072,7 +5137,6 @@ exit 1
           revision: expect.any(Number),
           change: {
             cause: "fleet-shift",
-            preferredHostId: null,
             targetHostId: null,
             effectiveHostId: null,
             previousEffectiveHostId: null,
@@ -9271,7 +9335,7 @@ exit 1
     }
   });
 
-  it("keeps a replaced host's Doctor recovery instruction through main and preload", async () => {
+  it("keeps a replaced host's recovery instruction through main and preload", async () => {
     const { RunnerIpcBridge } = await import("../register-runner-ipc");
     const dir = await mkdtemp(join(tmpdir(), "doctor-identity-"));
     const host = new FakeHost();
@@ -9292,10 +9356,10 @@ exit 1
       window: buildWindow(),
     });
     bridge.install();
-    const channel = RunnerHostInvoke.traycerMaintenanceDoctor;
+    const channel = RunnerHostInvoke.traycerHostLogs;
     const handler = ipcMainState.handlers.get(channel);
-    if (handler === undefined) throw new Error("Doctor handler missing");
-    const request = { expectedHostId: "original" };
+    if (handler === undefined) throw new Error("host logs handler missing");
+    const request = { tailLines: 200, expectedHostId: "original" };
     const transport = vi
       .spyOn(ipcRenderer, "invoke")
       .mockImplementation((_channel, payload) =>
@@ -9309,7 +9373,7 @@ exit 1
         },
       });
       const guidance = buildHostManagementBridge()
-        .maintenanceDoctor(request)
+        .getHostLogs(request)
         .catch(runnerHostRecoveryGuidance);
       await expect(guidance).resolves.toBe(
         "This computer's host changed while that was open. Reopen Settings and try again.",
@@ -9480,8 +9544,11 @@ exit 1
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
+    const windowB = buildWindow();
     registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
     const perWindowState = new DeferredPerWindowState();
+    const requestWrite = vi.spyOn(perWindowState, "requestWrite");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
       hostController: new FakeHostController(),
@@ -9498,24 +9565,47 @@ exit 1
     });
     bridge.install();
     windowA.sentMessages.length = 0;
+    windowB.sentMessages.length = 0;
 
     const updateHandler = ipcMainState.handlers.get(
       RunnerHostInvoke.perWindowStateUpdate,
     );
-    if (updateHandler === undefined) {
-      throw new Error("perWindowStateUpdate handler missing");
-    }
+    const requestWriteHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.perWindowStateRequestWrite,
+    );
+    if (updateHandler === undefined || requestWriteHandler === undefined)
+      throw new Error("per-window state IPC handlers missing");
 
     const first = Promise.resolve(
-      updateHandler(sender(101), { activeTabId: "tab-a" }),
+      updateHandler(sender(101), { activeTabId: "tab-a" }, "projection"),
     );
+    const sibling = Promise.resolve(
+      updateHandler(sender(202), { activeRoute: "/settings" }),
+    );
+    requestWriteHandler(sender(101));
+    const stillWaiting = requestWrite.mock.calls[0]?.[0];
+    if (stillWaiting === undefined)
+      throw new Error("requestWrite wait predicate missing");
+    expect(stillWaiting()).toBe(true);
     const second = Promise.resolve(
       updateHandler(sender(101), { activeTabId: "tab-b" }),
     );
     perWindowState.settleNext();
     await first;
+    expect(stillWaiting()).toBe(false);
+    // A delayed hint cannot claim the independent update either.
+    requestWriteHandler(sender(101));
+    expect(requestWrite).toHaveBeenCalledTimes(1);
+    perWindowState.settleNext();
+    await sibling;
     perWindowState.settleNext();
     await second;
+
+    expect(
+      windowB.sentMessages.filter(
+        (message) => message.channel === RunnerHostEvent.perWindowStateChange,
+      ),
+    ).toEqual([]);
 
     expect(
       windowA.sentMessages.filter(
@@ -9523,8 +9613,7 @@ exit 1
       ),
     ).toEqual([]);
 
-    // Once nothing is in flight, a main-initiated change still reaches the
-    // window - the counter must reach zero, not latch on.
+    // Once the last receipt arrives, main can publish changes again.
     perWindowState.emitChange("window-a");
     expect(
       windowA.sentMessages.filter(

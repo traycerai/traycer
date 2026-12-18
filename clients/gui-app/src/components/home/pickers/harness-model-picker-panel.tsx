@@ -51,6 +51,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -92,6 +93,8 @@ export interface HarnessModelPickerPanelBodyProps {
   >;
   readonly resolvedActiveProviderId: ProviderId;
   readonly activeProfileId: string | null;
+  readonly localPinLabel?: string | null;
+  readonly runTargetComputerName?: string | null;
   readonly activeProfileIdByHarnessId: ReadonlyMap<GuiHarnessId, string | null>;
   readonly activeProviderProfiles: ReadonlyArray<ProviderProfile>;
   readonly profileEnablementPending: (profileId: string | null) => boolean;
@@ -121,6 +124,7 @@ export interface HarnessModelPickerPanelBodyProps {
   readonly onClosePicker: () => void;
   /** Starts a sign-in of the browsed account; see `ModelRowsState`. */
   readonly onSignInProfile: (() => void) | null;
+  readonly localSignIn?: ReactElement | null;
   /** Lists the browsed account's models again; see `ModelRowsState`. */
   readonly onRetryModels: (() => void) | null;
   readonly listRef: RefObject<VirtuosoHandle | null>;
@@ -168,6 +172,7 @@ export interface HarnessModelPickerPanelBodyProps {
 }
 
 interface HarnessModelPickerPanelProps extends HarnessModelPickerPanelBodyProps {
+  readonly sandboxPicker: ReactNode;
   readonly trimmedQuery: string;
   readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   /**
@@ -195,6 +200,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const {
+    sandboxPicker,
     trimmedQuery,
     onQueryChange,
     onKeyDown,
@@ -218,7 +224,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       data-leader-scope={LEADER_SCOPE_MODEL_PICKER}
       layout="panel"
       className={cn(
-        footer === null
+        footer === null && sandboxPicker === null
           ? PICKER_BODY_HEIGHT
           : "max-h-[var(--radix-popover-content-available-height)]",
         "w-[min(86vw,30rem)]",
@@ -244,6 +250,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       onOpenAutoFocus={coarseOpenAutoFocus}
       onKeyDown={(event) => {
         if (
+          sandboxPicker !== null ||
           isInsideEmbeddingFooter(event.target) ||
           isInsideSpeedMenu(event.target)
         ) {
@@ -260,21 +267,25 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
         if (isProfileUsageSidecarTarget(event.target)) event.preventDefault();
       }}
     >
-      {footer === null ? (
-        <HarnessModelPickerPanelBody {...body} onQueryChange={onQueryChange} />
-      ) : (
-        <>
-          <div className={cn("flex min-h-0 flex-col", PICKER_BODY_HEIGHT)}>
-            <HarnessModelPickerPanelBody
-              {...body}
-              onQueryChange={onQueryChange}
-            />
-          </div>
-          <div data-picker-embedding-footer="" className="shrink-0">
-            {footer}
-          </div>
-        </>
-      )}
+      {sandboxPicker ??
+        (footer === null ? (
+          <HarnessModelPickerPanelBody
+            {...body}
+            onQueryChange={onQueryChange}
+          />
+        ) : (
+          <>
+            <div className={cn("flex min-h-0 flex-col", PICKER_BODY_HEIGHT)}>
+              <HarnessModelPickerPanelBody
+                {...body}
+                onQueryChange={onQueryChange}
+              />
+            </div>
+            <div data-picker-embedding-footer="" className="shrink-0">
+              {footer}
+            </div>
+          </>
+        ))}
     </PickerPopoverContent>
   );
 }
@@ -298,6 +309,8 @@ export function HarnessModelPickerPanelBody(
     removedProfilesByHarnessId,
     resolvedActiveProviderId,
     activeProfileId,
+    localPinLabel = null,
+    runTargetComputerName,
     activeProfileIdByHarnessId,
     activeProviderProfiles,
     profileEnablementPending,
@@ -314,6 +327,7 @@ export function HarnessModelPickerPanelBody(
     onOpenHostUpdates,
     onClosePicker,
     onSignInProfile,
+    localSignIn = null,
     onRetryModels,
     listRef,
     listKey,
@@ -357,12 +371,14 @@ export function HarnessModelPickerPanelBody(
     resolvedActiveProviderId,
   );
   const profileDropdown = useRef<ProfileDropdownOpenHandle>(null);
-  const showsProfileDropdown = profileDropdownShown(
-    guiHarnessIdToProviderId(resolvedActiveProviderId),
-    profilesByHarnessId.get(resolvedActiveProviderId),
-    activeRemovedProfiles,
-    activeProfileId,
-  );
+  const showsProfileDropdown =
+    localPinLabel !== null ||
+    profileDropdownShown(
+      guiHarnessIdToProviderId(resolvedActiveProviderId),
+      profilesByHarnessId.get(resolvedActiveProviderId),
+      activeRemovedProfiles,
+      activeProfileId,
+    );
   const browsedProfileRow = resolvedProfileRow(
     activeProviderProfiles,
     activeRemovedProfiles,
@@ -419,6 +435,8 @@ export function HarnessModelPickerPanelBody(
                   providerLabel={activeProviderLabel}
                   profiles={activeProviderProfiles}
                   activeProfileId={activeProfileId}
+                  localPinLabel={localPinLabel}
+                  computerName={runTargetComputerName}
                   onSelectProfile={(profileId) =>
                     onProfileChange(resolvedActiveProviderId, profileId)
                   }
@@ -454,23 +472,27 @@ export function HarnessModelPickerPanelBody(
                   runTargetHostId={runTargetHostId}
                 />
               </div>
-              <PickerTerminalSetupGuidance
-                selectedProfile={browsedProfileRow}
+              {localSignIn ?? (
+                <PickerTerminalSetupGuidance
+                  selectedProfile={browsedProfileRow}
+                  state={activeProviderState}
+                  harness={activeProvider}
+                  terminalLoginSurface={terminalLoginSurface}
+                  runTargetHostId={runTargetHostId}
+                  onClosePicker={onClosePicker}
+                />
+              )}
+            </>
+          ) : (
+            (localSignIn ?? (
+              <PickerProviderAuthLine
                 state={activeProviderState}
                 harness={activeProvider}
                 terminalLoginSurface={terminalLoginSurface}
                 runTargetHostId={runTargetHostId}
                 onClosePicker={onClosePicker}
               />
-            </>
-          ) : (
-            <PickerProviderAuthLine
-              state={activeProviderState}
-              harness={activeProvider}
-              terminalLoginSurface={terminalLoginSurface}
-              runTargetHostId={runTargetHostId}
-              onClosePicker={onClosePicker}
-            />
+            ))
           )}
           <div className="min-h-0 flex-1 overflow-hidden">
             <HarnessModelPickerList
@@ -491,6 +513,7 @@ export function HarnessModelPickerPanelBody(
               hostUnavailableLabel={hostUnavailableLabel}
               activeProvider={activeProvider}
               activeProviderState={activeProviderState}
+              localSignInShown={localSignIn !== null}
               onHover={onHoverRow}
               onActive={onActiveRow}
               onSelect={onSelectRow}

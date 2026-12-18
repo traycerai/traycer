@@ -64,9 +64,9 @@ import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * A route that names an agent by its public id (`focusAgentPublicId`) asks
@@ -197,15 +197,6 @@ vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => canvasHost.id,
 }));
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function agentAnswer(overrides: { readonly taskId: string }): ReferencedAgent {
   return {
     identity: {
@@ -254,6 +245,9 @@ const committedRequests: RouteFocusRequest[] = [];
 
 /** The request the route names: a new one is a later focus on the same agent. */
 const requestClock = { at: 1 };
+
+/** The host a bound optional request names, or `null` for an unbound one. */
+const boundRequest = { hostId: null as string | null };
 
 function latestRequest(): RouteFocusRequest {
   if (latest === null) throw new Error("the route request was never read");
@@ -343,6 +337,7 @@ function Route(props: RouteProps): ReactNode {
     focusedAt: requestClock.at,
     activeArtifactId: props.active?.id ?? null,
     activeArtifactRef: props.active,
+    boundHostId: boundRequest.hostId,
   });
   useEffect(() => {
     latest = request;
@@ -486,10 +481,7 @@ function mountWith(
   const handle = openStoreForTest({
     epicId: TASK_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   prepare(handle);
@@ -520,6 +512,7 @@ beforeEach(() => {
   readiness.canExecute = true;
   latest = null;
   requestClock.at = 1;
+  boundRequest.hostId = null;
   mocks.settleAttempt.mockReset();
   // Unless a test says otherwise, the attempt reaches a peer at the line.
   mocks.settleAttempt.mockImplementation((hostId) => {
@@ -980,6 +973,51 @@ describe("a route that names an agent by its public id", () => {
       expect(latestRequest().activeSatisfiesRequest).toBe(satisfied);
     },
   );
+});
+
+describe("a bound optional request for a chat of the route's artifact id", () => {
+  const terminalTile = (hostId: string): EpicCanvasTileRef => ({
+    id: CHAT_ID,
+    instanceId: "instance-terminal",
+    type: "terminal",
+    name: "Shell",
+    titleSource: "default",
+    hostId,
+    cwd: "/repo",
+  });
+
+  it.each([
+    ["a chat of the id on the bound host", tile(SIBLING_HOST_ID), true],
+    ["a chat of the id on another host", tile(HOST_ID), false],
+    [
+      "a terminal of the id on the bound host",
+      terminalTile(SIBLING_HOST_ID),
+      false,
+    ],
+  ])(
+    "is answered by the active tile only for %s",
+    (_name, active, satisfied) => {
+      boundRequest.hostId = SIBLING_HOST_ID;
+
+      mount({
+        focusArtifactId: CHAT_ID,
+        focusAgentPublicId: undefined,
+        active,
+      });
+
+      expect(latestRequest().activeSatisfiesRequest).toBe(satisfied);
+    },
+  );
+
+  it("is answered by a same-id tile of any host or kind when it names no host", () => {
+    mount({
+      focusArtifactId: CHAT_ID,
+      focusAgentPublicId: undefined,
+      active: terminalTile(HOST_ID),
+    });
+
+    expect(latestRequest().activeSatisfiesRequest).toBe(true);
+  });
 });
 
 describe("a route whose answer names an owner other than the one that tagged the tile held at the address", () => {
@@ -2527,48 +2565,6 @@ describe("a route that focuses the tile whose mounted body proves the answered o
       expect(latestRequest().agentTarget).not.toBeNull();
     });
     expect(heldInstances()).toEqual(["inst-held"]);
-    expect(toastError).not.toHaveBeenCalled();
-  });
-
-  it("focuses the matching bound tile without acquiring a registry session", async () => {
-    holdUntaggedTile();
-    const address = { epicId: TASK_ID, chatId: CHAT_ID, hostId: HOST_ID };
-    const instanceId = "inst-held";
-    mountLiveSurface({
-      ...address,
-      instanceId,
-      ownerTag: undefined,
-      shownOwnerUserId: OWNER_B,
-      viewerUserId: "user-test",
-      opening: {
-        hostId: HOST_ID,
-        instanceId,
-        ownerUserId: OWNER_B,
-        expectationToken: null,
-        permits: () => true,
-        canAct: () => false,
-      },
-    });
-    mountWith(route, answerAndListAsB);
-    await waitFor(() => {
-      expect(latestRequest().agentAnswer).toMatchObject({
-        kind: "open",
-        existingInstanceId: instanceId,
-        ownerUserId: OWNER_B,
-        expected: null,
-      });
-    });
-    expect(heldInstances()).toEqual([instanceId]);
-    const registry = __getChatSessionRegistryForTests();
-    expect(registry.peek(TASK_ID, CHAT_ID, HOST_ID)).toBeNull();
-    expect(
-      registry.peek(
-        TASK_ID,
-        { chatId: CHAT_ID, tileInstanceId: instanceId },
-        HOST_ID,
-      ),
-    ).toBeNull();
-    expect(readChatOpenExpectation(address)).toBeNull();
     expect(toastError).not.toHaveBeenCalled();
   });
 

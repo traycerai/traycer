@@ -14,7 +14,7 @@
  * fill, down its left edge: "panel" on the left strip, "surface" on the right.
  * Home and History paint nothing and show the sheet's canvas.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
@@ -35,6 +35,8 @@ import {
 } from "@/components/home/terminal-panel/landing-pane-anchor-store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { SheetJoinBridge, SheetJoinScope } from "../../sheet-join";
+import { SideTabRow, type SideTabRowProps } from "../side-tab-row";
+import { NO_LIVE_AGENTS } from "../side-tab-live-agents";
 import {
   joinedAttribute,
   useSideTabJoin,
@@ -282,6 +284,53 @@ beforeEach(resetStores);
 afterEach(() => {
   cleanup();
   resetStores();
+  vi.restoreAllMocks();
+});
+
+it("does not measure an expanded title when its hover card is unconditional", () => {
+  let titleGeometryReads = 0;
+  for (const property of [
+    "scrollWidth",
+    "clientWidth",
+    "scrollHeight",
+    "clientHeight",
+  ] as const) {
+    vi.spyOn(HTMLElement.prototype, property, "get").mockImplementation(
+      function (this: HTMLElement): number {
+        if (this.classList.contains("header-tab-title-text")) {
+          titleGeometryReads += 1;
+        }
+        return 0;
+      },
+    );
+  }
+  const props: SideTabRowProps = {
+    frame: { "data-testid": "expanded-side-tab" },
+    variant: "expanded",
+    shape: "row",
+    active: false,
+    session: null,
+    colors: [],
+    titleIcon: null,
+    tile: { kind: "monogram", text: "ST" },
+    badge: null,
+    agents: NO_LIVE_AGENTS,
+    status: null,
+    section: null,
+    disclosure: null,
+    title: "A title that could be truncated",
+    hoverCardBody: null,
+    hoverCardOnOverflow: false,
+    leaderBadge: null,
+    close: null,
+    dropIndicator: null,
+    pairPreview: null,
+    dragSource: false,
+  };
+
+  render(<SideTabRow {...props} />);
+  expect(screen.getByTestId("expanded-side-tab")).not.toBeNull();
+  expect(titleGeometryReads).toBe(0);
 });
 
 describe("useSideTabJoin", () => {

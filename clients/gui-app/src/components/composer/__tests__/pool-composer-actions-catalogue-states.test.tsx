@@ -60,11 +60,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
 vi.mock("@/hooks/sandboxes/use-team-bundle-balances", () => ({
   useTeamBundleBalances: () => () => 0,
 }));
-vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
-  useMakeActiveHost: () => ({
-    makeActiveWithWakeNotice: () => Promise.resolve("saved"),
-  }),
-}));
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => vi.fn(),
 }));

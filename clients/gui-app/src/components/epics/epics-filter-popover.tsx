@@ -31,13 +31,6 @@ interface EpicsFilterPopoverProps {
   readonly search: HistorySearchState;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
   readonly facets: HistoryFacets | undefined;
-  /**
-   * `false` when the serving host negotiated `epic.listTasks` below @1.3 and
-   * would silently discard a host filter. The section still renders any
-   * ALREADY-selected host so a deep link can be undone, but offers no new
-   * ones - an affordance that cannot do what it says is worse than none.
-   */
-  readonly chatHostFilterSupported: boolean;
 }
 
 interface ChatHostOption {
@@ -56,8 +49,6 @@ const OWNERSHIP_OPTIONS: ReadonlyArray<{
 function historyFilterActiveCount(search: HistorySearchState): number {
   return (
     (search.labelNames?.length ?? 0) +
-    (search.groupIds?.length ?? 0) +
-    (search.includeUngrouped ? 1 : 0) +
     search.ownershipScopes.length +
     search.repos.length +
     search.workspaces.length +
@@ -167,7 +158,6 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
           facets={props.facets}
           selected={props.search.chatHosts}
           matchMode={props.search.chatHostMode}
-          supported={props.chatHostFilterSupported}
           onSearchChange={props.onSearchChange}
         />
         <FilterSection
@@ -226,20 +216,14 @@ function ChatHostFilterSection(props: {
   readonly facets: HistoryFacets | undefined;
   readonly selected: ReadonlyArray<string>;
   readonly matchMode: HistoryMatchMode;
-  readonly supported: boolean;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
 }): ReactNode {
   const hostDirectory = useHostDirectoryList();
   const counts = new Map(
     props.facets?.chatHosts?.map((facet) => [facet.hostId, facet.count]) ?? [],
   );
-  // A host the peer cannot filter by is not offered, so an unsupported peer
-  // contributes no options and only an already-selected host survives - see
-  // `buildChatHostOptions`.
   const options = buildChatHostOptions(
-    props.supported
-      ? (props.facets?.chatHosts?.map((facet) => facet.hostId) ?? [])
-      : [],
+    props.facets?.chatHosts?.map((facet) => facet.hostId) ?? [],
     props.selected,
     hostDirectory.data ?? [],
   );
@@ -262,7 +246,6 @@ function ChatHostFilterSection(props: {
         options={options}
         counts={counts}
         selected={props.selected}
-        supported={props.supported}
         onSearchChange={props.onSearchChange}
       />
     </FilterSection>
@@ -273,7 +256,6 @@ function ChatHostFilterOptions(props: {
   readonly options: ReadonlyArray<ChatHostOption>;
   readonly counts: ReadonlyMap<string, number>;
   readonly selected: ReadonlyArray<string>;
-  readonly supported: boolean;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
 }): ReactNode {
   if (props.options.length > 0) {
@@ -293,11 +275,7 @@ function ChatHostFilterOptions(props: {
     ));
   }
   return (
-    <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">
-      {props.supported
-        ? "No hosts yet"
-        : "This host is too old to filter by host"}
-    </p>
+    <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">No hosts yet</p>
   );
 }
 

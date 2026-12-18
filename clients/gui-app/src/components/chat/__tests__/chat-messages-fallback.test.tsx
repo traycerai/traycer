@@ -60,10 +60,27 @@ import {
   type FallbackTraversalAnnouncement,
 } from "@/stores/chats/chat-announcements";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import type {
   ChatMessage as ChatMessageModel,
   ProviderNoticeSegment,
+  ToolSegment,
 } from "@/stores/composer/chat-store";
 import {
   useRenderedMessages,
@@ -90,6 +107,22 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
 } from "./legend-list-test-environment";
 import { makeMessage } from "./chat-message-fixtures";
+
+const readAloudReplyIds = vi.hoisted(() =>
+  vi.fn<(latestReplyId: string | null) => void>(),
+);
+let focusedTaskOpened = false;
+vi.mock("@/hooks/ui/use-read-aloud", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/ui/use-read-aloud")>();
+  return {
+    ...actual,
+    useStopReadingOnNewReply: (
+      _conversation: string,
+      latestReplyId: string | null,
+    ) => readAloudReplyIds(latestReplyId),
+  };
+});
 
 /**
  * Integration pins for the fallback announcer's real wiring: props ->
@@ -351,7 +384,6 @@ function emptyChat(): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 
@@ -380,6 +412,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -430,6 +463,7 @@ function createWindowedHarness(): WindowedHarness {
           rangeRequests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -515,7 +549,6 @@ function windowedSnapshotBase(input: {
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
@@ -1021,6 +1054,7 @@ function ManualSwitchTrigger(props: {
 
 interface ChatRenderState {
   messages: ReadonlyArray<ChatMessageModel>;
+  focused: boolean;
   baselineEpoch: number;
   hydrationSequence: number;
   coldRewrittenMessageIds: ReadonlySet<string>;
@@ -1069,40 +1103,67 @@ function chatScene(
   state: ChatRenderState,
   queryClient: QueryClient,
 ): ReactNode {
+  const focusedHandle = state.focused
+    ? __getOpenEpicRegistryForTests().peek(EPIC_ID)
+    : null;
+  if (state.focused && focusedHandle === null) {
+    throw new Error("Focused test task is not open");
+  }
+  const transcript = (
+    <div
+      data-chat-keyboard-scroll-scope
+      data-active="true"
+      data-group-id="pane-int"
+      style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}
+    >
+      <ChatMessagesWithDrillIn
+        taskTitle="Fallback integration chat"
+        taskId={CHAT_ID}
+        epicId={EPIC_ID}
+        hostId={state.hostId}
+        payerHostId={state.hostId}
+        messages={state.messages}
+        transcriptWindow={state.transcriptWindow}
+        onVisibleOrdinalRangeChange={() => undefined}
+        onFindReadOrdinalChange={() => undefined}
+        baselineEpoch={state.baselineEpoch}
+        hydrationSequence={state.hydrationSequence}
+        coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+        backgroundItems={undefined}
+        getMessageActions={() => null}
+        nextStepActions={null}
+        instanceId="instance-fallback-int"
+        visible={state.visible}
+        systemOverlayActive={false}
+        scrollRequest={null}
+        onScrollRequestSettled={null}
+        onReaderMoved={null}
+        layoutHandleRef={null}
+        composerOverlayHeight={80}
+      />
+    </div>
+  );
   return (
     <QueryClientProvider client={queryClient}>
-      <div
-        data-chat-keyboard-scroll-scope
-        data-active="true"
-        data-group-id="pane-int"
-        style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}
-      >
-        <ChatMessagesWithDrillIn
-          taskTitle="Fallback integration chat"
-          taskId={CHAT_ID}
-          epicId={EPIC_ID}
-          hostId={state.hostId}
-          payerHostId={state.hostId}
-          messages={state.messages}
-          transcriptWindow={state.transcriptWindow}
-          onVisibleOrdinalRangeChange={() => undefined}
-          onFindReadOrdinalChange={() => undefined}
-          baselineEpoch={state.baselineEpoch}
-          hydrationSequence={state.hydrationSequence}
-          coldRewrittenMessageIds={state.coldRewrittenMessageIds}
-          backgroundItems={undefined}
-          getMessageActions={() => null}
-          nextStepActions={null}
-          instanceId="instance-fallback-int"
-          visible={state.visible}
-          systemOverlayActive={false}
-          scrollRequest={null}
-          onScrollRequestSettled={null}
-          onReaderMoved={null}
-          layoutHandleRef={null}
-          composerOverlayHeight={80}
-        />
-      </div>
+      {state.focused && focusedHandle !== null ? (
+        <EpicSessionContext value={focusedHandle}>
+          <CourierChatScopeContext
+            value={{
+              taskId: EPIC_ID,
+              chatId: CHAT_ID,
+              hostId: HOST_ID,
+              botChatId: CHAT_ID,
+              botName: "Focused bot",
+              botTitle: "Focused bot",
+              canCreateThread: true,
+            }}
+          >
+            <CourierSkinContext value>{transcript}</CourierSkinContext>
+          </CourierChatScopeContext>
+        </EpicSessionContext>
+      ) : (
+        transcript
+      )}
     </QueryClientProvider>
   );
 }
@@ -1114,6 +1175,7 @@ function renderChat(
   const client = queryClient ?? createTestQueryClient();
   const state: ChatRenderState = {
     messages: [],
+    focused: false,
     baselineEpoch,
     hydrationSequence: 0,
     coldRewrittenMessageIds: new Set(),
@@ -1129,6 +1191,48 @@ function renderChat(
       Object.assign(state, patch);
       result.rerender(chatScene(state, client));
     },
+  };
+}
+
+function outgoingMessageSegment(
+  id: string,
+  receiverAgentId: string,
+): ToolSegment {
+  return {
+    id,
+    kind: "tool",
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    inputSummary: null,
+    inputDetail: null,
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend: {
+      receiverAgentId,
+      message: "A completed send",
+      responseId: `${id}-response`,
+      expectReply: false,
+    },
+    managedCommand: null,
+    agentMessageReceipt:
+      receiverAgentId === COURIER_PERSON_RECIPIENT
+        ? null
+        : { receiverAgentId, messageId: `${id}-receipt` },
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    status: "completed",
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+    startedAt: 1_700_000_000_000,
+    durationMs: null,
+    parentId: null,
   };
 }
 
@@ -1373,6 +1477,18 @@ function queryScrollToEndPill(): HTMLButtonElement | null {
  * `resolveScrollToEndPillState` renders that label text only in the
  * `"new-reply"` state (chat-scroll-to-end-pill-state.ts), never in
  * `"plain"`/`"streaming"`. */
+/**
+ * The Focused view's jump arrow says a reply arrived below the reader with a
+ * dot, not words.
+ */
+function isNewReplyDotVisible(): boolean {
+  return (
+    document.querySelector(
+      '[data-testid="scroll-to-end-pill-new-reply-dot"]',
+    ) !== null
+  );
+}
+
 function isNewReplyPillVisible(): boolean {
   const pill = queryScrollToEndPill();
   if (pill === null) return false;
@@ -1400,6 +1516,10 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
 
   afterEach(() => {
     cleanup();
+    if (focusedTaskOpened) {
+      coolAllEpics();
+      focusedTaskOpened = false;
+    }
     vi.useRealTimers();
     // The registry is a process-wide singleton (`getChatSessionRegistry`) -
     // release this test's warm session so the NEXT test's `registerHarness`
@@ -1830,6 +1950,123 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     await flushAnnouncer();
     expect(scrollNode().dataset.scrollMode).not.toBe("following-end"); // still off-tail
     expect(isNewReplyPillVisible()).toBe(true);
+  });
+
+  it("does not treat a completed line-only turn as a new reply or read-aloud reply", async () => {
+    const harness = createHarness();
+    registerHarness(harness);
+    const baselineEpoch = bootstrap(harness, undefined, undefined, undefined);
+    const userMessages = Array.from({ length: 12 }, (_unused, index) =>
+      makeMessage(index, "user"),
+    );
+    warmEpic(EPIC_ID, [
+      chatProjection(CHAT_ID, { chatKind: "bot", hostId: HOST_ID }),
+      chatProjection("peer-chat", { chatKind: "bot", hostId: HOST_ID }),
+    ]);
+    focusedTaskOpened = true;
+    const epic = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (epic === null) throw new Error("Focused test task is not open");
+    handleHostIds.set(epic, HOST_ID);
+    const priorReply: ChatMessageModel = {
+      ...makeMessage(12, "assistant"),
+      segments: [
+        outgoingMessageSegment("prior-reply", COURIER_PERSON_RECIPIENT),
+      ],
+      completedAt: 1_700_000_000_000,
+      stopped: null,
+      runState: null,
+    };
+    const chat = renderChat(baselineEpoch, undefined);
+    chat.rerenderWith({
+      messages: [...userMessages, priorReply],
+      focused: true,
+    });
+    await flushAnnouncer();
+    await enterFreeScrollingAwayFromEnd();
+    readAloudReplyIds.mockClear();
+    const lineOnly: ChatMessageModel = {
+      ...makeMessage(13, "assistant"),
+      segments: [outgoingMessageSegment("exchange-line", "peer-chat")],
+      completedAt: 1_700_000_000_100,
+      stopped: null,
+      runState: null,
+    };
+    const { result: peerResult } = renderHook(() => useCourierExchangePeers(), {
+      wrapper: ({ children }) => (
+        <EpicSessionContext value={epic}>
+          <CourierChatScopeContext
+            value={{
+              taskId: EPIC_ID,
+              chatId: CHAT_ID,
+              hostId: HOST_ID,
+              botChatId: CHAT_ID,
+              botName: "Focused bot",
+              botTitle: "Focused bot",
+              canCreateThread: true,
+            }}
+          >
+            {children}
+          </CourierChatScopeContext>
+        </EpicSessionContext>
+      ),
+    });
+    const peers = peerResult.current;
+    expect(peers.get("peer-chat")).toBe("peer-chat");
+    const projectedLine = projectCourierTranscript({
+      messages: [lineOnly],
+      judgingApprovalIds: new Set(),
+      exchangePeers: peers,
+    })[0];
+    expect(projectedLine.role).toBe("assistant");
+    if (projectedLine.role !== "assistant") {
+      throw new Error("Expected the peer send to project as an assistant line");
+    }
+    expect(courierExchangeOf(projectedLine.segments[0])?.peers).toEqual([
+      "peer-chat",
+    ]);
+    chat.rerenderWith({
+      messages: [...userMessages, priorReply, projectedLine],
+      focused: true,
+    });
+    await flushAnnouncer();
+    expect(isNewReplyDotVisible()).toBe(false);
+    expect(readAloudReplyIds).toHaveBeenLastCalledWith(priorReply.id);
+    // The positive control, in the same Focused history: a real message to
+    // the person after the line-only turn is a reply.
+    const realReplyStreaming: ChatMessageModel = {
+      ...makeMessage(14, "assistant"),
+      segments: [outgoingMessageSegment("reply", COURIER_PERSON_RECIPIENT)],
+      completedAt: null,
+      stopped: null,
+      runState: "running",
+    };
+    chat.rerenderWith({
+      messages: [
+        ...userMessages,
+        priorReply,
+        projectedLine,
+        realReplyStreaming,
+      ],
+      focused: true,
+    });
+    await flushAnnouncer();
+    await enterFreeScrollingAwayFromEnd();
+    chat.rerenderWith({
+      messages: [
+        ...userMessages,
+        priorReply,
+        projectedLine,
+        {
+          ...realReplyStreaming,
+          completedAt: 1_700_000_000_200,
+          runState: null,
+        },
+      ],
+      focused: true,
+    });
+    await flushAnnouncer();
+    expect(isNewReplyDotVisible()).toBe(true);
+    expect(readAloudReplyIds).toHaveBeenLastCalledWith(realReplyStreaming.id);
   });
 
   it("advancing time and unrelated parent re-renders do not rewrite the live-region node/text (revision-only bumps stay silent)", async () => {

@@ -28,6 +28,7 @@ import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { SeedIntentOverride } from "@/lib/worktree/worktree-intent-seeding";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
+import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 
 /**
  * Cross-host fork dialog: the reported bug was that picking a host called
@@ -59,6 +60,14 @@ interface ChatForkCreateInput {
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly forkSource: ChatForkCreateSource;
+  readonly parentId: string | null;
+  readonly thread:
+    | {
+        readonly botChatId: string;
+        readonly anchorMessageId: null;
+        readonly anchorAt: null;
+      }
+    | undefined;
 }
 
 interface CreateVariables {
@@ -142,7 +151,21 @@ const dialogMocks = vi.hoisted(() => ({
   cloneOwnerCalls: [] as readonly unknown[],
   /** What `useCloneSourceOwnerUserId` resolves to for this render. */
   cloneOwnerReturn: null as string | null,
+  /** Where a fork of the source goes, as `sideConversationOf` answers it. */
+  sideConversation:
+    vi.fn<
+      (epicId: string, chatId: string, hostId: string) => SideConversation
+    >(),
+  openForkedThread: vi.fn<(input: { readonly chatId: string }) => void>(),
+  toastError: vi.fn<(message: string) => void>(),
 }));
+
+vi.mock("@/lib/bots-in-tasks/start-thread", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/bots-in-tasks/start-thread")>()),
+  forkDestinationOf: dialogMocks.sideConversation,
+  openForkedThread: dialogMocks.openForkedThread,
+}));
+vi.mock("sonner", () => ({ toast: { error: dialogMocks.toastError } }));
 
 // The cloud's Traycer catalog, read only for a Traycer pick sent to a sandbox.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -508,6 +531,7 @@ vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   }),
 }));
 
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatForkDialog, type ChatForkDialogTarget } from "../chat-fork-dialog";
 import {
   pendingForkChatStagingKey,
@@ -765,6 +789,10 @@ function seedHostSlot(hostId: string, path: string): void {
 describe("ChatForkDialog cross-host routing", () => {
   beforeEach(() => {
     dialogMocks.createMutate.mockReset();
+    dialogMocks.sideConversation.mockReset();
+    dialogMocks.sideConversation.mockReturnValue({ kind: "fork" });
+    dialogMocks.openForkedThread.mockReset();
+    dialogMocks.toastError.mockReset();
     dialogMocks.selectById.mockReset();
     dialogMocks.lastCreateClient = null;
     dialogMocks.createPending = false;
@@ -830,6 +858,80 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(dialogMocks.lastCreateClient).toBe(TAB_HOST_CLIENT);
     expect(dialogMocks.selectById).not.toHaveBeenCalled();
     expect(request.forkSource.sourceOwnerUserId).toBeNull();
+  });
+
+  describe("a fork of a bot's or a thread's chat", () => {
+    const BOT_CHAT_ID = "bot-chat-1";
+
+    it("on the bot's host is a thread of the bot, parented to it, beside the fork source, and opens as a thread", async () => {
+      dialogMocks.sideConversation.mockReturnValue({
+        kind: "thread",
+        botChatId: BOT_CHAT_ID,
+      });
+      const onOpenChange = vi.fn();
+      renderDialog(forkTarget({}), onOpenChange);
+
+      const request = await submitFork();
+
+      expect(dialogMocks.sideConversation).toHaveBeenCalledWith(
+        "epic-test",
+        "source-chat",
+        TAB_HOST_ID,
+      );
+      expect(request.parentId).toBe(BOT_CHAT_ID);
+      expect(request.thread).toEqual({
+        botChatId: BOT_CHAT_ID,
+        anchorMessageId: null,
+        anchorAt: null,
+      });
+      expect(request.forkSource.sourceChatId).toBe("source-chat");
+
+      act(() => {
+        dialogMocks.createMutate.mock.calls[0][1].onSuccess({
+          chatId: "forked-thread-1",
+        });
+      });
+      expect(dialogMocks.openForkedThread).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: "epic-test",
+          chatId: "forked-thread-1",
+          hostId: TAB_HOST_ID,
+          name: "Sibling fork",
+        }),
+      );
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it("on another host asks where the fork goes for that host, and sends no thread when it is a plain fork", async () => {
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+
+      const request = await submitFork();
+
+      expect(dialogMocks.sideConversation).toHaveBeenLastCalledWith(
+        "epic-test",
+        "source-chat",
+        OTHER_HOST_ID,
+      );
+      expect(request.thread).toBeUndefined();
+      expect(request.parentId).toBeNull();
+    });
+
+    it("refused shows the notice and creates nothing", () => {
+      dialogMocks.sideConversation.mockReturnValue({
+        kind: "refused",
+        message: "You can't write to this bot right now.",
+      });
+      renderDialog(forkTarget({}), ignoreOpenChange);
+
+      fillTitle();
+      fireEvent.click(forkButton());
+
+      expect(dialogMocks.toastError).toHaveBeenCalledWith(
+        "You can't write to this bot right now.",
+      );
+      expect(dialogMocks.createMutate).not.toHaveBeenCalled();
+    });
   });
 
   it("picking another host never calls directory.selectById and submits on that host's client", async () => {
@@ -1659,14 +1761,14 @@ describe("ChatForkDialog cross-host routing", () => {
     );
   });
 
-  it('untitled source: empty input, "Untitled agent" placeholder, submit enabled, sends title ""', async () => {
+  it('untitled source: empty input, "New bot" placeholder, submit enabled, sends title ""', async () => {
     renderDialog(forkTarget({ sourceChatTitle: "" }), ignoreOpenChange);
 
     const input = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Fork agent title",
     });
     expect(input.value).toBe("");
-    expect(input.getAttribute("placeholder")).toBe("Untitled agent");
+    expect(input.getAttribute("placeholder")).toBe("New bot");
     // No fillTitle() here on purpose: an untitled source must not need one.
     expect(forkButton().disabled).toBe(false);
 
@@ -1905,6 +2007,8 @@ describe("ChatForkDialog cross-host routing", () => {
   });
 
   describe("carrying the source composer's refused message", () => {
+    const source = { epicId: "epic-test", chatId: "source-chat" };
+    const clone = { epicId: "epic-test", chatId: "clone-chat" };
     const REFUSED = {
       type: "doc",
       content: [
@@ -1914,13 +2018,7 @@ describe("ChatForkDialog cross-host routing", () => {
 
     beforeEach(() => {
       useComposerDraftStore.setState({ drafts: {} });
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(
-          { epicId: "epic-test", chatId: "source-chat" },
-          REFUSED,
-          null,
-        );
+      useComposerDraftStore.getState().replaceDraft(source, REFUSED, null);
     });
 
     afterEach(() => {
@@ -1933,38 +2031,24 @@ describe("ChatForkDialog cross-host routing", () => {
       });
     }
 
-    it("moves the draft to the clone's composer once the clone exists, never sent", async () => {
+    it("prefills the clone without sending or changing the original draft", async () => {
       renderDialog(
         forkTarget({ assistantMessageId: null, carriesComposerDraft: true }),
         ignoreOpenChange,
       );
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
-      await submitFork();
-      expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
+      const original = readComposerDraftSnapshot(source);
+      expect(await submitFork()).toMatchObject({ initialMessage: null });
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
 
       cloneCreated("clone-chat");
 
-      expect(
-        readComposerDraftSnapshot({ epicId: "epic-test", chatId: "clone-chat" })
-          .content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "source-chat",
-          }).content,
-        ),
-      ).toBe(false);
+      expect(readComposerDraftSnapshot(clone).content).toEqual(REFUSED);
+      expect(readComposerDraftSnapshot(source)).toEqual(original);
     });
 
-    it("retires a pooled read-only source draft only after the other-host fork succeeds", async () => {
+    it("keeps the pooled read-only source draft after the other-host fork succeeds", async () => {
       mountTestSelectionAuthority({
         hosts: [
           {
@@ -1980,7 +2064,6 @@ describe("ChatForkDialog cross-host routing", () => {
             route: "relay" as const,
           },
         ],
-        savedPick: TAB_HOST_ID,
         readyComputers: [OTHER_HOST_ID],
       });
       renderDialog(
@@ -1989,28 +2072,14 @@ describe("ChatForkDialog cross-host routing", () => {
       );
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
-      await submitFork();
-      expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
+      const original = readComposerDraftSnapshot(source);
+      expect(await submitFork()).toMatchObject({ initialMessage: null });
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
 
       cloneCreated("clone-chat");
 
-      expect(
-        readComposerDraftSnapshot({ epicId: "epic-test", chatId: "clone-chat" })
-          .content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "source-chat",
-          }).content,
-        ),
-      ).toBe(false);
+      expect(readComposerDraftSnapshot(clone).content).toEqual(REFUSED);
+      expect(readComposerDraftSnapshot(source)).toEqual(original);
       expect(dialogMocks.createVariables).toMatchObject({
         hostId: OTHER_HOST_ID,
         forkSource: { sourceChatId: "source-chat" },
@@ -2033,7 +2102,6 @@ describe("ChatForkDialog cross-host routing", () => {
             route: "relay" as const,
           },
         ],
-        savedPick: TAB_HOST_ID,
         readyComputers: [OTHER_HOST_ID],
       });
       const target = forkTarget({
@@ -2045,12 +2113,7 @@ describe("ChatForkDialog cross-host routing", () => {
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
       await submitFork();
-      expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
 
       dialogMocks.createError = { code: "RPC_ERROR" };
       view.rerender(
@@ -2058,19 +2121,9 @@ describe("ChatForkDialog cross-host routing", () => {
       );
 
       expect(onOpenChange).not.toHaveBeenCalled();
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
       expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "clone-chat",
-          }).content,
-        ),
+        contentIsSubmittable(readComposerDraftSnapshot(clone).content),
       ).toBe(false);
       expect(dialogMocks.createVariables).toMatchObject({
         hostId: OTHER_HOST_ID,
@@ -2089,20 +2142,47 @@ describe("ChatForkDialog cross-host routing", () => {
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
       expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
       expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "clone-chat",
-          }).content,
-        ),
+        contentIsSubmittable(readComposerDraftSnapshot(clone).content),
       ).toBe(false);
+    });
+
+    it("does not copy into a different account when the clone arrives late", async () => {
+      renderDialog(
+        forkTarget({ assistantMessageId: null, carriesComposerDraft: true }),
+        ignoreOpenChange,
+      );
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+      await submitFork();
+      try {
+        act(() => {
+          useAuthStore.getState().setSignedIn(
+            {
+              userId: "other",
+              userName: "Other",
+              email: "other@example.com",
+            },
+            { userId: "other", username: "Other" },
+            [],
+          );
+        });
+        cloneCreated("clone-chat");
+        expect(readComposerDraftSnapshot(clone).draftId).toBeNull();
+      } finally {
+        act(() => useAuthStore.getState().setSignedOut());
+      }
+    });
+
+    it("creates no destination draft when the composer is empty", async () => {
+      useComposerDraftStore.setState({ drafts: {} });
+      renderDialog(
+        forkTarget({ assistantMessageId: null, carriesComposerDraft: true }),
+        ignoreOpenChange,
+      );
+      await submitFork();
+      cloneCreated("clone-chat");
+      expect(useComposerDraftStore.getState().drafts).toEqual({});
     });
 
     it("moves nothing for an ordinary fork", async () => {
@@ -2111,19 +2191,9 @@ describe("ChatForkDialog cross-host routing", () => {
       await submitFork();
       cloneCreated("clone-chat");
 
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
       expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "clone-chat",
-          }).content,
-        ),
+        contentIsSubmittable(readComposerDraftSnapshot(clone).content),
       ).toBe(false);
     });
   });

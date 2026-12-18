@@ -19,7 +19,6 @@ import {
   inertLocalHostOutageSignal,
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
   unavailableLocalHostEnsurePort,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import {
@@ -197,7 +196,6 @@ function createDefaultLocalSelectionAuthority(localHostId: string): {
     identity,
     localHostEnsure: unavailableLocalHostEnsurePort,
     localOutage: inertLocalHostOutageSignal,
-    preferredStore: new InMemoryPreferredHostStore(),
     clock: FIXTURE_AUTHORITY_CLOCK,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: silentAuthorityLog,
@@ -383,8 +381,6 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     replaceEnvironmentApiKey: () =>
       Promise.resolve({ kind: "failed" as const }),
-    decideSecretRequest: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),

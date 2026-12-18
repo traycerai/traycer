@@ -1,7 +1,4 @@
-import {
-  taskOrganizationSchema,
-  type TaskOrganization,
-} from "@traycer/protocol/host/organization/schemas";
+import { taskOrganizationSchema } from "@traycer/protocol/host/organization/schemas";
 import type {
   PermissionRole,
   ListTaskLight,
@@ -15,6 +12,7 @@ import { taskOwningTeamId } from "@/lib/epics/team-task-owner";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
+import type { DrawnTaskOrganization } from "@/hooks/organization/organization-context";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 export type HistoryRecencyBucket = "today" | "yesterday" | "earlier";
@@ -40,7 +38,7 @@ const BUCKET_ORDER: Record<HistoryRecencyBucket, number> = {
 };
 
 export interface HistoryItem {
-  organization?: TaskOrganization;
+  organization?: DrawnTaskOrganization;
   id: string;
   epicId: string;
   taskType: HistoryItemTaskType;
@@ -667,12 +665,15 @@ export function sortHistoryItems(
     case "recent":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            (right.recentAtMs ?? right.updatedAtMs) -
-              (left.recentAtMs ?? left.updatedAtMs) ||
-            compareRecentEpicIds(left.epicId, right.epicId),
+        .sort((left, right) =>
+          compareWithPinnedOrder(
+            left,
+            right,
+            (a, b) =>
+              (b.recentAtMs ?? b.updatedAtMs) -
+                (a.recentAtMs ?? a.updatedAtMs) ||
+              compareRecentEpicIds(a.epicId, b.epicId),
+          ),
         );
     case "last-viewed":
       // The central list endpoint already returns the complete eligible set in
@@ -682,41 +683,57 @@ export function sortHistoryItems(
     case "created-desc":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            right.createdAtMs - left.createdAtMs ||
-            compareRecentEpicIds(left.epicId, right.epicId),
+        .sort((left, right) =>
+          compareWithPinnedOrder(
+            left,
+            right,
+            (a, b) =>
+              b.createdAtMs - a.createdAtMs ||
+              compareRecentEpicIds(a.epicId, b.epicId),
+          ),
         );
     case "oldest":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            left.updatedAtMs - right.updatedAtMs ||
-            BUCKET_ORDER[right.updatedBucket] -
-              BUCKET_ORDER[left.updatedBucket],
+        .sort((left, right) =>
+          compareWithPinnedOrder(
+            left,
+            right,
+            (a, b) =>
+              a.updatedAtMs - b.updatedAtMs ||
+              BUCKET_ORDER[b.updatedBucket] - BUCKET_ORDER[a.updatedBucket],
+          ),
         );
     case "title-asc":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            left.title.localeCompare(right.title),
+        .sort((left, right) =>
+          compareWithPinnedOrder(left, right, (a, b) =>
+            a.title.localeCompare(b.title),
+          ),
         );
     case "title-desc":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            right.title.localeCompare(left.title),
+        .sort((left, right) =>
+          compareWithPinnedOrder(left, right, (a, b) =>
+            b.title.localeCompare(a.title),
+          ),
         );
     case "relevance":
       return sortHistoryItems(items, "recent");
   }
+}
+
+function compareWithPinnedOrder(
+  left: HistoryItem,
+  right: HistoryItem,
+  compareUnpinned: (left: HistoryItem, right: HistoryItem) => number,
+): number {
+  if (left.isPinned || right.isPinned) {
+    return comparePinnedHistoryItems(left, right);
+  }
+  return compareUnpinned(left, right);
 }
 
 function compareRecentEpicIds(left: string, right: string): number {
@@ -738,8 +755,13 @@ function comparePinnedHistoryItems(
   left: HistoryItem,
   right: HistoryItem,
 ): number {
-  if (left.isPinned === right.isPinned) return 0;
-  return left.isPinned ? -1 : 1;
+  if (left.isPinned !== right.isPinned) return left.isPinned ? -1 : 1;
+  if (left.isPinned) {
+    return (
+      Number(left.isLocalHome === true) - Number(right.isLocalHome === true)
+    );
+  }
+  return 0;
 }
 
 export function groupHistoryItems(

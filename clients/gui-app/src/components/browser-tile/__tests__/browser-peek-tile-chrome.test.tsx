@@ -8,6 +8,8 @@ import {
   ScreencastLineStreamClient,
   PEEK_NODE,
   clearScreencastOwner,
+  agentOpenedHeldHereSessions,
+  peekSessions,
   hostDirectoryEntryModule,
   hostStreamClientForModule,
   liveStream as fixtureLiveStream,
@@ -17,6 +19,11 @@ import {
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import {
+  BrowserSessionsContext,
+  type BrowserSessionsState,
+} from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { browserTabId } from "@/lib/browser-tab-identity";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
@@ -61,6 +68,12 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
+}));
+const shell = vi.hoisted(() => ({ coarse: false }));
+
+vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
+  useCoarsePointer: () => shell.coarse,
+  isCoarsePointer: () => shell.coarse,
 }));
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
@@ -270,10 +283,12 @@ describe("BrowserPeekTile toolbar chrome", () => {
   afterEach(() => {
     cleanup();
     clearScreencastOwner();
+    shell.coarse = false;
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
-  it("hides the controlling chip until armed and release disarms that epoch", () => {
+  it("shows no Controlling chip or Release on a person's own tab, armed or not", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -291,11 +306,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
     );
     const ime = screen.getByRole("textbox", { name: "Browser IME input" });
     const armedAttribute = armedTileAttributeName();
-
-    expect(screen.queryByText("Controlling")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Release control" }),
-    ).toBeNull();
     expect(ime.hasAttribute(armedAttribute)).toBe(false);
     expect(tile.hasAttribute(armedAttribute)).toBe(false);
 
@@ -303,25 +313,103 @@ describe("BrowserPeekTile toolbar chrome", () => {
 
     expect(ime.getAttribute(armedAttribute)).toBe(PEEK_OWNER_ID);
     expect(tile.hasAttribute(armedAttribute)).toBe(false);
-    expect(screen.getByText("Controlling")).not.toBeNull();
-    const release = screen.getByRole("button", { name: "Release control" });
-    expect(release.textContent).toBe("Release");
-
-    fireEvent.click(release);
-
     expect(screen.queryByText("Controlling")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Release control" }),
-    ).toBeNull();
-    expect(ime.hasAttribute(armedAttribute)).toBe(false);
-    expect(tile.hasAttribute(armedAttribute)).toBe(false);
-    expect(framesOfKind(stream, "disarm")).toEqual([
-      {
-        kind: "disarm",
-        hasBinaryPayload: false,
-        armEpoch: 1,
-      },
+    expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
+  });
+
+  it.each([
+    { shellName: "desktop", coarse: false },
+    { shellName: "compact", coarse: true },
+  ])(
+    "shows no Controlling or Release on an agent-opened tab this viewer holds on a $shellName bar",
+    ({ coarse }) => {
+      shell.coarse = coarse;
+      renderPeekTile(
+        <BrowserSessionsContext.Provider
+          value={agentOpenedHeldHereSessions(PEEK_NODE)}
+        >
+          <BrowserPeekTile
+            scope={{ kind: "epic", epicId: "epic-1" }}
+            visible={hookState.visible}
+            onConvertToPip={() => {}}
+            onRequestNewTab={null}
+            onRequestCloseTab={null}
+            node={PEEK_NODE}
+            completeMeans="ended"
+          />
+        </BrowserSessionsContext.Provider>,
+      );
+      liveStream();
+
+      expect(screen.queryByText("Controlling")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    },
+  );
+
+  it("reports the whole pane once and sends nothing when Take over appears and goes away over a fixed preset", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>();
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const watching = (fitOwnerId: string): BrowserSessionsState => {
+      const base = peekSessions(PEEK_NODE, null);
+      const item = base.items[0];
+      return {
+        ...base,
+        supportsNativeBrowserShape: true,
+        setViewport,
+        reportViewport,
+        items: [
+          {
+            ...item,
+            tabs: item.tabs.map((tab) => ({ ...tab, agentDriven: true })),
+          },
+        ],
+        viewports: {
+          [PEEK_NODE.tabId]: {
+            sessionId: PEEK_NODE.sessionId,
+            tabId: PEEK_NODE.tabId,
+            intent: { mode: "fixed", width: 800, height: 600 },
+            applied: { width: 800, height: 600, dpr: 1 },
+            revision: 1,
+            source: "agent",
+            fitOwnerId,
+            touch: false,
+          },
+        },
+      };
+    };
+    const tile = (sessions: BrowserSessionsState) => (
+      <BrowserSessionsContext.Provider value={sessions}>
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={PEEK_NODE}
+          completeMeans="ended"
+        />
+      </BrowserSessionsContext.Provider>
+    );
+    const view = renderPeekTile(tile(watching("another-viewer")));
+    liveStream();
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
+      { claim: false, geometry: { width: 1000, height: 700 } },
     ]);
+
+    view.rerender(
+      tile(watching(JSON.stringify([browserTabId(), PEEK_NODE.instanceId]))),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(250));
+
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    expect(setViewport).not.toHaveBeenCalled();
   });
 
   it("fires a bound app chord from the address field and skips it from the armed IME", () => {
@@ -334,7 +422,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
       openHistory: () => undefined,
       close: () => undefined,
       setSection: (_section: SettingsSectionId) => undefined,
-      promoteToTab: () => undefined,
       isOverlayActive: () => false,
     });
     try {
@@ -835,11 +922,10 @@ describe("BrowserPeekTile toolbar chrome", () => {
     fireEvent.focus(addressInput());
     fireEvent.blur(addressInput(), { relatedTarget: document.body });
 
-    // Focus is not ownership: the badge follows the arm, so it
-    // stays legible across a click into the address bar and out of the tile.
+    // Focus is not ownership: the arm survives a click into the address bar
+    // and out of the tile.
     expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
       true,
     );
-    expect(screen.getByText("Controlling")).not.toBeNull();
   });
 });

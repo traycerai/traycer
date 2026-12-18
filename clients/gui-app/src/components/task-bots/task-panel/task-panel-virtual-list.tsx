@@ -650,8 +650,7 @@ export function TaskPanelVirtualList(props: {
       tabId === null ||
       region === null ||
       !layoutReady ||
-      !props.revealActive ||
-      (request.destination !== undefined && request.destination !== "bots")
+      !props.revealActive
     )
       return;
     if (

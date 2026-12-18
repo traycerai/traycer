@@ -213,7 +213,7 @@ describe("<GitDiffTile /> host-binding gate", () => {
     expect(state.subscribe).not.toHaveBeenCalled();
   });
 
-  it("opens the git stream when the bound host is reachable but not the active host", () => {
+  it("opens the git stream on the reachable bound host while another computer serves the app", () => {
     state.activeHostId = "host-B";
     renderTile("host-A");
 

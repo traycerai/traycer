@@ -33,13 +33,13 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   defaultTestEpicSessionEnvironment,
-  deliverTestLegacyEpicSnapshot,
+  serveTestLaneEpicTask,
   installTestEpicSessionEnvironment,
-  installTestLegacyEpicStreamFactory,
+  installTestLaneEpicSessions,
   openTestEpicTab,
-  type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   fakeDurableStreamTransports,
@@ -312,8 +312,8 @@ describe("/epics/$epicId/$tabId route", () => {
 
   it("adapts an existing tab route without creating another tab body", async () => {
     seedOpenEpicTab();
-    const streams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(streams);
+    const sessions: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(sessions);
     const { client, requester } = createNamedComputerRequester();
     routeClient = client;
     installHostConnectionRegistrySource({
@@ -333,27 +333,14 @@ describe("/epics/$epicId/$tabId route", () => {
         hostId === COMPUTER_HOST_ID ? requester : null,
     });
     const controller = getEpicSessionController();
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: COMPUTER_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      savedPick: COMPUTER_HOST_ID,
-      readyComputers: [COMPUTER_HOST_ID],
-    });
-    authority.connectComputer(COMPUTER_HOST_ID);
-    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
+    serveComputer(COMPUTER_HOST_ID);
     act(() => {
       openTestEpicTab(TAB_ID, EPIC_ID, "Loop Test Epic");
       controller.attachSurface(EPIC_ID, TAB_ID);
     });
-    await waitFor(() => expect(streams).toHaveLength(1));
-    const stream = streams[0];
-    act(() => deliverTestLegacyEpicSnapshot(stream, "room-route-existing"));
+    await waitFor(() => expect(sessions).toHaveLength(1));
+    const session = sessions[0];
+    act(() => serveTestLaneEpicTask(session));
     await waitFor(() => {
       const snapshot = controller.readTabSnapshot(EPIC_ID, TAB_ID);
       expect(snapshot.presentation).toMatchObject({
@@ -377,10 +364,11 @@ describe("/epics/$epicId/$tabId route", () => {
     expect(state.openTabOrder).toEqual([TAB_ID]);
     expect(Object.keys(state.tabsById)).toEqual([TAB_ID]);
     await waitFor(() => expect(recordViewed).toHaveBeenCalledTimes(1));
+    // The served task states it is durable in the cloud.
     expect(recordViewed).toHaveBeenCalledWith({
       epicId: EPIC_ID,
       isLocalHome: false,
-      refreshAccountHistory: false,
+      refreshAccountHistory: true,
     });
   });
 
@@ -481,7 +469,7 @@ describe("/epics/$epicId/$tabId loader prefetch admission", () => {
   it("prefetches the History first page for an unverified session with a matching request-context user", () => {
     const hostId = "host-epic-tab-unverified";
     recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     const result = invokeEpicTabLoader({
       authStatus: "unverified",
@@ -491,36 +479,6 @@ describe("/epics/$epicId/$tabId loader prefetch admission", () => {
     });
     expect(result.prefetchCalls).toBe(1);
     expect(getCloudEpicTasksClient(hostId)).not.toBeNull();
-  });
-
-  it("does not prefetch for an unverified session on a host below epic.listTasks@1.6", () => {
-    // Same gate as `/epics`: a pre-1.6 host would run the cloud-backed list
-    // on the retained credential.
-    const hostId = "host-epic-tab-unverified-legacy";
-    recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 5 },
-    });
-    const result = invokeEpicTabLoader({
-      authStatus: "unverified",
-      contextMetadataUserId: "user-1",
-      hostId,
-      requestContextUserId: "user-1",
-    });
-    expect(result.prefetchCalls).toBe(0);
-  });
-
-  it("still prefetches for a signed-in session on a host below epic.listTasks@1.6", () => {
-    const hostId = "host-epic-tab-signed-in-legacy";
-    recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 5 },
-    });
-    const result = invokeEpicTabLoader({
-      authStatus: "signed-in",
-      contextMetadataUserId: "user-1",
-      hostId,
-      requestContextUserId: "user-1",
-    });
-    expect(result.prefetchCalls).toBe(1);
   });
 
   it("does not prefetch for a signed-out session", () => {

@@ -30,7 +30,6 @@ function renderSwitcher(refusalByHostId: ReadonlyMap<string, string>): void {
       inertExceptHostId={null}
       hosts={[UNKNOWN, OLD, ABSENT]}
       selected={UNKNOWN}
-      activeHostId={UNKNOWN.hostId}
       onSelect={() => undefined}
       action={{ kind: "manage-hosts", onSelect: () => undefined }}
       surface="field"
@@ -47,6 +46,13 @@ function renderSwitcher(refusalByHostId: ReadonlyMap<string, string>): void {
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "Host: Unknown host" }));
+  const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+  if (browse !== null) fireEvent.click(browse);
+}
+
+function browseAllIfOffered(): void {
+  const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+  if (browse !== null) fireEvent.click(browse);
 }
 
 describe("<HostSwitcher /> surface refusals for a fork target", () => {
@@ -101,7 +107,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         inertExceptHostId="tab-host"
         hosts={[tab, other]}
         selected={tab}
-        activeHostId={tab.hostId}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect: () => undefined }}
         surface="field"
@@ -118,6 +123,8 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Host: Tab host" }));
+    browseAllIfOffered();
+    browseAllIfOffered();
 
     const otherRow = screen.getByTestId(
       "settings-host-switcher-option-other-host",
@@ -145,7 +152,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         inertExceptHostId="tab-host"
         hosts={[tab, OLD, ABSENT]}
         selected={tab}
-        activeHostId={tab.hostId}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect: () => undefined }}
         surface="field"
@@ -162,6 +168,8 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Host: Tab host" }));
+    browseAllIfOffered();
+    browseAllIfOffered();
 
     const oldRow = screen.getByTestId("settings-host-switcher-option-old-host");
     const absentRow = screen.getByTestId(
@@ -206,7 +214,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         inertExceptHostId="tab-host"
         hosts={[tab, offline, outdated]}
         selected={tab}
-        activeHostId={tab.hostId}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect: () => undefined }}
         surface="field"
@@ -223,6 +230,8 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Host: Tab host" }));
+    browseAllIfOffered();
+    browseAllIfOffered();
 
     const offlineRow = screen.getByTestId(
       "settings-host-switcher-option-offline-host",

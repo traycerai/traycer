@@ -632,22 +632,16 @@ describe("HostEnvironmentSection", () => {
     ]);
   });
 
-  it("does not offer team transfer when the host only negotiates bind 1.1", async () => {
-    const bindCalls: string[] = [];
+  it("does not offer team transfer without the move methods", async () => {
     const planCalls: string[] = [];
     recordNegotiatedHostManifest("host-a", {
       "environment.list": { major: 1, minor: 1 },
       "environment.status": { major: 1, minor: 1 },
       "environment.host.read": { major: 1, minor: 1 },
-      "environment.host.bind": { major: 1, minor: 1 },
     });
     const queryClient = renderSection("personal", {
       ...NO_SECTION_OPTIONS,
       handlers: {
-        "environment.host.bind": () => {
-          bindCalls.push("bind");
-          return teamBinding(true);
-        },
         "environment.move.plan": () => {
           planCalls.push("plan");
           return GIVE_PLAN;
@@ -669,7 +663,6 @@ describe("HostEnvironmentSection", () => {
       await screen.findByRole("option", { name: /^Personal/ }),
     ).toBeTruthy();
     expect(screen.queryByRole("option", { name: /Acme/ })).toBeNull();
-    expect(bindCalls).toEqual([]);
     expect(planCalls).toEqual([]);
   });
 

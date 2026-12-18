@@ -102,6 +102,22 @@ function seedSettingsTab(): void {
   }));
 }
 
+function seedHeldSettingsTab(): void {
+  seedSettingsTab();
+  useTabsStore.setState((state) => {
+    const settings = state.systemTabs.settings;
+    if (settings === null)
+      throw new Error("Expected the Settings tab to be seeded");
+    return {
+      ...state,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: { ...settings, openedAsTab: true },
+      },
+    };
+  });
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   setWindowWidth(DESKTOP_WIDTH);
@@ -176,6 +192,27 @@ describe("a Settings intent on a wide window", () => {
       useTabsStore.getState().stripOrder.some((ref) => ref.kind === "settings"),
     ).toBe(false);
   });
+
+  it("selects a held Settings tab for a Settings intent", async () => {
+    const epicPath = seedEpicTab();
+    seedHeldSettingsTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    act(() => {
+      activateTabIntent(router.navigate, settingsTabIntent("host"), undefined);
+    });
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/host"),
+    );
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+      lastPath: "/settings/host",
+    });
+  });
 });
 
 describe("a /settings/<section> location on a wide window", () => {
@@ -225,6 +262,43 @@ describe("a /settings/<section> location on a wide window", () => {
       );
     });
     expect(router.state.location.pathname).toBe(epicPath);
+  });
+
+  it("keeps a held Settings tab on a cold boot from a Settings route", async () => {
+    seedEpicTab();
+    seedHeldSettingsTab();
+    const router = buildRouter(["/settings/providers"]);
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/providers"),
+    );
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+      lastPath: "/settings/providers",
+    });
+  });
+
+  it("selects a held Settings tab when an external Settings route arrives", async () => {
+    const epicPath = seedEpicTab();
+    seedHeldSettingsTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    await act(async () => {
+      await router.navigate({ to: "/settings/providers" });
+    });
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/providers"),
+    );
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+      lastPath: "/settings/providers",
+    });
   });
 });
 

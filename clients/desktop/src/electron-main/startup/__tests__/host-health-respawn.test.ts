@@ -24,6 +24,11 @@ function fakeControllerWithRecoverOutcome(
     getStatus: () => {
       throw new Error("fakeController.getStatus: not used by these tests");
     },
+    async readTimedStatus() {
+      return { status: await this.getStatus(), expiresAtMs: null };
+    },
+    statusInputFiles: () => [],
+    onStatusInputsChanged: () => () => undefined,
     convergeReady: () => {
       throw new Error("fakeController.convergeReady: not used by these tests");
     },
@@ -40,11 +45,6 @@ function fakeControllerWithRecoverOutcome(
     },
     installVersion: () => {
       throw new Error("fakeController.installVersion: not used by these tests");
-    },
-    installVersionFromSettingsFallback: () => {
-      throw new Error(
-        "fakeController.installVersionFromSettingsFallback: not used by these tests",
-      );
     },
     registerService: () => {
       throw new Error(

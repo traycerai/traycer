@@ -33,9 +33,9 @@ import {
 } from "@/components/chat/chat-dock-compact-context";
 import {
   CourierWorkerList,
-  CourierWorkerSegments,
   CourierWorkingStatus,
 } from "@/components/courier/courier-working-line";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import {
   CourierBotDoingContext,
@@ -88,6 +88,13 @@ import {
   setWorkerListOpen,
   useWorkerListOpen,
 } from "@/stores/task-bots/working-agents-open-store";
+
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
 
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: { readonly label: string }) => (
@@ -193,25 +200,24 @@ function UnifiedChipDockHarness(props: {
     status: (
       <CourierWorkingStatus working={false} workers={WORKERS.working.length} />
     ),
-    segments: (
-      <CourierWorkerSegments
-        epicId={props.epicId}
-        chatId={props.chatId}
-        workers={WORKERS}
-        shownList={shownWorkerList}
-        listId={workerListId}
-      />
-    ),
+    workerSections: courierWorkerSections({
+      epicId: props.epicId,
+      chatId: props.chatId,
+      workers: WORKERS,
+      shownList: shownWorkerList,
+      listId: workerListId,
+    }),
     list:
       shownWorkerList === null ? null : (
         <CourierWorkerList
           epicId={props.epicId}
           chatId={props.chatId}
+          self={SAMPLE_SELF_AGENT}
+          surface="dock"
           list={shownWorkerList}
           listId={workerListId}
           workers={WORKERS[shownWorkerList]}
           stopTargets={[]}
-          placement="frame"
         />
       ),
   };
@@ -262,18 +268,15 @@ function UnifiedChipDockHarness(props: {
                     backgroundSessionStopPending={false}
                     activeTurnStatus={null}
                     canAct
-                    queueResumeRequested={false}
-                    queueKeepPausedRequested={false}
                     readOnly={false}
                     editingQueueItemId={null}
                     topSpacing="normal"
                     scrollRegionMaxHeightClass="max-h-96"
-                    onQueuePause={() => null}
-                    onQueueResume={() => null}
                     onQueueEdit={() => undefined}
                     onQueueCancel={() => undefined}
                     onQueueAbortSteer={() => undefined}
                     onQueueReorder={() => undefined}
+                    onQueueLegacyResume={null}
                     onQueueSteerNow={() => undefined}
                     onBackgroundItemClick={() => undefined}
                     onBackgroundItemStop={() => null}
@@ -348,18 +351,15 @@ function DetailedActiveAgentsDock(props: {
                   backgroundSessionStopPending={false}
                   activeTurnStatus={null}
                   canAct
-                  queueResumeRequested={false}
-                  queueKeepPausedRequested={false}
                   readOnly={false}
                   editingQueueItemId={null}
                   topSpacing="normal"
                   scrollRegionMaxHeightClass="max-h-96"
-                  onQueuePause={() => null}
-                  onQueueResume={() => null}
                   onQueueEdit={() => undefined}
                   onQueueCancel={() => undefined}
                   onQueueAbortSteer={() => undefined}
                   onQueueReorder={() => undefined}
+                  onQueueLegacyResume={null}
                   onQueueSteerNow={() => undefined}
                   onBackgroundItemClick={() => undefined}
                   onBackgroundItemStop={() => null}
@@ -886,7 +886,7 @@ describe("Escape and focus for both panel kinds", () => {
     assertOnlyListMounted(null, false);
   });
 
-  it("yields Escape to an active keyboard drag on an Active agents row, then closes once the drag ends", async () => {
+  it("yields Escape to an active keyboard drag on a Workers row, then closes once the drag ends", async () => {
     await renderDetailedActiveAgentsDock();
     const chip = focusAndClickChip("activeAgents");
     assertOnlyListMounted("activeAgents", true);
@@ -924,7 +924,7 @@ describe("Escape and focus for both panel kinds", () => {
     }
   });
 
-  it("yields Escape to an active pointer drag on an Active agents row, then closes once the drag ends", async () => {
+  it("yields Escape to an active pointer drag on a Workers row, then closes once the drag ends", async () => {
     await renderDetailedActiveAgentsDock();
     const chip = focusAndClickChip("activeAgents");
     assertOnlyListMounted("activeAgents", true);

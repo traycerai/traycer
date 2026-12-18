@@ -31,7 +31,8 @@ public class PushBindingJobService extends JobService {
         PushBindingStore.Snapshot snapshot = PushBindingAndroid.snapshotOf(extras);
         PushBindingStore store = PushBindingStore.get(getApplicationContext());
         PushBindingStore.Run run = store.startRun(PushBindingAndroid.scheduleOf(extras));
-        new Thread(() -> jobFinished(params, store.runJob(jobId, snapshot, run)), "push-binding-job").start();
+        new Thread(() -> store.runJob(jobId, snapshot, run, retry -> jobFinished(params, retry)),
+            "push-binding-job").start();
         return true;
     }
 

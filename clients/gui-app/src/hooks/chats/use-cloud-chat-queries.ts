@@ -1,14 +1,3 @@
-import { NO_PART_CACHE } from "@traycer-clients/shared/cloud-chat/part-cache";
-import {
-  decodeBase64,
-  utf8Bytes,
-} from "@traycer-clients/shared/cloud-chat/bytes";
-import { publishedChatManifestSchema } from "@traycer/protocol/host/epic/published-chat-read";
-import type {
-  OpenViewRead,
-  OpenViewMaterial,
-} from "@traycer/protocol/host/open-view";
-import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   queryOptions,
@@ -37,8 +26,11 @@ import {
   filterDeletedCloudChats,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
-import type { ListCloudChatsResponse } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  CloudChatSummaryV13,
+  ListCloudChatsResponseV13,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
@@ -55,6 +47,7 @@ import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import {
   authorizesCloudCapability,
+  type AuthState,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -94,7 +87,16 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
  * is viewing" would eventually disagree with this one.
  */
 export function useCloudChatViewerId(): string {
-  return useAuthStore((state) => state.contextMetadata?.userId ?? "");
+  return useAuthStore(cloudChatViewerIdOf);
+}
+
+/** {@link useCloudChatViewerId} read once, outside a render. */
+export function readCloudChatViewerId(): string {
+  return cloudChatViewerIdOf(useAuthStore.getState());
+}
+
+function cloudChatViewerIdOf(state: AuthState): string {
+  return state.contextMetadata?.userId ?? "";
 }
 
 /**
@@ -155,8 +157,8 @@ export function useCloudChatList(
   const deletions = useCloudChatDeletions();
   const armChats = useEnvironmentArmChats(args.enabled ? args.taskId : "");
   const select = useCallback(
-    (data: ListCloudChatsResponse): ListCloudChatsResponse => {
-      const united = uniteTaskChats(data.chats, armChats);
+    (data: ListCloudChatsResponseV13): ListCloudChatsResponseV13 => {
+      const united = uniteTaskChats<CloudChatSummaryV13>(data.chats, armChats);
       const chats = filterDeletedCloudChats(united, deletions);
       return chats === data.chats ? data : { ...data, chats: [...chats] };
     },
@@ -208,7 +210,7 @@ export function useCloudChatList(
       return viewerList;
     }
     const withArm: QueryObserverRefetchErrorResult<
-      ListCloudChatsResponse,
+      ListCloudChatsResponseV13,
       HostRpcError
     > = {
       ...viewerList,
@@ -786,82 +788,5 @@ export function useCloudChatPayload(args: {
       retry: (failureCount, error) =>
         !isUnservedMethodCode(error.code) && failureCount < 2,
     }),
-  );
-}
-
-/** An admitted read has no query observers, cache entries or replica fallback.
- * Reuse the existing head/part decoder with only this read's bytes available. */
-export async function readPublishedChatMaterial(
-  node: PublishedChatTileRef,
-  read: OpenViewRead,
-  material: OpenViewMaterial,
-  signal: AbortSignal,
-) {
-  const cancelled = () => signal.aborted;
-  if (
-    cancelled() ||
-    material.kind !== "published" ||
-    read.manifestId === null ||
-    (await webCryptoSha256Hex(utf8Bytes(material.head))) !== read.manifestId
-  )
-    return null;
-  const { resolved, payloads } = publishedChatManifestSchema.parse(
-    JSON.parse(material.head),
-  );
-  const row = resolved.chat;
-  if (
-    cancelled() ||
-    resolved.outcome.status !== "ok" ||
-    payloads.outcome.status !== "ok" ||
-    row === null ||
-    !publishedIdentityMatches(node, row) ||
-    row.headSha256 !== read.cut.revision ||
-    resolved.outcome.headSha256 !== read.cut.revision
-  )
-    return null;
-  const pending = new Map(material.parts.map((part) => [part.id, part]));
-  if (pending.size !== material.parts.length) return null;
-  const verified = await readCloudChat({
-    identity: row.identity,
-    cache: NO_PART_CACHE,
-    sha256Hex: webCryptoSha256Hex,
-    port: {
-      resolveHead: () => Promise.resolve(resolved),
-      readPart({ sha256, declaredByteLength }) {
-        const part = pending.get(sha256);
-        if (
-          signal.aborted ||
-          part?.digest !== sha256 ||
-          decodeBase64(part.body).byteLength !== declaredByteLength
-        )
-          return Promise.resolve({ outcome: { status: "not-found" as const } });
-        pending.delete(sha256);
-        return Promise.resolve({
-          outcome: {
-            status: "ok" as const,
-            bytesBase64: part.body,
-            byteLength: declaredByteLength,
-          },
-        });
-      },
-    },
-  });
-  if (cancelled() || verified.outcome.kind !== "ok" || pending.size !== 0)
-    return null;
-  return { read: verified, payloadsOutcome: payloads.outcome };
-}
-
-function publishedIdentityMatches(
-  node: PublishedChatTileRef,
-  row: {
-    readonly identity: CloudChatIdentity;
-    readonly ownerHostId: string;
-  },
-) {
-  return (
-    row.identity.ownerUserId === node.ownerUserId &&
-    row.identity.taskId === node.taskId &&
-    row.identity.chatId === node.chatId &&
-    row.ownerHostId === node.ownerHostId
   );
 }

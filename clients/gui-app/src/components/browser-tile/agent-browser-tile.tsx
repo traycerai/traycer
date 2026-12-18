@@ -1,19 +1,9 @@
-import { BrowserNativeRecoveryContext } from "./browser-tile-placement-context";
-import { useGuestAttempt, useTaskGuestFrame } from "./use-task-guest-frame";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import { useBrowserViewport } from "./use-browser-viewport";
+import { BrowserViewportFrame } from "./browser-viewport-frame";
 import {
-  isViewportReleaseDisabled,
-  useBrowserViewport,
-} from "./use-browser-viewport";
-import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
-import {
-  BrowserReleaseButton,
-  BrowserViewportFrame,
-} from "./browser-viewport-frame";
-import {
-  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -34,12 +24,14 @@ import { usePublishBrowserGuestTile } from "@/components/epic-canvas/browser-gue
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
 import {
   isWindowBackWithoutInput,
+  captureBrowserLinkOpener,
+  type BrowserLinkSelection,
   isWindowFocusRestore,
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
 import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
-import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { NativeBrowserToolbar } from "./native-browser-toolbar";
 import { BrowserPasskeyCard } from "./browser-passkey-card";
 import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
@@ -63,6 +55,7 @@ import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
+  browserGuestRegistrationOf,
   focusBrowserGuest,
   focusBrowserGuestOnceShown,
   setBrowserGuestTakeoverHeld,
@@ -129,6 +122,7 @@ interface ElectronTabSurfaceProps {
         url: string,
         disposition: "foreground" | "background",
         provenance: NestedFocusProvenance,
+        select: BrowserLinkSelection,
       ) => void)
     | null;
   /** See `BrowserTabTileProps.onRequestNewTab`. `null` falls back to a link open. */
@@ -215,15 +209,6 @@ const INITIAL_TAB_READING: NativeTabReading = {
   documentCommitted: false,
 };
 
-function currentTabReading(
-  reading: NativeTabReading | null,
-  registrationId: string,
-) {
-  return reading?.registrationId === registrationId
-    ? reading
-    : INITIAL_TAB_READING;
-}
-
 /**
  * Folds one accepted status change into the reading. `documentCommitted`
  * is the only carried-over field: true after a `ready`, cleared by `dead`
@@ -302,13 +287,35 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   const [navigationsEnded, setNavigationsEnded] = useState(0);
   const lastEndedAttemptRef = useRef(-1);
   const registrationId = props.binding.registrationId;
-  const reading = currentTabReading(reportedReading, registrationId);
+  const reading =
+    reportedReading !== null &&
+    reportedReading.registrationId === registrationId
+      ? reportedReading
+      : INITIAL_TAB_READING;
   const status = reading.status;
   const statusReason = reading.reason;
   const statusUrl = reading.url;
   const canGoBack = reading.canGoBack;
   const canGoForward = reading.canGoForward;
   const zoomPercent = reading.zoomPercent;
+  const viewport = useBrowserViewport({
+    hostId,
+    sessionId: props.node.sessionId,
+    tabId: props.binding.tabId,
+    instanceId: props.node.instanceId,
+    visible,
+    disabled: false,
+    pageZoom: zoomPercent / 100,
+    native: true,
+    registrationId: props.binding.registrationId,
+  });
+  const claimViewport = viewport.claim;
+  useGuestOwnershipHold(
+    registrationId,
+    props.node.instanceId,
+    visible,
+    viewport.watchOnly,
+  );
   const [surfaceAttachment, setSurfaceAttachment] =
     useState<SurfaceAttachmentState | null>(null);
   const surfaceLeaseRef = useRef<ElectronTabSurfaceLease | null>(null);
@@ -328,7 +335,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     props.node.sessionId,
     props.binding.tabId,
   );
-  const annotationPreferredChatId = drivenBy.at(-1)?.chatId ?? null;
+  const driverChatId = drivenBy.at(-1)?.chatId ?? null;
 
   const placement = props.placement;
   const tileInstanceId = props.node.instanceId;
@@ -337,8 +344,9 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     () => browserTileKey(placement, tileInstanceId, pageSessionId),
     [placement, tileInstanceId, pageSessionId],
   );
-  const { task, bindingId, retry } = useGuestAttempt(
-    browserTileBindingId(placement, tileInstanceId),
+  const bindingId = useMemo(
+    () => browserTileBindingId(placement, tileInstanceId),
+    [placement, tileInstanceId],
   );
   const bindSurface = props.binding.bindSurface;
   const currentSurfaceAttachment = resolveCurrentSurfaceAttachment(
@@ -351,40 +359,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     showStartPage,
     currentSurfaceAttachment,
   );
-  const frame = useTaskGuestFrame({
-    epicId,
-    task,
-    visible,
-    binding: props.binding,
-    bindingId,
-    surface: tileKey,
-    instanceId: props.node.instanceId,
-    navigationAttempt: reading.navigationAttempt,
-    attached: surfaceReady,
-    showStartPage,
-    status,
-  });
-  const { blocked, locked } = frame;
-  const viewport = useBrowserViewport({
-    hostId,
-    sessionId: props.node.sessionId,
-    tabId: props.binding.tabId,
-    instanceId: props.node.instanceId,
-    visible,
-    disabled: locked,
-    pageZoom: zoomPercent / 100,
-    native: true,
-    registrationId: props.binding.registrationId,
-  });
-  const claimViewport = viewport.claim;
-  useGuestOwnershipHold(
-    registrationId,
-    props.node.instanceId,
-    visible,
-    frame.hold,
-  );
   usePublishBrowserGuestTile({
-    opening: frame.opening,
     surfaceRef,
     stageRef: viewport.scrollRef,
     viewport: viewport.guestViewport,
@@ -521,7 +496,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   // to the front hands focus to the guest without anyone using it - so the
   // claim waits for a press, key or scroll in the guest, never for focus.
   useEffect(() => {
-    if (browserView === null || viewport.nativeShape) return;
+    if (browserView === null) return;
     const subscription = browserView.onTileInteracted((interactedTile) => {
       if (!isSameBrowserViewTile(interactedTile, tileKey)) return;
       claimViewport();
@@ -529,7 +504,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     return () => {
       subscription.dispose();
     };
-  }, [browserView, tileKey, claimViewport, viewport.nativeShape]);
+  }, [browserView, tileKey, claimViewport]);
 
   useEffect(() => {
     if (browserView === null) return;
@@ -540,16 +515,33 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       // that a person clicked. A page's own `window.open` is reported to
       // Electron exactly like a `_blank` click, so without this the script
       // got a human's authority over a pending artifact request.
+      const active = document.activeElement;
+      const person = change.openerHadUserGesture === true;
       onOpenLinkInNewTile?.(
         change.url,
         change.disposition,
-        change.openerHadUserGesture === true ? "user" : "automatic",
+        person ? "user" : "automatic",
+        person &&
+          change.disposition === "foreground" &&
+          visible &&
+          !viewport.watchOnly &&
+          active &&
+          browserGuestRegistrationOf(active) === registrationId
+          ? captureBrowserLinkOpener(active)
+          : null,
       );
     });
     return () => {
       subscription.dispose();
     };
-  }, [browserView, onOpenLinkInNewTile, tileKey]);
+  }, [
+    browserView,
+    onOpenLinkInNewTile,
+    tileKey,
+    registrationId,
+    visible,
+    viewport.watchOnly,
+  ]);
 
   const attachedBrowserView = surfaceReady ? browserView : null;
   const annotation = useBrowserAnnotationSession({
@@ -558,8 +550,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     status: effectiveStatus,
     epicId: epicId ?? "",
     browserHostId: props.node.hostId,
-    preferredChatId: annotationPreferredChatId,
-    fallbackChatId: null,
+    driverChatId,
   });
   const chromeCapabilities = PRIMARY_TILE_CHROME_CAPABILITIES;
   const latchAttemptedUrl = useCallback((url: string) => {
@@ -571,6 +562,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     const next: AttemptedNavigation = { url, echoSeen: false };
     attemptedNavigationRef.current = next;
   }, []);
+  const { control } = props.binding;
   const focusPage = useCallback((): void => {
     focusBrowserGuest(registrationId);
   }, [registrationId]);
@@ -585,7 +577,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   }, [registrationId]);
   const chrome = useElectronTabChrome({
     profile: sessionProfile,
-    control: frame.control,
+    control,
     surfaceServices: attachedBrowserView,
     tileKey,
     initialUrl: props.node.url,
@@ -633,24 +625,19 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     proceedCertificate,
   } = chrome;
   const focusAddress = chromeController.focusAddress;
-  useBrowserAddressShortcut({
-    enabled: frame.shortcuts,
-    tileRef,
-    focusAddress,
-  });
+  useBrowserAddressShortcut({ enabled: visible, tileRef, focusAddress });
   const retryNavigation = useCallback(() => {
-    if (!frame.canNavigate()) return;
     // Bump the episode so the derived stall clears immediately on click,
     // before the re-driven navigation's own attempt echoes back.
     setRetryNonce((nonce) => nonce + 1);
     // Re-drive the intended navigation rather than reloading the wedged
     // about:blank the initial navigation never left.
     void navigateToUrl(props.node.url);
-  }, [frame, navigateToUrl, props.node.url]);
+  }, [navigateToUrl, props.node.url]);
   useEffect(() => {
     if (browserView === null) return;
     const subscription = browserView.onTileCommand((event) => {
-      if (locked || !isSameBrowserViewTile(event, tileKey)) return;
+      if (!isSameBrowserViewTile(event, tileKey)) return;
       switch (event.command) {
         case "newTab":
           // The guest asked for a NEW TAB, not for a url. A host surface that
@@ -662,7 +649,12 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
             return;
           }
           // The reader pressed the chord; nothing scripted reaches here.
-          onOpenLinkInNewTile?.(DEFAULT_BROWSER_TILE_URL, "foreground", "user");
+          onOpenLinkInNewTile?.(
+            DEFAULT_BROWSER_TILE_URL,
+            "foreground",
+            "user",
+            null,
+          );
           return;
         case "focusAddressBar":
           focusAddress();
@@ -698,7 +690,6 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     };
   }, [
     focusAddress,
-    locked,
     browserSessions,
     browserView,
     onRequestClose,
@@ -762,7 +753,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     shownCertificateError !== null,
     resolveTileOverlay(
       effectiveStatus,
-      surfaceReady && !blocked,
+      surfaceReady,
       navigationStalled,
       reading.documentCommitted,
     ),
@@ -771,17 +762,12 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   return (
     <div
       className="flex h-full w-full flex-col bg-canvas text-foreground"
-      onPointerDownCapture={(event) => {
-        if (!locked) viewport.onInteraction(event);
-      }}
+      onPointerDownCapture={viewport.onInteraction}
+      onKeyDownCapture={viewport.onInteraction}
       onFocusCapture={(event) => {
         // Focus the window hands around on its way back is nobody using the
         // tile; only a press or a key is.
-        if (
-          locked ||
-          isWindowFocusRestore(event.target) ||
-          isWindowBackWithoutInput()
-        )
+        if (isWindowFocusRestore(event.target) || isWindowBackWithoutInput())
           return;
         viewport.onInteraction(event);
       }}
@@ -789,14 +775,13 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       ref={tileRef}
     >
       <BrowserTileFindAdapterBridge
-        browserView={locked ? null : attachedBrowserView}
+        browserView={attachedBrowserView}
         tileKey={tileKey}
       />
-      <BrowserTileToolbar
-        navigationOnly={locked}
+      <NativeBrowserToolbar
         controller={{
           ...chromeController,
-          disabled: frame.navigationDisabled,
+          disabled: viewport.watchOnly,
           computerName: remoteComputerName,
           viewport: viewport.controller,
         }}
@@ -806,18 +791,12 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           convert: () => props.onConvertToPip?.(),
         }}
       />
-      <div className="contents" inert={locked}>
-        <BrowserViewportToolbar controller={viewport.controller} />
-        <BrowserReleaseButton
-          shown={viewport.canRelease}
-          disabled={isViewportReleaseDisabled(viewport)}
-          onRelease={viewport.release}
-        />
-      </div>
       <BrowserViewportFrame
-        waitingForPaint={blocked}
         viewport={viewport}
+        controlsDisabled={false}
         surfaceRef={surfaceRef}
+        keyboardPanRef={null}
+        focusTarget={null}
         registrationId={registrationId}
       >
         <ElectronTabSurfaceBaseLayer
@@ -826,7 +805,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           scope={browserTileScope(placement)}
           hostId={hostId}
           onNavigate={(url) => {
-            if (!frame.canAct() || viewport.watchOnly) return;
+            if (viewport.watchOnly) return;
             void navigateToUrl(url);
           }}
         />
@@ -855,18 +834,9 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
             surface={overlay.surface}
             reason={effectiveStatusReason}
             hostId={hostId}
-            retryDisabled={frame.navigationDisabled}
             onRetry={retryNavigation}
-            onReattach={retry}
           />
         </div>
-        <GuestReconnect
-          blocked={blocked}
-          failed={frame.failed}
-          status={effectiveStatus}
-          stalled={navigationStalled}
-          retry={retry}
-        />
         <BrowserPromptCard
           shown={shouldAttachSurface(visible, showStartPage)}
           registrationId={registrationId}
@@ -885,40 +855,6 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           />
         </OverGuestPage>
       </BrowserViewportFrame>
-    </div>
-  );
-}
-
-function GuestReconnect(props: {
-  readonly blocked: boolean;
-  readonly failed: boolean;
-  readonly status: BrowserViewStatus;
-  readonly stalled: boolean;
-  readonly retry: () => void;
-}) {
-  const recovery = use(BrowserNativeRecoveryContext);
-  if (!props.blocked || props.status === "dead" || props.stalled) return null;
-  return (
-    <div
-      className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-canvas text-ui-sm"
-      data-open-fallback=""
-    >
-      {props.failed ? (
-        <>
-          <span role="status">No new frame from this tab.</span>
-          <Button
-            data-pane-navigation=""
-            size="sm"
-            variant="outline"
-            onClick={props.retry}
-          >
-            Retry
-          </Button>
-        </>
-      ) : (
-        <span role="status">Reconnecting to the browser…</span>
-      )}
-      {recovery}
     </div>
   );
 }
@@ -1029,30 +965,16 @@ interface ElectronTabSurfaceStatusProps {
   readonly surface: TileOverlaySurface;
   readonly reason: string | null;
   readonly hostId: string;
-  readonly retryDisabled?: boolean;
   readonly onRetry: () => void;
-  readonly onReattach: () => void;
 }
 
 /** Shows only lifecycle states reported by the native browser owner. */
 function ElectronTabSurfaceStatus(props: ElectronTabSurfaceStatusProps) {
-  const recovery = use(BrowserNativeRecoveryContext);
   if (props.surface === "dead") {
     return (
       <>
         <div className="text-ui-base font-medium">Browser tab unavailable</div>
         <ElectronTabSurfaceReason reason={props.reason} hostId={props.hostId} />
-        {recovery ? (
-          <Button
-            data-pane-navigation=""
-            size="sm"
-            variant="outline"
-            onClick={props.onReattach}
-          >
-            Retry
-          </Button>
-        ) : null}
-        {recovery}
       </>
     );
   }
@@ -1065,12 +987,10 @@ function ElectronTabSurfaceStatus(props: ElectronTabSurfaceStatusProps) {
           type="button"
           size="sm"
           variant="outline"
-          disabled={props.retryDisabled}
           onClick={props.onRetry}
         >
           Retry
         </Button>
-        {recovery}
       </>
     );
   }

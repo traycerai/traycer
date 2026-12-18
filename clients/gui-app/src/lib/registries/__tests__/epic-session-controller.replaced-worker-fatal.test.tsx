@@ -4,8 +4,7 @@
  * real in-process workers; only the fatal is injected.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, waitFor } from "@testing-library/react";
-import * as Y from "yjs";
+import { cleanup, waitFor } from "@testing-library/react";
 import {
   getEpicSessionController,
   type EpicSessionController,
@@ -17,14 +16,16 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
   defaultTestEpicSessionEnvironment,
-  deliverTestLegacyEpicSnapshot,
   installTestEpicSessionEnvironment,
-  installTestLegacyEpicStreamFactory,
-  openTestEpicTab,
-  type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import { tapRuntimeWorkerFatals } from "@/lib/registries/test-support/runtime-worker-fatal-tap";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  bodyDoc,
+  COMPUTER_HOST_ID,
+  openProofScenario,
+} from "@/lib/registries/test-support/successor-body-rig";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { isEpicSessionHandleDead } from "@/stores/epics/open-epic/session-registry";
@@ -32,74 +33,65 @@ import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-const EPIC_ID = "epic-replaced-worker-fatal";
-const TAB_ID = "tab-replaced-worker-fatal";
+const NAME = "replaced-worker-fatal";
+const EPIC_ID = `epic-${NAME}`;
+const TAB_ID = `tab-${NAME}`;
 
 interface RepointedTab {
   readonly controller: EpicSessionController;
   readonly retained: OpenEpicStoreHandle;
   readonly mounted: OpenEpicStoreHandle;
-  readonly fatals: ReadonlyArray<() => void>;
+  faultRetained(): void;
+  faultMounted(): void;
 }
 
-/** A ready tab re-pointed to another computer while it holds an unsynced edit. */
+/** A ready tab failover preserves an unsynced edit on the outgoing session. */
 async function openRepointedDirtyTab(): Promise<RepointedTab> {
-  const authority = mountTestSelectionAuthority({
-    hosts: ["host-a", "host-b"].map((hostId) => ({
-      hostId,
-      kind: "remote" as const,
-      teamOwned: false,
-      route: "relay" as const,
-    })),
-    savedPick: "host-a",
-    readyComputers: ["host-a", "host-b"],
-    pool: "disabled",
+  const scenario = await openProofScenario({
+    name: NAME,
+    openedByApp: new Map(),
+    hosts: [
+      { hostId: COMPUTER_HOST_ID, minor: 5 },
+      { hostId: POOL_HOST_ID, minor: 5 },
+    ],
+    seed: ["initial"],
+    seedPosition: undefined,
   });
-  const streams: ControlledTestEpicStream[] = [];
-  installTestLegacyEpicStreamFactory(streams);
-  const fatals = tapRuntimeWorkerFatals();
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
-  openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task");
-  controller.attachSurface(EPIC_ID, TAB_ID);
-
-  await waitFor(() => expect(streams).toHaveLength(1));
-  const first = streams[0];
-  act(() => {
-    deliverTestLegacyEpicSnapshot(first, "room-a");
-  });
-  await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
   const retained = registry.peek(EPIC_ID);
   if (retained === null) throw new Error("expected the first session");
-  const edit = new Y.Doc();
-  edit.getMap("epic").set("title", "Unsynced title");
-  await retained.applyRootUpdate(Y.encodeStateAsUpdate(edit), true);
-  edit.destroy();
-  await waitFor(() => expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true));
+  scenario.first.answers = false;
+  scenario.type("unsynced");
+  await scenario.settle();
+  expect(scenario.shown()).toEqual(["initial unsynced"]);
+  expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
 
-  await act(async () => {
-    await authority.activate("host-b");
-  });
-  await waitFor(() => expect(streams).toHaveLength(2));
-  const second = streams[1];
-  // Another room, so the edit cannot move across and the old session is kept.
-  act(() => {
-    deliverTestLegacyEpicSnapshot(second, "room-b");
+  const successor = await scenario.moveToNext({
+    seed: bodyDoc(scenario.artifactId, ["other body"], 7471),
+    seedPosition: undefined,
+    omitArtifactRecord: true,
+    deferBodySeed: true,
   });
   await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(retained));
   const mounted = registry.peek(EPIC_ID);
   if (mounted === null) throw new Error("expected the successor session");
   expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
-  expect(fatals).toHaveLength(2);
   await waitFor(() =>
     expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind).toBe(
       "ready",
     ),
   );
-  return { controller, retained, mounted, fatals };
+  return {
+    controller,
+    retained,
+    mounted,
+    faultRetained: () => scenario.faultWorker(scenario.first),
+    faultMounted: () => scenario.faultWorker(successor),
+  };
 }
 
-describe("a runtime worker fatal after the task's session is swapped", () => {
+describe("a runtime worker fatal after the task fails over", () => {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
   beforeEach(() => {
@@ -118,15 +110,19 @@ describe("a runtime worker fatal after the task's session is swapped", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     __resetEpicParkingForTests();
     __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+    useSelectionAuthorityStore.getState().reset();
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
     vi.restoreAllMocks();
   });
 
   it("keeps the tab ready when the retained session's worker dies", async () => {
     const tab = await openRepointedDirtyTab();
 
-    act(() => {
-      tab.fatals[0]();
-    });
+    tab.faultRetained();
 
     // The fatal reached the retained session.
     expect(isEpicSessionHandleDead(tab.retained)).toBe(true);
@@ -139,9 +135,7 @@ describe("a runtime worker fatal after the task's session is swapped", () => {
   it("presents failed when the swapped-in session's worker dies", async () => {
     const tab = await openRepointedDirtyTab();
 
-    act(() => {
-      tab.fatals[1]();
-    });
+    tab.faultMounted();
 
     expect(isEpicSessionHandleDead(tab.mounted)).toBe(true);
     expect(

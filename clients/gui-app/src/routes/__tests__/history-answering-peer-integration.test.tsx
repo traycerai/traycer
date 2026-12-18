@@ -109,10 +109,10 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     await mountServingPeer(
       { kind: "computer", hostId: TEAM_HOST_ID },
@@ -211,10 +211,10 @@ describe("History routes its loader, hook, and retained pages through one answer
     });
     const binding = await makeBinding(queryClient, messenger, null, undefined);
     recordNegotiatedHostManifest(PERSONAL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     const authority = await mountServingPeer(
       { kind: "pool" },
@@ -251,9 +251,11 @@ describe("History routes its loader, hook, and retained pages through one answer
       { hostId: POOL_HOST_ID, cursor: "pool-cursor" },
     ]);
 
-    await act(async () => {
-      authority.connectComputer(PERSONAL_HOST_ID);
-      expect(await authority.activate(PERSONAL_HOST_ID)).toEqual({ ok: true });
+    act(() => {
+      expect(authority.connectComputer(PERSONAL_HOST_ID).servingPeer).toEqual({
+        kind: "computer",
+        hostId: PERSONAL_HOST_ID,
+      });
     });
     await waitFor(() => {
       expect(
@@ -348,10 +350,10 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.setPinned": { major: 1, minor: 1 },
     });
     const authority = await mountServingPeer(
@@ -529,7 +531,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         undefined,
       );
       recordNegotiatedHostManifest(POOL_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.setPinned": { major: 1, minor: 1 },
       });
       await mountServingPeer({ kind: "pool" }, [], null);
@@ -634,10 +636,10 @@ describe("History routes its loader, hook, and retained pages through one answer
     });
     const binding = await makeBinding(queryClient, messenger, null, undefined);
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     recordNegotiatedHostManifest(PERSONAL_HOST_ID, {
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.setPinned": { major: 1, minor: 1 },
       "epic.batchDelete": { major: 1, minor: 1 },
@@ -767,10 +769,10 @@ describe("History routes its loader, hook, and retained pages through one answer
         undefined,
       );
       recordNegotiatedHostManifest(POOL_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 7 },
+        "epic.listTasks": { major: 1, minor: 11 },
       });
       recordNegotiatedHostManifest(PERSONAL_HOST_ID, {
-        "epic.getTaskContexts": { major: 1, minor: 4 },
+        "epic.getTaskContexts": { major: 1, minor: 5 },
         "epic.localHistory.read": { major: 1, minor: 0 },
         "epic.setPinned": { major: 1, minor: 1 },
         "epic.batchDelete": { major: 1, minor: 1 },
@@ -888,14 +890,14 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer(
@@ -991,9 +993,9 @@ describe("History routes its loader, hook, and retained pages through one answer
     });
     const binding = await makeBinding(queryClient, messenger, null, undefined);
     recordNegotiatedHostManifest(PERSONAL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "epic.setPinned": { major: 1, minor: 1 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },

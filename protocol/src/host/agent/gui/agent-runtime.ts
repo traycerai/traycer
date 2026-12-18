@@ -52,13 +52,18 @@ import {
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
   toolCallPersonReactionSchema,
+  toolCallNextStepsSchema,
+  toolCallSkillChangeSchema,
   externalReplyStampSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HostNotificationStoppedReason } from "@traycer/protocol/host/notifications/payloads";
 import { imageResolutionEntrySchema } from "@traycer/protocol/persistence/epic/messages";
-import { connectorProposalStampSchema } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  connectorProposalStampSchema,
+  triggerProposalStampSchema,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 
 export {
   agentFailureSchema,
@@ -643,9 +648,33 @@ export const toolCallCompletedEventSchemaPreConnectorProposal = lazySchema(() =>
     externalReply: externalReplyStampSchema.optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** Tool-call completion on `chat.subscribe@1.58`: the connector proposal, and no next steps. */
+export const toolCallCompletedEventSchemaPreNextSteps = lazySchema(() =>
   toolCallCompletedEventSchemaPreConnectorProposal.extend({
     connectorProposal: connectorProposalStampSchema.optional(),
+  }),
+);
+/** Tool-call completion on `chat.subscribe@1.59` and `@1.60`: the next steps, and no skill change. */
+export const toolCallCompletedEventSchemaPreSkillChange = lazySchema(() =>
+  toolCallCompletedEventSchemaPreNextSteps.extend({
+    // The next steps a send to the person offers, host-stamped on an accepted
+    // `traycer_reply` (`chat.subscribe@1.59`). Optional for the same reason
+    // as `quotedPersonMessage`.
+    nextSteps: toolCallNextStepsSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchemaPreTriggerProposal = lazySchema(() =>
+  toolCallCompletedEventSchemaPreSkillChange.extend({
+    // The skill change an agent made, host-stamped on a card the host writes
+    // itself (`chat.subscribe@1.61`). Optional for the same reason as
+    // `quotedPersonMessage`.
+    skillChange: toolCallSkillChangeSchema.optional(),
+  }),
+);
+
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreTriggerProposal.extend({
+    triggerProposal: triggerProposalStampSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

@@ -69,6 +69,7 @@ function warmSession(hostId: string): {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => {
             closes += 1;
           },
@@ -107,7 +108,7 @@ function setAside(handle: OpenEpicStoreHandle): void {
           outcome: "done",
           reason: null,
           kindlessAreUpdating: false,
-          exemptChatIds: [],
+          chatCreateReadiness: "ready",
           uncheckedChatIds: [],
           setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: CHAT_ID }],
           counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },

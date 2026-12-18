@@ -8,7 +8,7 @@ import {
   type MockInstance,
 } from "vitest";
 import { Command } from "commander";
-import { buildProgramWithAgentRoles } from "../index";
+import { buildProgram } from "../index";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import * as hostStopModule from "../commands/host-stop";
 import * as hostMaintenanceLeaseModule from "../commands/host-maintenance-lease";
@@ -76,10 +76,7 @@ function expectCommand(program: Command, path: readonly string[]): Command {
 }
 
 async function parseHostStop(argv: readonly string[]): Promise<void> {
-  // `buildProgramWithAgentRoles` rather than `buildProgram`: the latter calls
-  // `readFeatureSettingsSync()`, which synchronously reads the developer's real
-  // `~/.traycer/cli/config.json`. Agent roles are irrelevant to `host stop`.
-  const program = buildProgramWithAgentRoles(false);
+  const program = buildProgram();
   program.exitOverride();
   const stop = expectCommand(program, ["host", "stop"]);
   stop.exitOverride();
@@ -314,7 +311,7 @@ describe("host maintenance-lease (outside withRunner) - deliberately not relocat
   });
 
   it("serves the lease in place and never consults the relocation", async () => {
-    const program = buildProgramWithAgentRoles(false);
+    const program = buildProgram();
     program.exitOverride();
     expectCommand(program, ["host", "maintenance-lease"]).exitOverride();
     await program.parseAsync([...leaseArgv], { from: "user" });

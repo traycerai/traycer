@@ -11,10 +11,6 @@ import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-se
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
 import { legacyImportRequestSchema } from "@traycer-clients/shared/legacy-import";
-import {
-  openingDraftRequestSchema,
-  openingDraftPurgeSchema,
-} from "@traycer-clients/shared/opening-chat-draft";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -242,8 +238,12 @@ export function registerDesktopStateIpc(
   }
   accounts.trackStagingCutoffs(() => service.stagingCutoffs());
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
-    bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
-    null;
+    typeof event?.sender?.id === "number"
+      ? (bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)
+          ?.windowId ?? null)
+      : null;
+  /** The window that sent each Clear still being accepted. */
+  const clearingWindows = new Map<string, string>();
 
   // Judged in the operation's own turn, so a write that waited behind a
   // sign-out, a switch or a clear is refused even though it arrived first.
@@ -374,47 +374,6 @@ export function registerDesktopStateIpc(
     return service.open({ requestId: request.requestId, importReport });
   });
 
-  bridge.handleInvoke(
-    RunnerHostInvoke.desktopStateOpeningDraft,
-    (event, raw) => {
-      const admission = {
-        admissionId: z.number().int().positive(),
-        clearRevision: revisionSchema,
-      };
-      const request = z
-        .union([
-          openingDraftRequestSchema.extend(admission),
-          openingDraftPurgeSchema.extend(admission),
-        ])
-        .parse(raw);
-      const windowId = windowOf(event);
-      if (windowId === null) throw new Error("Unknown draft window");
-      const senderId = event.sender.id;
-      const lifetime = accounts.windowLifetime(windowId);
-      return service.openingDraft(
-        "purge" in request
-          ? request
-          : {
-              ...request,
-              writer: JSON.stringify([windowId, request.writer]),
-            },
-        () =>
-          lifetime !== undefined &&
-          bridge.windowRegistry.getRecordByWebContentsId(senderId)?.windowId ===
-            windowId &&
-          accounts.windowLifetime(windowId) === lifetime &&
-          accounts.canWrite(
-            windowId,
-            request.scope.accountId,
-            request.admissionId,
-          ),
-        // Account binding runs in the desktop state lane. A window that
-        // holds an earlier projection must be excluded before the rename.
-        () => accounts.boundWindows().every((id) => id === windowId),
-      );
-    },
-  );
-
   bridge.handleInvoke(RunnerHostInvoke.desktopStateSetItem, (event, raw) => {
     const request = writeSchema.parse(raw);
     return writes(event, request).setItem({
@@ -511,15 +470,19 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateClear,
-    async (_event, raw): Promise<DesktopStateClearResult> => {
+    async (event, raw): Promise<DesktopStateClearResult> => {
       const request = clearSchema.parse(raw);
+      const windowId = windowOf(event);
+      if (windowId !== null) clearingWindows.set(request.requestId, windowId);
       // The clear is accepted and proven first, so a refused clear deletes
       // nothing. Real tabs' remote partitions go next, guests closed, data and
       // index rows proven on disk, before the reply, so a reply still means
       // they are gone too. Then this desktop names itself anew to every home.
       // The primary jar is not touched here, so neither are the sign-outs from
       // it a home has not answered: each stays held until its home answers.
-      const done = await service.clear({ requestId: request.requestId });
+      const done = await service
+        .clear({ requestId: request.requestId })
+        .finally(() => clearingWindows.delete(request.requestId));
       const reply = { ...done, admission: accounts.current() };
       await removeRemotePartitions(() => true);
       await renewRemotePartitionWriterId();
@@ -610,6 +573,14 @@ export function registerDesktopStateIpc(
             error: loggableError(error),
           });
         });
+        // Under the admission the Clear was accepted in, as main emptied it.
+        const pressed = clearingWindows.get(change.requestId);
+        if (pressed !== undefined)
+          windows?.clearPressedWindow(pressed).catch((error: unknown) => {
+            log.error("[desktop-state] could not clear the pressing window", {
+              error: loggableError(error),
+            });
+          });
         accounts.renew(change.revision);
       }
       publishChange(bridge, accounts, change);

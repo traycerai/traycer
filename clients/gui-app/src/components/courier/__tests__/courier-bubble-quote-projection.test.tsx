@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -124,6 +125,7 @@ function bubblesOf(
   rows: ReadonlyArray<ChatMessage>,
 ): ReadonlyArray<ChatMessage["segments"][number]> {
   return projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
     messages: rows,
     judgingApprovalIds: new Set(),
   }).flatMap((row) => row.segments);
@@ -158,6 +160,27 @@ describe("a bot's send to the person in the courier transcript", () => {
     expect(Object.hasOwn(tool ?? {}, "quotedPersonMessage")).toBe(false);
     expect(bubbles).toHaveLength(1);
     expect(courierSegmentQuote(bubbles[0])).toBeNull();
+  });
+
+  it("carries the send's next steps onto its bubble, and none for a send that offers none", () => {
+    const [withSteps] = bubblesOf(
+      renderedRows({
+        ...personSend({ status: "completed", error: null }),
+        nextSteps: ["Go ahead", "Hold off"],
+      }),
+    );
+    const [withoutSteps] = bubblesOf(
+      renderedRows({
+        ...personSend({ status: "completed", error: null }),
+        nextSteps: [],
+      }),
+    );
+
+    expect(withSteps).toMatchObject({
+      kind: "text",
+      nextSteps: ["Go ahead", "Hold off"],
+    });
+    expect(Object.hasOwn(withoutSteps, "nextSteps")).toBe(false);
   });
 
   it("draws no bubble, so no quote, for a send that errored", () => {

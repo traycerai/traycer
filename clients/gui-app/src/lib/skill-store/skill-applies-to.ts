@@ -1,0 +1,249 @@
+import type { SkillInUse, SkillPlace } from "./skill-store-answers";
+import {
+  reachWords,
+  taskOrBotName,
+  type TaskOrBotPlace,
+} from "./skill-store-words";
+import type { SkillsPick } from "./skills-pick";
+
+/**
+ * Where a person sets a skill to apply, in an opened skill's "Applies to" and
+ * in Add skill: all of its environment; Everywhere, a team's environment and
+ * each member's Personal; or only some of its tasks and bots. A task or bot
+ * keeps the name the list or the search gave it, null for one this person
+ * cannot open.
+ */
+export type AppliesTo =
+  | { readonly kind: "environment" }
+  | { readonly kind: "all_users" }
+  | { readonly kind: "only"; readonly places: TaskOrBotPlaces };
+
+type TaskOrBotPlaces = [TaskOrBotPlace, ...TaskOrBotPlace[]];
+
+/** One checkbox of the "Applies to" panel. */
+export type AppliesToBox =
+  | { readonly kind: "environment" }
+  | { readonly kind: "all_users" }
+  | TaskOrBotPlace;
+
+function isTaskOrBot(place: SkillPlace): place is TaskOrBotPlace {
+  return place.kind === "factory" || place.kind === "bot";
+}
+
+/** A task by its id; a bot by its chat within its task. */
+function samePlace(a: TaskOrBotPlace, b: TaskOrBotPlace): boolean {
+  return a.kind === "factory"
+    ? b.kind === "factory" && a.taskId === b.taskId
+    : b.kind === "bot" && a.taskId === b.taskId && a.chatId === b.chatId;
+}
+
+/** A task or bot with no name is one this person cannot open, which keeps the skill whatever they send. */
+function isOpenable(place: TaskOrBotPlace): boolean {
+  return place.name !== null;
+}
+
+function nonEmpty<T>(items: readonly T[]): [T, ...T[]] | null {
+  const [first, ...rest] = items;
+  return items.length === 0 ? null : [first, ...rest];
+}
+
+function onlyOf(places: readonly TaskOrBotPlace[]): AppliesTo | null {
+  const only = nonEmpty(places);
+  return only === null ? null : { kind: "only", places: only };
+}
+
+/** Where a skill applies now, from the places the list gives it in this environment. */
+export function appliesToOf(places: SkillInUse["places"]): AppliesTo {
+  if (places.some((place) => place.kind === "all_users"))
+    return { kind: "all_users" };
+  const only = nonEmpty(places.filter(isTaskOrBot));
+  // Any other place is the environment, which reaches every task and bot in it.
+  return only === null || only.length < places.length
+    ? { kind: "environment" }
+    : { kind: "only", places: only };
+}
+
+/**
+ * What the panel's boxes start from: `appliesTo` without the tasks and bots
+ * this person cannot open, which have no box. Null when only those are left,
+ * so nothing is ticked.
+ */
+export function openablePart(appliesTo: AppliesTo): AppliesTo | null {
+  return appliesTo.kind === "only"
+    ? onlyOf(appliesTo.places.filter(isOpenable))
+    : appliesTo;
+}
+
+/** The two reach the same agents as far as this person can tell: the same kind, and the same tasks and bots they can open. */
+export function sameAppliesTo(a: AppliesTo, b: AppliesTo): boolean {
+  if (a.kind !== "only" || b.kind !== "only") return a.kind === b.kind;
+  const ours = a.places.filter(isOpenable);
+  const theirs = b.places.filter(isOpenable);
+  return (
+    ours.length === theirs.length &&
+    ours.every((place) => theirs.some((other) => samePlace(place, other)))
+  );
+}
+
+/**
+ * History counts the unnamed places shown when the panel opened. The server
+ * checks which of those places still exist when it writes.
+ */
+function appliesAfter(to: AppliesTo, places: SkillInUse["places"]): AppliesTo {
+  if (to.kind !== "only") return to;
+  const kept = places.filter(isTaskOrBot).filter((place) => !isOpenable(place));
+  return { kind: "only", places: [...to.places, ...kept] };
+}
+
+/** The choice as the list's places, so `reachWords` words it as it words a listed skill. */
+export function placesOf(appliesTo: AppliesTo): SkillInUse["places"] {
+  switch (appliesTo.kind) {
+    case "environment":
+      return [{ kind: "environment" }];
+    case "all_users":
+      return [{ kind: "all_users" }];
+    case "only":
+      return appliesTo.places;
+  }
+}
+
+/** A row of the places search as a task or bot; null for an environment's row. */
+export function taskOrBotOf(pick: SkillsPick): TaskOrBotPlace | null {
+  switch (pick.kind) {
+    case "environment":
+      return null;
+    case "task":
+      return { kind: "factory", taskId: pick.taskId, name: pick.name };
+    case "bot":
+      return {
+        kind: "bot",
+        chatId: pick.chatId,
+        taskId: pick.taskId,
+        name: pick.name,
+        appearance: pick.appearance,
+      };
+  }
+}
+
+/** Where a skill added for this pick starts out applying: all of the picked environment, or only the picked task or bot. */
+export function appliesToPick(pick: SkillsPick): AppliesTo {
+  const place = taskOrBotOf(pick);
+  return place === null
+    ? { kind: "environment" }
+    : { kind: "only", places: [place] };
+}
+
+export function isTicked(
+  selection: AppliesTo | null,
+  box: AppliesToBox,
+): boolean {
+  if (box.kind === "environment" || box.kind === "all_users")
+    return selection?.kind === box.kind;
+  return (
+    selection?.kind === "only" &&
+    selection.places.some((place) => samePlace(place, box))
+  );
+}
+
+/**
+ * The panel's choice after a box is ticked or unticked. "All of …" and
+ * Everywhere each stand alone: ticking either clears the tasks and bots, and
+ * ticking a task or bot clears them. Unticking the last box leaves nothing
+ * ticked, which Apply does not take.
+ */
+export function tick(
+  selection: AppliesTo | null,
+  box: AppliesToBox,
+  ticked: boolean,
+): AppliesTo | null {
+  if (box.kind === "environment" || box.kind === "all_users")
+    return ticked ? box : null;
+  const others =
+    selection?.kind === "only"
+      ? selection.places.filter((place) => !samePlace(place, box))
+      : [];
+  return onlyOf(ticked ? [...others, box] : others);
+}
+
+/**
+ * Who loses the skill when it moves from `from` to `to`, as the panel and the
+ * narrowing question say it; null when nobody does. A change is a narrowing
+ * exactly when it has this line. A task or bot this person cannot open keeps
+ * the skill whatever they send, so it is never one that loses it.
+ */
+export function consequenceLine(
+  from: AppliesTo,
+  to: AppliesTo,
+  environment: string,
+): string | null {
+  if (to.kind === "only") {
+    if (from.kind !== "only")
+      return `Removed from every other agent in ${environment}.`;
+    const lost = from.places.filter(
+      (place) =>
+        isOpenable(place) && !to.places.some((kept) => samePlace(place, kept)),
+    );
+    return lost.length === 0
+      ? null
+      : `Removed from ${lost.map(taskOrBotName).join(", ")}.`;
+  }
+  return from.kind === "all_users" && to.kind === "environment"
+    ? "Removed from each member's Personal."
+    : null;
+}
+
+/** The reason a change of place is saved with, which History shows. */
+export function appliesToReason(
+  appliesTo: AppliesTo,
+  openedPlaces: SkillInUse["places"],
+  environment: string,
+): string {
+  const after = appliesAfter(appliesTo, openedPlaces);
+  return `Applies to: ${reachWords(placesOf(after), environment).text}`;
+}
+
+/** A task by its id and a bot by its task and chat, as a write names them: the server finds where each one is. */
+type TaskOrBotWire =
+  | { readonly kind: "factory"; readonly taskId: string }
+  | {
+      readonly kind: "bot";
+      readonly taskId: string | null;
+      readonly chatId: string;
+    };
+
+function wirePlace(place: TaskOrBotPlace): TaskOrBotWire {
+  return place.kind === "factory"
+    ? { kind: "factory", taskId: place.taskId }
+    : { kind: "bot", taskId: place.taskId, chatId: place.chatId };
+}
+
+/** `appliesTo` of a person's place write, which acts in the skill's own environment and so names none. */
+export function appliesToWire(
+  appliesTo: AppliesTo,
+):
+  | { readonly kind: "environment" }
+  | { readonly kind: "all_users" }
+  | { readonly kind: "only"; readonly places: readonly TaskOrBotWire[] } {
+  return appliesTo.kind === "only"
+    ? { kind: "only", places: appliesTo.places.map(wirePlace) }
+    : appliesTo;
+}
+
+/** `places` of a person's create, where the environment is named by its id. */
+export function createPlaces(
+  appliesTo: AppliesTo,
+  environmentId: string,
+): readonly (
+  | { readonly kind: "environment"; readonly environmentId: string }
+  | { readonly kind: "all_users" }
+  | TaskOrBotWire
+)[] {
+  switch (appliesTo.kind) {
+    case "environment":
+      return [{ kind: "environment", environmentId }];
+    case "all_users":
+      return [{ kind: "all_users" }];
+    case "only":
+      return appliesTo.places.map(wirePlace);
+  }
+}

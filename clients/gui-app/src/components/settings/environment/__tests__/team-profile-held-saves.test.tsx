@@ -12,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
 import { TeamProfileApiKeyForm } from "@/components/settings/environment/team-profile-api-key-form";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
@@ -99,7 +99,7 @@ async function openHeldProfileEditor() {
   });
   admitCurrentUserToTeamWindow();
   const signIn = controlTeamSignIn(harness);
-  render(<TeamProviders />, { wrapper: harness.Wrapper });
+  render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
   await screen.findByRole("button", {
     name: `Claude Code profile: ${PROFILE_NAME}`,
   });
@@ -239,9 +239,10 @@ describe("A team profile record write held before it is sent", () => {
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       handlers(() => []),
+      null,
     );
     const signIn = controlTeamSignIn(harness);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     const enabledSwitch = await screen.findByRole("switch", {
       name: `Allow agents to use ${PROFILE_NAME}`,
     });

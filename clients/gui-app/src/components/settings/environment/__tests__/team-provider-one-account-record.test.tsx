@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import {
   mountPersonalProvidersThroughBoundary,
@@ -111,7 +111,7 @@ async function openPersonalPicker(
     body: { items: answer.items },
   };
   const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-  render(<TeamProviders />, { wrapper: harness.Wrapper });
+  render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
   await screen.findByRole("button", { name: /^Claude Code profile: / });
   if (providerName !== "Claude Code")
     await userEvent.click(railButton(providerName));
@@ -120,7 +120,10 @@ async function openPersonalPicker(
       name: new RegExp(`^${providerName} profile: `),
     }),
   );
-  return (await screen.findAllByRole("menuitem")).map(accessibleName);
+  const menuItems = await screen.findAllByRole("menuitem");
+  const names = menuItems.map(accessibleName);
+  expect(names).toContain("Add a profile");
+  return names.filter((name) => name !== "Add a profile");
 }
 
 /** The stored value of a profile as a released reader writes it back. */
@@ -137,14 +140,14 @@ function releasedProfileValue(change: {
   };
 }
 
-describe("TeamProviders with one account record", () => {
+describe("EnvironmentProviderSource with one account record", () => {
   it.each(ONE_ACCOUNT_SCENARIOS)(
     "lists one Personal row for $record",
     async ({ items, list, rowName }) => {
       teamProfileRecordHttpBoundary.list = { status: 200, body: list };
       teamProfileRecordHttpBoundary.items = { status: 200, body: { items } };
       const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: /^Claude Code profile: / }),
@@ -168,15 +171,20 @@ describe("TeamProviders with one account record", () => {
         body: { items: MEMBER_BEFORE_NAME_CHOICE.items },
       };
       const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: /^Claude Code profile: / }),
       );
 
-      expect(
-        (await screen.findAllByRole("menuitem")).map(accessibleName),
-      ).toEqual(["EntryName", "FoldedName"]);
+      const names = (await screen.findAllByRole("menuitem")).map(
+        accessibleName,
+      );
+      expect(names).toContain("Add a profile");
+      expect(names.filter((name) => name !== "Add a profile")).toEqual([
+        "EntryName",
+        "FoldedName",
+      ]);
       expect(screen.queryByText(/Couldn't read /)).toBeNull();
     },
   );
@@ -248,8 +256,9 @@ describe("TeamProviders with one account record", () => {
       const harness = mountVerifiedTeamProvidersPage(
         poolSource("editor"),
         handlers(() => []),
+        null,
       );
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
       await screen.findByRole("button", {
         name: profileTriggerName("Chosen", false),
       });
@@ -359,7 +368,7 @@ describe("TeamProviders with one account record", () => {
         },
       };
       const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
       await screen.findByRole("button", {
         name: profileTriggerName("Solo", false),
       });
@@ -388,7 +397,7 @@ describe("TeamProviders with one account record", () => {
       body: { items: REAL_SHAPE.items },
     };
     const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", {
       name: profileTriggerName("Account 01", false),
     });

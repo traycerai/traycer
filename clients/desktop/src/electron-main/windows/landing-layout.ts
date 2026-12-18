@@ -65,6 +65,19 @@ function draft(value: JsonValue | undefined): JsonObject | null {
   return ref?.kind === "draft" && typeof ref.id === "string" ? ref : null;
 }
 
+/** A saved strip shows a tab: any strip item, or History or Settings open. */
+export function stripShowsTabs(value: JsonValue | null | undefined): boolean {
+  const layout = object(value ?? null);
+  const system = object(layout?.systemTabs);
+  return (
+    [layout?.items, layout?.stripOrder].some(
+      (list) => Array.isArray(list) && list.length > 0,
+    ) ||
+    system?.history != null ||
+    system?.settings != null
+  );
+}
+
 /** Drop split geometry if its other draft was removed by Clear. */
 export function retainLandingPlacements(
   placements: readonly JsonValue[],
@@ -103,28 +116,12 @@ export function projectLandingLayout(value: JsonValue | null): {
   if (layout === null) return { layout: null, placements: [], hasDraft: false };
   const items = Array.isArray(layout.items) ? layout.items : null;
   const order = Array.isArray(layout.stripOrder) ? layout.stripOrder : null;
-  const customizations = object(layout.customizations) ?? {};
-  const groups = object(layout.groups) ?? {};
   const placements: JsonValue[] = [];
   const neutral: JsonValue[] = [];
   const history = Array.isArray(layout.activationHistory)
     ? layout.activationHistory
     : [];
-  const sharedGroups = new Set(
-    Object.entries(customizations).flatMap(([key, value]) => {
-      const id = object(value)?.groupId;
-      return !key.startsWith("draft:") && typeof id === "string" ? [id] : [];
-    }),
-  );
-  const draftGroups = new Set(
-    Object.entries(customizations).flatMap(([key, value]) => {
-      const id = object(value)?.groupId;
-      return key.startsWith("draft:") && typeof id === "string" ? [id] : [];
-    }),
-  );
-  let hasDraft =
-    Object.keys(customizations).some((key) => key.startsWith("draft:")) ||
-    history.some((ref) => draft(ref) !== null);
+  let hasDraft = history.some((ref) => draft(ref) !== null);
   let active = layout.activeItemId ?? null;
   if (typeof active === "string" && active.startsWith("tab:draft:")) {
     active = null;
@@ -155,13 +152,6 @@ export function projectLandingLayout(value: JsonValue | null): {
     )
       hasDraft = true;
     for (const ref of drafts) {
-      const customization = object(customizations[`draft:${ref.id}`]);
-      const groupId = customization?.groupId;
-      if (typeof groupId === "string") draftGroups.add(groupId);
-      const group =
-        typeof groupId === "string" && !sharedGroups.has(groupId)
-          ? groups[groupId]
-          : undefined;
       const historyIndex = history.findIndex((entry) => {
         const candidate = draft(entry);
         return candidate !== null && candidate.id === ref.id;
@@ -170,11 +160,7 @@ export function projectLandingLayout(value: JsonValue | null): {
         ref,
         index,
         ...(historyIndex < 0 ? {} : { historyIndex }),
-        placement: {
-          ...(item.kind === "split" ? { split: value } : {}),
-          ...(customization === null ? {} : { customization }),
-          ...(group === undefined ? {} : { group }),
-        },
+        placement: item.kind === "split" ? { split: value } : {},
       });
     }
     if (items === null) {
@@ -232,16 +218,6 @@ export function projectLandingLayout(value: JsonValue | null): {
               : { stripOrder: order.filter((ref) => draft(ref) === null) }),
           }),
       activationHistory: history.filter((ref) => draft(ref) === null),
-      customizations: Object.fromEntries(
-        Object.entries(customizations).filter(
-          ([key]) => !key.startsWith("draft:"),
-        ),
-      ),
-      groups: Object.fromEntries(
-        Object.entries(groups).filter(
-          ([id]) => !draftGroups.has(id) || sharedGroups.has(id),
-        ),
-      ),
     },
     placements,
     hasDraft,

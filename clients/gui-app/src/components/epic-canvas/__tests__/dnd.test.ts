@@ -133,8 +133,20 @@ describe("epic canvas dnd-kit data guards", () => {
       viewTabId: "view-1",
       hostId: "host-1",
       nodeId: "node-1",
+      ownerUserId: null,
       mentionOnly: false,
+      chatRow: false,
     });
+    expect(
+      readEpicCanvasDragSourceData({
+        kind: "sidebar-node",
+        epicId: "epic-1",
+        viewTabId: "view-1",
+        hostId: "host-1",
+        nodeId: "node-1",
+        ownerUserId: "user-1",
+      }),
+    ).toMatchObject({ ownerUserId: "user-1" });
   });
 
   it("reads a sidebar node's mention-only flag, and takes anything but true as false", () => {

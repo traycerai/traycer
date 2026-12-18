@@ -34,7 +34,6 @@
  *   seat book and the partition at the cursor, never written by a plan, and
  *   one ward's sign carries a beacon whose frame this module chooses.
  */
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import { officeFloorName } from "@/lib/comm-graph/office/office-floor-name";
 import { OFFICE_TILE } from "@/lib/comm-graph/office/office-types";
 import type {
@@ -101,11 +100,6 @@ const WALL_MOUNT: OfficeSignMount = { kind: "wall" };
 export interface OfficeSignToDraw {
   readonly sign: OfficeSign;
   readonly text: string;
-  /**
-   * The owner's role claim, drawn under the name at close-up. `null` where
-   * nobody has claimed one - which is most agents, so the plate is a name
-   * alone unless somebody has said otherwise.
-   */
   readonly subtext: string | null;
   /** The sign's own tile, projected. Both the plate and its text hang off this. */
   readonly anchor: OfficePoint;
@@ -1014,22 +1008,6 @@ export function officeBoardWidthPx(sign: OfficeSign, zoom: number): number {
   return officePlateWidthPx(sign.widthTiles, zoom);
 }
 
-/**
- * The door plate's second line: what this agent has CLAIMED to be doing, in
- * its own words.
- *
- * The first claim only. A plate is two tiles wide and a list of roles on it
- * would be unreadable at any zoom; the hover card carries the rest.
- */
-function roleClaimOf(
-  roleClaims: Readonly<Record<string, readonly RoleClaim[]>>,
-  owner: string | null,
-): string | null {
-  if (owner === null) return null;
-  if (!Object.hasOwn(roleClaims, owner)) return null;
-  return roleClaims[owner].at(0)?.role ?? null;
-}
-
 /** What one non-board sign says: the owner's name, or a host's. */
 function signTextOf(args: {
   readonly sign: OfficeSign;
@@ -1051,7 +1029,6 @@ export function officeSignsToDraw(args: {
   readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
   readonly nameById: ReadonlyMap<string, string>;
   readonly hostNameById: ReadonlyMap<string, string>;
-  readonly roleClaims: Readonly<Record<string, readonly RoleClaim[]>>;
   /** What the civic signs count: the scene's, because the seat book is. */
   readonly civicTally: OfficeCivicTally;
   readonly projector: OfficeProjector;
@@ -1071,7 +1048,6 @@ export function officeSignsToDraw(args: {
     measure,
     nameById,
     projector,
-    roleClaims,
     signs,
     statusById,
     visibleAgentIds,
@@ -1145,7 +1121,6 @@ export function officeSignsToDraw(args: {
       anchor,
       nameById,
       hostNameById,
-      roleClaims,
       zoom,
       measure,
     });
@@ -1169,26 +1144,15 @@ function nameSignToDraw(args: {
   readonly anchor: OfficePoint;
   readonly nameById: ReadonlyMap<string, string>;
   readonly hostNameById: ReadonlyMap<string, string>;
-  readonly roleClaims: Readonly<Record<string, readonly RoleClaim[]>>;
   readonly zoom: number;
   readonly measure: OfficePlateMeasure;
 }): OfficeSignToDraw | null {
-  const {
-    anchor,
-    hostNameById,
-    measure,
-    nameById,
-    owner,
-    roleClaims,
-    sign,
-    zoom,
-  } = args;
+  const { anchor, hostNameById, measure, nameById, owner, sign, zoom } = args;
   // A host sign carries no text of its own: the layout knows the id and the
   // directory knows what the machine is called. Everything else says what
   // the plan wrote, re-lettered from the owner's current name.
   const text = signTextOf({ sign, owner, nameById, hostNameById });
   if (text === "") return null;
-  const claim = roleClaimOf(roleClaims, owner);
   const rungs = plateRungsFor(sign, text);
   // A sign that names no ladder is drawn as written, which is every sign on
   // every view but the two oblique ones: their plates are the only lettering
@@ -1197,7 +1161,7 @@ function nameSignToDraw(args: {
     return {
       sign,
       text,
-      subtext: claim,
+      subtext: null,
       anchor,
       sirenFrame: null,
       mount: WALL_MOUNT,
@@ -1213,18 +1177,7 @@ function nameSignToDraw(args: {
   return {
     sign,
     text: fitted,
-    // THE CLAIM FITS TOO, or it is not drawn. It is a second plate on the
-    // same centre, so a claim wider than the room overhangs it exactly as
-    // the name would have, and the name being short is no protection.
-    subtext:
-      claim === null
-        ? null
-        : officePlateTextThatFits({
-            rungs: officePlateRungs(claim),
-            widthTiles: sign.widthTiles,
-            zoom,
-            measure,
-          }),
+    subtext: null,
     anchor,
     sirenFrame: null,
     mount: WALL_MOUNT,

@@ -299,6 +299,7 @@ function VersionMenuSurface(): ReactNode {
               state={OPENCODE_STATE}
               providers={[OPENCODE_STATE]}
               hostId={FIXTURE_HOST.hostId}
+              packVersionMenu
             />
           </div>
         </PromotableModalFrame>

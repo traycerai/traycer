@@ -35,7 +35,7 @@ import {
   emptyStreamRegistry,
   FakeRelayHost,
 } from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import {
   getNegotiatedHostMethodVersion,
   recordNegotiatedHostManifest,
@@ -52,7 +52,6 @@ import {
 } from "@traycer/protocol/host/index";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   installHostConnectionRegistrySource,
@@ -86,6 +85,13 @@ import {
   createInProcessEpicRuntimeWorker,
   createProxiedInProcessEpicRuntimeWorker,
 } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import {
   clearSessionCreatedEpics,
@@ -590,72 +596,71 @@ class RecordingRemoteHostMessenger extends RemoteHostMessenger<
 const emitRowChanged = vi.hoisted(() => ({ run: () => undefined }));
 
 interface InstalledStreams {
+  /** How many sessions have opened both lanes. */
   readonly opened: () => number;
   readonly currentIndex: () => number;
+  /** How many of those sessions' runtimes have been released. */
   readonly closed: () => number;
   readonly deliverSnapshot: (index: number) => void;
   readonly setStatus: (
     index: number,
-    status: Parameters<EpicStreamCallbacks["onConnectionStatus"]>[0],
+    status: Parameters<EpicStatusStreamCallbacks["onConnectionStatus"]>[0],
   ) => void;
 }
 
 function installStreams(): InstalledStreams {
   let opened = 0;
   let closed = 0;
-  const callbacks: EpicStreamCallbacks[] = [];
+  const drivers: LaneSessionDriver[] = [];
   previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
-  __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: (_epicId, streamCallbacks) => {
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const driver = createLaneSessionDriver({
+      unaries: answeringWorkspaceContext({
+        ...emptyWorkspaceContext({
+          epicId: EPIC_ID,
+          title: "Older host task",
+          permissionRole: "editor",
+        }),
+        epicLight: null,
+      }),
+      onLanesOpened: () => {
         opened += 1;
-        callbacks.push(streamCallbacks);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            closed += 1;
-          },
-        };
       },
-      laneSelection: null,
-    }).createWorker(),
-  );
+    });
+    drivers.push(driver);
+    const worker = createInProcessEpicRuntimeWorker(
+      driver.factories,
+    ).createWorker();
+    const terminate = worker.terminate.bind(worker);
+    worker.terminate = () => {
+      closed += 1;
+      terminate();
+    };
+    return worker;
+  });
+  const driverAt = (index: number): LaneSessionDriver => {
+    const driver = drivers.at(index);
+    if (driver === undefined) throw new Error("expected that stream");
+    return driver;
+  };
   return {
     opened: () => opened,
     currentIndex: () => {
-      const index = callbacks.length - 1;
+      const index = drivers.length - 1;
       if (index < 0) throw new Error("expected an installed epic stream");
       return index;
     },
     closed: () => closed,
     deliverSnapshot: (index) => {
-      const stream = callbacks.at(index);
-      if (stream === undefined) throw new Error("expected that stream");
-      const meta: SnapshotMetaEpic = {
-        schemaVersion: "2.0.0",
-        roomId: "room-older-host",
-        epicLight: null,
-        permissionRole: "editor",
-        repos: [],
-        workspaces: [],
-        repoMapping: [],
-        workspaceFolders: [],
-        unresolvedRepos: [],
-        hostStateVectorBase64: "AA==",
-      };
+      const driver = driverAt(index);
       act(() => {
-        stream.onConnectionStatus("open", null, false, null);
-        stream.onSnapshot(meta, new Uint8Array([0, 0]));
+        driver.serve(laneTask({ title: "Older host task" }));
       });
     },
     setStatus: (index, status) => {
-      const stream = callbacks.at(index);
-      if (stream === undefined) throw new Error("expected that stream");
-      stream.onConnectionStatus(status, null, false, null);
+      const driver = driverAt(index);
+      driver.statusCallbacks().onConnectionStatus(status, null, null, null);
+      driver.stateCallbacks().onConnectionStatus(status, null, null, null);
     },
   };
 }
@@ -758,7 +763,6 @@ function renderTabOnTheWindowsComputer(): void {
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: null,
       targetHostId: TAB_HOST_ID,
       effectiveHostId: TAB_HOST_ID,
       servingPeer: { kind: "computer", hostId: TAB_HOST_ID },
@@ -1551,7 +1555,6 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       seams.effectiveHostId = WINDOW_HOST_ID;
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
-        preferredHostId: WINDOW_HOST_ID,
         targetHostId: WINDOW_HOST_ID,
         effectiveHostId: WINDOW_HOST_ID,
         servingPeer: { kind: "computer", hostId: WINDOW_HOST_ID },
@@ -1574,12 +1577,11 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       });
       streams.deliverSnapshot(streams.currentIndex());
       await waitFor(() => {
-        expect(taskLinkStatus()).toBe("Connected");
+        expect(taskLinkStatus()).toBe("All changes synced");
       });
 
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
-        preferredHostId: WINDOW_HOST_ID,
         targetHostId: WINDOW_HOST_ID,
         effectiveHostId,
         servingPeer,
@@ -1603,7 +1605,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).sessionHostId).toBe(
         WINDOW_HOST_ID,
       );
-      expect(taskLinkStatus()).toBe("Connected");
+      expect(taskLinkStatus()).toBe("All changes synced");
 
       act(() => streams.setStatus(streams.currentIndex(), "reconnecting"));
       const epicHandle = __getOpenEpicRegistryForTests().get(EPIC_ID);
@@ -1615,7 +1617,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         );
       });
       await waitFor(() => {
-        expect(taskLinkStatus()).toContain("Connecting…");
+        expect(taskLinkStatus()).toContain("Reconnecting…");
       });
       expect(
         controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,

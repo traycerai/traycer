@@ -38,6 +38,7 @@ import {
   useTaskSandboxHost,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
+import { useTaskTerminalRequest } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import {
   useSurfaceHostClient,
   useSurfaceHostPinWithDefault,
@@ -54,6 +55,7 @@ import {
   useSandboxStaging,
   useSandboxStagingTask,
   type SandboxStaging,
+  type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
 import {
   useStagedSandboxSend,
@@ -63,6 +65,8 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { OPEN_TERMINAL } from "@/lib/sandboxes/sandbox-strings";
 import type { ConsequencesInput } from "@/lib/sandboxes/sandbox-stage-model";
 import {
+  readStagedSandbox,
+  retireTerminalRequest,
   useStagedSandboxStore,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
@@ -389,18 +393,23 @@ function useTerminalStagedLaunch(input: {
   readonly chooseAnotherHostLabel: string;
 } {
   const { onLaunch, surfaceKey } = input;
+  useTaskTerminalRequest(surfaceKey);
   const hostOptions = useHostOptions();
   const task = useSandboxStagingTask(input.epicId);
   // The picker's own action is the terminal: no `Open terminal instead`.
-  const surface = useMemo(
-    () => ({ surfaceKey, task, openTerminalInstead: null }),
+  const surface = useMemo<SandboxStagingSurface>(
+    () => ({
+      surfaceKey,
+      task,
+      openTerminalInstead: null,
+      stageAction: "terminal",
+    }),
     [surfaceKey, task],
   );
   const staging = useSandboxStaging({
     surface,
     memoryHostId: input.resolvedHostId,
     hosts: hostOptions.hosts,
-    forkOnNew: null,
   });
   // Opened from the line before the handoff, the terminal is the one this
   // stage was for: the stage ends so the handoff opens no second one.
@@ -409,6 +418,8 @@ function useTerminalStagedLaunch(input: {
       epicId: input.epicId,
       open: (target: TerminalLaunchTarget) => {
         onLaunch(target);
+        // The terminal is open on the sandbox: its saved request is done.
+        retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
         useStagedSandboxStore.getState().clear(surfaceKey);
       },
     }),

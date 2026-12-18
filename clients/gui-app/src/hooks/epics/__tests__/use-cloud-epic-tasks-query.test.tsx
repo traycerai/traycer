@@ -15,12 +15,7 @@ import type {
   SetEpicPinnedResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { LocalHistoryReadResponse } from "@traycer/protocol/host/epic/local-history";
-import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
-import {
-  decodeResponsePayload,
-  prepareRequestPayload,
-} from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -51,7 +46,6 @@ import {
   directHistoryGrant,
   injectedComputerTailCursorFaultAt16,
   injectedOldSchemaCachedTail,
-  legacyComputerPageAt15,
   pendingLocalFirstCachePage,
   computerPinAcknowledgementAt11,
   poolListedTaskAt16,
@@ -114,7 +108,7 @@ const mockHostClient = {
   // The entry point an UNVERIFIED local-first leg dispatches on: it carries a
   // floor the real transport answers from its own handshake. Delegating to the
   // same `request` spy is what a host that MEETS the floor does, which is the
-  // host every unverified case here sets up (`epic.listTasks@1.6` negotiated).
+  // host every unverified case here sets up (`epic.listTasks@1.11` negotiated).
   // The floor itself is recorded rather than dropped so a case can still tell
   // the unverified path from the authorized one.
   requestWithSignalRequiringHostMethodVersion: vi.fn(
@@ -236,13 +230,13 @@ describe("useCloudEpicTasksQuery", () => {
       shareableTeams: [],
       subscriptionStatus: null,
     });
-    // Every existing test in this file predates the local-first minor gate and
+    // Every existing test in this file predates the local-first gate and
     // exercises behaviour that assumes the negotiated host already serves it -
-    // register `epic.listTasks@1.6` for the mocked host so those fixtures keep
+    // register `epic.listTasks@1.11` for the mocked host so those fixtures keep
     // their pre-existing meaning. The T18 negotiated-version gate itself is
     // pinned by the tests below, which override this per case.
     recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
   });
 
@@ -516,80 +510,6 @@ describe("useCloudEpicTasksQuery", () => {
     // would re-render, resolve a real user id, flip to the enabled branch and
     // dispatch `epic.listTasks` into the following test's freshly-cleared mock.
     signedOut.unmount();
-  });
-
-  it("keeps an old host's one-shot response on today's no-follow-up path", async () => {
-    const oldHostPage: ListTasksResponse = legacyComputerPageAt15(
-      [taskLight("old-host-epic", "Released behaviour")],
-      { hasMore: false, nextCursor: undefined },
-      USER_ID,
-    );
-    const preparedRequests: ListTasksRequest[] = [];
-    mockHostClient.request.mockImplementation(
-      (_method: string, params: ListTasksRequest) => {
-        // Model an actual 1.6-client -> 1.5-host transport leg, rather than
-        // merely handing the renderer an old-shaped fixture. This is the same
-        // schema projection and response upgrade the WebSocket client runs.
-        const prepared = prepareRequestPayload(
-          hostRpcRegistry["epic.listTasks"],
-          { major: 1, minor: 6 },
-          { major: 1, minor: 5 },
-          params,
-          "old-host-list-tasks",
-          "epic.listTasks",
-        );
-        preparedRequests.push(prepared.onWirePayload);
-        return Promise.resolve(
-          decodeResponsePayload<ListTasksResponse>(
-            hostRpcRegistry["epic.listTasks"],
-            { major: 1, minor: 6 },
-            { major: 1, minor: 5 },
-            oldHostPage,
-            "old-host-list-tasks",
-            "epic.listTasks",
-          ),
-        );
-      },
-    );
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const { result } = renderHook(
-      () => useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
-      { wrapper: makeWrapper(queryClient) },
-    );
-
-    await waitFor(() => {
-      expect(taskLightIds(result.current.tasks)).toEqual(["old-host-epic"]);
-    });
-    expect(oldHostPage.completeness).toEqual({
-      cloudPage: "settled",
-      facets: "server",
-      localRows: "none",
-      sort: "server",
-    });
-    expect(
-      queryClient.getQueryData<ListTasksResponse>(
-        cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
-      )?.completeness,
-    ).toEqual(oldHostPage.completeness);
-    // A v1.5 host strips the additive directive during real same-major
-    // negotiation and can never emit `pending`. The renderer retains today's
-    // one request / one rendered page behavior, not a retry storm.
-    expect(mockHostClient.request).toHaveBeenCalledTimes(1);
-    expect(mockHostClient.request.mock.calls[0]?.[1]).toMatchObject({
-      localFirstPhase: "initial",
-    });
-    expect(preparedRequests).toHaveLength(1);
-    expect(preparedRequests[0]).not.toHaveProperty("localFirstPhase");
-    expect(
-      mockHostClient.request.mock.calls.some(([, params]) =>
-        hasLocalFirstPhase(params, "revalidate"),
-      ),
-    ).toBe(false);
   });
 
   it("keeps local rows and stops after one failed revalidation", async () => {
@@ -2011,10 +1931,6 @@ describe("useCloudEpicTasksQuery", () => {
       { label: "no negotiated manifest (null)", manifest: null },
       // `false` - handshook, but the method is absent from the manifest.
       { label: "method absent from manifest (false)", manifest: {} },
-      {
-        label: "pre-local-first minor (1.5)",
-        manifest: { "epic.listTasks": { major: 1, minor: 5 } },
-      },
     ];
 
     it.each(NEGOTIATION_FIXTURES)(
@@ -2063,16 +1979,16 @@ describe("useCloudEpicTasksQuery", () => {
       },
     );
 
-    it("serves an unverified session its first page from the host's contribution once the negotiated version is 1.6, sending no cloud read", async () => {
+    it("serves an unverified session its first page from the host's contribution once the negotiated version is 1.11, sending no cloud read", async () => {
       setUnverified();
       resetNegotiatedManifests();
       recordNegotiatedHostManifest(HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.listTasks": { major: 1, minor: 11 },
       });
       mockHostClient.localHistory.current = {
         ...emptyLocalHistory(),
         localHomeRows: [
-          localTaskLight("unverified-1-6", "Local-first serving host", 1),
+          localTaskLight("unverified-1-11", "Local-first serving host", 1),
         ],
         localRows: "present",
       };
@@ -2089,7 +2005,7 @@ describe("useCloudEpicTasksQuery", () => {
       );
 
       await waitFor(() => {
-        expect(taskLightIds(result.current.tasks)).toEqual(["unverified-1-6"]);
+        expect(taskLightIds(result.current.tasks)).toEqual(["unverified-1-11"]);
       });
       // The cloud leg is refused at dispatch without a verdict, so no
       // `epic.listTasks` leaves and no version floor travels.
@@ -2099,8 +2015,8 @@ describe("useCloudEpicTasksQuery", () => {
       unmount();
     });
 
-    // The unverified fixtures plus the 1.6 arm: a signed-in session must
-    // dispatch across the WHOLE range, including the two the unverified session
+    // The unverified fixtures plus the 1.11 arm: a signed-in session must
+    // dispatch across the WHOLE range, including the ones the unverified session
     // refuses on. Annotated for the reason spelled out above `NEGOTIATION_FIXTURES`.
     const SIGNED_IN_NEGOTIATION_FIXTURES: ReadonlyArray<{
       readonly label: string;
@@ -2108,8 +2024,8 @@ describe("useCloudEpicTasksQuery", () => {
     }> = [
       ...NEGOTIATION_FIXTURES,
       {
-        label: "local-first minor (1.6)",
-        manifest: { "epic.listTasks": { major: 1, minor: 6 } },
+        label: "local-first minor (1.11)",
+        manifest: { "epic.listTasks": { major: 1, minor: 11 } },
       },
     ];
 
@@ -2154,14 +2070,12 @@ describe("useCloudEpicTasksQuery", () => {
     // manual refresh. The hook's returned `refetch` must consult
     // `initialLegRefused` itself rather than relying on the declarative
     // `enabled` to have covered it, or a refresh button / pull-to-refresh
-    // under `unverified` + a pre-1.6 host dispatches a request the render-time
+    // under `unverified` + missing method dispatches a request the render-time
     // gate was supposed to prevent.
     it("makes refetch() a no-op while the initial leg is refused", async () => {
       setUnverified();
       resetNegotiatedManifests();
-      recordNegotiatedHostManifest(HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 5 },
-      });
+      recordNegotiatedHostManifest(HOST_ID, {});
       mockHostClient.request.mockRejectedValue(
         new Error("The refused refetch must not dispatch a wire read."),
       );
@@ -2197,14 +2111,13 @@ describe("useCloudEpicTasksQuery", () => {
     // and before React re-rendered - so the callback re-reads the verdict and
     // the negotiated version at DISPATCH, not only at render.
     it("re-reads the verdict at dispatch: a refetch captured under a verdict is refused after the demotion", async () => {
-      // `signed-in` (from `beforeEach`) on a pre-1.6 host: the initial leg is
-      // admitted by the verdict alone, so withdrawing it is what closes it.
+      // `signed-in` (from `beforeEach`) on a host missing `epic.listTasks` in
+      // its manifest: the initial leg is admitted by the verdict alone, so
+      // withdrawing it is what closes it.
       resetNegotiatedManifests();
-      recordNegotiatedHostManifest(HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 5 },
-      });
+      recordNegotiatedHostManifest(HOST_ID, {});
       mockHostClient.request.mockResolvedValue(
-        legacyComputerPageAt15(
+        settledComputerCloudPageAt16(
           [],
           { hasMore: false, nextCursor: undefined },
           USER_ID,

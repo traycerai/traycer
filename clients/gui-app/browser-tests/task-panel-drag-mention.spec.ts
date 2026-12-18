@@ -82,7 +82,7 @@ function messageBox(page: Page, box: MessageBoxId): Locator {
 }
 
 function overlay(page: Page): Locator {
-  return page.getByTestId("task-panel-chat-drag-overlay");
+  return page.getByTestId("drag-overlay-marker");
 }
 
 function mentions(
@@ -232,7 +232,7 @@ async function pressWithoutDrag(page: Page, key: string): Promise<void> {
   await expect(overlay(page)).toHaveCount(0);
 }
 
-test("Tab, Enter and Space reach the bot row's name, gear and plus, and never drag", async () => {
+test('Tab, Enter and Space reach the bot row\'s name and "…", and never drag', async () => {
   const page = getPage();
   const reset = (): Promise<void> =>
     page.evaluate(() => window.__panelDragProbe?.reset());
@@ -254,8 +254,12 @@ test("Tab, Enter and Space reach the bot row's name, gear and plus, and never dr
   await reset();
   await focusName();
   await page.keyboard.press("Tab");
-  await expect(page.locator(":focus")).toHaveAccessibleName("Bot settings");
+  await expect(page.locator(":focus")).toHaveAccessibleName(
+    `Bot actions for ${BOT_NAME}`,
+  );
   await pressWithoutDrag(page, "Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
   await expect
     .poll(() => page.evaluate(() => window.__panelDragProbe?.settingsOpenFor()))
     .toBe(BOT_ID);
@@ -263,9 +267,12 @@ test("Tab, Enter and Space reach the bot row's name, gear and plus, and never dr
   await reset();
   await focusName();
   await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await expect(page.locator(":focus")).toHaveAccessibleName("New thread");
+  await expect(page.locator(":focus")).toHaveAccessibleName(
+    `Bot actions for ${BOT_NAME}`,
+  );
   await pressWithoutDrag(page, "Space");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.getByTestId(`task-panel-bot-new-thread-${BOT_ID}`).click();
   await expect
     .poll(async () =>
       (
@@ -278,7 +285,7 @@ test("Tab, Enter and Space reach the bot row's name, gear and plus, and never dr
   expect(await openedChatIds(page)).not.toContain(BOT_ID);
 });
 
-test("a working bot's row has no state button: Tab goes from its name to its gear, then its plus", async () => {
+test('a working bot\'s row has no state button: Tab goes from its name to its "…"', async () => {
   const page = getPage();
   const row = page.locator(
     `[data-testid="task-panel-bot-row"][data-chat-id="${WORKING_BOT_ID}"]`,
@@ -290,7 +297,7 @@ test("a working bot's row has no state button: Tab goes from its name to its gea
 
   await row.getByRole("button", { name: "Build runner", exact: true }).focus();
   await page.keyboard.press("Tab");
-  await expect(page.locator(":focus")).toHaveAccessibleName("Bot settings");
-  await page.keyboard.press("Tab");
-  await expect(page.locator(":focus")).toHaveAccessibleName("New thread");
+  await expect(page.locator(":focus")).toHaveAccessibleName(
+    "Bot actions for Build runner",
+  );
 });

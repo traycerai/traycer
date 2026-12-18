@@ -42,7 +42,6 @@ import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 
 vi.mock("@/providers/use-runner-host", () => {
   const runner = {
-    selectionAuthority: { activate: () => Promise.resolve({ ok: true }) },
     hostManagement: null,
   };
   return { useRunnerHost: () => runner, useRunnerHostOrNull: () => runner };
@@ -54,7 +53,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: [hostScopeOptionFixture({ hostId: "fixture-host" })],
-        activeHostId: "fixture-host",
       }),
   };
 });

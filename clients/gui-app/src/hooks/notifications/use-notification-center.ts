@@ -10,13 +10,14 @@ import { useNotificationCenterGeometry } from "@/hooks/notifications/use-notific
 import { useNotificationCenterOpenLifecycle } from "@/hooks/notifications/use-notification-center-open-lifecycle";
 import {
   useMergedNotificationUnreadCount,
-  useNotificationBellState,
   useNotificationCenterHostState,
   type NotificationBellState,
 } from "@/stores/notifications/merged-notifications";
+import { useBellState } from "@/stores/notifications/needs-you-task-count-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { chordMatchesEvent, type ChordString } from "@/lib/keybindings/chord";
+import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
 import {
   Analytics,
@@ -37,6 +38,7 @@ export interface NotificationCenter {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
   readonly bellState: NotificationBellState;
+  /** The chord to show on the bell (`advertisedChord` of its binding). */
   readonly chord: ChordString | null;
   readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly onTriggerPointerDown: () => void;
@@ -69,7 +71,7 @@ export interface NotificationCenter {
 export function useNotificationCenter(): NotificationCenter {
   const open = useNotificationsPopoverStore((state) => state.open);
   const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
-  const bellState = useNotificationBellState();
+  const bellState = useBellState();
   const hostState = useNotificationCenterHostState();
   const unreadCount = useMergedNotificationUnreadCount();
 
@@ -200,7 +202,7 @@ export function useNotificationCenter(): NotificationCenter {
     open,
     setOpen,
     bellState,
-    chord,
+    chord: advertisedChord(chord),
     triggerRef,
     onTriggerPointerDown,
     onTriggerKeyDown,

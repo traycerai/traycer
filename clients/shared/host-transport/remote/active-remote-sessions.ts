@@ -19,9 +19,7 @@ import type { TimerHandle } from "../timer-handle";
 import type { RequestOfMethod, ResponseOfMethod } from "../host-messenger";
 import type { ReconnectAllOptions } from "../host-stream-client";
 import { REMOTE_SESSION_LINGER_MS } from "./config";
-import { dialPriorityForMethod } from "../dial-priority";
 import {
-  MESSENGER_DIAL_INTEREST,
   RemoteDialDemand,
   type RemoteDialInterest,
 } from "./remote-dial-demand";
@@ -80,7 +78,7 @@ export interface RemoteSessionIdentity {
    *    chat/terminal/epic sessions - a re-subscribe just re-snapshots.
    *  - `"terminal"` (`auth: null`) is what `openOneShotStreamTransport` picks
    *    deliberately for a side-effecting one-shot (Settings ▸ Worktrees
-   *    `worktree.deleteByPath`): re-sending that subscribe would re-run the
+   *    `worktree.deleteBatchByPath`): re-sending that subscribe would re-run the
    *    teardown script and git removal.
    *
    * Sharing across the two is unsafe in BOTH directions - a one-shot adopting
@@ -174,9 +172,9 @@ interface CacheEntry {
    * deliberately DISTINCT from `identity.authRecovery`: that field describes
    * what an UNAUTHORIZED fatal does, while this one describes whether a
    * reconnect's subscribe replay is safe to provoke. Today the two correlate
-   * (the one-shot `worktree.deleteByPath` transport is the only `terminal`
-   * consumer and the only replay-unsafe one), but a start->observe one-shot
-   * stream could be replay-safe while still wanting terminal auth - so
+   * (the one-shot worktree delete transport is the only `terminal` consumer
+   * and the only replay-unsafe one), but a one-shot stream could be
+   * replay-safe while still wanting terminal auth - so
    * safety is stated by the acquirer, not inferred.
    *
    * Stable per cached identity in practice: replay-unsafe consumers never
@@ -605,9 +603,7 @@ export function acquireRemoteSession<
     // fresh entry has been re-created under the same key, a late release
     // (a discarded render's view, or a holder of an entry the superseded
     // eviction above displaced) must never touch the successor's refCount.
-    const backgroundOnly =
-      policy.dialDemand !== MESSENGER_DIAL_INTEREST &&
-      entry.dialDemand.read() !== "interactive";
+    const backgroundOnly = entry.dialDemand.read() !== "interactive";
     releaseDemand();
     entry.refCount -= 1;
     if (entry.refCount > 0) {
@@ -741,12 +737,6 @@ export function acquireRemoteSession<
       // before its outstanding calls necessarily have an answer. Keep its
       // demand until settlement, even when only a copy feed shares it.
       pendingCalls += 1;
-      const releaseCall =
-        policy.dialDemand === MESSENGER_DIAL_INTEREST &&
-        dialPriorityForMethod(method) === "interactive" &&
-        !abortSignal?.aborted
-          ? entry.dialDemand.retain(undefined)
-          : undefined;
       try {
         const result = await session.sendUnary(
           method,
@@ -771,7 +761,6 @@ export function acquireRemoteSession<
         }
         return result;
       } finally {
-        releaseCall?.();
         pendingCalls -= 1;
         if (released && pendingCalls === 0) dropView();
       }
@@ -1225,7 +1214,7 @@ function retireEntry(key: string, entry: CacheEntry): void {
  * Replay-unsafe entries are skipped in BOTH modes, and this is the one gate
  * standing between the sweep and a re-executed side effect: a session
  * reconnect replays every retained logical subscribe at the next `openAck`,
- * and for a one-shot destructive stream (`worktree.deleteByPath`) that replay
+ * and for a one-shot destructive stream (`worktree.deleteBatchByPath`) that replay
  * RE-RUNS the operation. A forced drop of a healthy mux would manufacture
  * exactly that replay, and even a probe only hastens a loss the entry's own
  * keepalive would surface - so an entry that declared itself ineligible at

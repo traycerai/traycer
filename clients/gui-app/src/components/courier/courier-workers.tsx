@@ -17,7 +17,7 @@ import {
   type CourierWorkerLists,
   type WorkerRows,
 } from "@/components/courier/courier-worker-lists";
-import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useCourierLine } from "@/components/courier/courier-skin-context";
 import { useChatFailuresIn } from "@/components/notifications/notification-indicator-context";
 import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
 import {
@@ -38,12 +38,12 @@ import {
 } from "@/stores/task-bots/working-agents-open-store";
 
 /**
- * Provides the worker lists of the chat `chatId` while it is drawn as a bot's
- * conversation, and nothing otherwise.
+ * Provides the worker lists of the chat `chatId` while it is a bot's or a
+ * thread's, in either view, and nothing otherwise.
  *
  * The lists are read by a reader mounted beside the children only while the
  * chat has workers: what each worker is doing, and its failure under its own
- * host. A chat with none (every chat outside the bots view) reads no activity
+ * host. A chat with none (every chat that is not a bot's) reads no activity
  * and asks no host anything. The reader folds the hosts' answers itself and
  * hands its lists up before the frame is painted, rather than providing the
  * answers below, so nothing else under this chat reads other indicators than
@@ -59,7 +59,7 @@ export function CourierWorkersProvider(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { epicId, chatId } = props;
-  const enabled = useCourierSkin();
+  const enabled = useCourierLine();
   const rows = useChatWorkerRows(chatId, enabled);
   const [read, setRead] = useState<CourierWorkerLists | null>(null);
   const hasWorkers = rows.chats.length > 0;
@@ -183,7 +183,10 @@ function workerRowsSelector(
     });
     const harnessIds = new Map<string, string>();
     for (const chat of chats) {
-      const harnessId = byId[chat.id].settings?.harnessId;
+      // The record row's summary is the synced, current answer; a document
+      // entry's settings are a frozen copy, read only where no row states one.
+      const row = byId[chat.id];
+      const harnessId = row.runSettingsSummary ?? row.settings?.harnessId;
       if (harnessId !== undefined) harnessIds.set(chat.id, harnessId);
     }
     const next: WorkerRows =

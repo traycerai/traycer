@@ -84,6 +84,10 @@ export function isTaskPanelSurfaceKey(surfaceKey: string): boolean {
   );
 }
 
+export function isTaskTerminalSurface(key: string): boolean {
+  return key.startsWith(surfaceHostKey("new-terminal", ""));
+}
+
 /** Git-diff sidebar panel instance. `tileRef` is the view tab id. */
 export function gitDiffPanelSurfaceKey(tileRef: string): string {
   return tabSurfaceKey("git-diff", tileRef);
@@ -354,7 +358,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
   return {
     getItem: (name) => {
       const stored = inner.getItem(name);
-      if (stored instanceof Promise) {
+      if (stored !== null && "then" in stored) {
         throw new Error("surface host selection storage must be synchronous");
       }
       if (stored !== null) base = { ...stored.state.selections };
@@ -409,6 +413,30 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
   };
 }
 
+// A repeat pick supersedes pending placement just like a changed pin.
+// Notify only live observers, without rewriting the persisted selection.
+const repeatPickListeners = new Set<(key: string) => void>();
+
+export function subscribeSurfaceHostSelection(
+  surfaceKey: string,
+  onPick: () => void,
+): () => void {
+  const repeat = (key: string): void => {
+    if (key === surfaceKey) onPick();
+  };
+  repeatPickListeners.add(repeat);
+  const unsubscribe = useSurfaceHostSelectionStore.subscribe(
+    (next, previous) => {
+      if (next.selections[surfaceKey] !== previous.selections[surfaceKey])
+        onPick();
+    },
+  );
+  return () => {
+    repeatPickListeners.delete(repeat);
+    unsubscribe();
+  };
+}
+
 export const useSurfaceHostSelectionStore =
   create<SurfaceHostSelectionStoreState>()(
     persist(
@@ -430,7 +458,10 @@ export const useSurfaceHostSelectionStore =
             );
             return;
           }
-          if (existing === selection) return;
+          if (existing === selection) {
+            for (const listener of repeatPickListeners) listener(surfaceKey);
+            return;
+          }
           withPreferenceOperation(
             { kind: "pin-set", surfaceKey, hostId: selection },
             () => set({ selections: { ...current, [surfaceKey]: selection } }),

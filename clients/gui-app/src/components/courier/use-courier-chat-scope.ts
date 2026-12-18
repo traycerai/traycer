@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { displayTitle } from "@/lib/display-title";
 import { useShallow } from "zustand/react/shallow";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
@@ -96,7 +97,7 @@ function botFactsOf(
   const botTitle = bot === null || bot.title.length === 0 ? null : bot.title;
   return {
     botChatId,
-    botName: botTitle ?? BOT_NAME_FALLBACK,
+    botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
     botTitle,
     botHostId: (bot ?? chat).hostId ?? sessionHostId,
     settledBot:

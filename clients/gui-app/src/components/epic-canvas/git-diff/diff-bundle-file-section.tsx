@@ -33,9 +33,7 @@ export function DiffBundleFileSectionFrame(
         data-bundle-diff-file-id={props.bundleFindFileId}
       >
         <div className="sticky top-0 z-10 flex items-center gap-1 border-b border-border/60 bg-background p-1">
-          <div data-pane-read="" className="min-w-0 flex-1">
-            {props.headerRow}
-          </div>
+          <div className="min-w-0 flex-1">{props.headerRow}</div>
           <div
             ref={setHeaderAccessoryTarget}
             className="flex min-w-0 shrink-0 items-center gap-1"

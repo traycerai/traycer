@@ -8,7 +8,7 @@ import {
   type MockInstance,
 } from "vitest";
 import { Command } from "commander";
-import { buildProgramWithAgentRoles } from "../index";
+import { buildProgram } from "../index";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import * as hostUninstallModule from "../commands/host-uninstall";
 
@@ -52,9 +52,7 @@ function findSubcommand(parent: Command, name: string): Command | null {
 }
 
 async function parseHostUninstall(argv: readonly string[]): Promise<void> {
-  // `buildProgramWithAgentRoles` rather than `buildProgram`: the latter reads
-  // the developer's real `~/.traycer/cli/config.json`.
-  const program = buildProgramWithAgentRoles(false);
+  const program = buildProgram();
   program.exitOverride();
   let cursor: Command = program;
   for (const segment of ["host", "uninstall"]) {
@@ -136,7 +134,7 @@ describe("host uninstall --force", () => {
 
 describe("host uninstall --all help", () => {
   function optionDescription(long: string): string {
-    const program = buildProgramWithAgentRoles(false);
+    const program = buildProgram();
     const host = findSubcommand(program, "host");
     const uninstall = host === null ? null : findSubcommand(host, "uninstall");
     if (uninstall === null) throw new Error("command 'host uninstall' missing");

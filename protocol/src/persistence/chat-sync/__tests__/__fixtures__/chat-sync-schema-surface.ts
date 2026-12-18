@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 23
+              "const": 26
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 23
+              "const": 26
             }
           },
           "required": [
@@ -1428,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 23
+              "const": 26
             }
           },
           "required": [
@@ -1503,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 23
+              "const": 26
             }
           },
           "required": [
@@ -2493,6 +2493,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   },
                                   "occurredAt": {
                                     "type": "number"
+                                  },
+                                  "fromCreator": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [
@@ -4992,6 +4996,173 @@ export const chatSyncSchemaSurfaceBaseline = {
                                               "required": [
                                                 "catalogueId",
                                                 "reason",
+                                                "dismissed"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "nextSteps": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "skillChange": {
+                                              "type": "object",
+                                              "properties": {
+                                                "operation": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "create",
+                                                    "update",
+                                                    "delete"
+                                                  ]
+                                                },
+                                                "environmentId": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "skillId": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "name": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "waiting": {
+                                                  "type": "boolean"
+                                                }
+                                              },
+                                              "required": [
+                                                "operation",
+                                                "environmentId",
+                                                "skillId",
+                                                "version",
+                                                "name",
+                                                "waiting"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "triggerProposal": {
+                                              "type": "object",
+                                              "properties": {
+                                                "catalogueId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "scopeKey": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "eventKind": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "filters": {
+                                                  "type": "object",
+                                                  "propertyNames": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 255
+                                                  },
+                                                  "additionalProperties": {
+                                                    "anyOf": [
+                                                      {
+                                                        "type": "string",
+                                                        "maxLength": 2048
+                                                      },
+                                                      {
+                                                        "type": "number"
+                                                      },
+                                                      {
+                                                        "type": "boolean"
+                                                      },
+                                                      {
+                                                        "maxItems": 64,
+                                                        "type": "array",
+                                                        "items": {
+                                                          "type": "string",
+                                                          "maxLength": 2048
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                },
+                                                "scopeLabel": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "reason": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 300,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "installSnapshot": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "state": {
+                                                          "type": "string",
+                                                          "const": "disconnected"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "state"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "state": {
+                                                          "type": "string",
+                                                          "const": "connected"
+                                                        },
+                                                        "installKeys": {
+                                                          "minItems": 1,
+                                                          "maxItems": 100,
+                                                          "type": "array",
+                                                          "items": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 255
+                                                          }
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "state",
+                                                        "installKeys"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    }
+                                                  ]
+                                                },
+                                                "dismissed": {
+                                                  "type": "boolean"
+                                                }
+                                              },
+                                              "required": [
+                                                "catalogueId",
+                                                "scopeKey",
+                                                "eventKind",
+                                                "filters",
+                                                "scopeLabel",
+                                                "reason",
+                                                "installSnapshot",
                                                 "dismissed"
                                               ],
                                               "additionalProperties": false

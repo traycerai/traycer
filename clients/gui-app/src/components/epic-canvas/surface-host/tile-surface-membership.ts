@@ -49,8 +49,10 @@
  * (`mobileSecondaryChatMembership`).
  *
  * Membership is recomputed and diffed on every notification from
- * `useEpicCanvasStore`, `useTabsStore`, `tabCommandCoordinator`, and
- * `remote-deleted-chat-registry.ts` - deriving from observed state at each
+ * `useEpicCanvasStore`, `useTabsStore`, `tabCommandCoordinator`,
+ * `remote-deleted-chat-registry.ts`, the Send reservations
+ * (`pending-task.ts`), epic parking and the eviction hold
+ * (`evicted-surface-hold.ts`) - deriving from observed state at each
  * checkpoint rather than trusting any one store's change to imply the others
  * are consistent (the same observation-over-claim lesson the identity
  * machinery learned the hard way).
@@ -62,7 +64,10 @@
  * by the existing membership-loss subscription instead of lingering
  * alongside the inline `DeletedArtifactBody`.
  */
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  useEpicCanvasStore,
+  type EpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import type {
   EpicCanvasState,
   MobileSecondaryTile,
@@ -87,6 +92,18 @@ import {
   subscribeChatRemoteDeletion,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import { isEpicParked, subscribeEpicParking } from "@/lib/epics/epic-parking";
+import {
+  subscribeTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
+import {
+  getEvictedSurfaceHold,
+  holdEvictedSurfaces,
+  releaseEvictedSurfaces,
+  remountEvictedSurfaces,
+  resetEvictedSurfaceHoldForTesting,
+  subscribeEvictedSurfaceHold,
+} from "@/stores/tabs/evicted-surface-hold";
 
 export type SurfaceMembershipListener = () => void;
 
@@ -165,7 +182,10 @@ export function mobileSecondaryChatMembership(
  * Recomputed with the exact same shared algorithm `TopLevelTabHost` uses -
  * one global MRU/cap decision across every kind, never a per-kind one.
  */
-function computeRetainedTopLevelRefKeys(): ReadonlyArray<string> {
+function computeRetainedTopLevelRefKeys(): {
+  readonly availableRefKeys: ReadonlyArray<string>;
+  readonly retainedRefKeys: ReadonlyArray<string>;
+} {
   const { items, activeItemId } = useTabsStore.getState();
   const headerTabs = getHeaderTabs();
   const knownRefKeys = new Set(headerTabs.map(tabRefKey));
@@ -184,15 +204,23 @@ function computeRetainedTopLevelRefKeys(): ReadonlyArray<string> {
     activeRefKeys,
     topLevelRecency,
   );
-  return retainedTopLevelSurfaceKeys(
+  return {
     availableRefKeys,
-    activeRefKeys,
-    topLevelRecency,
-  );
+    retainedRefKeys: retainedTopLevelSurfaceKeys(
+      availableRefKeys,
+      activeRefKeys,
+      topLevelRecency,
+    ),
+  };
 }
 
 let topLevelRecency: ReadonlyArray<string> = [];
+// The cap's answer at the last recompute, so the next one can tell which open
+// tab it has just evicted. `null` before the first.
+let previousRetainedRefKeys: ReadonlySet<string> | null = null;
 let currentMembership: ReadonlySet<string> = new Set();
+let recomputing = false;
+let recomputeRequested = false;
 const listeners = new Set<SurfaceMembershipListener>();
 
 function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -217,9 +245,116 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
  */
 function recomputeMembership(): void {
   if (tabCommandCoordinator.getLedger().suppressionDepth > 0) return;
+  // A store that moves while a recompute is notifying its listeners is read
+  // by one more pass, after this one.
+  if (recomputing) {
+    recomputeRequested = true;
+    return;
+  }
+  recomputing = true;
+  recomputeRequested = false;
+  try {
+    do {
+      recomputeMembershipNow();
+    } while (takeRecomputeRequest());
+  } finally {
+    recomputing = false;
+  }
+}
 
+function takeRecomputeRequest(): boolean {
+  const requested = recomputeRequested;
+  recomputeRequested = false;
+  return requested;
+}
+
+/**
+ * The eviction hold (`stores/tabs/evicted-surface-hold.ts`): a tab the cap has
+ * just evicted stays a member, exactly as it was, until the first frame after
+ * the eviction is committed. Anything that would observe it first completes
+ * its unmount here, in the same recompute: its tab closing, its epic parking,
+ * a later eviction, or the tab being retained again - then its records leave
+ * membership until the tab host has committed without them, and come back
+ * fresh.
+ */
+function recomputeMembershipNow(): void {
   const canvasState = useEpicCanvasStore.getState();
-  const retainedRefKeys = new Set(computeRetainedTopLevelRefKeys());
+  const { availableRefKeys, retainedRefKeys } =
+    computeRetainedTopLevelRefKeys();
+  const available = new Set(availableRefKeys);
+  const retained = new Set(retainedRefKeys);
+  const previousRetained = previousRetainedRefKeys;
+  previousRetainedRefKeys = retained;
+
+  releaseEvictedSurfaces(
+    Array.from(getEvictedSurfaceHold().held).filter(
+      (key) => !available.has(key) || isParkedEpicTab(key, canvasState),
+    ),
+  );
+  const retainedAgain = Array.from(getEvictedSurfaceHold().held).filter((key) =>
+    retained.has(key),
+  );
+  if (retainedAgain.length > 0) {
+    remountEvictedSurfaces(retainedAgain);
+    // Their records leave membership first, as an already-evicted tab's had.
+    const left = new Set(retainedAgain);
+    publishMembership(
+      membershipFor(
+        canvasState,
+        Array.from(eligibleRefKeys(retained)).filter((key) => !left.has(key)),
+      ),
+    );
+  }
+  if (previousRetained !== null) {
+    holdEvictedSurfaces(
+      Array.from(previousRetained).filter(
+        (key) =>
+          !retained.has(key) &&
+          available.has(key) &&
+          !isParkedEpicTab(key, canvasState),
+      ),
+    );
+  }
+  publishMembership(membershipFor(canvasState, eligibleRefKeys(retained)));
+}
+
+/** The cap's retained tabs, plus the held ones, less those releasing. */
+function eligibleRefKeys(retainedRefKeys: ReadonlySet<string>): Set<string> {
+  const { held, releasing } = getEvictedSurfaceHold();
+  return new Set(
+    [...retainedRefKeys, ...held].filter((key) => !releasing.has(key)),
+  );
+}
+
+function isParkedEpicTab(
+  refKey: string,
+  canvasState: EpicCanvasStore,
+): boolean {
+  for (const [tabId, tab] of Object.entries(canvasState.tabsById)) {
+    if (tab === undefined) continue;
+    if (tabRefKey({ kind: "epic", id: tabId }) !== refKey) continue;
+    return isEpicParked(tab.epicId);
+  }
+  return false;
+}
+
+function membershipFor(
+  canvasState: EpicCanvasStore,
+  eligible: Iterable<string>,
+): ReadonlySet<string> {
+  const retainedRefKeys = new Set(eligible);
+  // From its Send until its create is answered, a draft's slot shows the task
+  // it opens: the draft's retention keeps that task's tab, exactly the one
+  // its Send reserved. Once answered, the tab is in the strip itself.
+  for (const reservation of taskReservationsSnapshot().values()) {
+    if (
+      retainedRefKeys.has(
+        tabRefKey({ kind: "draft", id: reservation.draftId }),
+      ) &&
+      canvasState.tabsById[reservation.tabId]?.epicId === reservation.epicId
+    )
+      retainedRefKeys.add(tabRefKey({ kind: "epic", id: reservation.tabId }));
+  }
   const instanceIdToTabId = [
     ...collectCanvasWideRetainedChatMembership(canvasState.canvasByTabId),
     ...mobileSecondaryChatMembership(
@@ -227,7 +362,7 @@ function recomputeMembership(): void {
       canvasState.mobileSecondaryTileByTabId,
     ),
   ];
-  const nextMembership = new Set<string>();
+  const members = new Set<string>();
   for (const [instanceId, tabId] of instanceIdToTabId) {
     if (!retainedRefKeys.has(tabRefKey({ kind: "epic", id: tabId }))) continue;
     // Layer 4: renderer parking (plan C, decision C1). A hosted body is
@@ -245,11 +380,14 @@ function recomputeMembership(): void {
     // instance and the pane re-slots it.
     const epicId = canvasState.tabsById[tabId]?.epicId;
     if (epicId !== undefined && isEpicParked(epicId)) continue;
-    nextMembership.add(instanceId);
+    members.add(instanceId);
   }
+  return members;
+}
 
-  if (setsEqual(nextMembership, currentMembership)) return;
-  currentMembership = nextMembership;
+function publishMembership(next: ReadonlySet<string>): void {
+  if (setsEqual(next, currentMembership)) return;
+  currentMembership = next;
   listeners.forEach((listener) => listener());
 }
 
@@ -266,7 +404,9 @@ export function subscribeTileSurfaceMembership(
 }
 
 export function resetTileSurfaceMembershipForTesting(): void {
+  resetEvictedSurfaceHoldForTesting();
   topLevelRecency = [];
+  previousRetainedRefKeys = null;
   currentMembership = new Set();
   recomputeMembership();
 }
@@ -276,9 +416,16 @@ useTabsStore.subscribe(recomputeMembership);
 useLandingDraftStore.subscribe(recomputeMembership);
 tabCommandCoordinator.subscribe(recomputeMembership);
 subscribeChatRemoteDeletion(recomputeMembership);
+subscribeTaskReservations(recomputeMembership);
 // Parking moves no store this file already watches - it is a clock over the
 // visible-view registry - so its own edge has to reach the recompute, in both
 // directions: parking drops an epic's hosted chats, showing it again restores
 // them.
 subscribeEpicParking(recomputeMembership);
+// A hold's release from outside a recompute (its frame, a hidden document, the
+// page going) lets the held tab's records leave. A recompute changes the hold
+// itself and already reads what it leaves behind.
+subscribeEvictedSurfaceHold(() => {
+  if (!recomputing) recomputeMembership();
+});
 recomputeMembership();

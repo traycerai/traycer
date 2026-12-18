@@ -39,6 +39,7 @@ import type {
   RemoveTraycerOk,
   ServiceDefinitionRefreshOk,
   ServiceRegistrationOk,
+  TimedHostControllerStatus,
   UninstallOk,
 } from "../../host/host-controller-types";
 import { HOST_UNINSTALL_HOST_BUSY_MESSAGE } from "../../host/host-controller-types";
@@ -404,6 +405,15 @@ class FakeHostController implements IpcHostController {
     }
     return this.getStatusResult;
   }
+  async readTimedStatus(): Promise<TimedHostControllerStatus> {
+    return { status: await this.getStatus(), expiresAtMs: null };
+  }
+  statusInputFiles(): readonly string[] {
+    return [];
+  }
+  onStatusInputsChanged(): () => void {
+    return () => undefined;
+  }
   async convergeReady(
     force: boolean,
     intent: LocalHostMutationIntent,
@@ -473,16 +483,6 @@ class FakeHostController implements IpcHostController {
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
     this.calls.push({ method: "installVersion", args: [pin, force] });
-    return this.installVersionResult;
-  }
-  async installVersionFromSettingsFallback(
-    pin: string,
-    force: boolean,
-  ): Promise<MutationOutcome<InstallVersionOk>> {
-    this.calls.push({
-      method: "installVersionFromSettingsFallback",
-      args: [pin, force],
-    });
     return this.installVersionResult;
   }
   async registerService(): Promise<MutationOutcome<ServiceRegistrationOk>> {

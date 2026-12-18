@@ -161,18 +161,6 @@ vi.mock("../use-artifact-doc-title-follow", () => ({
 vi.mock("../use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
 }));
-vi.mock("../artifact-quote/artifact-quote-popover", () => ({
-  ArtifactQuotePopover: () => null,
-}));
-vi.mock("../artifact-quote/use-artifact-quote-surface", () => ({
-  useArtifactQuoteSurface: () => ({
-    isOpen: false,
-    snapshot: null,
-    action: null,
-    actions: { quoteToChat: () => undefined, quoteToNewChat: () => undefined },
-    dismiss: () => undefined,
-  }),
-}));
 vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
   useArtifactImagePaste: () => ({ supported: false, paste: {} }),
 }));
@@ -287,7 +275,6 @@ function stateSnapshot(position: number): EpicStateSnapshotFrame {
     ],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: position, claims: [] },
     epicMeta: {
       revision: position,
       meta: { title: "Renderer restart witness", updatedAt: 1 },
@@ -373,9 +360,6 @@ function createGuidReplacementRig(): GuidReplacementRig {
     epicId: "epic-collab-tile-guid-replacement",
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,

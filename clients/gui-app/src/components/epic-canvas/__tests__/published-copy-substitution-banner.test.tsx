@@ -7,7 +7,7 @@
  * `published-chat-tile.test.tsx` mounts the tile alone. Each pins its own
  * half correctly, and neither can see the other's banner - which is how the
  * cross-host offline case shipped with two identical "Bound host is offline"
- * bars and two Clone buttons (2026-09-09). This suite counts them.
+ * bars and two Change host buttons (2026-09-09). This suite counts them.
  *
  * The seam this suite keeps is `ChatDeadTileBannerContainer`: both mounts
  * go through it, and the real one runs the clone offer's host-runtime
@@ -251,9 +251,9 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
         cloneTargetLabel={null}
         environmentOwned={false}
         showsPublishedCopy={props.showsPublishedCopy}
-        onClone={() => undefined}
+        onAction={() => undefined}
         continueTargetLabel={null}
-        cloning={false}
+        actionPending={false}
         className={undefined}
         testId={props.testId}
       />
@@ -305,7 +305,9 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
     // Ablation: restore the copy tile's old "skip when the owner is the
     // serving host" guard, or the canvas's unreachable-host banner, and this
     // reads 2.
-    expect(screen.getAllByRole("button", { name: "Clone" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Change host" })).toHaveLength(
+      1,
+    );
     expect(
       screen.getByTestId(`published-chat-dead-tile-${CHAT.id}`),
     ).not.toBeNull();
@@ -315,7 +317,7 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
       `published-chat-dead-tile-${CHAT.id}`,
     ).textContent;
     expect(bannerText).toContain(
-      "Clone this worker to continue while the host is offline; the original stays there.",
+      "Continue this worker on another computer while the host is offline.",
     );
     expect(bannerText).not.toContain("host-A");
   });
@@ -351,7 +353,9 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
     await waitFor(() => {
       expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
     });
-    expect(screen.getAllByRole("button", { name: "Clone" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Change host" })).toHaveLength(
+      1,
+    );
     expect(
       screen.getByTestId(`published-chat-dead-tile-${CHAT.id}`),
     ).not.toBeNull();

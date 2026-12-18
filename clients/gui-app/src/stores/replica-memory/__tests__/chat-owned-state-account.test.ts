@@ -38,9 +38,39 @@ const PRIVATE_COLLECTION_DECISIONS = {
   surfaceVisibility: "one scalar per mounted surface in the fixed store charge",
   attendingSurfaces:
     "one id per mounted surface attending the chat; removed when it unmounts",
+  composerRestoreTargets:
+    "one resolver callback per mounted composer of the chat; removed when it unmounts",
+  pendingResumedHandBacks:
+    "resumed draft hand-backs awaiting composer or projection settlement; deleted as each settles",
   stagingRevisionByRestoredAction:
     "scalar sidecar bounded by outstanding restore actions",
+  passiveFollowDemands: "one retry ledger per reader until release or reset",
+  passiveRetryTimers: "one timer handle per outstanding passive read",
+  observedTurnWriteMarks:
+    "one sequence number per turn written since the oldest outstanding read",
+  observedInterviewSettlements:
+    "one observation per message and block until body confirmation and older reads retire, cleared on epoch change",
+  fencedInterviewProgress:
+    "one progress map per fenced ordinal until its fence clears or row changes",
+  progress:
+    "interview evidence assembled for an outstanding read, a fenced row or a single body reconciliation",
+  overlappingTurns: "temporary deduplication of turns overlapping a range",
+  coveredTurns: "temporary coverage check for a single range",
+  sources: "temporary index of interview progress sources",
+  positional: "temporary ordinal set for partial index rewrite detection",
+  records: "temporary message IDs for the served body",
+  byTurn: "temporary grouping of interview progress by turn",
+  requestTurns: "temporary turn IDs for request reconciliation",
+  recordTurns: "temporary message to turn lookup for fence reconciliation",
+  writtenTurns: "temporary turn IDs for stale body detection",
+  interviewFenceRows: "temporary ordinal set for merging interview fences",
+  facts: "temporary interview evidence grouped for the incoming body",
+  turnByMessageId: "temporary message to turn lookup for interview evidence",
+  unconfirmedInterviewRows:
+    "temporary ordinal set for snapshot proof withholding",
   hydrationRequestMarks: "at most eight outstanding range requests",
+  retiredRangeTimes:
+    "send time and a fixed tag for at most eight retired range requests; removed when its answer arrives, cleared on a null reset",
   noticesSuppressedAfterDispatch: "short timeout per in-flight refusal notice",
   stickySweptByAction:
     "bounded by in-flight actions; values reference recovery evidence",
@@ -112,6 +142,7 @@ function openStore() {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     }),
   });

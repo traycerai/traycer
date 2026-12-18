@@ -1,7 +1,6 @@
 import { type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import type {
@@ -9,7 +8,6 @@ import type {
   TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
-import { TaskPanelThreadsTab } from "@/components/task-bots/task-panel/task-panel-threads-tab";
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import {
@@ -34,7 +32,7 @@ import "@/index.css";
 /**
  * A TEAMMATE'S BOT AND THREAD IN THE TASK PANEL, in real Chrome.
  *
- * The real `TaskPanelBotsTab` and `TaskPanelThreadsTab` in a phone-width
+ * The real `TaskPanelBotsTab` in a phone-width
  * column, over one bot of the viewer's own and the rows a task's
  * `epic.listCloudChats` answer holds for a teammate: a bot and a thread of it,
  * each stating its kind. The teammate list is the product's own model
@@ -145,7 +143,6 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
   }),
 ];
 const TEAMMATES = teammateTaskBots(CLOUD_ROWS, {
-  statesKinds: true,
   artifactIds: [],
 });
 
@@ -158,13 +155,8 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -185,15 +177,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 const ownBot = chatProjection(OWN_BOT_ID, {
@@ -237,13 +227,6 @@ export function TeammateRowsFixture(): ReactNode {
                   sessionHostId={HOST_ID}
                   bots={BOTS}
                   frontBotId={null}
-                />
-              </div>
-              <div className="mt-4 w-80">
-                <TaskPanelThreadsTab
-                  epicId={EPIC_ID}
-                  tabId={VIEW_TAB_ID}
-                  bots={BOTS}
                 />
               </div>
             </div>

@@ -1,9 +1,3 @@
-import type {
-  DesktopOpeningDraftRequest,
-  OpeningDraftResult,
-  OpeningDraftRequest,
-  OpeningDraftPurge,
-} from "@traycer-clients/shared/opening-chat-draft";
 import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
 import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
@@ -394,9 +388,6 @@ export interface PreferencePinChange {
  * (`window.runnerHost.desktopState`). Only the operations this module sends.
  */
 export interface DesktopPreferenceBridge {
-  openingDraft?(
-    request: DesktopOpeningDraftRequest,
-  ): Promise<OpeningDraftResult>;
   /**
    * The clear main had accepted when this document began. A clear above it
    * happened during the document's life, whether or not its notice comes.
@@ -798,24 +789,6 @@ export async function saveDurableDeviceEdit(
   return saved.outcome === "durable" && desktopBridge === bridge
     ? saved.record
     : null;
-}
-
-export async function desktopOpeningDraft(
-  request: OpeningDraftRequest | OpeningDraftPurge,
-  lifetime: AccountWriteLifetime,
-): Promise<OpeningDraftResult> {
-  const admission = desktopWriteAdmission();
-  if (
-    desktopBridge?.openingDraft === undefined ||
-    !accountWriteLifetimeCurrent(lifetime) ||
-    admission?.accountId !== request.scope.accountId
-  )
-    throw new Error("Draft owner unavailable");
-  return desktopBridge.openingDraft({
-    ...request,
-    admissionId: admission.admissionId,
-    clearRevision: preferenceStorage.editClearRevision(),
-  });
 }
 
 /** Read main's accepted Clear without consuming either renderer notice. */

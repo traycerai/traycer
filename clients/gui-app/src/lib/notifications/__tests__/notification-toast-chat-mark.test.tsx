@@ -38,7 +38,6 @@ function buildRow(
     title,
     body: "Agent • Done",
     payload: { kind: "chat", epicId: EPIC_ID, chatId },
-    secrets: null,
     hostKind: "agent.stopped",
     appLocalKind: null,
     globalEntry: null,

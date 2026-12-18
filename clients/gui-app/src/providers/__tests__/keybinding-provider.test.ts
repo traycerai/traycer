@@ -65,7 +65,6 @@ function setActiveSystemOverlay(kind: SystemOverlayKind): void {
     openHistory: () => undefined,
     close: () => undefined,
     setSection: (_section: SettingsSectionId) => undefined,
-    promoteToTab: () => undefined,
     isOverlayActive: (candidate) => candidate === kind,
   });
 }
@@ -146,7 +145,7 @@ function buildRouter(initialPath: string): MockRouter {
       } else if (intent.kind === "sample-workspace") {
         calls.push({ kind: "home", epicId: null, sectionId: null });
         pathname = "/sample-workspace";
-      } else {
+      } else if (intent.kind === "settings") {
         calls.push({
           kind: "section",
           epicId: null,
@@ -215,7 +214,6 @@ describe("dispatchAction", () => {
     expect(fired).toBe(true);
     expect(vi.mocked(startNewTask)).toHaveBeenCalledWith({
       replace: false,
-      environmentId: null,
     });
     expect(calls).toHaveLength(0);
   });

@@ -1,4 +1,4 @@
-import type { ListChatRecordsResponseV18 } from "@traycer/protocol/host/epic/chat-records";
+import type { ListChatRecordsResponseV113 } from "@traycer/protocol/host/epic/chat-records";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -710,7 +710,6 @@ function windowedProofSnapshot(input: {
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
@@ -936,7 +935,7 @@ function registerResumedOpenings(
         chats: [],
         publicationRedirectRevision: null,
       };
-      const late = Promise.withResolvers<ListChatRecordsResponseV18>();
+      const late = Promise.withResolvers<ListChatRecordsResponseV113>();
       const readySibling = timing === "with a dialable sibling";
       const refusedReturn = timing === "after an unavailable return";
       const twoWindows = [
@@ -949,8 +948,8 @@ function registerResumedOpenings(
       ].includes(timing);
       const list = vi.fn(
         ():
-          | ListChatRecordsResponseV18
-          | Promise<ListChatRecordsResponseV18> => {
+          | ListChatRecordsResponseV113
+          | Promise<ListChatRecordsResponseV113> => {
           if (
             timing === "after a slow reply" ||
             timing === "after a transport timeout"
@@ -979,6 +978,7 @@ function registerResumedOpenings(
                 docResident: true,
                 evicted: false,
                 pendingMove: false,
+                ownerEpoch: 0,
               },
             ],
           };

@@ -1,3 +1,5 @@
+import { useHostChoiceRecents } from "@/components/settings/host-scope/host-choice-recents";
+import { viewPickerHosts } from "@/components/settings/host-scope/view-host-choices";
 import { useFeatureAnnouncementsStore } from "@/stores/settings/feature-announcements-store";
 import {
   Fragment,
@@ -261,6 +263,25 @@ function OnboardingActs() {
     setScopedHostId,
     defaultsToFirstHost: true,
   });
+  const hosts = useMemo(
+    () => viewPickerHosts(scope.hosts, scope.hostId, false),
+    [scope.hosts, scope.hostId],
+  );
+  const { recentIds, recordAccepted } = useHostChoiceRecents(null, hosts);
+  const { readHostAtDispatch } = scope;
+  const selectHost = useCallback(
+    (hostId: string) => {
+      if (
+        !hosts.some((host) => host.hostId === hostId) ||
+        !readHostAtDispatch(hostId)?.connectable
+      )
+        return false;
+      setScopedHostId(hostId);
+      recordAccepted(hostId);
+      return true;
+    },
+    [hosts, readHostAtDispatch, recordAccepted],
+  );
   // The ambient capability fixes the tour's shape. The import stage checks
   // the picked host again before offering its live wizard.
   const sessionImportAvailable = useSessionImportAvailable();
@@ -284,9 +305,10 @@ function OnboardingActs() {
         <OnboardingTour
           steps={steps}
           phone={phone}
-          scope={scope}
+          scope={{ ...scope, hosts }}
           scopedHostId={scopedHostId}
-          setScopedHostId={setScopedHostId}
+          recentIds={recentIds}
+          onSelectHost={selectHost}
         />
       </StreamRuntimeContext.Provider>
     </HostRuntimeContext.Provider>
@@ -298,9 +320,10 @@ function OnboardingTour(props: {
   readonly phone: boolean;
   readonly scope: HostScope;
   readonly scopedHostId: string | null;
-  readonly setScopedHostId: (hostId: string) => void;
+  readonly recentIds: readonly string[];
+  readonly onSelectHost: (hostId: string) => boolean;
 }) {
-  const { steps, phone, scope, scopedHostId, setScopedHostId } = props;
+  const { steps, phone, scope, scopedHostId, recentIds, onSelectHost } = props;
   const [stepDirection, setStepDirection] = useState(1);
   const reducedMotion = useReducedMotion() === true;
   const [welcomePhase, setWelcomePhase] = useState<WelcomePhase>("welcome");
@@ -343,12 +366,13 @@ function OnboardingTour(props: {
   const hostPicker = useMemo<OnboardingHostPicker>(
     () => ({
       scope,
-      onSelectHost: setScopedHostId,
+      recentIds,
+      onSelectHost,
       hasExplicitPick: scopedHostId !== null,
       streamOnPickedHost:
         streamBinding !== null && streamBinding.hostId === scope.hostId,
     }),
-    [scope, setScopedHostId, scopedHostId, streamBinding],
+    [scope, recentIds, onSelectHost, scopedHostId, streamBinding],
   );
 
   useLayoutEffect(() => {

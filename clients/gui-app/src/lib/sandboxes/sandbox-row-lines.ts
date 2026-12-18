@@ -8,11 +8,16 @@ import type {
   HostStatusSessions,
 } from "@traycer/protocol/host/status/contracts";
 import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
   sandboxSupportReference,
   type SandboxCost,
   type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxImageVerificationMessage,
+  sandboxImageVerificationStoppedMessage,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
@@ -750,10 +755,9 @@ export function sandboxClockLine(input: SandboxClockInput): string {
         .filter((item): item is string => item !== null)
         .join(" ");
     case "failed":
-      return joinParts(
+      return failedLine(
         `Couldn't start at ${formatSandboxTime(summary.lastTransitionAt)}`,
-        sandboxCreateFailureReason(summary.failureCode),
-        sandboxSupportReference(summary.failureCode),
+        summary.failureCode,
       );
     case "creating":
       return "Pending.";
@@ -763,10 +767,17 @@ export function sandboxClockLine(input: SandboxClockInput): string {
         ? `stops after ${idleMinutesOf(summary)} idle min · files kept · the next shell starts it`
         : awakeClockLine(input);
     case "suspended":
-    case "stopped":
-      return summary.kind === "automation"
-        ? `${hostSandboxStateWord(summary.state)} · ${RELEASED_CLAUSE}`
-        : restingClockLine(input, state);
+    case "stopped": {
+      if (summary.kind === "automation") {
+        return `${hostSandboxStateWord(summary.state)} · ${RELEASED_CLAUSE}`;
+      }
+      const resting = restingClockLine(input, state);
+      const imageLine =
+        state === "stopped"
+          ? sandboxImageVerificationStoppedMessage(summary.failureCode)
+          : null;
+      return imageLine === null ? resting : joinParts(imageLine, resting);
+    }
   }
 }
 
@@ -853,6 +864,14 @@ function restingClockLine(
   );
 }
 
+/** Cancellation uses the failure code so older clients also stop retrying. */
+export function sandboxWakeCancelled(summary: SandboxSummary): boolean {
+  return (
+    summary.failureCode === SANDBOX_CAPACITY_WAIT_CANCELLED ||
+    summary.operation?.outcomeDetail === SANDBOX_CAPACITY_WAIT_CANCELLED
+  );
+}
+
 /**
  * Who or what stopped the row: `Stopped by you`, `Stopped after a failed
  * wake` for a wake rolled back to stopped, else `Stopped`.
@@ -863,7 +882,12 @@ function stoppedLead(
 ): string {
   const word = hostSandboxStateWord(summary.state);
   const operation = summary.operation;
-  if (operation === null || operation.state !== "stopped") return word;
+  if (
+    operation === null ||
+    operation.state !== "stopped" ||
+    sandboxWakeCancelled(summary)
+  )
+    return word;
   if (operation.outcomeCause === "failure")
     return `${word} after a failed wake`;
   if (operation.actor === null) return word;
@@ -872,20 +896,35 @@ function stoppedLead(
   return `${word} by ${who}`;
 }
 
-/** The failed-create sentence shared by the row and its chat. */
+/**
+ * The chat's failed-create line. It keeps the name and the time; a failed
+ * image verification names its cause after them.
+ */
 export function sandboxFailedChatLine(summary: SandboxSummary): string {
+  const lead = `Couldn't start ${summary.displayName} at ${formatSandboxTime(summary.lastTransitionAt)}`;
+  if (sandboxImageVerificationMessage(summary.failureCode) === null) {
+    return failedLine(lead, summary.failureCode);
+  }
   return joinParts(
-    `Couldn't start ${summary.displayName} at ${formatSandboxTime(summary.lastTransitionAt)}`,
-    sandboxCreateFailureReason(summary.failureCode),
+    `${lead}. The sandbox image failed verification.`,
     sandboxSupportReference(summary.failureCode),
   );
 }
 
 /** The known create failure category, with its support reference secondary. */
 export function sandboxFailedToStart(failureCode: string | null): string {
+  return failedLine("Failed to start", failureCode);
+}
+
+/**
+ * A failed row's line: the lead, the known reason and the support reference.
+ * A failed image verification is its own sentence, which replaces the lead.
+ */
+function failedLine(lead: string, failureCode: string | null): string {
+  const imageLine = sandboxImageVerificationMessage(failureCode);
   return joinParts(
-    "Failed to start",
-    sandboxCreateFailureReason(failureCode),
+    imageLine ?? lead,
+    imageLine === null ? sandboxCreateFailureReason(failureCode) : null,
     sandboxSupportReference(failureCode),
   );
 }

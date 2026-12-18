@@ -12,14 +12,6 @@
  * separately served major.
  */
 import { z } from "zod";
-import {
-  openViewBindingSchema,
-  openViewConfirmationSchema,
-} from "@traycer/protocol/host/open-view";
-import {
-  frameInvalidatedSchema,
-  frameProvenanceSchema,
-} from "@traycer/protocol/host/frame-provenance";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -34,7 +26,12 @@ import {
   projectBrowserCdpResultToV20,
 } from "@traycer/protocol/host/browser/cdp-contracts";
 import { browserCompositionOperationSchema } from "@traycer/protocol/host/browser/composition";
-import { browserFieldReaderSampleSchema } from "@traycer/protocol/host/browser/field-reader";
+import {
+  BROWSER_TEXT_EDIT_LIMIT,
+  browserFieldHintsSchema,
+  browserFieldReaderSampleSchema,
+  browserTextEditSelectionSchema,
+} from "@traycer/protocol/host/browser/field-reader";
 import {
   BROWSER_VIEWPORT_MAX_EDGE,
   browserViewportGeometrySchema,
@@ -175,7 +172,15 @@ const browserTabInfoV28Schema = lazySchema(() =>
     .strict(),
 );
 const browserTabInfoSchema = lazySchema(() =>
-  browserTabInfoV28Schema.extend({ agentDriven: z.boolean() }),
+  browserTabInfoV28Schema.extend({
+    /**
+     * An agent is acting on this tab now (an agent-opened tab with an open
+     * action burst). Only then does a viewer that does not hold the tab need
+     * `takeOverTab`; otherwise the tab is used as one the person opened. The
+     * host republishes the row when it changes.
+     */
+    agentDriven: z.boolean(),
+  }),
 );
 export type BrowserTabInfo = z.infer<typeof browserTabInfoSchema>;
 
@@ -3904,31 +3909,29 @@ const browserScreencastV23ServerSchemas = () =>
 export const browserScreencastServerFrameV23Schema = lazySchema(() =>
   z.discriminatedUnion("kind", browserScreencastV23ServerSchemas()),
 );
-export const browserScreencastServerFrameV25Schema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    ...browserScreencastV23ServerSchemas(),
-    z
-      .object({
-        kind: z.literal("textFocusReady"),
-        ...textFrameFields,
-        supported: z.boolean(),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("textFocus"),
-        ...textFrameFields,
-        armEpoch: z.number().int().nonnegative().nullable(),
-        documentRevision: z.number().int().nonnegative(),
-        settledTapId: z.number().int().nonnegative().nullable(),
-        editable: z.boolean().nullable(),
-      })
-      .strict(),
-  ]),
+const browserScreencastTextFocusReadySchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("textFocusReady"),
+      ...textFrameFields,
+      supported: z.boolean(),
+    })
+    .strict(),
 );
-export const browserScreencastServerFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    ...browserScreencastServerFrameV25Schema.options,
+const browserScreencastTextFocusV25Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("textFocus"),
+      ...textFrameFields,
+      armEpoch: z.number().int().nonnegative().nullable(),
+      documentRevision: z.number().int().nonnegative(),
+      settledTapId: z.number().int().nonnegative().nullable(),
+      editable: z.boolean().nullable(),
+    })
+    .strict(),
+);
+const browserScreencastTextFieldSchemas = () =>
+  [
     z
       .object({
         kind: z.literal("textFieldReady"),
@@ -3942,28 +3945,52 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         ...textFrameFields,
         ...browserFieldReaderSampleSchema.shape,
         appliedSeq: z.number().int().nonnegative(),
+        /**
+         * Set on the first sample after the host refused that edit. It has
+         * dropped it and every later edit it held or receives, and accepts
+         * next only `appliedSeq + 1`.
+         */
+        refusedSeq: z.number().int().positive().nullable(),
       })
       .strict(),
+  ] as const;
+
+export const browserScreencastServerFrameV25Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastV23ServerSchemas(),
+    browserScreencastTextFocusReadySchema,
+    browserScreencastTextFocusV25Schema,
   ]),
 );
-export const BROWSER_SCREENCAST_FRAME_MINOR = 7;
-export const browserScreencastServerFrameV27Schema = lazySchema(() => {
-  const [started, image, ...rest] = browserScreencastServerFrameSchema.options;
-  return z.discriminatedUnion("kind", [
-    started,
-    image.extend({ provenance: frameProvenanceSchema }),
-    ...rest,
-    frameInvalidatedSchema.extend({
-      // Only an established viewer may continue on the same stream, after a
-      // fresh paint. An invalidation without a cause always ends the grant.
-      cause: z.enum(["navigation", "pause"]).optional(),
-    }),
-    openViewConfirmationSchema,
-  ]);
-});
-export type BrowserScreencastServerFrame =
-  | z.infer<typeof browserScreencastServerFrameSchema>
-  | z.infer<typeof browserScreencastServerFrameV27Schema>;
+export const browserScreencastServerFrameV26Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastV23ServerSchemas(),
+    browserScreencastTextFocusReadySchema,
+    browserScreencastTextFocusV25Schema,
+    ...browserScreencastTextFieldSchemas(),
+  ]),
+);
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastV23ServerSchemas(),
+    browserScreencastTextFocusReadySchema,
+    browserScreencastTextFocusV25Schema
+      .extend({
+        /**
+         * On a tap's own answer that found a field taking text (`settledTapId`
+         * set, `editable` true): the hints that field asks for, read in the
+         * same evaluate as its focus. `null` on every other report. No
+         * `textField` sample read before an answer carrying hints follows it.
+         */
+        field: browserFieldHintsSchema.nullable(),
+      })
+      .strict(),
+    ...browserScreencastTextFieldSchemas(),
+  ]),
+);
+export type BrowserScreencastServerFrame = z.infer<
+  typeof browserScreencastServerFrameSchema
+>;
 
 const browserScreencastControlIdentitySchema = {
   armEpoch: lazySchema(() => z.number().int().nonnegative()),
@@ -4392,8 +4419,9 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         deleteBefore: z.number().int().nonnegative(),
         deleteAfter: z.number().int().nonnegative(),
         replaceComposing: z.boolean(),
-        text: z.string().max(4096),
+        text: z.string().max(BROWSER_TEXT_EDIT_LIMIT),
         composing: z.boolean(),
+        expectedSelection: browserTextEditSelectionSchema.nullable(),
       })
       .strict(),
     z
@@ -4502,19 +4530,19 @@ export const browserScreencastV26 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV26Schema,
   clientFrameSchema: browserScreencastClientFrameSchema,
 });
 
-export const browserScreencastOpenRequestV27Schema = lazySchema(() =>
-  browserScreencastOpenRequestSchema.extend({
-    opening: openViewBindingSchema.optional(),
-  }),
-);
+/** From 2.7 a tap's own `textFocus` answer carries its field's hints (`field`). */
+export const BROWSER_SCREENCAST_FIELD_HINTS_MINOR = 7;
 export const browserScreencastV27 = defineStreamRpcContract({
   method: "browser.screencast",
-  schemaVersion: { major: 2, minor: BROWSER_SCREENCAST_FRAME_MINOR } as const,
-  openRequestSchema: browserScreencastOpenRequestV27Schema,
-  serverFrameSchema: browserScreencastServerFrameV27Schema,
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,
 });

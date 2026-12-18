@@ -47,7 +47,7 @@ import {
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
-import { setSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import {
@@ -63,12 +63,16 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
+  HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { toast } from "sonner";
-import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import {
+  cloudNotificationFeedId,
+  useCloudNotificationsStore,
+} from "@/stores/notifications/cloud-notifications-store";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -178,10 +182,8 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => activeHostIdRef.value,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The notification streams belong to the local computer. Drive their owner
+// through the same fixture as the notification resolver.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => activeHostIdRef.value,
   useNotificationResolveHost: () => ({
@@ -667,6 +669,35 @@ function offlineRemoteOrigin(
 /** A `lastSeenAt` far past the relay-fuse cap - no recovery-dial window. */
 const STALE_ORIGIN_LAST_SEEN = "2026-07-03T11:59:50.000Z";
 
+/** A team's waiting review count: ended only by the cloud, never by a client. */
+function cloudReviewPending(
+  entryId: string,
+): HostNotificationsCloudFeedRowV112 {
+  return {
+    entryId,
+    originHostId: "00000000-0000-0000-0000-000000000000",
+    coalesceKey: "a2a-review-queue:env-1",
+    entry: {
+      id: entryId,
+      updatedAt: 3,
+      readAt: null,
+      kind: "a2a.review.pending",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: "completed",
+      epicId: null,
+      chatId: null,
+      payload: {
+        kind: "a2a_review_pending",
+        environmentId: "env-1",
+        pendingCount: 2,
+        revision: 3,
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
+  };
+}
+
 function cloudApproval(
   entryId: string,
   originHostId: string,
@@ -827,7 +858,7 @@ function bindHostClient(): void {
 }
 
 /** Faithful DISCONNECT: runtime binding retained (`client !== null`) while
- * the active host id is null on both the reactive signal and
+ * the notification host ID is null on both the reactive signal and
  * `client.getActiveHostId()`, and the exact summary goes unknown. Call after
  * `applyHostSnapshot` so `byId` rows stay rendered. */
 function simulateHostDisconnect(): void {
@@ -977,7 +1008,7 @@ describe("NotificationsPopover", () => {
 
   afterEach(() => {
     cleanup();
-    setSettingsModalAvailable(false);
+    setSystemModalsAvailable(false);
     useAuthStore.getState().setSignedOut();
     __resetTabNavigationControllerForTesting();
     hostBindingState.current = null;
@@ -1817,6 +1848,124 @@ describe("NotificationsPopover", () => {
         "This permanently clears every notification currently visible in this feed.",
       ),
     ).toBeDefined();
+  });
+
+  it("says a team's waiting review count stays through Clear all when it is on screen", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [
+        cloudDone("entry-cloud-ok", null),
+        cloudReviewPending("review-pending"),
+      ],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
+      version: 8,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-clear-all"));
+
+    expect(
+      screen.getByText(
+        "This permanently clears every notification currently visible in this feed. Messages waiting for your team's review stay until they're reviewed.",
+      ),
+    ).toBeDefined();
+  });
+
+  describe("Clear all against a team's waiting review count", () => {
+    async function renderCloudPopover(): Promise<void> {
+      notificationFeedMode.value = "cloud";
+      bindHostClient();
+      const captured: TargetCapture = {
+        epicId: null,
+        tabId: null,
+        focusArtifactId: null,
+        focusThreadId: null,
+      };
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+      await screen.findByTestId("notifications-clear-all");
+    }
+
+    function clearAllDisabled(): boolean {
+      return screen.getByTestId<HTMLButtonElement>("notifications-clear-all")
+        .disabled;
+    }
+
+    it("is disabled when the notice is all that is on a cloud feed", async () => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudReviewPending("review-pending")],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 8,
+      });
+
+      await renderCloudPopover();
+
+      expect(clearAllDisabled()).toBe(true);
+    });
+
+    it("is enabled when an ordinary row is on screen beside the notice", async () => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudDone("entry-cloud-ok", null),
+          cloudReviewPending("review-pending"),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
+        version: 8,
+      });
+
+      await renderCloudPopover();
+
+      expect(clearAllDisabled()).toBe(false);
+    });
+
+    it("dismisses a confirmation opened under another account, and clears nothing of the new account's feed", async () => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDone("entry-account-a", null)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 8,
+      });
+      await renderCloudPopover();
+      fireEvent.click(screen.getByTestId("notifications-clear-all"));
+      expect(screen.getByText("Clear all notifications?")).toBeDefined();
+
+      act(() => {
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-b", userName: "B", email: "b@example.com" },
+            { userId: "user-b", username: "B" },
+            [],
+          );
+        useCloudNotificationsStore.getState().reset();
+        useCloudNotificationsStore.setState({ accountId: "user-b" });
+      });
+      act(() => {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [cloudDone("entry-account-b", null)],
+          summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+          version: 3,
+        });
+      });
+
+      expect(screen.queryByText("Clear all notifications?")).toBeNull();
+      expect(screen.queryByTestId("confirm-action")).toBeNull();
+      expect(
+        hostRequestMock.mock.calls.filter((call) =>
+          String(call[0]).includes("clearAll"),
+        ),
+      ).toEqual([]);
+      expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual([
+        cloudNotificationFeedId("entry-account-b"),
+      ]);
+    });
   });
 
   it("names retained host rows that Clear all cannot reach", async () => {
@@ -2691,7 +2840,7 @@ describe("NotificationsPopover", () => {
 
   it("opens Notification settings from the header gear without an overflow menu", async () => {
     // The app is up past the readiness gate, where Settings opens as the modal.
-    setSettingsModalAvailable(true);
+    setSystemModalsAvailable(true);
     useSettingsSectionStore.getState().setSection(null);
     const captured: TargetCapture = {
       epicId: null,
@@ -3217,43 +3366,10 @@ describe("NotificationsPopover", () => {
         )
         .every((entry) => entry.dataset.notificationRead === "true"),
     ).toBe(true);
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
-      ),
-    ).toBe(false);
     for (const id of ["prompt-a", "prompt-b"]) {
       const prompt = useHostNotificationsStore.getState().byId[id];
       expect("resolvedAt" in prompt ? prompt.resolvedAt : null).toBeNull();
     }
-  });
-
-  it("Mark all read does not call resolve when no loaded blocking Attention rows exist", async () => {
-    bindHostClient();
-    applyHostSnapshot([hostDone("done-only", 100, null)], {
-      unreadCount: 1,
-      attentionCount: 0,
-    });
-
-    const captured: TargetCapture = {
-      epicId: null,
-      tabId: null,
-      focusArtifactId: null,
-      focusThreadId: null,
-    };
-    const { router } = buildRouterWithCapture(captured, () => undefined);
-    renderRouter(router);
-
-    fireEvent.click(await screen.findByTestId("notifications-mark-all-read"));
-
-    await waitFor(() => {
-      expect(markAllReadCallParams().beforeUpdatedAt).toBeTypeOf("number");
-    });
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
-      ),
-    ).toBe(false);
   });
 
   it("disables Mark all read when only a read unresolved prompt remains", async () => {
@@ -3413,11 +3529,6 @@ describe("NotificationsPopover", () => {
     expect(
       hostRequestMock.mock.calls.some(
         (call) => call[0] === "host.notifications.markAllRead",
-      ),
-    ).toBe(false);
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
       ),
     ).toBe(false);
     expect(toastFromHostError).not.toHaveBeenCalled();

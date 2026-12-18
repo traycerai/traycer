@@ -1,37 +1,25 @@
 import { useShallow } from "zustand/react/shallow";
-import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import { displayTitle } from "@/lib/display-title";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 interface ThreadTabFacts {
   readonly title: string;
-  readonly botChatId: string;
-  readonly botHostId: string | null;
-  readonly anchorMessageId: string | null;
 }
 
 /**
  * A thread's tab is named as its header, chip and panel row name it; `null`
  * for any other tab.
  */
-export function useThreadTabTitle(
-  epicId: string,
-  tab: EpicCanvasTileRef,
-): string | null {
+export function useThreadTabTitle(tab: EpicCanvasTileRef): string | null {
   const chatId = tab.type === "chat" ? tab.id : null;
   const hostId = "hostId" in tab ? tab.hostId : null;
-  const facts = useEpicStore(
+  const facts = useMaybeEpicStore(
     useShallow((s) => threadTabFacts(s, chatId, hostId)),
+    null,
   );
-  const anchorText = useThreadAnchorText({
-    taskId: epicId,
-    botChatId: facts?.botChatId ?? "",
-    botHostId: facts?.botHostId ?? null,
-    anchorMessageId: facts?.anchorMessageId ?? null,
-  });
-  return facts === null ? null : threadDisplayTitle(facts.title, anchorText);
+  return facts === null ? null : displayTitle(facts.title, "thread");
 }
 
 function threadTabFacts(
@@ -47,13 +35,7 @@ function threadTabFacts(
   if (hostId !== null && chat.hostId !== null && chat.hostId !== hostId) {
     return null;
   }
-  const bot = Object.hasOwn(s.chats.byId, botChatId)
-    ? s.chats.byId[botChatId]
-    : null;
   return {
     title: chat.title,
-    botChatId,
-    botHostId: bot?.hostId ?? hostId,
-    anchorMessageId: chat.anchorMessageId ?? null,
   };
 }

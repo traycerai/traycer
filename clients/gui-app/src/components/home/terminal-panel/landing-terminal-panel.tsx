@@ -1,3 +1,4 @@
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import {
@@ -36,7 +37,12 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
+import {
+  formatChordForDisplay,
+  type ChordString,
+} from "@/lib/keybindings/chord";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useLandingTerminalSurfaceActive } from "./landing-terminal-surface-binding";
 import {
   landingPanelCoverage,
@@ -60,7 +66,7 @@ import {
   landingTerminalRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
-import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { isMobileApp } from "@/lib/mobile-app";
 import { MobileTerminalKeyBar } from "@/components/epic-canvas/mobile/mobile-terminal-key-bar";
@@ -170,7 +176,11 @@ import {
 const LANDING_PANEL_CONNECTING_MESSAGE = "Connecting to the selected host…";
 
 /** The strip "+" tooltip. The chord is spelled out because "+" is not. */
-const LANDING_NEW_TAB_TOOLTIP = "New tab (\u2318T)";
+function landingNewTabTooltip(chord: ChordString | null): string {
+  return chord === null
+    ? "New tab"
+    : `New tab (${formatChordForDisplay(chord)})`;
+}
 
 /** The one property the open/collapse slide animates (`landingTerminalPanelStyle`). */
 const PANEL_SLIDE_PROPERTY = "margin-right";
@@ -2042,6 +2052,7 @@ interface LandingTerminalPanelContentsProps {
     tab: LandingBrowserTabRef,
     url: string,
     disposition: "foreground" | "background",
+    select: BrowserLinkSelection,
   ) => void;
   readonly authorityEntries: LandingTerminalAuthorityEntries;
   readonly terminalViewModels: Readonly<
@@ -2056,6 +2067,7 @@ function LandingTerminalPanelContents(
   props: LandingTerminalPanelContentsProps,
 ): ReactNode {
   const panelRef = useRef<HTMLElement | null>(null);
+  const newTabChord = useShownChord("tab.new");
   const scheduleTerminalLayoutReconcile = useLandingTerminalLayoutReconcile({
     panelOpen: props.panelOpen,
     activeInstanceId: props.activeInstanceId,
@@ -2080,11 +2092,6 @@ function LandingTerminalPanelContents(
     props.landingPageId,
     landingPanelCoverage({ panelOpen: props.panelOpen, fullOverlay }),
   );
-  // Same touch-key treatment as the epic terminal tiles: at phone width the
-  // open panel is a full overlay, so the key bar mounts under the body and
-  // the keyboard inset pads the covered strip (0 wherever the platform
-  // resizes the layout itself). Desktop keeps its physical keyboard.
-  const keyboardInset = useVirtualKeyboardInset();
   // Under the installed app's native-resize keyboard mode the measured inset
   // stays 0 while the keyboard is up; the plugin-fed native state is the live
   // signal there (drives the key bar's padding, not the overlay geometry).
@@ -2098,6 +2105,7 @@ function LandingTerminalPanelContents(
     activeInstanceId: props.activeInstanceId,
   });
   const keyBarActive = isMobile && props.panelOpen && keyBarInstanceId !== null;
+  const keyboardInset = useVirtualKeyboardInsetWhen(keyBarActive);
   const { onOpenNewTab } = props;
   const openNewTab = useCallback(() => onOpenNewTab?.(), [onOpenNewTab]);
   useLandingTerminalShortcuts({
@@ -2226,7 +2234,7 @@ function LandingTerminalPanelContents(
           activeInstanceId={
             props.directoryPicker === null ? props.activeInstanceId : null
           }
-          addTooltip={landingPanelAddTooltip(props.hostStarting)}
+          addTooltip={landingPanelAddTooltip(props.hostStarting, newTabChord)}
           onAdd={props.onOpenNewTab}
           onActivate={props.onActivateTab}
           onClose={props.onCloseTab}
@@ -2679,8 +2687,13 @@ function useLandingTerminalShortcuts(args: {
   }, [landingPageId, onActivateTab, surfaceActive]);
 }
 
-function landingPanelAddTooltip(hostStarting: boolean): string {
-  return hostStarting ? HOST_PROGRESS_IDLE_HEADING : LANDING_NEW_TAB_TOOLTIP;
+function landingPanelAddTooltip(
+  hostStarting: boolean,
+  newTabChord: ChordString | null,
+): string {
+  return hostStarting
+    ? HOST_PROGRESS_IDLE_HEADING
+    : landingNewTabTooltip(newTabChord);
 }
 
 function renderDesktopPanelRevealToggle(
@@ -2926,6 +2939,7 @@ function LandingTerminalPanelBody(props: {
     tab: LandingBrowserTabRef,
     url: string,
     disposition: "foreground" | "background",
+    select: BrowserLinkSelection,
   ) => void;
   readonly onPickNewTabKind: (kind: LandingNewTabKind) => void;
   readonly onDismissPlaceholder: () => void;
@@ -3022,8 +3036,13 @@ function LandingTerminalPanelBody(props: {
                     tab.hostId,
                   )}
                   onRequestClose={() => props.onCloseTab(tab)}
-                  onOpenLinkInNewTile={(url, disposition) => {
-                    props.onOpenBrowserLink(tab, url, disposition);
+                  onOpenLinkInNewTile={(
+                    url,
+                    disposition,
+                    _provenance,
+                    select,
+                  ) => {
+                    props.onOpenBrowserLink(tab, url, disposition, select);
                   }}
                   onRequestNewTab={props.onOpenNewTab}
                 />

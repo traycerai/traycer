@@ -1,9 +1,11 @@
+import "fake-indexeddb/auto";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   QueryClient,
   QueryClientProvider,
   useMutation,
+  type InvalidateQueryFilters,
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
@@ -156,9 +158,17 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 import {
   EPIC_PIN_UNAUTHORIZED_MESSAGE,
   useEpicSetPinned,
+  usePendingSetPinnedChanges,
   usePendingSetPinnedEpicIds,
 } from "@/hooks/epic/use-epic-set-pinned-mutation";
-import { cloudQueryKeys, epicMutationKeys, queryKeys } from "@/lib/query-keys";
+import { epicMutationKeys, hostQueryKeys, queryKeys } from "@/lib/query-keys";
+import {
+  pinnedReplicaAddress,
+  pinnedReplicaService,
+  rememberPinnedList,
+} from "@/lib/view-replica/pinned-replica";
+import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
+import { taskLight } from "@/lib/view-replica/__tests__/replica-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
@@ -228,6 +238,31 @@ function makeWrapper(
 ): ({ children }: { readonly children: ReactNode }) => ReactNode {
   return ({ children }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
+}
+
+interface HeldPinnedListInvalidation {
+  /** Resolves with the filters of the first `epic.listPinned` invalidation. */
+  readonly issued: Promise<InvalidateQueryFilters>;
+  readonly release: () => void;
+}
+
+/**
+ * Holds every `epic.listPinned` invalidation open until `release`, so a test
+ * can observe whether the pin callbacks wait on the refetch before settling.
+ */
+function holdPinnedListInvalidation(
+  queryClient: QueryClient,
+): HeldPinnedListInvalidation {
+  const issued = Promise.withResolvers<InvalidateQueryFilters>();
+  const refetch = Promise.withResolvers<void>();
+  const invalidate = queryClient.invalidateQueries.bind(queryClient);
+  vi.spyOn(queryClient, "invalidateQueries").mockImplementation((filters) => {
+    if (filters?.queryKey?.[2] !== "epic.listPinned")
+      return invalidate(filters);
+    issued.resolve(filters);
+    return refetch.promise;
+  });
+  return { issued: issued.promise, release: () => refetch.resolve() };
 }
 
 describe("useEpicSetPinned", () => {
@@ -402,54 +437,63 @@ describe("useEpicSetPinned", () => {
     },
   );
 
-  it("flips a Current-tasks pin-tail row on mutate and restores it when the RPC fails", async () => {
-    // The tail is a THIRD copy of the row (beside the first page and the
-    // retained pages): a pin of a tail-only task has no first-page row to flip.
+  it("holds onSuccess until the epic.listPinned refetch settles", async () => {
     const queryClient = new QueryClient();
-    const tailKey = cloudQueryKeys.currentTasksPinTail(
-      "host-1",
-      "user-1",
-      "cursor-1",
-    );
-    const otherHostTailKey = cloudQueryKeys.currentTasksPinTail(
-      "host-2",
-      "user-1",
-      "cursor-1",
-    );
-    queryClient.setQueryData(
-      tailKey,
-      pageWith([epicTask("tail-only", true), epicTask("tail-other", true)]),
-    );
-    queryClient.setQueryData(
-      otherHostTailKey,
-      pageWith([epicTask("tail-only", true)]),
-    );
+    const pinnedRefetch = holdPinnedListInvalidation(queryClient);
     renderHook(() => useEpicSetPinned(), {
       wrapper: makeWrapper(queryClient),
     });
 
-    const context = await capturedOptions.onMutate?.(
-      followingVars("tail-only", false),
-    );
+    let settled = false;
+    const onSuccessDone = capturedOptions
+      .onSuccess?.({ pinned: true }, followingVars("epic-1", true), {
+        hostId: "host-1",
+        userId: "user-1",
+      })
+      .then(() => {
+        settled = true;
+      });
 
-    expect(pinnedById(queryClient.getQueryData(tailKey))).toEqual({
-      "tail-only": false,
-      "tail-other": true,
+    expect(await pinnedRefetch.issued).toEqual({
+      queryKey: hostQueryKeys.methodScope("host-1", "epic.listPinned"),
     });
-    expect(pinnedById(queryClient.getQueryData(otherHostTailKey))).toEqual({
-      "tail-only": true,
+    expect(settled).toBe(false);
+    pinnedRefetch.release();
+    await onSuccessDone;
+    expect(settled).toBe(true);
+  });
+
+  it("holds an indeterminate pool failure until the epic.listPinned refetch settles", async () => {
+    const queryClient = new QueryClient();
+    const pinnedRefetch = holdPinnedListInvalidation(queryClient);
+    testState.activeHostId = POOL_HOST_ID;
+    renderHook(() => useEpicSetPinned(), {
+      wrapper: makeWrapper(queryClient),
     });
 
-    capturedOptions.onError?.(
-      pinnedRpcError("test"),
-      followingVars("tail-only", false),
-      context,
-    );
-
-    expect(pinnedById(queryClient.getQueryData(tailKey))).toEqual({
-      "tail-only": true,
-      "tail-other": true,
+    let settled = false;
+    const onErrorDone = Promise.resolve(
+      capturedOptions.onError?.(
+        poolPinWireAnswer("E_IDEMPOTENCY_OUTCOME_UNKNOWN"),
+        {
+          epicId: "epic-1",
+          pinned: false,
+          isLocalHome: false,
+          hostId: POOL_HOST_ID,
+        },
+        { hostId: POOL_HOST_ID, userId: "user-1" },
+      ),
+    ).then(() => {
+      settled = true;
     });
+
+    expect(await pinnedRefetch.issued).toEqual({
+      queryKey: hostQueryKeys.methodScope(POOL_HOST_ID, "epic.listPinned"),
+    });
+    expect(settled).toBe(false);
+    pinnedRefetch.release();
+    await onErrorDone;
+    expect(settled).toBe(true);
   });
 
   it("refuses at dispatch without a cloud verdict, before the optimistic patch", async () => {
@@ -974,6 +1018,34 @@ describe("useEpicSetPinned", () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith("Couldn't update pinned task.");
   });
+
+  it("invalidates the saved Pinned replica on success even when no useEpicListPinned observer is mounted", async () => {
+    const accountId = "user-pinned-replica";
+    await viewReplicaStore.evict({ kind: "identity-retired" });
+    await viewReplicaStore.warm(accountId);
+    rememberPinnedList({
+      accountId,
+      servingTier: "host-1",
+      page: { version: "4", tasks: [taskLight("epic-1", null)] },
+      observedAt: Date.now() - 10_000,
+    });
+    const address = pinnedReplicaAddress(accountId, "host-1");
+    expect(viewReplicaStore.read(pinnedReplicaService, address)).not.toBeNull();
+
+    const queryClient = new QueryClient();
+    renderHook(() => useEpicSetPinned(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    await capturedOptions.onSuccess?.(
+      { pinned: false },
+      followingVars("epic-1", false),
+      { hostId: "host-1", userId: accountId },
+    );
+
+    expect(viewReplicaStore.read(pinnedReplicaService, address)).toBeNull();
+    await viewReplicaStore.evict({ kind: "identity-retired" });
+  });
 });
 
 describe("usePendingSetPinnedEpicIds", () => {
@@ -1029,6 +1101,68 @@ describe("usePendingSetPinnedEpicIds", () => {
 
     await waitFor(() => {
       expect(result.current.pending.size).toBe(0);
+    });
+  });
+});
+
+describe("usePendingSetPinnedChanges", () => {
+  it("maps each in-flight pin/unpin epic id to its target bit and drops it on settle or failure", async () => {
+    const controls = new Map<
+      string,
+      {
+        readonly resolve: (value: { pinned: boolean }) => void;
+        readonly reject: (error: Error) => void;
+      }
+    >();
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+
+    const { result } = renderHook(
+      () => {
+        const mutation = useMutation({
+          mutationKey: epicMutationKeys.setPinned(),
+          mutationFn: (variables: SetPinnedVariables) =>
+            new Promise<{ pinned: boolean }>((resolve, reject) => {
+              controls.set(variables.epicId, { resolve, reject });
+            }),
+        });
+        return {
+          mutate: mutation.mutate,
+          changes: usePendingSetPinnedChanges(),
+        };
+      },
+      { wrapper: makeWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.mutate({ epicId: "epic-pin", pinned: true });
+      result.current.mutate({ epicId: "epic-unpin", pinned: false });
+    });
+
+    await waitFor(() => {
+      expect(result.current.changes).toEqual(
+        new Map([
+          ["epic-pin", true],
+          ["epic-unpin", false],
+        ]),
+      );
+    });
+
+    await act(async () => {
+      controls.get("epic-pin")?.resolve({ pinned: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(result.current.changes).toEqual(new Map([["epic-unpin", false]]));
+    });
+
+    await act(async () => {
+      controls.get("epic-unpin")?.reject(new Error("offline"));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(result.current.changes.size).toBe(0);
     });
   });
 });

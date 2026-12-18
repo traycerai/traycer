@@ -237,7 +237,6 @@ describe("T9 split interactions", () => {
     const choices = getFillableSlotChoicesWithCatalog("split-a", "left", []);
 
     expect(choices.map((choice) => choice.label)).toEqual([
-      "History",
       "Partner",
       "New Task",
     ]);
@@ -396,7 +395,6 @@ describe("T9 split interactions", () => {
       tabCommandCoordinator.moveStripItem({
         itemId: "split-a",
         targetIndex: 2,
-        groupId: null,
       }),
     ).toBe(true);
     expect(useTabsStore.getState().items.map((item) => item.id)).toEqual([

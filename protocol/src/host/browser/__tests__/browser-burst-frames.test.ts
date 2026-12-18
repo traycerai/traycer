@@ -7,6 +7,7 @@ import {
   browserScreencastV23,
   browserScreencastV24,
   browserScreencastV25,
+  browserScreencastV26,
   browserSessionsServerFrameSchema,
   browserSessionsV20,
   browserSessionsV21,
@@ -108,6 +109,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     expect(screencast.versions[3]?.contract).toBe(browserScreencastV23);
     expect(screencast.versions[4]?.contract).toBe(browserScreencastV24);
     expect(screencast.versions[5]?.contract).toBe(browserScreencastV25);
+    expect(screencast.versions[6]?.contract).toBe(browserScreencastV26);
   });
 });
 

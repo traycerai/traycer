@@ -66,6 +66,10 @@ import { createHostPageViewBridge, HostPageView } from "../host-page-view";
 import { openCanvasPage } from "../canvas-page";
 import { AppBadge } from "../app-badge";
 import {
+  ClipboardText,
+  installNativeClipboardTextRead,
+} from "../clipboard-text";
+import {
   installNativeCompositionEnd,
   TextComposition,
 } from "../text-composition";
@@ -290,6 +294,9 @@ function bootstrap(): void {
     });
   }
   installNativeCompositionEnd(nativePlatform, TextComposition);
+  installNativeClipboardTextRead(
+    Capacitor.isPluginAvailable("ClipboardText") ? ClipboardText : null,
+  );
   if (nativePlatform === "android") {
     startSystemGestureInsets();
     startWindowBackgroundSync({
@@ -388,10 +395,8 @@ async function mount(input: {
       returnScheme === null
         ? null
         : new MobileAuthSheet(AuthSession, App, returnScheme),
-    // The selection authority's fleet rides the same discovery the
-    // directory's fetcher uses - the loopback dev host plus the account's
-    // registry hosts - so Activate accepts every host the directory lists.
-    // `null` = registry list.
+    // Discovery includes the loopback dev host in both the directory and
+    // the selection fleet. Installed builds use the registry alone.
     fleetHostIds:
       devHostFetch === null
         ? null

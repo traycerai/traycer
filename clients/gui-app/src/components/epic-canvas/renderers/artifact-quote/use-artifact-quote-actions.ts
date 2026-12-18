@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { MarkdownArtifactKind } from "@traycer/protocol/common/registry";
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 
 import {
   appendArtifactQuoteToDraft,
@@ -10,31 +10,28 @@ import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-revea
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 
-import type { ArtifactQuoteSnapshot } from "./artifact-quote-snapshot";
+type QuoteContent = Pick<ArtifactQuote, "blocks">;
 
 interface UseArtifactQuoteActionsArgs {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly artifactId: string;
-  readonly artifactKind: MarkdownArtifactKind;
+  readonly artifactKind: EpicArtifactKind;
 }
 
 export interface ArtifactQuoteActions {
   /** Quotes into an existing chat, then brings that chat forward. */
-  readonly quoteToChat: (
-    chatId: string,
-    snapshot: ArtifactQuoteSnapshot,
-  ) => void;
+  readonly quoteToChat: (chatId: string, snapshot: QuoteContent) => void;
   /**
    * Opens the New Conversation modal with the quote already in its composer.
    * Nothing is created until the user sends.
    */
-  readonly quoteToNewChat: (snapshot: ArtifactQuoteSnapshot) => void;
+  readonly quoteToNewChat: (snapshot: QuoteContent) => void;
 }
 
 /**
- * Sends a frozen artifact excerpt into a chat's composer draft and puts that
- * chat in front of the user. Never submits.
+ * Sends an artifact excerpt into a chat's composer draft and puts that chat
+ * in front of the user. Never submits.
  *
  * The artifact's title and status are read at send time from the open-epic
  * projection: the chip is a citation of the artifact as it is now, and the
@@ -51,7 +48,7 @@ export function useArtifactQuoteActions(
   const revealChat = useRevealChatInTab({ epicId, viewTabId });
 
   const buildQuote = useCallback(
-    (snapshot: ArtifactQuoteSnapshot): ArtifactQuote => {
+    (snapshot: QuoteContent): ArtifactQuote => {
       const artifacts = handle.store.getState().artifacts;
       const artifact = Object.hasOwn(artifacts.byId, artifactId)
         ? artifacts.byId[artifactId]
@@ -69,7 +66,7 @@ export function useArtifactQuoteActions(
   );
 
   const quoteToChat = useCallback(
-    (chatId: string, snapshot: ArtifactQuoteSnapshot) => {
+    (chatId: string, snapshot: QuoteContent) => {
       // Draft first: a composer that is not mounted yet reads this as its
       // initial content, and one that is already mounted syncs and focuses on
       // the store bump. Either way the quote is there before the tile lands.
@@ -80,7 +77,7 @@ export function useArtifactQuoteActions(
   );
 
   const quoteToNewChat = useCallback(
-    (snapshot: ArtifactQuoteSnapshot) => {
+    (snapshot: QuoteContent) => {
       appendArtifactQuoteToNewConversationDraft(buildQuote(snapshot));
       openNewConversationModal({
         epicId,

@@ -9,15 +9,19 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 export function useEpicChatStarter(
   epicId: string,
   ownerUserId: string | null,
+  originHostId: string | null,
   chatId: string,
 ): string | null {
   const handle = use(EpicSessionContext);
   const store =
     handle !== null && handle.epicId === epicId ? handle.store : null;
   const key =
-    ownerUserId === null || ownerUserId.length === 0
+    ownerUserId === null ||
+    ownerUserId.length === 0 ||
+    originHostId === null ||
+    originHostId.length === 0
       ? null
-      : chatRecordKey(ownerUserId, chatId);
+      : chatRecordKey(ownerUserId, originHostId, chatId);
   const subscribe = useCallback(
     (onChange: () => void) =>
       store === null ? () => undefined : store.subscribe(onChange),

@@ -183,7 +183,7 @@ export const SAMPLE_RESTORE: ChatRestoreContextValue = {
   revertFileChanges: sampleNoopAction,
 };
 
-/** The agent the real Active agents panel titles itself with, plus one child. */
+/** The agent the real Workers panel lists first, plus its one worker. */
 export const SAMPLE_SELF_AGENT: AgentRow = {
   id: SAMPLE_CHAT_ID,
   title: "Sample agent",
@@ -794,9 +794,7 @@ export const SAMPLE_MINIMAP_ITEMS: ReadonlyArray<ChatTurnMinimapItem> =
     level: 1,
     label: turn.prompt,
   }));
-export const SAMPLE_DOCK: ReadonlyArray<
-  Omit<ChatDockCompactChipModel, "hotspotRef">
-> = [
+export const SAMPLE_DOCK = [
   {
     section: "filesChanged",
     glyph: "filesChanged",
@@ -812,11 +810,11 @@ export const SAMPLE_DOCK: ReadonlyArray<
     section: "activeAgents",
     glyph: "activeAgents",
     working: true,
-    text: `${1 + SAMPLE_AGENT_DESCENDANTS.length}`,
+    text: `${SAMPLE_AGENT_DESCENDANTS.length}`,
     lineDeltas: null,
     awake: false,
-    label: "Sample: two active agents",
-    detail: "2 running",
+    label: "Sample: one worker",
+    detail: "1 working",
     pulseToken: null,
   },
   {
@@ -852,7 +850,7 @@ export const SAMPLE_DOCK: ReadonlyArray<
     detail: "2 sandboxes, 1 awake",
     pulseToken: null,
   },
-];
+] satisfies ReadonlyArray<Omit<ChatDockCompactChipModel, "hotspotRef">>;
 export function sampleNoop(): void {}
 
 /**

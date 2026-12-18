@@ -15,6 +15,7 @@ import {
   render,
   screen,
   waitFor,
+  waitForElementToBeRemoved,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -41,7 +42,10 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import {
   closeBotSettings,
   openBotSettings,
+  openUsageBotSettings,
+  useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -63,6 +67,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   beginBotLeaving,
+  endBotLeaving,
   useBotLeavingStore,
 } from "@/stores/task-bots/bot-leaving-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -70,8 +75,8 @@ import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/o
 /**
  * The bot settings dialog, on a host that supports the run-settings methods: a
  * bot has no memory, and its model is changed below the composer, so the dialog
- * reads and writes neither. Name, Description, Mascot, the bot's Channels and
- * who can message it are what it holds.
+ * reads and writes neither. Name, Description, Mascot, Skills, the bot's
+ * Channels and who can message it are what it holds.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -108,10 +113,10 @@ const NEW_CHAT_ID = "bot-settings-new-chat";
 const HOST_ID = mockLocalHostEntry.hostId;
 
 const MANIFEST = {
-  "epic.getChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
+  "epic.getChatRunSettings": { major: 4, minor: 2, supportedMajors: [4] },
   "epic.setChatAppearance": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.setChatDescription": { major: 1, minor: 0, supportedMajors: [1] },
-  "epic.updateChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
+  "epic.updateChatRunSettings": { major: 1, minor: 3, supportedMajors: [1] },
   "epic.renameChat": { major: 1, minor: 1, supportedMajors: [1] },
   "epic.deleteChat": { major: 1, minor: 2, supportedMajors: [1] },
   "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
@@ -178,6 +183,12 @@ interface Scenario {
   readonly failedArchives: ReadonlyArray<string>;
   /** What else the task's page draws beside the settings dialog. */
   readonly alongside: ReactNode;
+  readonly usageBot: ConnectorUsageBot | null;
+  readonly usageChatList: {
+    readonly snapshotLoaded: boolean;
+    readonly authoritative: boolean;
+    readonly failed: boolean;
+  } | null;
 }
 
 interface Mounted {
@@ -191,10 +202,15 @@ interface Mounted {
   /** The chat of each `epic.setChatArchived` the host received, in order. */
   readonly archives: string[];
   readonly store: OpenedStoreForTest["store"];
+  readonly viewTabId: string;
+  /** Ends this task's session and publishes `writeSessionEnded`. */
+  readonly endSession: () => void;
   /** Holds the host's answer to `epic.deleteChat` for `chatId`; calling the result lets it answer. */
   readonly hold: (chatId: string) => () => void;
   /** As `hold`, for the host's answer to `epic.setChatArchived`. */
   readonly holdArchive: (chatId: string) => () => void;
+  /** Resolves when the mock host receives this bot's archive request. */
+  readonly whenArchiveRequested: (chatId: string) => Promise<void>;
 }
 
 /** The task's chats and tree, as the projector would leave them. */
@@ -253,6 +269,18 @@ function mountScenario(scenario: Scenario): Mounted {
   const archives: string[] = [];
   const held = new Map<string, Promise<void>>();
   const heldArchives = new Map<string, Promise<void>>();
+  const archiveRequestWaiters = new Map<string, () => void>();
+  const archiveRequests = new Map<string, Promise<void>>();
+  for (const chat of chats) {
+    let notifyRequest: () => void = () => undefined;
+    archiveRequests.set(
+      chat.id,
+      new Promise<void>((resolve) => {
+        notifyRequest = resolve;
+      }),
+    );
+    archiveRequestWaiters.set(chat.id, notifyRequest);
+  }
   const record = <T,>(method: string, answer: T) => {
     return (request: unknown): T => {
       requested.push(method);
@@ -286,6 +314,7 @@ function mountScenario(scenario: Scenario): Mounted {
       "epic.setChatArchived": async (request) => {
         requested.push("epic.setChatArchived");
         archives.push(request.chatId);
+        archiveRequestWaiters.get(request.chatId)?.();
         await heldArchives.get(request.chatId);
         if (scenario.failedArchives.includes(request.chatId)) {
           throw new Error("The host refused the archive.");
@@ -328,8 +357,15 @@ function mountScenario(scenario: Scenario): Mounted {
       ? { ...withoutDescription, "epic.setChatDescription": describe }
       : withoutDescription,
   );
-  const epic = newEmptyEpicSession(TASK_ID, hostId);
+  const epic = newEmptyEpicSession(TASK_ID, hostId).handle;
   seedTask(epic.store, chats, scenario.notInTree);
+  if (scenario.usageChatList !== null) {
+    epic.store.setState({
+      snapshotLoaded: scenario.usageChatList.snapshotLoaded,
+      chatRecordListAuthoritative: scenario.usageChatList.authoritative,
+      chatRecordListFailed: scenario.usageChatList.failed,
+    });
+  }
   const viewTabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
   // The bot's chat platforms: none connected, so the Channels section adds
   // no field of its own to the ones these tests hold.
@@ -342,7 +378,11 @@ function mountScenario(scenario: Scenario): Mounted {
             value={spine.createRequester(mockLocalHostEntry)}
           >
             <EpicViewTabContext value={viewTabId}>
-              <BotSettingsDialogMount epicId={TASK_ID} />
+              <UsageAwareBotSettingsMount
+                epicId={TASK_ID}
+                tabId={viewTabId}
+                enabled={scenario.usageBot !== null}
+              />
               {scenario.alongside}
             </EpicViewTabContext>
           </EpicSessionHostClientContext>
@@ -351,7 +391,15 @@ function mountScenario(scenario: Scenario): Mounted {
     </QueryClientProvider>,
   );
   act(() => {
-    openBotSettings(TASK_ID, BOT_ID, null, null);
+    if (scenario.usageBot === null) {
+      openBotSettings(TASK_ID, BOT_ID, null, null);
+    } else {
+      openUsageBotSettings(
+        scenario.usageBot,
+        "channels",
+        document.createElement("button"),
+      );
+    }
   });
   return {
     requested,
@@ -360,9 +408,35 @@ function mountScenario(scenario: Scenario): Mounted {
     deletes,
     archives,
     store: epic.store,
+    viewTabId,
+    endSession: epic.dispose,
     hold: (chatId) => holdIn(held, chatId),
     holdArchive: (chatId) => holdIn(heldArchives, chatId),
+    whenArchiveRequested: (chatId) => {
+      const request = archiveRequests.get(chatId);
+      if (request === undefined)
+        throw new Error(`no archive request is expected for ${chatId}`);
+      return request;
+    },
   };
+}
+
+function UsageAwareBotSettingsMount(props: {
+  readonly enabled: boolean;
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
+  const active = useEpicCanvasStore(
+    (state) =>
+      state.activeTabId === props.tabId &&
+      state.openTabOrder.includes(props.tabId),
+  );
+  return (
+    <BotSettingsDialogMount
+      epicId={props.epicId}
+      usageActive={props.enabled ? active : undefined}
+    />
+  );
 }
 
 let viewerBefore: AuthContextMetadata | null = null;
@@ -381,6 +455,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   closeBotSettings();
+  act(() => useEpicCanvasStore.getState().closeTabsForEpics([TASK_ID]));
   __setAgentActivityStateForTests({}, "local", null);
   useBotLeavingStore.setState({ leaving: {} });
   useSelectionAuthorityStore.getState().reset();
@@ -401,28 +476,39 @@ describe("a bot's settings dialog, with no Memory field", () => {
     );
   });
 
-  it("holds Name, Description, Mascot, Channels and who can message the bot, in that order, and no other field", async () => {
+  it("keeps Profile fields in order and shows Channels connection and audience controls on their tab", async () => {
     // Signed in, so the Channels section draws.
     signIn(OWNER_ID);
     onTestFinished(signOut);
+    const user = userEvent.setup();
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
     const dialog = screen.getByRole("dialog");
-    await within(dialog).findAllByText("Not connected");
 
     // A field's heading is its label, or the caption above its controls.
-    const headings = Array.from(
+    const profileHeadings = Array.from(
       dialog.querySelectorAll('label[data-slot="label"], span[id].font-medium'),
     ).map((heading) => heading.textContent.trim());
-    expect(headings).toEqual([
+    expect(profileHeadings).toEqual([
       "Name",
       "Description",
       "Mascot",
-      "Channels",
-      "Who can message",
+      "Skills",
     ]);
-    expect(within(dialog).queryByText("Runs on")).toBeNull();
     expect(within(dialog).getByLabelText("Name")).toBeTruthy();
+    expect(within(dialog).queryByText("Runs on")).toBeNull();
+
+    await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
+    const channels = await within(dialog).findByRole("region", {
+      name: "Channels",
+    });
+    expect(
+      within(channels).getByRole("button", { name: "Connect Slack" }),
+    ).toBeTruthy();
+    expect(
+      within(channels).getByRole("combobox", { name: "Who can message" }),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("Runs on")).toBeNull();
   });
 
   it("enables Save at once, with no read to wait on", async () => {
@@ -479,6 +565,110 @@ describe("a bot's settings dialog, with no Memory field", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(mounted.requested).toContain("epic.setChatAppearance");
+  });
+});
+
+describe("usage bot edit promotion", () => {
+  const usageBot: ConnectorUsageBot = {
+    taskId: TASK_ID,
+    botOwnerKey: OWNER_ID,
+    botChatId: BOT_ID,
+    title: "Release helper",
+  };
+
+  it("waits for the authoritative chat list before promoting the exact bot", async () => {
+    const mounted = mountScenario(
+      scenarioOf([botChat({})], {
+        usageBot,
+        usageChatList: {
+          snapshotLoaded: true,
+          authoritative: false,
+          failed: false,
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage?.bot).toEqual(
+        usageBot,
+      );
+    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+
+    act(() => mounted.store.setState({ chatRecordListAuthoritative: true }));
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        taskId: TASK_ID,
+        botOwnerKey: OWNER_ID,
+        botChatId: BOT_ID,
+        usageTabId: mounted.viewTabId,
+      });
+    });
+    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    mounted.endSession();
+  });
+
+  it("clears a failed chat-list read", async () => {
+    const mounted = mountScenario(
+      scenarioOf([botChat({})], {
+        usageBot,
+        usageChatList: {
+          snapshotLoaded: true,
+          authoritative: false,
+          failed: true,
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    mounted.endSession();
+  });
+
+  it("clears a bot missing from an authoritative chat list", async () => {
+    const mounted = mountScenario(
+      scenarioOf([botChat({ id: SIBLING_ID, title: "Docs helper" })], {
+        usageBot,
+        usageChatList: {
+          snapshotLoaded: true,
+          authoritative: true,
+          failed: false,
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    mounted.endSession();
+  });
+
+  it("retires a pending usage edit when its tab leaves before the chat list loads", async () => {
+    const mounted = mountScenario(
+      scenarioOf([botChat({})], {
+        usageBot,
+        usageChatList: {
+          snapshotLoaded: false,
+          authoritative: false,
+          failed: false,
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage?.bot).toEqual(
+        usageBot,
+      );
+    });
+
+    act(() => useEpicCanvasStore.getState().closeTab(mounted.viewTabId));
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    mounted.endSession();
   });
 });
 
@@ -660,6 +850,8 @@ function scenarioOf(
     refusedDeletes: [],
     failedArchives: [],
     alongside: null,
+    usageBot: null,
+    usageChatList: null,
     ...rest,
   };
 }
@@ -686,7 +878,7 @@ describe("a bot's Archive bot", () => {
     });
   });
 
-  it("archives nothing, workers included, when the task's last bot is the one asked", async () => {
+  it("archives the task's only bot and its workers", async () => {
     const mounted = mountScenario(
       scenarioOf(
         [
@@ -701,13 +893,22 @@ describe("a bot's Archive bot", () => {
         {},
       ),
     );
+    const release = mounted.holdArchive(BOT_ID);
     await screen.findByRole("dialog");
 
     const archive = screen.getByRole("button", { name: "Archive bot" });
 
-    expect(archive.hasAttribute("disabled")).toBe(true);
+    expect(archive.hasAttribute("disabled")).toBe(false);
     fireEvent.click(archive);
-    expect(mounted.archives).toEqual([]);
+    const confirm = await screen.findByRole("dialog", {
+      name: "Archive Release helper?",
+    });
+    const archiveRequested = mounted.whenArchiveRequested(BOT_ID);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+    await archiveRequested;
+    release();
+    await waitForElementToBeRemoved(confirm);
+    expect(mounted.archives).toEqual([WORKER_ID, BOT_ID]);
   });
 });
 
@@ -825,7 +1026,6 @@ describe("a bot's Delete bot", () => {
             route: "relay-refused",
           },
         ],
-        savedPick: HOST_ID,
       });
     });
 
@@ -864,12 +1064,6 @@ describe("a bot's Delete bot", () => {
       note: "Delete bot: Someone else has a chat under this bot.",
     },
     {
-      why: "it is the task's only bot",
-      chats: [botChat({})],
-      notInTree: [] as string[],
-      note: "A task needs at least one bot.",
-    },
-    {
       why: "the bot has no row in the task's tree yet",
       chats: ownFamily,
       notInTree: [BOT_ID],
@@ -897,50 +1091,65 @@ describe("a bot's Delete bot", () => {
     expect(mounted.deletes).toEqual([]);
   });
 
-  it("turns Archive and Delete off, with the task's last-bot note, when the only other bot is a provisional stand-in", async () => {
-    const mounted = mountScenario(scenarioOf(ownFamily, {}));
-    act(() => {
-      mounted.store.setState((state) => ({
-        recordStandIns: {
-          ...state.recordStandIns,
-          provisionalChatSourceHosts: { [SIBLING_ID]: HOST_ID },
-        },
-      }));
-    });
-    await screen.findByRole("dialog");
+  it("deletes the task's only bot", async () => {
+    const mounted = mountScenario(scenarioOf([botChat({})], {}));
+    const confirm = await openDeleteConfirm();
 
-    const note = "A task needs at least one bot.";
-    expectDeleteBotOff(note);
-    const archive = screen.getByRole("button", { name: "Archive bot" });
-    expect(archive.hasAttribute("disabled")).toBe(true);
-    expect(archive.getAttribute("aria-describedby")).toBe(
-      screen.getByText(note).id,
-    );
-    fireEvent.click(archive);
-    expect(mounted.requested).toEqual([]);
+    expect(
+      within(confirm)
+        .getByRole("button", { name: "Delete" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+
+    await waitForElementToBeRemoved(confirm);
+    expect(mounted.deletes).toEqual([BOT_ID]);
   });
 
-  it("stops before the thread when the only other bot is archived while the worker's delete is in flight", async () => {
-    const mounted = mountScenario(scenarioOf(ownFamily, {}));
-    const { confirm, release } = await pressDeleteHolding(mounted, WORKER_ID);
-
-    act(() => {
-      mounted.store.setState((state) => ({
-        chats: {
-          ...state.chats,
-          byId: {
-            ...state.chats.byId,
-            [SIBLING_ID]: { ...state.chats.byId[SIBLING_ID], archivedAt: 1 },
-          },
-        },
-      }));
+  it("releases an archived bot when its task session ends before the archive arrives", async () => {
+    const first = mountScenario(scenarioOf([botChat({})], {}));
+    const releaseFirstArchive = first.holdArchive(BOT_ID);
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    const firstConfirm = await screen.findByRole("dialog", {
+      name: "Archive Release helper?",
     });
-    release();
-
-    expect((await within(confirm).findByRole("alert")).textContent).toBe(
-      "Deleted 1 of 3 agents; stopped at “Changelog thread”: “Release helper” is the task's last bot. A task needs at least one bot.",
+    const firstArchiveRequested = first.whenArchiveRequested(BOT_ID);
+    fireEvent.click(
+      within(firstConfirm).getByRole("button", { name: "Archive" }),
     );
-    expect(mounted.deletes).toEqual([WORKER_ID]);
+    await firstArchiveRequested;
+    releaseFirstArchive();
+    await waitForElementToBeRemoved(firstConfirm);
+
+    expect(useBotLeavingStore.getState().leaving).toEqual({
+      [`${TASK_ID}\u0000${BOT_ID}`]: "archive",
+    });
+    first.endSession();
+    expect(useBotLeavingStore.getState().leaving).toEqual({});
+
+    cleanup();
+    closeBotSettings();
+    const reopened = mountScenario(scenarioOf([botChat({})], {}));
+    await screen.findByRole("dialog");
+    expect(screen.queryByText("Delete bot: It is being archived.")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Delete bot" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    const secondConfirm = await screen.findByRole("dialog", {
+      name: "Archive Release helper?",
+    });
+    const secondArchiveRequested = reopened.whenArchiveRequested(BOT_ID);
+    fireEvent.click(
+      within(secondConfirm).getByRole("button", { name: "Archive" }),
+    );
+    await secondArchiveRequested;
+    await waitForElementToBeRemoved(secondConfirm);
+    expect(reopened.archives).toEqual([BOT_ID]);
   });
 
   it.each([
@@ -1053,48 +1262,13 @@ describe("a bot's Delete bot", () => {
     });
   });
 
-  describe("while another bot's delete is running", () => {
+  describe("when a bot is already leaving", () => {
     const pair = [
       botChat({}),
       botChat({ id: SIBLING_ID, title: "Docs helper" }),
     ];
 
-    it("turns the other bot's Archive off, and its settings say the task needs a bot", async () => {
-      const mounted = mountScenario(scenarioOf(pair, {}));
-      const { release } = await pressDeleteHolding(mounted, BOT_ID);
-
-      act(() => {
-        closeBotSettings();
-      });
-      act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID, null, null);
-      });
-      await screen.findByRole("dialog");
-
-      expectDeleteBotOff("A task needs at least one bot.");
-      const archive = screen.getByRole("button", { name: "Archive bot" });
-      expect(archive.hasAttribute("disabled")).toBe(true);
-      expect(archive.getAttribute("aria-describedby")).toBe(
-        screen.getByText("A task needs at least one bot.").id,
-      );
-      fireEvent.click(archive);
-      release();
-
-      await waitFor(() => {
-        expect(mounted.deletes).toEqual([BOT_ID]);
-      });
-      // The bot stays recorded as leaving until the task no longer lists it.
-      act(() => {
-        seedTask(mounted.store, [pair[1]], []);
-      });
-      await waitFor(() => {
-        expect(useBotLeavingStore.getState().leaving).toEqual({});
-      });
-      expect(mounted.deletes).toEqual([BOT_ID]);
-      expect(mounted.archives).toEqual([]);
-    });
-
-    it("refuses an Archive already open when the delete starts, and archives nothing", async () => {
+    it("refuses an Archive confirmation when that same bot starts deleting", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       act(() => {
         closeBotSettings();
@@ -1110,7 +1284,7 @@ describe("a bot's Delete bot", () => {
 
       // Before the form redraws: the press itself has to ask again.
       act(() => {
-        beginBotLeaving(TASK_ID, BOT_ID, "delete");
+        beginBotLeaving(TASK_ID, SIBLING_ID, "delete");
         fireEvent.click(
           within(confirm).getByRole("button", { name: "Archive" }),
         );
@@ -1118,13 +1292,17 @@ describe("a bot's Delete bot", () => {
 
       expect(
         await screen.findByText(
-          "A task needs at least one bot. Docs helper stays.",
+          "Docs helper is already being deleted or archived.",
         ),
       ).toBeTruthy();
       expect(mounted.archives).toEqual([]);
+      endBotLeaving(TASK_ID, SIBLING_ID);
+      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      await waitForElementToBeRemoved(confirm);
+      expect(mounted.archives).toEqual([SIBLING_ID]);
     });
 
-    it("archives the other bot when no delete is running, which is what the refusals above withhold", async () => {
+    it("allows an independent bot to archive", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       act(() => {
         closeBotSettings();
@@ -1179,21 +1357,17 @@ describe("a bot's Delete bot", () => {
       });
     };
 
-    function expectOtherBotLeftAlone(mounted: Mounted): void {
-      const note = "A task needs at least one bot.";
-      expectDeleteBotOff(note);
+    function expectOtherBotAvailable(): void {
+      expect(
+        screen
+          .getByRole("button", { name: "Delete bot" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
       const archive = screen.getByRole("button", { name: "Archive bot" });
-      expect(archive.hasAttribute("disabled")).toBe(true);
-      expect(archive.getAttribute("aria-describedby")).toBe(
-        screen.getByText(note).id,
-      );
-      fireEvent.click(archive);
-      fireEvent.click(screen.getByRole("button", { name: "Delete bot" }));
-      expect(mounted.deletes).toEqual([]);
-      expect(mounted.archives).toEqual([SIBLING_ID]);
+      expect(archive.hasAttribute("disabled")).toBe(false);
     }
 
-    it("leaves the other bot neither deletable nor archivable while the archive is in flight, and after it lands", async () => {
+    it("keeps another bot available while this bot is being archived", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       const release = mounted.holdArchive(SIBLING_ID);
       openSettingsOf(SIBLING_ID);
@@ -1204,7 +1378,7 @@ describe("a bot's Delete bot", () => {
 
       openSettingsOf(BOT_ID);
       await screen.findByRole("dialog");
-      expectOtherBotLeftAlone(mounted);
+      expectOtherBotAvailable();
 
       release();
       projectArchived(mounted);
@@ -1212,8 +1386,7 @@ describe("a bot's Delete bot", () => {
       await waitFor(() => {
         expect(useBotLeavingStore.getState().leaving).toEqual({});
       });
-      // Still the last bot, now because the other one is archived.
-      expectOtherBotLeftAlone(mounted);
+      expectOtherBotAvailable();
     });
 
     it("keeps the archived bot recorded as leaving until the task shows it archived", async () => {
@@ -1234,7 +1407,7 @@ describe("a bot's Delete bot", () => {
       });
       openSettingsOf(BOT_ID);
       await screen.findByRole("dialog");
-      expectOtherBotLeftAlone(mounted);
+      expectOtherBotAvailable();
 
       projectArchived(mounted);
 
@@ -1243,10 +1416,9 @@ describe("a bot's Delete bot", () => {
       });
     });
 
-    it("ends the record at once when the host fails the archive, and the other bot can be deleted again", async () => {
-      const mounted = mountScenario(
-        scenarioOf(pair, { failedArchives: [SIBLING_ID] }),
-      );
+    it("releases the same bot after the host fails its archive", async () => {
+      const failedArchives = [SIBLING_ID];
+      const mounted = mountScenario(scenarioOf(pair, { failedArchives }));
       const release = mounted.holdArchive(SIBLING_ID);
       openSettingsOf(SIBLING_ID);
       const confirm = await archiveDocsHelper();
@@ -1263,18 +1435,18 @@ describe("a bot's Delete bot", () => {
         "Couldn't archive Docs helper. Docs helper stays. Try again.",
       );
       expect(useBotLeavingStore.getState().leaving).toEqual({});
-      openSettingsOf(BOT_ID);
+      failedArchives.length = 0;
+      openSettingsOf(SIBLING_ID);
       await screen.findByRole("dialog");
-      expect(
-        screen
-          .getByRole("button", { name: "Delete bot" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
-      expect(
-        screen
-          .getByRole("button", { name: "Archive bot" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+      const retryConfirm = await screen.findByRole("dialog", {
+        name: "Archive Docs helper?",
+      });
+      fireEvent.click(
+        within(retryConfirm).getByRole("button", { name: "Archive" }),
+      );
+      await waitForElementToBeRemoved(retryConfirm);
+      expect(mounted.archives).toEqual([SIBLING_ID, SIBLING_ID]);
     });
 
     it("refuses an Archive when another bot came to sit under the bot after the confirm opened, and stops and archives nothing", async () => {
@@ -1294,6 +1466,10 @@ describe("a bot's Delete bot", () => {
         "Another bot is under this one. Release helper stays.",
       );
       expect(mounted.requested).toEqual([]);
+      act(() => seedTask(mounted.store, pair, []));
+      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      await waitForElementToBeRemoved(confirm);
+      expect(mounted.archives).toEqual([BOT_ID]);
     });
 
     it("keeps a bot deleted under a thread recorded as leaving when the run stops at the thread, until the task drops it", async () => {
@@ -1355,14 +1531,9 @@ describe("a bot's Delete bot", () => {
         [leavingKey]: "delete",
       });
 
-      openSettingsOf(SIBLING_ID);
-      const note = await screen.findByText("A task needs at least one bot.");
-      for (const name of ["Delete bot", "Archive bot"]) {
-        const button = screen.getByRole("button", { name, hidden: true });
-        expect(button.hasAttribute("disabled")).toBe(true);
-        expect(button.getAttribute("aria-describedby")).toBe(note.id);
-        fireEvent.click(button);
-      }
+      openSettingsOf(BOT_ID);
+      await screen.findByRole("dialog");
+      expectDeleteBotOff("Delete bot: It is being deleted.");
       expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
       expect(mounted.archives).toEqual([]);
 

@@ -183,10 +183,6 @@ export interface EpicRuntimeWorkerCore {
   cancelAttachmentAwait(awaitId: number): boolean;
   /** The chat creations held open now, for a session swap to carry. */
   readPendingChatCreations(): readonly unknown[];
-  /** The root replica's encoded state, for a transfer into another session. */
-  encodeRootState(): Promise<Uint8Array>;
-  /** Take a root state in. `applied` is a data-loss guard, never optimistic. */
-  applyRootUpdate(update: Uint8Array, asLocalEdit: boolean): Promise<boolean>;
   dispose(): void;
 }
 
@@ -348,7 +344,6 @@ export function startEpicRuntimeWorkerHost(
   let currentUserId: string | null = null;
   let viewerEpoch = 0;
   let externalFactsEpoch: number | null = null;
-  let taskAttemptId: string | undefined;
   let stopped = false;
   // A repeated prepare can arrive while equality still awaits coverage, or
   // after its answer was lost. Both deliveries share the original ruling.
@@ -589,25 +584,6 @@ export function startEpicRuntimeWorkerHost(
       const creations = core === null ? [] : core.readPendingChatCreations();
       return Promise.resolve({ value: { creations }, transfer: NO_TRANSFER });
     },
-    "root/encode": async () => {
-      // Empty bytes without a core, and the caller's `applied` guard is what
-      // makes that safe: an empty update applies as nothing rather than as a
-      // document, and the transfer site checks the answer before retiring the
-      // source.
-      const update =
-        core === null ? new Uint8Array() : await core.encodeRootState();
-      const encoded = takeBytesForTransfer(update);
-      return { value: { update: encoded.bytes }, transfer: encoded.transfer };
-    },
-    "root/apply": async (request) => {
-      // FALSE without a core. A `true` here would tell a retention decision
-      // the edits are safely in the replacement when nothing received them.
-      const applied =
-        core === null
-          ? false
-          : await core.applyRootUpdate(request.update, request.asLocalEdit);
-      return { value: { applied }, transfer: NO_TRANSFER };
-    },
     "command/adopt-replacement": (request) =>
       Promise.resolve({
         value: { accepted: core?.adoptReplacementWrites(request) ?? false },
@@ -731,12 +707,7 @@ export function startEpicRuntimeWorkerHost(
         return;
       }
       case "stream/frame": {
-        taskAttemptId = event.taskAttemptId;
-        try {
-          streams.deliverFrame(event.frame);
-        } finally {
-          taskAttemptId = undefined;
-        }
+        streams.deliverFrame(event.frame);
         return;
       }
       case "stream/session-version": {
@@ -750,14 +721,7 @@ export function startEpicRuntimeWorkerHost(
         return;
       }
       case "stream/status": {
-        streams.deliverStatus(
-          event.status.streamId,
-          event.status.status,
-          event.status.reason,
-          event.status.retryCause,
-          event.status.continuity,
-          event.status.openRequestSent,
-        );
+        streams.deliverStatus(event.status);
         return;
       }
       case "stream/manifest": {
@@ -901,16 +865,7 @@ export function startEpicRuntimeWorkerHost(
           revision: projectionRevision,
           value:
             typeof value === "object" && value !== null
-              ? {
-                  ...value,
-                  externalFactsEpoch,
-                  ...(taskAttemptId
-                    ? { taskSourceAttemptId: taskAttemptId }
-                    : {}),
-                  ...(taskAttemptId && "taskOpeningRevision" in value
-                    ? { taskAttemptId }
-                    : {}),
-                }
+              ? { ...value, externalFactsEpoch }
               : value,
         },
         NO_TRANSFER,

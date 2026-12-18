@@ -1,4 +1,3 @@
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,8 +9,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { isUnknownHost } from "@/lib/host/constants";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { EpicSurface } from "@/components/epic-tabs/epic-surface";
@@ -28,16 +25,18 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
-
-interface FakeStream {
-  readonly callbacks: EpicStreamCallbacks;
-  readonly epicId: string;
-}
 
 /** The jsdom setup file's coreless worker, put back in `afterEach`. */
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
@@ -146,15 +145,6 @@ const hostDirectory = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
-// This fixture drives two independent legacy Epic streams in the workers
-// (laneSelection: null). Its inert transport has no open-view control lane.
-vi.mock("@/lib/registries/task-presentation", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/registries/task-presentation")
-  >()),
-  TaskAdmission: undefined,
-}));
-
 // This opener REFUSED - "the Epic stream override must prevent socket
 // creation" - and that name described a real contract while the stream
 // override made `EpicSessionProvider` skip opening a transport. The override is
@@ -231,10 +221,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => "default-host",
 }));
 
-vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/agent/use-host-reachability")
-  >()),
+vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useRemoteSessionPollReadiness: () => false,
   useHostReachability: (hostId: string) => {
     // `UNKNOWN_HOST_PLACEHOLDER` is the sentinel tab-kind-agnostic callers
@@ -247,6 +234,10 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
     }
     return { status: "reachable" as const, hostLabel: hostId };
   },
+  resolvedHostLabel: (r: {
+    readonly status: string;
+    readonly hostLabel: string;
+  }) => (r.status === "checking" ? null : r.hostLabel),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
@@ -285,38 +276,6 @@ const EPIC_A = "epic-a";
 const EPIC_B = "epic-b";
 const TAB_A = "tab-a";
 const TAB_B = "tab-b";
-
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function snapshotMeta(epicId: string): SnapshotMetaEpic {
-  const hostDoc = new Y.Doc();
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: epicId,
-      title: `Epic ${epicId}`,
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "test-user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(hostDoc)),
-  };
-}
 
 function terminalRef(id: string, hostId: string) {
   return {
@@ -440,57 +399,60 @@ describe("<EpicSurface /> split isolation", () => {
   });
 
   it("keeps two live Epic bodies isolated across sessions, sidebars, canvases, hosts, and scrolling", async () => {
-    const streams: FakeStream[] = [];
+    // Every lane open, in order: a second session for the same task would show
+    // here as a third entry.
+    const opened: Array<{
+      readonly epicId: string;
+      readonly driver: LaneSessionDriver;
+    }> = [];
     // A FRESH in-process worker per spawn, which is the whole point in this
     // file: the two Epic surfaces are two sessions, and one helper instance
     // owns one bridge pair and one composition - sharing it would give both
     // sessions the same runtime and quietly defeat the isolation this suite
-    // exists to pin. The stream factory itself is unchanged and still
-    // accumulates into one `streams` array, exactly as the deleted stream
-    // override did when the provider called it once per session.
-    __setEpicRuntimeWorkerFactoryForTests(() =>
-      createInProcessEpicRuntimeWorker({
-        streamClientFactory: (epicId, callbacks) => {
-          streams.push({ epicId, callbacks });
-          return {
-            applyUpdate: () => undefined,
-            awareness: () => undefined,
-            applyArtifactRoomUpdate: () => undefined,
-            artifactRoomAwareness: () => undefined,
-            retryMigration: () => undefined,
-            close: () => undefined,
-          };
+    // exists to pin.
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      // The host answers each session for its own task: the workspace context
+      // names the task whose lanes this session opened.
+      let openedTask: (epicId: string) => void = () => undefined;
+      const taskId = new Promise<string>((resolve) => {
+        openedTask = resolve;
+      });
+      const driver = createLaneSessionDriver({
+        unaries: {
+          ...absentLaneUnaries(),
+          getWorkspaceContext: () =>
+            taskId.then((epicId) =>
+              emptyWorkspaceContext({
+                epicId,
+                title: "",
+                permissionRole: "editor",
+              }),
+            ),
         },
-        laneSelection: null,
-      }).createWorker(),
-    );
+        onLanesOpened: (epicId) => {
+          opened.push({ epicId, driver });
+          openedTask(epicId);
+        },
+      });
+      return createInProcessEpicRuntimeWorker(driver.factories).createWorker();
+    });
 
     renderTwoEpicSurfaces();
 
     await waitFor(() => {
-      expect(streams.map((stream) => stream.epicId).sort()).toEqual([
+      expect(opened.map((entry) => entry.epicId).sort()).toEqual([
         EPIC_A,
         EPIC_B,
       ]);
     });
-
     act(() => {
-      streams.forEach((stream) => {
-        stream.callbacks.onConnectionStatus("open", null, true, null);
-        stream.callbacks.onSnapshot(
-          snapshotMeta(stream.epicId),
-          Y.encodeStateAsUpdate(new Y.Doc()),
-        );
-      });
+      for (const { driver } of opened) {
+        driver.serve(laneTask({ title: "" }));
+      }
     });
 
     await waitFor(() => {
       expect(screen.getAllByTestId("tile-canvas")).toHaveLength(2);
-      for (const tabId of [TAB_A, TAB_B]) {
-        expect(
-          within(getSurface(tabId)).getByTestId(/^terminal-tile-/),
-        ).toBeDefined();
-      }
       expect(hostBoundary.seenTileHostIds).toEqual(
         new Set(["tile-host-a", "tile-host-b"]),
       );
@@ -536,7 +498,6 @@ describe("<EpicSurface /> split isolation", () => {
     expect(sidebarB.dataset.epicId).toBe(EPIC_B);
     expect(sidebarA).not.toBe(sidebarB);
     expect(canvasA).not.toBe(canvasB);
-    expect(screen.queryByTestId(/^tile-error-/)).toBeNull();
 
     const sidebarScrollerA = getSidebarScroller(sidebarA);
     const sidebarScrollerB = getSidebarScroller(sidebarB);

@@ -208,19 +208,15 @@ import {
   EMPTY_CLI_CONFIG,
   type CliConfig,
   type EnvOverrideValue,
-  type VisualizationConfig,
 } from "../schema";
 import {
   addShell,
   deleteEnvOverride,
   readCliConfig,
-  readVisualizationConfig,
   removeShell,
   resetShell,
   revertShellArgs,
   setAgentBrowserAccess,
-  setAgentPages,
-  setAgentRolesEnabled,
   setAgentWorktreeCreatePolicy,
   setCatalogProbeTimeoutOverride,
   setCatalogProbeTimeoutSeconds,
@@ -421,10 +417,7 @@ describe("concurrent config writers", () => {
       readonly name: string;
       readonly interloper: "env" | "logs";
       readonly run: () => Promise<unknown>;
-      readonly check: (
-        config: CliConfig,
-        visualization: VisualizationConfig,
-      ) => void;
+      readonly check: (config: CliConfig) => void;
     }
 
     const rows: readonly SetterRow[] = [
@@ -483,14 +476,6 @@ describe("concurrent config writers", () => {
         },
       },
       {
-        name: "setAgentRolesEnabled",
-        interloper: "env",
-        run: () => setAgentRolesEnabled(true),
-        check: (config) => {
-          expect(config.features.agentRoles).toBe(true);
-        },
-      },
-      {
         name: "setAgentBrowserAccess",
         interloper: "env",
         run: () => setAgentBrowserAccess(false),
@@ -504,16 +489,6 @@ describe("concurrent config writers", () => {
         run: () => setAgentWorktreeCreatePolicy("never"),
         check: (config) => {
           expect(config.worktrees.agentCreate).toBe("never");
-        },
-      },
-      {
-        name: "setAgentPages",
-        interloper: "env",
-        run: () => setAgentPages(false),
-        // `visualization` is not a modelled block, so read it the way the
-        // product does.
-        check: (_config, visualization) => {
-          expect(visualization.agentPages).toBe(false);
         },
       },
       {
@@ -561,7 +536,7 @@ describe("concurrent config writers", () => {
       );
 
       const config = await readCliConfig();
-      row.check(config, await readVisualizationConfig());
+      row.check(config);
       expect(config.envOverrides.SEED_KEY).toBe("s");
       if (row.interloper === "env") {
         expect(config.envOverrides.LOST_ENV_KEY).toBe("v");

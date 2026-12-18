@@ -43,13 +43,13 @@ import {
 } from "@/lib/registries/epic-session-controller";
 import {
   defaultTestEpicSessionEnvironment,
-  deliverTestLegacyEpicSnapshot,
+  serveTestLaneEpicTask,
   installTestEpicSessionEnvironment,
-  installTestLegacyEpicStreamFactory,
+  installTestLaneEpicSessions,
   openTestEpicTab,
-  type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import {
   assertPoolTaskLanes,
   COMPLETE_TEST_LANE_MANIFEST,
@@ -257,14 +257,14 @@ async function renderRoute(
 }
 
 function publishComputerSession(
-  streams: ControlledTestEpicStream[],
+  sessions: LaneSessionDriver[],
   controller: EpicSessionController,
 ): Promise<void> {
   return waitFor(() => {
-    expect(streams).toHaveLength(1);
+    expect(sessions).toHaveLength(1);
   }).then(() => {
-    const stream = streams[0];
-    act(() => deliverTestLegacyEpicSnapshot(stream, "room-route-fixture"));
+    const session = sessions[0];
+    act(() => serveTestLaneEpicTask(session));
     return waitFor(() => {
       const snapshot = controller.readTabSnapshot(EPIC_ID, TAB_ID);
       expect(snapshot.presentation).toMatchObject({
@@ -332,27 +332,14 @@ describe("EpicRoute with the real session controller", () => {
     });
     installControllerEnvironment(harness.runtime, queryClient);
     const controller = getEpicSessionController();
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: COMPUTER_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      savedPick: COMPUTER_HOST_ID,
-      readyComputers: [COMPUTER_HOST_ID],
-    });
-    authority.connectComputer(COMPUTER_HOST_ID);
-    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
-    const computerStreams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(computerStreams);
+    const authority = serveComputer(COMPUTER_HOST_ID);
+    const computerSessions: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(computerSessions);
     act(() => {
       openTestEpicTab(TAB_ID, EPIC_ID, "Fixture tab");
       controller.attachSurface(EPIC_ID, TAB_ID);
     });
-    await publishComputerSession(computerStreams, controller);
+    await publishComputerSession(computerSessions, controller);
     const outgoing = controller.readTabSnapshot(EPIC_ID, TAB_ID);
     const outgoingHandle = outgoing.handle;
     if (outgoingHandle === null) throw new Error("expected computer handle");
@@ -451,27 +438,14 @@ describe("EpicRoute with the real session controller", () => {
     });
     installControllerEnvironment(harness.runtime, queryClient);
     const controller = getEpicSessionController();
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: COMPUTER_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      savedPick: COMPUTER_HOST_ID,
-      readyComputers: [COMPUTER_HOST_ID],
-    });
-    authority.connectComputer(COMPUTER_HOST_ID);
-    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
-    const computerStreams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(computerStreams);
+    const authority = serveComputer(COMPUTER_HOST_ID);
+    const computerSessions: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(computerSessions);
     act(() => {
       openTestEpicTab(TAB_ID, EPIC_ID, "Fixture tab");
       controller.attachSurface(EPIC_ID, TAB_ID);
     });
-    await publishComputerSession(computerStreams, controller);
+    await publishComputerSession(computerSessions, controller);
     const outgoing = controller.readTabSnapshot(EPIC_ID, TAB_ID);
     if (outgoing.handle === null) throw new Error("expected computer handle");
 
@@ -572,35 +546,23 @@ describe("EpicRoute with the real session controller", () => {
     });
     installControllerEnvironment(harness.runtime, queryClient);
     const controller = getEpicSessionController();
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: COMPUTER_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      savedPick: COMPUTER_HOST_ID,
-      readyComputers: [COMPUTER_HOST_ID],
-    });
-    authority.connectComputer(COMPUTER_HOST_ID);
-    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
-    const streams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(streams);
+    serveComputer(COMPUTER_HOST_ID);
+    const sessions: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(sessions);
     act(() => {
       openTestEpicTab(TAB_ID, EPIC_ID, "Fixture tab");
       controller.attachSurface(EPIC_ID, TAB_ID);
     });
-    await publishComputerSession(streams, controller);
+    await publishComputerSession(sessions, controller);
     const accepted = controller.readTabSnapshot(EPIC_ID, TAB_ID);
     const requester = accepted.sessionHostClient;
     if (accepted.handle === null || requester === null) {
       throw new Error("expected the controller's accepted computer session");
     }
     expect(requester.getActiveHostId()).toBeNull();
+    // The served task states it is durable in the cloud, so no local claim.
     const homeBeforeRow = readSessionLocalHome(accepted.handle);
-    expect(homeBeforeRow).toBe("unstated");
+    expect(homeBeforeRow).toBe("no-local-claim");
 
     await renderRoute(harness.binding, queryClient);
     expect(harness.messenger.calls).toHaveLength(0);

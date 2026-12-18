@@ -15,10 +15,8 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
  * A Providers deep link that names a computer (a chat banner's Sign in, the
  * model picker's account link) belongs to that computer's own configuration.
  * Settings first moves its Environment pick there through the Settings host
- * entry, as choosing it in the Environment dropdown would, and only the page
- * that results takes the rest of the link: that computer's rail, or the cloud
- * page's provider rail (`TeamProviders`), which handles eligible Team sign-ins
- * and spends other links. A link naming no
+ * entry, as choosing it in the Environment dropdown would. Only then can the
+ * selected source consume the provider and sign-in intent. A link naming no
  * computer that comes with a Settings host entry of its own (Usage's Manage
  * provider carries the computer it shows) waits for that entry the same way.
  */

@@ -1,4 +1,3 @@
-import { withTaskInput, type ChatAnchor } from "@/lib/perf/task-open";
 // Notification payload contract consumed by `NotificationFocusBridge`.
 //
 // Payloads travel from the runner (desktop / mobile) as `unknown`. The GUI
@@ -23,6 +22,7 @@ import {
 import { ensureSettingsTab } from "@/lib/commands/actions/open-system-tab";
 import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
+import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
@@ -38,7 +38,6 @@ import {
   makeBrowserSessionTileRef,
 } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import {
-  chatTranscriptEventRowId,
   type ChatTranscriptJumpTarget,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -46,6 +45,7 @@ import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-vi
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 export type NotificationPayloadKind =
@@ -58,7 +58,8 @@ export type NotificationPayloadKind =
   | "chat"
   | "terminal"
   | "browserSession"
-  | "hostSurface";
+  | "hostSurface"
+  | "a2aReviewQueue";
 
 export interface SessionNotificationPayload {
   readonly kind: "session";
@@ -116,6 +117,26 @@ export interface ChatNotificationPayload {
   /** Explicit current-state navigation. Final Done always supersedes an older
    * occurrence anchor and opens at the live end of the transcript. */
   readonly scrollToEnd?: true;
+  /**
+   * What `chatId` names, when the row says so (a review decision does):
+   * `chat` for certain, so a same-id terminal tile is stale and never stands
+   * in for it; `terminal` for a terminal agent, which may have become a chat
+   * under the same id, routed by {@link routeTerminalAgentNotification} and
+   * never to a chat tile for an id no chat holds. Absent on every other row.
+   */
+  readonly surface?: "chat" | "terminal";
+}
+
+/**
+ * A team environment's review queue, where its current admins decide the
+ * screened messages held for them: the grouped pending-review notice. It
+ * opens on the host serving the window, the person's own (`openA2aReviewQueue`
+ * with `hostId: null`): the notice comes from the cloud and names no host, and
+ * the queue rechecks admin rights itself.
+ */
+export interface A2aReviewQueueNotificationPayload {
+  readonly kind: "a2aReviewQueue";
+  readonly environmentId: string;
 }
 
 export interface TerminalNotificationPayload {
@@ -194,7 +215,8 @@ export type NotificationPayload =
   | ChatNotificationPayload
   | TerminalNotificationPayload
   | BrowserSessionNotificationPayload
-  | HostSurfaceNotificationPayload;
+  | HostSurfaceNotificationPayload
+  | A2aReviewQueueNotificationPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -250,6 +272,32 @@ function parseChatPayload(
   }
   const chatId = readString(value.chatId);
   const hostId = readString(value.hostId);
+  return {
+    kind: "chat",
+    epicId,
+    chatId: chatId === null ? undefined : chatId,
+    ...(hostId === null ? {} : { hostId }),
+    ...parseChatTranscriptAnchor(value),
+    ...parseChatSurface(value.surface),
+  };
+}
+
+function parseChatSurface(
+  value: unknown,
+): Pick<ChatNotificationPayload, "surface"> {
+  return value === "chat" || value === "terminal" ? { surface: value } : {};
+}
+
+/**
+ * Where a chat row opens its transcript: a person's reply, the live end for a
+ * final Done, or else the occurrence's own message or event.
+ */
+function parseChatTranscriptAnchor(
+  value: Record<string, unknown>,
+): Pick<
+  ChatNotificationPayload,
+  "personReply" | "messageId" | "eventId" | "scrollToEnd"
+> {
   const messageId = readString(value.messageId);
   const eventId = readString(value.eventId);
   const reply =
@@ -263,10 +311,6 @@ function parseChatPayload(
     value.backgroundWorkRunning !== true;
   const includeTranscriptAnchor = !scrollToEnd;
   return {
-    kind: "chat",
-    epicId,
-    chatId: chatId === null ? undefined : chatId,
-    ...(hostId === null ? {} : { hostId }),
     ...(reply === null
       ? {}
       : { personReply: blockId === null ? {} : { blockId } }),
@@ -275,6 +319,15 @@ function parseChatPayload(
     eventId: includeTranscriptAnchor && eventId !== null ? eventId : undefined,
     ...(scrollToEnd ? { scrollToEnd: true as const } : {}),
   };
+}
+
+function parseA2aReviewQueuePayload(
+  value: Record<string, unknown>,
+): A2aReviewQueueNotificationPayload | null {
+  const environmentId = readString(value.environmentId);
+  return environmentId === null
+    ? null
+    : { kind: "a2aReviewQueue", environmentId };
 }
 
 function parseTerminalPayload(
@@ -470,6 +523,8 @@ export function parseNotificationPayload(
     case "feedback_draft":
     case "feedbackDraft":
       return parseFeedbackDraftPayload(value);
+    case "a2aReviewQueue":
+      return parseA2aReviewQueuePayload(value);
     default:
       return null;
   }
@@ -524,6 +579,7 @@ export function isNotificationPayloadRoutable(
     case "terminal":
     case "browserSession":
     case "hostSurface":
+    case "a2aReviewQueue":
       return true;
     case "approval":
       return payload.epicId !== undefined && payload.chatId !== undefined;
@@ -572,63 +628,6 @@ export function routeNotificationForHost(
   receivedAt: number,
   context: NotificationHostRouteContext,
 ): boolean {
-  const jump =
-    payload.kind === "chat" ? chatNotificationTranscriptTarget(payload) : null;
-  return withTaskInput(
-    "notification",
-    notificationDestination(payload, context.originHostId),
-    openingAnchor(payload, jump),
-    () => routePayload(navigate, payload, receivedAt, context),
-  );
-}
-
-function notificationDestination(
-  payload: NotificationPayload,
-  originHostId: string | null,
-) {
-  if (payload.kind === "terminal")
-    return { id: payload.terminalId, hostId: originHostId ?? undefined };
-  if (payload.kind === "browserSession")
-    return {
-      id: browserSessionTileId(payload),
-      hostId: originHostId ?? undefined,
-    };
-  if (!("chatId" in payload) || payload.chatId === undefined) return undefined;
-  const hostId =
-    payload.kind === "chat" ? (payload.hostId ?? originHostId) : originHostId;
-  return { id: payload.chatId, hostId: hostId ?? undefined };
-}
-
-function openingAnchor(
-  payload: NotificationPayload,
-  jump: ChatTranscriptJumpTarget | null,
-): ChatAnchor | undefined {
-  if (payload.kind === "feedbackDraft")
-    return { kind: "block", id: payload.blockId };
-  if (payload.kind === "interview" && payload.interviewBlockId !== undefined)
-    return { kind: "block", id: payload.interviewBlockId };
-  if (payload.kind === "approval" && payload.approvalId !== undefined)
-    return { kind: "block", id: payload.approvalId };
-  switch (jump?.kind) {
-    case "block":
-      return { kind: "block", id: jump.blockId };
-    case "message":
-      return { kind: "message", id: jump.messageId };
-    case "event":
-      return { kind: "event", id: chatTranscriptEventRowId(jump.eventId) };
-    case "end":
-      return jump;
-    default:
-      return undefined;
-  }
-}
-
-function routePayload(
-  navigate: NotificationNavigate,
-  payload: NotificationPayload,
-  receivedAt: number,
-  context: NotificationHostRouteContext,
-): boolean {
   const { originHostId, effectiveHostId } = context;
   switch (payload.kind) {
     case "epic":
@@ -660,29 +659,7 @@ function routePayload(
         originHostId,
       );
     case "approval":
-      if (payload.epicId === undefined || payload.chatId === undefined) {
-        return false;
-      }
-      return routeEpicChatNotification(
-        navigate,
-        {
-          kind: "chat",
-          epicId: payload.epicId,
-          chatId: payload.chatId,
-          messageId: undefined,
-          eventId: undefined,
-        },
-        receivedAt,
-        {
-          targetHostId: originHostId,
-          effectiveHostId,
-          transcriptTarget:
-            payload.approvalId === undefined
-              ? null
-              : { kind: "approval", approvalId: payload.approvalId },
-          requiresTargetHost: true,
-        },
-      );
+      return routeApprovalNotification(navigate, payload, receivedAt, context);
     case "interview":
       return routeEpicChatNotification(
         navigate,
@@ -702,6 +679,7 @@ function routePayload(
               ? null
               : { kind: "block", blockId: payload.interviewBlockId },
           requiresTargetHost: true,
+          confirmedChat: false,
         },
       );
     // The draft's card is the block itself: open the chat, scroll to it and
@@ -722,6 +700,7 @@ function routePayload(
           effectiveHostId,
           transcriptTarget: { kind: "block", blockId: payload.blockId },
           requiresTargetHost: true,
+          confirmedChat: false,
         },
       );
     case "artifact": {
@@ -747,9 +726,52 @@ function routePayload(
     case "hostSurface":
       routeHostSurfaceNotification(navigate, payload);
       return true;
+    // Opens over whatever the window shows; it navigates nowhere.
+    case "a2aReviewQueue":
+      openA2aReviewQueue({
+        hostId: null,
+        environmentId: payload.environmentId,
+      });
+      return true;
     case "session":
       return false;
   }
+}
+
+/**
+ * An approval prompt: its chat on the feed's origin host, the only host that
+ * can answer it, scrolled to the approval. `false` for a row naming no chat.
+ */
+function routeApprovalNotification(
+  navigate: NotificationNavigate,
+  payload: ApprovalNotificationPayload,
+  receivedAt: number,
+  context: NotificationHostRouteContext,
+): boolean {
+  if (payload.epicId === undefined || payload.chatId === undefined) {
+    return false;
+  }
+  return routeEpicChatNotification(
+    navigate,
+    {
+      kind: "chat",
+      epicId: payload.epicId,
+      chatId: payload.chatId,
+      messageId: undefined,
+      eventId: undefined,
+    },
+    receivedAt,
+    {
+      targetHostId: context.originHostId,
+      effectiveHostId: context.effectiveHostId,
+      transcriptTarget:
+        payload.approvalId === undefined
+          ? null
+          : { kind: "approval", approvalId: payload.approvalId },
+      requiresTargetHost: true,
+      confirmedChat: false,
+    },
+  );
 }
 
 /**
@@ -974,11 +996,14 @@ function routeTerminalNotification(
     ? undefined
     : convertedChatFocus(payload);
   if (focusArtifactId !== undefined) {
-    markOptionalFocusRequest({
-      epicId: payload.epicId,
-      artifactId: focusArtifactId,
-      focusedAt: receivedAt,
-    });
+    markOptionalFocusRequest(
+      {
+        epicId: payload.epicId,
+        artifactId: focusArtifactId,
+        focusedAt: receivedAt,
+      },
+      null,
+    );
   }
   navigateToTabIntent(
     navigate,
@@ -1021,6 +1046,12 @@ interface ChatNotificationRouteContext {
    * where the row lands; for a row naming neither, that tile is the chat.
    */
   readonly requiresTargetHost: boolean;
+  /**
+   * The row names a chat for certain: an explicit chat surface, or a
+   * conversion confirmed on the target host. A terminal tile of the same id
+   * is then stale, and is not probed for.
+   */
+  readonly confirmedChat: boolean;
 }
 
 function chatNotificationTranscriptTarget(
@@ -1073,12 +1104,95 @@ function routeChatNotification(
 ): boolean {
   const { originHostId, effectiveHostId } = context;
   if (isBotChat(payload)) return false;
-  return routeEpicChatNotification(navigate, payload, receivedAt, {
+  const chatContext: ChatNotificationRouteContext = {
     targetHostId: payload.hostId ?? originHostId,
     effectiveHostId,
     transcriptTarget: chatNotificationTranscriptTarget(payload),
     requiresTargetHost: payload.hostId !== undefined,
-  });
+    confirmedChat: payload.surface === "chat",
+  };
+  return payload.surface === "terminal"
+    ? routeTerminalAgentNotification(navigate, payload, receivedAt, chatContext)
+    : routeEpicChatNotification(navigate, payload, receivedAt, chatContext);
+}
+
+/**
+ * A terminal agent on the host it is bound to, which may have become a chat
+ * (a conversion keeps the id). A conversion counts only as a chat of that id
+ * bound to that same host: a same-id chat on another host is not this agent.
+ *
+ * - the chat, when the open task's chat list holds the id on that host: the
+ *   chat route, with no probe for a same-id terminal tile, which is stale;
+ * - else its terminal tile open on that host, focused;
+ * - else the source task, opened explicitly. A conversion the chat list has
+ *   not answered yet is asked for as an optional focus bound to that host, as
+ *   a terminal row's is ({@link convertedChatFocus}), and lands on the task if
+ *   no such chat appears there.
+ *
+ * Never a chat tile for an id no chat holds: a closed terminal, or one on
+ * another device, is not a chat. The task fallback is hostless, so it reports
+ * `false` like the chat route's own fallback.
+ */
+function routeTerminalAgentNotification(
+  navigate: NotificationNavigate,
+  payload: ChatNotificationPayload,
+  receivedAt: number,
+  context: ChatNotificationRouteContext,
+): boolean {
+  const agentId = payload.chatId;
+  if (agentId === undefined) return false;
+  const session = getOpenEpicRegistry().peek(payload.epicId);
+  const chatList = session?.store.getState() ?? null;
+  const converted =
+    chatList !== null &&
+    context.targetHostId !== null &&
+    Object.hasOwn(chatList.chats.byId, agentId) &&
+    chatList.chats.byId[agentId].hostId === context.targetHostId;
+  if (converted) {
+    return routeEpicChatNotification(navigate, payload, receivedAt, {
+      ...context,
+      confirmedChat: true,
+    });
+  }
+  if (
+    routeLegacyTerminalNotification(
+      navigate,
+      payload,
+      receivedAt,
+      context.targetHostId,
+    )
+  ) {
+    return true;
+  }
+  const focusArtifactId =
+    chatList === null || !chatList.chatRecordListAuthoritative
+      ? agentId
+      : undefined;
+  if (focusArtifactId !== undefined) {
+    markOptionalFocusRequest(
+      {
+        epicId: payload.epicId,
+        artifactId: focusArtifactId,
+        focusedAt: receivedAt,
+      },
+      context.targetHostId,
+    );
+  }
+  navigateToTabIntent(
+    navigate,
+    openOrFocusEpicIntent({
+      epicId: payload.epicId,
+      focus: {
+        focusedAt: receivedAt,
+        focusArtifactId,
+        focusAgentPublicId: undefined,
+        focusThreadId: undefined,
+        migrationSource: undefined,
+      },
+    }),
+    undefined,
+  );
+  return false;
 }
 
 /** A chat that lives in a bot's container rather than a task's. */
@@ -1092,15 +1206,22 @@ function routeEpicChatNotification(
   receivedAt: number,
   context: ChatNotificationRouteContext,
 ): boolean {
-  if (
+  if (context.confirmedChat) {
+    retireStaleTerminalTiles(
+      payload.epicId,
+      payload.chatId,
+      context.targetHostId,
+    );
+  } else if (
     routeLegacyTerminalNotification(
       navigate,
       payload,
       receivedAt,
       context.targetHostId,
     )
-  )
+  ) {
     return true;
+  }
   if (
     routeOpenChatNotification(
       navigate,
@@ -1127,6 +1248,23 @@ function routeEpicChatNotification(
     context.targetHostId === context.effectiveHostId
   ) {
     parkChatTranscriptJump(payload, context);
+  }
+  // A confirmed chat (a review decision's sender) keeps its host through the
+  // hostless open below: its focus is bound to that host, so only that chat
+  // there answers it, never a same-id record of another host.
+  if (
+    context.confirmedChat &&
+    context.targetHostId !== null &&
+    payload.chatId !== undefined
+  ) {
+    markOptionalFocusRequest(
+      {
+        epicId: payload.epicId,
+        artifactId: payload.chatId,
+        focusedAt: receivedAt,
+      },
+      context.targetHostId,
+    );
   }
   // Everything above matched a target BOUND to `targetHostId`. The fallback
   // below does not: `openOrFocusEpicIntent` is hostless by construction, so it
@@ -1172,7 +1310,7 @@ function routeChatOnTargetHost(
   if (
     chatId === undefined ||
     targetHostId === null ||
-    isOpenEpicChatPendingMove(payload.epicId, chatId)
+    isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId)
   )
     return false;
   const bystander = findOtherHostChatTile(payload.epicId, chatId);
@@ -1240,7 +1378,9 @@ function routeOpenChatNotification(
   if (chatId === undefined) return false;
   // A pending agent is neither restored nor focused for a jump it cannot
   // serve; the fresh-tile route this falls back to meets the shared open gate.
-  if (isOpenEpicChatPendingMove(payload.epicId, chatId)) return false;
+  if (isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId)) {
+    return false;
+  }
   const state = useEpicCanvasStore.getState();
   const preferredTabId = state.resolveTabIdForEpic(payload.epicId);
   const candidateTabIds = [
@@ -1341,17 +1481,22 @@ function routeLegacyTerminalNotification(
   if (payload.chatId === undefined) return false;
   const terminalId = payload.chatId;
   const state = useEpicCanvasStore.getState();
+  // With a host, the tile is found by id AND host, so a same-id tile of
+  // another host earlier in the canvas does not hide the bound one.
   const match = Object.values(state.tabsById)
     .flatMap((tab) => {
       if (tab === undefined || tab.epicId !== payload.epicId) return [];
-      const found = findOpenArtifactInTab(tab.tabId, terminalId);
+      const found =
+        originHostId === null
+          ? findOpenArtifactInTab(tab.tabId, terminalId)
+          : findOpenTileInTab(tab.tabId, {
+              id: terminalId,
+              hostId: originHostId,
+            });
       if (found === null) return [];
       const tile =
         state.canvasByTabId[tab.tabId]?.tilesByInstanceId[found.instanceId];
-      return tile?.type === "terminal" &&
-        (originHostId === null || tile.hostId === originHostId)
-        ? [{ tab, found }]
-        : [];
+      return tile?.type === "terminal" ? [{ tab, found }] : [];
     })
     .at(0);
   if (match === undefined) return false;

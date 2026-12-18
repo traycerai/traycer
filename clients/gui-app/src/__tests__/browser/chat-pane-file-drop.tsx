@@ -28,13 +28,15 @@ import {
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ChatSessionMessagesSurface } from "@/components/epic-canvas/renderers/chat-tile";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import {
@@ -50,6 +52,7 @@ import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -86,6 +89,8 @@ interface PaneDropDriver {
   open: () => void;
   /** `display: none` on the pane's host, as a one-tile layout does when another pane opens. */
   setPaneHidden: (hidden: boolean) => void;
+  /** Switches `CourierSkinContext` (Focus = true, Detailed = false) for view-fade tests. */
+  setSkin: (skin: boolean) => void;
   /** Drops the neighbour's own handler has taken. */
   neighbourDrops: () => number;
   ready: boolean;
@@ -115,6 +120,7 @@ const handle = createChatSessionStore({
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   },
@@ -127,7 +133,23 @@ function promptContent(text: string): JsonContent {
   };
 }
 
-const PROMPT_COUNT = 14;
+const PARAMS = new URLSearchParams(window.location.search);
+const SKIN_PARAM = PARAMS.get("skin");
+const INITIAL_SKIN = SKIN_PARAM === "1";
+
+function resolvePromptCount(): number {
+  const promptsParam = PARAMS.get("prompts");
+  if (promptsParam !== null) {
+    const parsed = Number(promptsParam);
+    if (Number.isFinite(parsed)) {
+      return Math.max(1, Math.floor(parsed));
+    }
+  }
+  return SKIN_PARAM !== null ? 24 : 14;
+}
+
+const PROMPT_COUNT = resolvePromptCount();
+const BASE_TIMESTAMP = Date.UTC(2026, 0, 1, 12, 0);
 
 function chatRecord(): Chat {
   return {
@@ -136,8 +158,8 @@ function chatRecord(): Chat {
     userId: OWNER_ID,
     hostId: HOST_ID,
     title: "Chat",
-    createdAt: 1,
-    updatedAt: 1,
+    createdAt: BASE_TIMESTAMP,
+    updatedAt: BASE_TIMESTAMP,
     isTitleEditedByUser: false,
     settings: null,
     activeSessionChain: null,
@@ -151,13 +173,12 @@ function chatRecord(): Chat {
         content: promptContent(`Earlier prompt number ${String(index + 1)}`),
         browserAnnotations: [],
       },
-      timestamp: 50 + index,
+      timestamp: BASE_TIMESTAMP + index * 60_000,
       sessionAnchor: null,
     })),
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 
@@ -172,6 +193,9 @@ function openSnapshot(): void {
     snapshot: {
       chat: chatRecord(),
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       turnInProgress: false,
@@ -212,24 +236,24 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
+handleHostIds.set(EPIC_SESSION, HOST_ID);
+if (SKIN_PARAM !== null) {
+  const bot = chatProjection(CHAT_ID, {
+    title: "Release helper",
+    chatKind: "bot",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+  });
+  EPIC_SESSION.store.setState({
+    chats: { allIds: [bot.id], byId: { [bot.id]: bot } },
+  });
+}
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
 
 const RESTORE: ChatRestoreContextValue = {
@@ -240,13 +264,16 @@ const RESTORE: ChatRestoreContextValue = {
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 let setHiddenState: ((hidden: boolean) => void) | null = null;
+let setSkinState: ((skin: boolean) => void) | null = null;
 let neighbourDropCount = 0;
 
 export function Fixture(): ReactElement {
   const [hidden, setHidden] = useState(false);
+  const [skin, setSkin] = useState(INITIAL_SKIN);
   const [drops, setDrops] = useState(0);
   useEffect(() => {
     setHiddenState = setHidden;
+    setSkinState = setSkin;
   }, []);
   const state = useStore(handle.store);
   const drillIn = useSubagentDrillIn(state.snapshotLoaded);
@@ -304,53 +331,55 @@ export function Fixture(): ReactElement {
           className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
         >
           <>
-            <ChatSessionMessagesSurface
-              oldHistory={null}
-              snapshotLoaded={state.snapshotLoaded}
-              messageInput
-              layoutHandleRef={null}
-              thinkingTokensSource={handle.store}
-              connectionStatus="open"
-              fatalClose={null}
-              preSnapshotRetries={null}
-              onRetry={sampleNoop}
-              preContent={null}
-              restoreContext={RESTORE}
-              node={{
-                id: CHAT_ID,
-                instanceId: "probe-instance",
-                name: "Chat",
-              }}
-              taskTitle="Chat"
-              epicId={EPIC_ID}
-              viewTabId="view-tab"
-              tabHostId={HOST_ID}
-              workspaceRoots={[]}
-              messages={rendered}
-              activeTurnId={state.activeTurn?.turnId ?? null}
-              transcriptWindow={null}
-              onVisibleOrdinalRangeChange={sampleNoop}
-              onFindReadOrdinalChange={sampleNoop}
-              baselineEpoch={state.transcriptBaselineEpoch}
-              hydrationSequence={state.transcriptHydrationSequence}
-              coldRewrittenMessageIds={EMPTY_SET}
-              backgroundItems={state.backgroundItems}
-              scrollRequest={null}
-              onScrollRequestSettled={sampleNoop}
-              surfaceVisible
-              systemOverlayActive={false}
-              getMessageActions={() => null}
-              nextStepActions={{ canSend: false, onSend: () => false }}
-              planActions={{
-                epicId: EPIC_ID,
-                chatId: CHAT_ID,
-                canSend: false,
-                pending: false,
-                onImplement: () => false,
-              }}
-              composerOverlayHeight={lowerSurfacesHeight}
-              subagentDrillIn={drillIn}
-            />
+            <CourierSkinContext value={skin}>
+              <ChatSessionMessagesSurface
+                oldHistory={null}
+                snapshotLoaded={state.snapshotLoaded}
+                messageInput
+                layoutHandleRef={null}
+                thinkingTokensSource={handle.store}
+                connectionStatus="open"
+                fatalClose={null}
+                preSnapshotRetries={null}
+                onRetry={sampleNoop}
+                preContent={null}
+                restoreContext={RESTORE}
+                node={{
+                  id: CHAT_ID,
+                  instanceId: "probe-instance",
+                  name: "Chat",
+                }}
+                taskTitle="Chat"
+                epicId={EPIC_ID}
+                viewTabId="view-tab"
+                tabHostId={HOST_ID}
+                workspaceRoots={[]}
+                messages={rendered}
+                activeTurnId={state.activeTurn?.turnId ?? null}
+                transcriptWindow={null}
+                onVisibleOrdinalRangeChange={sampleNoop}
+                onFindReadOrdinalChange={sampleNoop}
+                baselineEpoch={state.transcriptBaselineEpoch}
+                hydrationSequence={state.transcriptHydrationSequence}
+                coldRewrittenMessageIds={EMPTY_SET}
+                backgroundItems={state.backgroundItems}
+                scrollRequest={null}
+                onScrollRequestSettled={sampleNoop}
+                surfaceVisible={!hidden}
+                systemOverlayActive={false}
+                getMessageActions={() => null}
+                nextStepActions={{ canSend: false, onSend: () => false }}
+                planActions={{
+                  epicId: EPIC_ID,
+                  chatId: CHAT_ID,
+                  canSend: false,
+                  pending: false,
+                  onImplement: () => false,
+                }}
+                composerOverlayHeight={lowerSurfacesHeight}
+                subagentDrillIn={drillIn}
+              />
+            </CourierSkinContext>
             {state.snapshotLoaded ? (
               <div
                 ref={setLowerSurfacesElement}
@@ -426,6 +455,10 @@ const driver: PaneDropDriver = {
   setPaneHidden: (hidden) => {
     if (setHiddenState === null) throw new Error("the fixture is not mounted");
     setHiddenState(hidden);
+  },
+  setSkin: (skin) => {
+    if (setSkinState === null) throw new Error("the fixture is not mounted");
+    setSkinState(skin);
   },
   neighbourDrops: () => neighbourDropCount,
 };

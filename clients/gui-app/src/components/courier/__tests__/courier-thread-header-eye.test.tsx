@@ -1,11 +1,17 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  CourierRowEye,
+  CourierFloatingEye,
   CourierViewEyeScope,
 } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  newThreadStartQueryClient,
+  threadStartHost,
+} from "@/components/courier/__tests__/thread-start-host-fixture";
+import { ThreadStartProviders } from "@/components/courier/__tests__/thread-start-providers";
+import type { ThreadStartTile } from "@/components/courier/thread-start-tile-context";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   hasThreadHeader,
@@ -28,13 +34,30 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 /**
  * A thread's header row holds the bot's name and the thread's title, with no
  * bell, no menu and no eye, where the tile's owner is the thread record's
- * owner. The thread's view eye is in its composer's footer row.
+ * owner. The thread's view eye floats over its conversation.
  */
 
 vi.mock("@/components/layout/header/use-mobile-header-active", () => ({
   useMobileHeaderActive: () => true,
 }));
 
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useHostBinding: () => null,
+}));
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => {
+  const { threadStartReadinessModule } =
+    await import("@/components/courier/__tests__/thread-start-host-fixture");
+  return { ...(await importOriginal<object>()), ...threadStartReadinessModule };
+});
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
+  const { threadStartHostClient } =
+    await import("@/components/courier/__tests__/thread-start-host-fixture");
+  return {
+    ...(await importOriginal<object>()),
+    resolveNamedHostClient: () => threadStartHostClient,
+  };
+});
 const EPIC_ID = "epic-thread-eye";
 const HOST = "host-a";
 const USER = "user-a";
@@ -42,6 +65,29 @@ const BOT = "thread-eye-bot";
 const THREAD = "thread-eye-thread";
 
 const OWNER: TileChatOwner = { hostId: HOST, userId: USER };
+const TILE: ThreadStartTile = {
+  live: true,
+  owner: OWNER,
+  sessionHostId: HOST,
+};
+
+function inTile(children: ReactNode): ReactNode {
+  return (
+    <ThreadStartProviders
+      queryClient={newThreadStartQueryClient()}
+      taskId={EPIC_ID}
+      chatId={THREAD}
+      tile={TILE}
+      visible
+    >
+      {children}
+    </ThreadStartProviders>
+  );
+}
+
+beforeEach(() => {
+  threadStartHost.reset();
+});
 
 afterEach(() => {
   cleanup();
@@ -55,14 +101,18 @@ function warm(
   anchorMessageId: string | undefined,
 ): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, [
-    chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+    chatProjection(BOT, {
+      hostId: HOST,
+      chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
+    }),
     chatProjection(THREAD, {
       hostId: HOST,
       userId: USER,
       chatKind: "thread",
       threadOf: BOT,
       createdAt: 2,
-      oldHistory,
+      oldHistory: oldHistory ?? { version: 1, state: "new" },
       anchorMessageId,
     }),
   ]);
@@ -78,7 +128,7 @@ function inSession(
 ): ReactNode {
   return (
     <EpicSessionContext value={warm(oldHistory, undefined)}>
-      {children}
+      {inTile(children)}
     </EpicSessionContext>
   );
 }
@@ -145,62 +195,129 @@ describe("a thread's header", () => {
   });
 });
 
+describe("a thread's header, for a thread started from a message", () => {
+  const NOTE = "Started from a deleted message";
+
+  function renderAnswered(start: "present" | "removed" | "unknown"): void {
+    threadStartHost.answerWith({ chatId: THREAD, ownerUserId: USER }, start);
+    render(
+      <EpicSessionContext value={warm(undefined, "m-1")}>
+        {inTile(header(OWNER))}
+      </EpicSessionContext>,
+    );
+  }
+
+  it("says it started from a deleted message when the computer says removed", async () => {
+    renderAnswered("removed");
+    expect(
+      await within(screen.getByTestId("courier-thread-header")).findByText(
+        NOTE,
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each(["present", "unknown"] as const)(
+    "says nothing of the message when the computer answers %s",
+    async (start) => {
+      renderAnswered(start);
+      await vi.waitFor(() => {
+        expect(threadStartHost.requests).toHaveLength(1);
+      });
+      await act(async () => {
+        await Promise.all(threadStartHost.replies);
+      });
+      expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+      expect(screen.queryByText(NOTE)).toBeNull();
+    },
+  );
+
+  it("says nothing of the message for a published copy, and asks nothing", () => {
+    threadStartHost.answerWith(
+      { chatId: THREAD, ownerUserId: USER },
+      "removed",
+    );
+    render(
+      <EpicSessionContext value={warm(undefined, "m-1")}>
+        <ThreadStartProviders
+          queryClient={newThreadStartQueryClient()}
+          taskId={EPIC_ID}
+          chatId={THREAD}
+          tile={{ ...TILE, live: false }}
+          visible
+        >
+          {header(OWNER)}
+        </ThreadStartProviders>
+      </EpicSessionContext>,
+    );
+    expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(threadStartHost.requests).toEqual([]);
+  });
+});
+
 describe("a thread's view eye", () => {
-  function inFooter(hasMessages: boolean): ReactNode {
+  function inPane(hasMessages: boolean): ReactNode {
     return (
       <>
         {header(OWNER)}
         <CourierViewEyeScope chatId={THREAD} loaded hasMessages={hasMessages}>
-          <footer data-testid="footer-row">
-            <CourierRowEye />
-          </footer>
+          <CourierFloatingEye hidden={false} dock={null} />
         </CourierViewEyeScope>
       </>
     );
   }
 
-  it("is in the footer row and nowhere else, in both views", () => {
+  it("floats over the conversation and nowhere else, in both views", () => {
     for (const detailed of [false, true]) {
       setCourierDetailedView(THREAD, detailed);
-      render(inSession(inFooter(true), undefined));
+      render(inSession(inPane(true), undefined));
       expect(
         screen.getAllByTestId("courier-detailed-view-toggle"),
       ).toHaveLength(1);
       expect(
-        within(screen.getByTestId("footer-row"))
+        within(screen.getByTestId("courier-floating-eye"))
           .getByTestId("courier-detailed-view-toggle")
           .getAttribute("aria-pressed"),
       ).toBe(String(detailed));
+      expect(
+        within(screen.getByTestId("courier-thread-header")).queryByTestId(
+          "courier-detailed-view-toggle",
+        ),
+      ).toBeNull();
       cleanup();
       coolAllEpics();
     }
   });
 
   it("is not drawn for an empty thread, and is once it is in Detailed view", () => {
-    render(inSession(inFooter(false), undefined));
+    render(inSession(inPane(false), undefined));
     expect(eye()).toBeNull();
     cleanup();
     coolAllEpics();
 
     setCourierDetailedView(THREAD, true);
-    render(inSession(inFooter(false), undefined));
+    render(inSession(inPane(false), undefined));
     expect(eye()?.getAttribute("aria-label")).toBe("Leave detailed view");
   });
 
   it("is not drawn for an old thread nothing has been sent in since the update", () => {
-    render(inSession(inFooter(true), { version: 1, state: "unfolded" }));
+    render(inSession(inPane(true), { version: 1, state: "unfolded" }));
     expect(eye()).toBeNull();
   });
 
   it("draws no eye for a thread started from a message until its first message", () => {
     const handle = warm(undefined, "m-1");
     const { rerender } = render(
-      <EpicSessionContext value={handle}>{inFooter(false)}</EpicSessionContext>,
+      <EpicSessionContext value={handle}>
+        {inTile(inPane(false))}
+      </EpicSessionContext>,
     );
     expect(eye()).toBeNull();
 
     rerender(
-      <EpicSessionContext value={handle}>{inFooter(true)}</EpicSessionContext>,
+      <EpicSessionContext value={handle}>
+        {inTile(inPane(true))}
+      </EpicSessionContext>,
     );
     expect(eye()?.getAttribute("aria-label")).toBe("Detailed view");
   });

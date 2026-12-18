@@ -378,7 +378,7 @@ describe("hostOptionStatusWord - a sandbox's lifecycle word against its health",
     ).toBe("Awake");
   });
 
-  it("keeps the registry word on computer list and picker rows for an updating split-state row", () => {
+  it("uses the sandbox list row's state on computer list and picker rows for a split-state row", () => {
     expect(
       hostOptionStatusWord(
         buildAutomationHostScopeOptionFixture({
@@ -389,7 +389,7 @@ describe("hostOptionStatusWord - a sandbox's lifecycle word against its health",
         }),
         AVAILABLE_HOST_ROW_SURFACE_STATE,
       ),
-    ).toBe("Not running");
+    ).toBe("Starting");
   });
 });
 
@@ -469,11 +469,9 @@ describe("hostOptionPickerGroup by directory kind", () => {
       entry: entryOf(kind),
     });
     for (const listsAgentSandboxes of [false, true]) {
-      for (const composerViewer of [null, { userId: "u" }]) {
-        expect(
-          hostOptionPickerGroup(option, listsAgentSandboxes, composerViewer),
-        ).toBe(GROUP_BY_KIND[kind]);
-      }
+      expect(hostOptionPickerGroup(option, listsAgentSandboxes)).toBe(
+        GROUP_BY_KIND[kind],
+      );
     }
   });
 });

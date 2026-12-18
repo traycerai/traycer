@@ -6,7 +6,6 @@ import {
   screen,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -39,7 +38,6 @@ const ROLE_CLAIM_ID = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 
 const epic = vi.hoisted(() => ({
   records: [] as ReadonlyArray<EpicTreeRecord>,
-  roleClaimsByAgentId: {} as Readonly<Record<string, readonly RoleClaim[]>>,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -57,9 +55,7 @@ vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifactRecords: () => epic.records,
-  useEpicAgentRoleClaimsByAgentId: () => epic.roleClaimsByAgentId,
   useOpenEpicId: () => "epic-1",
-  useEpicChatHarnessId: () => null,
 }));
 
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -75,18 +71,6 @@ beforeEach(() => {
       hostId: "host-1",
     },
   ];
-  epic.roleClaimsByAgentId = {
-    [AGENT_ID]: [
-      {
-        claimId: ROLE_CLAIM_ID,
-        agentId: AGENT_ID,
-        userId: "user-1",
-        role: "reviewer",
-        scope: "the read-aloud change",
-        claimedAt: 1_700_000_000_000,
-      },
-    ],
-  };
   installSpeech(createSynth([LOCAL_VOICE]));
 });
 
@@ -98,9 +82,9 @@ afterEach(() => {
 
 /**
  * The open task lists the chat `AGENT_ID` with its public id. The mocked
- * selectors above read the records and role claims, and the store holds the
+ * selectors above read the records, and the store holds the
  * chat rows and public ids, so the chips and the boundary row's resolution
- * both see the same agent and role claim.
+ * both see the same agent.
  */
 function handle(): OpenEpicStoreHandle {
   const value = openEpicListing({
@@ -196,10 +180,10 @@ describe.each([
     );
   });
 
-  it("reads a role reference in inline code as the chip shows it: the role", () => {
+  it("reads a role reference in inline code as written", () => {
     expect(
       spokenAfterPlay(`Send it to \`${ROLE_CLAIM_ID}\` next.`, boundary),
-    ).toBe("Send it to reviewer next.");
+    ).toBe(`Send it to ${ROLE_CLAIM_ID} next.`);
   });
 
   it("reads an id-shaped token that names no agent as written", () => {

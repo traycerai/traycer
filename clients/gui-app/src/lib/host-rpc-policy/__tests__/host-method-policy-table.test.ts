@@ -9,7 +9,6 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { PROFILE_SYNC_LINK_RPC_METHODS } from "@traycer/protocol/host/profile-sync-link-contracts";
 import {
   HOST_UNARY_RPC_ROUTES,
   RETAINED_SKILL_CONFIGURATION_METHODS,
@@ -129,16 +128,6 @@ function checkResponse(
   };
 }
 
-const EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS = [
-  "host.profileSync.apply",
-  "host.profileSync.fetchCredential",
-  "host.profileSync.offerCredential",
-  "providers.profileSync.acceptAccount",
-  "providers.profileSync.overview",
-  "providers.profileSync.setKeepInSync",
-  "providers.profileSync.syncNow",
-].sort();
-
 const EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS = [
   "environment.configuration.skills.list",
   "environment.configuration.skills.remove",
@@ -191,21 +180,11 @@ describe("host method poll policy table", () => {
     }
   });
 
-  it("omits exactly the protocol-retained profile-sync and skill configuration methods from app policy and polling", () => {
-    const protocolRetained = Object.keys(PROFILE_SYNC_LINK_RPC_METHODS).sort();
-    const skillConfigurationRetained = [
+  it("omits exactly the protocol-retained skill configuration methods from app policy and polling", () => {
+    const retained: readonly string[] = [
       ...RETAINED_SKILL_CONFIGURATION_METHODS,
     ].sort();
-    const retained = [
-      ...protocolRetained,
-      ...skillConfigurationRetained,
-    ].sort();
-    expect(protocolRetained).toEqual(
-      EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS,
-    );
-    expect(skillConfigurationRetained).toEqual(
-      EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS,
-    );
+    expect(retained).toEqual(EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS);
     expect(
       Object.keys(hostRpcRegistry)
         .filter((method) => retained.includes(method))
@@ -274,9 +253,6 @@ describe("host method poll policy table", () => {
       { mode: "fifo", poll: null },
     );
     expect(HOST_METHOD_POLL_TABLE["worktree.retrySetup"].mode).toBe("fifo");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.claim"].mode).toBe("fifo");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.list"].mode).toBe("latest");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.relinquish"].mode).toBe("fifo");
   });
 
   it("declares both bound update dispatches as FIFO, unpolled one-shot commands", () => {
@@ -480,7 +456,7 @@ describe("host method poll policy table", () => {
     expect(intervalMs).toBeLessThan(30_000);
   });
 
-  it("polls a running move through environment.status and never polls move.outcome", () => {
+  it("polls a running move through environment.status", () => {
     const statusPolicy = HOST_METHOD_POLL_TABLE["environment.status"].poll;
     expect(
       statusPolicy.classify(
@@ -498,7 +474,6 @@ describe("host method poll policy table", () => {
       initialDelayMs: 500,
       maxDelayMs: 2_000,
     });
-    expect(HOST_METHOD_POLL_TABLE["environment.move.outcome"].poll).toBeNull();
   });
 
   // `host.getInstallationInfo` used to have no cadence at all. It is now
@@ -1110,18 +1085,15 @@ function buildPutBlobHostClient(): {
 }
 
 describe("drafts.putBlob declared budget", () => {
-  it("declares fifo, the shared 120s join timeout, and no poll", () => {
+  it("declares fifo, a four-minute join timeout, and no poll", () => {
     expect(HOST_METHOD_POLL_TABLE["drafts.putBlob"]).toEqual({
       mode: "fifo",
-      joinResponseTimeoutMs: DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS,
+      joinResponseTimeoutMs: 240_000,
       poll: null,
     });
-    expect(
-      hostRpcSchedulingPolicy.joinResponseTimeoutMs("drafts.putBlob"),
-    ).toBe(120_000);
   });
 
-  it("HostClient dispatches only the declared 120s budget and refuses any other before the messenger", async () => {
+  it("HostClient dispatches only the declared budget and refuses any other before the messenger", async () => {
     const declared = buildPutBlobHostClient();
     const declaredTimeoutSpy = vi.spyOn(
       declared.messenger,
@@ -1131,7 +1103,7 @@ describe("drafts.putBlob declared budget", () => {
     await expect(
       declared.requester.requestWithOptions("drafts.putBlob", PUT_BLOB_PARAMS, {
         idempotencyKey: PUT_BLOB_PARAMS.sha256,
-        responseTimeoutMs: 120_000,
+        responseTimeoutMs: DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS,
         requiredHostMethodVersion: null,
         signal: undefined,
       }),
@@ -1141,7 +1113,7 @@ describe("drafts.putBlob declared budget", () => {
     expect(declaredTimeoutSpy).toHaveBeenCalledWith(
       "drafts.putBlob",
       PUT_BLOB_PARAMS,
-      120_000,
+      DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS,
       expect.objectContaining({
         idempotencyKey: PUT_BLOB_PARAMS.sha256,
       }),

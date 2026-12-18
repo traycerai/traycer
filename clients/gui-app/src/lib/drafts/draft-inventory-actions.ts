@@ -409,8 +409,8 @@ function restoreLandingDraft(
     returnedSandbox: draft.returnedSandbox,
     // Undo restores the draft as it was, the machine it was opened for too.
     namedHostId: draft.namedHostId,
-    // And the environment it was started under: a New task or New factory
-    // comes back as one, so it stays on this device and sends where it did.
+    // And its marker: a New task comes back as one, so it stays on this
+    // device.
     ...(draft.intro === undefined ? {} : { intro: draft.intro }),
     undoStillCurrent: canRestore,
     // The deleted row is gone: memory is the last copy of it.

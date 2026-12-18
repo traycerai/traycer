@@ -8,6 +8,7 @@ import type {
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
 import {
+  use,
   useCallback,
   useEffectEvent,
   useLayoutEffect,
@@ -27,6 +28,7 @@ import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { isMac } from "@/lib/keybindings/platform";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
+import { notePictureInPictureEntered } from "@/lib/picture-in-picture-return";
 import {
   SANDBOX_SCROLL_GESTURE_EVENT,
   SandboxBridgeHost,
@@ -69,6 +71,7 @@ import {
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { cn } from "@/lib/utils";
 import { useGuestFramePressRelay } from "@/hooks/ui/use-guest-frame-press-relay";
+import { ReturnToVideoTileContext } from "@/components/epic-canvas/renderers/return-to-video-tile-context";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useThemeRevision } from "@/providers/use-theme-revision";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
@@ -512,6 +515,8 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const onArtifactLink = useEffectEvent((link: SandboxArtifactLink) =>
     props.onArtifactLink?.(link),
   );
+  const returnToVideoTile = use(ReturnToVideoTileContext);
+  const onPictureInPictureLeft = useEffectEvent(() => returnToVideoTile?.());
   const onSize = useEffectEvent((size: SandboxSize) => props.onSize(size));
   const onStatus = useEffectEvent((status: SandboxStatus) =>
     props.onStatus(status),
@@ -521,10 +526,6 @@ export function SandboxFrame(props: SandboxFrameProps) {
   // mounted, and the dialog must not outlive it. The bridge reports this
   // before it frees the app-wide confirm slot.
   const onBridgeStatus = useEffectEvent((status: SandboxStatus) => {
-    frameRef.current?.toggleAttribute(
-      "data-document-ready",
-      status === "ready",
-    );
     if (status === "disposed") {
       settleLinkRef.current?.(false);
       settleLinkRef.current = null;
@@ -598,7 +599,15 @@ export function SandboxFrame(props: SandboxFrameProps) {
     if (iframe === null) return;
     if (reportHistoryGestureFrameWheel(iframe, wheel)) return;
     if (wheel.deltaY !== 0) {
-      onScrollGesture(wheel.deltaY > 0 ? "toward-end" : "away-from-end");
+      iframe.dispatchEvent(
+        new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
+          bubbles: true,
+          detail: {
+            direction: wheel.deltaY > 0 ? "toward-end" : "away-from-end",
+            source: "wheel",
+          },
+        }),
+      );
     }
     scrollContainerOf(iframe)?.scrollBy({
       left: wheel.deltaX,
@@ -794,6 +803,8 @@ export function SandboxFrame(props: SandboxFrameProps) {
         onPageError,
         onRelativeLink,
         onArtifactLink,
+        onPictureInPictureEntered: notePictureInPictureEntered,
+        onPictureInPictureLeft,
         onStatus: onBridgeStatus,
         onSize,
         onOpenLink,
@@ -858,7 +869,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
         title={title}
         src={served?.url ?? loaderUrl}
         sandbox="allow-scripts allow-forms"
-        allow={sandboxAllowAttribute(declared)}
+        allow={sandboxAllowAttribute(artifact, declared)}
         referrerPolicy="no-referrer"
         className={cn(
           "block w-full border-0 bg-transparent",

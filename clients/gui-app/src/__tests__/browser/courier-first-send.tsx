@@ -18,10 +18,17 @@ import {
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { bubbleReply } from "./courier-bubble-reply";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -46,8 +53,13 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { startNewBotInView } from "@/stores/courier/courier-detailed-view-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -66,6 +78,15 @@ import "@/index.css";
  * - `?start=reopen`: snapshot sent immediately with prompt + short reply.
  * - `?start=full`: snapshot sent immediately with overflowing exchanges;
  *   `appendExchange()` adds another exchange.
+ * - `?handoff=1`: the first message is the one Send saved.
+ * - `?view=detailed`: Send started the chat in Detailed view.
+ * - `?surface=1` (with `handoff=1`, `order=chat-first`): the chat is drawn by
+ *   the stable surface host from the press, as the create is sent;
+ *   `acknowledgeCreate()` does what the create's acknowledgement does, and
+ *   `deliverEpicHandle()` hands the slot the task's session.
+ * - `&handle=early` (with `surface=1`): the slot has the task's session from
+ *   its first frame; the chat's own session still waits for the create's
+ *   acknowledgement.
  */
 
 interface FirstSendFrameSample {
@@ -83,6 +104,8 @@ interface FirstSendFrameSample {
 
 interface FirstSendProbe {
   readonly streamConnected: () => boolean;
+  readonly acknowledgeCreate: () => void;
+  readonly deliverEpicHandle: () => void;
   readonly deliverFirstSnapshot: () => void;
   readonly listBot: () => void;
   readonly replyLines: (lineCount: number) => void;
@@ -121,6 +144,11 @@ const START: StartParam =
   START_RAW === "reopen" || START_RAW === "full" ? START_RAW : "send";
 
 const LONG_PROMPT = PARAMS.get("prompt") === "long";
+const HANDOFF = PARAMS.get("handoff") === "1";
+// `?surface=1`: the chat is drawn by the stable surface host, and the task's
+// session handle reaches the slot only when the page calls `deliverEpicHandle`.
+const SURFACE = PARAMS.get("surface") === "1";
+const HANDLE_EARLY = PARAMS.get("handle") === "early";
 const PROMPT_TEXT = LONG_PROMPT
   ? [
       PROMPT_FIRST_LINE,
@@ -136,6 +164,27 @@ const PROMPT_TEXT = LONG_PROMPT
     ].join("\n")
   : PROMPT_FIRST_LINE;
 
+function docOf(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: text.split("\n").map((line) => ({
+      type: "paragraph",
+      content: [{ type: "text", text: line }],
+    })),
+  };
+}
+
+const RUN_SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "claude-sonnet-4-5",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
 function userMessage(
   messageId: string,
   text: string,
@@ -147,62 +196,12 @@ function userMessage(
     sender: { type: "user", userId: OWNER_ID },
     message: {
       kind: "user",
-      content: {
-        type: "doc",
-        content: text.split("\n").map((line) => ({
-          type: "paragraph",
-          content: [{ type: "text", text: line }],
-        })),
-      },
+      content: docOf(text),
       browserAnnotations: [],
     },
     timestamp,
     sessionAnchor: null,
   };
-}
-
-function bubbleReply(
-  messageId: string,
-  text: string,
-  timestamp: number,
-): Chat["messages"][number] {
-  return messageSchema.parse({
-    role: "assistant",
-    messageId,
-    sender: {
-      type: "agent",
-      harnessId: "claude",
-      agentId: "claude",
-      displayName: "Claude",
-      reply: { expectsReply: false },
-      inReplyTo: null,
-    },
-    blocks: [
-      {
-        type: "tool_call",
-        blockId: `${messageId}-send`,
-        status: "completed",
-        timestamp,
-        toolName: "mcp__traycer_a2a__traycer_send_message",
-        agentMessageSend: {
-          receiverAgentId: COURIER_PERSON_RECIPIENT,
-          message: text,
-          responseId: null,
-          expectReply: false,
-        },
-        agentMessageReceipt: null,
-        error: null,
-      },
-    ],
-    startedAt: timestamp,
-    timestamp,
-    turnId: `${messageId}-turn`,
-    usage: null,
-    reasoningEffort: null,
-    serviceTier: null,
-    envCredentialVar: null,
-    imageResolutions: [],
-  });
 }
 
 function fullExchanges(count: number): Chat["messages"] {
@@ -262,25 +261,18 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
         createdAt: CREATED_AT,
         updatedAt: CREATED_AT,
         isTitleEditedByUser: false,
-        settings: {
-          ultracode: false,
-          harnessId: "claude",
-          model: "claude-sonnet-4-5",
-          permissionMode: "supervised",
-          reasoningEffort: null,
-          serviceTier: null,
-          agentMode: "regular",
-          profileId: null,
-        },
+        settings: RUN_SETTINGS,
         activeSessionChain: null,
         claudePendingWakes: [],
         messages: transcript,
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: running ? "running" : "idle",
       turnInProgress: running,
@@ -336,35 +328,28 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
     close: () => undefined,
   };
-});
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
 });
 
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
-const BOT_KIND = { chatKind: "bot" } as const;
+const BOT_KIND = {
+  chatKind: "bot",
+  oldHistory: { version: 1, state: "new" },
+} as const;
 
 function applyBotRecord(): void {
   const record = {
@@ -386,15 +371,48 @@ function applyBotRecord(): void {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
   SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
 }
 
-if (ORDER === "record-first") {
-  applyBotRecord();
-} else {
+const HANDOFF_SCOPE = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
+
+/** What the start page does when the host acknowledges the task's create. */
+function acknowledgeCreate(): void {
   markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ID);
   noteNewTaskBot(HOST_ID, EPIC_ID, CHAT_ID);
+  if (HANDOFF) {
+    useInitialChatHandoffStore
+      .getState()
+      .markInitialTurnStarted(HANDOFF_SCOPE, CHAT_ID);
+  }
+}
+
+// `?handoff=1`: the first message is the one Send saved at the press, with
+// the view Send started the chat in.
+if (HANDOFF) {
+  startNewBotInView(CHAT_ID, PARAMS.get("view") === "detailed");
+  registerInitialChatHandoff({
+    ...HANDOFF_SCOPE,
+    chatId: CHAT_ID,
+    content: docOf(PROMPT_TEXT),
+    settings: RUN_SETTINGS,
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: PROMPT_ID,
+    clientActionId: "action-prompt",
+    createdAt: BASE_AT,
+  });
+}
+
+// Drawn by the surface host from the press, the create is acknowledged when
+// the page says; otherwise it already was.
+if (ORDER === "record-first") {
+  applyBotRecord();
+} else if (!SURFACE) {
+  acknowledgeCreate();
 }
 
 recordNegotiatedHostMethods(HOST_ID, BRANCH_COMPUTER_METHODS);
@@ -427,6 +445,35 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
+// The folders Send seeds into the task's binding listing at dispatch.
+if (HANDOFF) {
+  queryClient.setQueryData(
+    hostQueryKeys.method(HOST_ID, "worktree.listBindingsForEpic", {
+      epicId: EPIC_ID,
+    }),
+    {
+      folderlessCwd: null,
+      rows: [
+        {
+          hostId: HOST_ID,
+          runningDir: "/fixture/project",
+          workspacePath: "/fixture/project",
+          worktreePath: null,
+          mode: "local",
+          isGitRepo: true,
+          repoIdentifier: null,
+          branch: null,
+          isPrimary: true,
+          isImported: false,
+          setupState: "not_required",
+          disabledReason: null,
+          sources: [],
+          isGitResolvePending: false,
+        },
+      ],
+    },
+  );
+}
 queryClient.setQueryData(
   hostQueryKeys.method(HOST_ID, "agent.gui.listHarnesses", {}),
   { harnesses: [HARNESS] },
@@ -567,6 +614,70 @@ function recordTick(): void {
   rafId = requestAnimationFrame(recordTick);
 }
 
+const CHAT_TILE: EpicCanvasTileRef = {
+  id: CHAT_ID,
+  instanceId: TILE_INSTANCE_ID,
+  type: "chat",
+  name: "Release bot",
+  hostId: HOST_ID,
+};
+const SURFACE_PANE_ID = "pane-courier-first-send";
+const VIEW_TAB_ID = SURFACE
+  ? useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task")
+  : "tab-courier-first-send";
+
+// The chat is a member of the stable surface host once its tab is in the strip
+// and its canvas holds the tile, as the app seeds them.
+if (SURFACE) {
+  useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+  useEpicCanvasStore.setState((state) => ({
+    canvasByTabId: {
+      ...state.canvasByTabId,
+      [VIEW_TAB_ID]: {
+        activePaneId: SURFACE_PANE_ID,
+        root: {
+          kind: "pane",
+          id: SURFACE_PANE_ID,
+          tabInstanceIds: [TILE_INSTANCE_ID],
+          activeTabId: TILE_INSTANCE_ID,
+          previewTabId: null,
+          activationHistory: [TILE_INSTANCE_ID],
+        },
+        tilesByInstanceId: { [TILE_INSTANCE_ID]: CHAT_TILE },
+        sizesByGroupId: {},
+      },
+    },
+  }));
+}
+
+let deliverEpicHandle: () => void = () => undefined;
+
+function SurfaceChat(): ReactNode {
+  const [handle, setHandle] = useState<typeof SESSION | null>(
+    HANDLE_EARLY ? SESSION : null,
+  );
+  useEffect(() => {
+    deliverEpicHandle = () => {
+      setHandle(SESSION);
+    };
+  }, []);
+  return (
+    <div className="relative h-safe-dvh w-full bg-canvas text-foreground">
+      <EpicSessionContext value={handle}>
+        <TileSurfaceSlot
+          node={CHAT_TILE}
+          epicId={EPIC_ID}
+          paneId={SURFACE_PANE_ID}
+          viewTabId={VIEW_TAB_ID}
+          tabSelected
+          canvasPaneActive
+        />
+      </EpicSessionContext>
+      <StableTileSurfaceHost renderRecordBody={renderHostedChatSurfaceBody} />
+    </div>
+  );
+}
+
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 
@@ -586,22 +697,20 @@ const rootRoute = createRootRoute({
             <RequestContext>
               <LazyMotion features={domAnimation}>
                 <TooltipProvider>
-                  <EpicSessionContext value={SESSION}>
+                  <EpicSessionContext value={SURFACE ? null : SESSION}>
                     <TabHostProvider hostId={HOST_ID}>
-                      <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
-                        <ChatTile
-                          node={{
-                            id: CHAT_ID,
-                            instanceId: TILE_INSTANCE_ID,
-                            type: "chat",
-                            name: "Release bot",
-                            hostId: HOST_ID,
-                          }}
-                          viewTabId="tab-courier-first-send"
-                          tileId="pane-courier-first-send"
-                          isActive
-                        />
-                      </div>
+                      {SURFACE ? (
+                        <SurfaceChat />
+                      ) : (
+                        <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
+                          <ChatTile
+                            node={CHAT_TILE}
+                            viewTabId={VIEW_TAB_ID}
+                            tileId={SURFACE_PANE_ID}
+                            isActive
+                          />
+                        </div>
+                      )}
                       <Toaster />
                     </TabHostProvider>
                   </EpicSessionContext>
@@ -630,6 +739,10 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__firstSendProbe = {
   streamConnected: () => liveCallbacks !== null,
+  acknowledgeCreate,
+  deliverEpicHandle: () => {
+    deliverEpicHandle();
+  },
   deliverFirstSnapshot: () => {
     transcript = [userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT)];
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks, true);

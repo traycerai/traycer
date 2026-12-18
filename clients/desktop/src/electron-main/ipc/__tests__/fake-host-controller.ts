@@ -27,6 +27,7 @@ import type {
   RemoveTraycerOk,
   ServiceDefinitionRefreshOk,
   ServiceRegistrationOk,
+  TimedHostControllerStatus,
   UninstallOk,
 } from "../../host/host-controller-types";
 import type { IpcHostController } from "../runner-ipc-bridge";
@@ -68,6 +69,15 @@ export class FakeHostController implements IpcHostController {
   async getStatus(): Promise<HostControllerStatus> {
     return FAKE_HOST_CONTROLLER_STATUS;
   }
+  async readTimedStatus(): Promise<TimedHostControllerStatus> {
+    return { status: await this.getStatus(), expiresAtMs: null };
+  }
+  statusInputFiles(): readonly string[] {
+    return [];
+  }
+  onStatusInputsChanged(): () => void {
+    return () => undefined;
+  }
   async convergeReady(
     _force: boolean,
     _intent: LocalHostMutationIntent,
@@ -91,15 +101,6 @@ export class FakeHostController implements IpcHostController {
     return { kind: "ok", value: { activated: true } };
   }
   async installVersion(
-    pin: string,
-    _force: boolean,
-  ): Promise<MutationOutcome<InstallVersionOk>> {
-    return {
-      kind: "ok",
-      value: { installedVersion: pin, runningActivated: true },
-    };
-  }
-  async installVersionFromSettingsFallback(
     pin: string,
     _force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {

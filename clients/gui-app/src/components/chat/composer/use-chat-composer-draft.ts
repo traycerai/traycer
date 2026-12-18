@@ -1,15 +1,10 @@
 import {
   useCallback,
-  useLayoutEffect,
   useEffect,
   useRef,
   useState,
   type RefObject,
 } from "react";
-import {
-  openingDraftDocument,
-  type OpeningNote,
-} from "@traycer-clients/shared/opening-chat-draft";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -47,8 +42,13 @@ interface UseChatComposerDraftArgs {
   /** The chat in its task: the draft's key, so it never meets another task's. */
   readonly address: ChatDraftAddress;
   readonly hostId: string;
+  /**
+   * Whether the box shows the chat's stored draft. A box that takes text only
+   * neither reads nor applies it: its text is this window's alone. A box that
+   * starts to follow it then shows it, as nothing of it was applied before.
+   */
+  readonly followsStoredDraft: boolean;
   readonly awaitingRestoredChat?: boolean;
-  readonly openingNote?: OpeningNote | undefined;
   readonly hasPendingEdit?: (() => boolean) | undefined;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
@@ -74,17 +74,15 @@ interface UseChatComposerDraftArgs {
 }
 
 export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
-  const { awaitingRestoredChat, hasPendingEdit, hostId } = args;
+  const { awaitingRestoredChat, followsStoredDraft, hasPendingEdit, hostId } =
+    args;
+  // The row this box reads: none while it does not follow the stored draft.
+  const storedAddress = followsStoredDraft ? args.address : undefined;
   const setSelectionInStore = useComposerDraftStore(
     (state) => state.setSelection,
   );
   const [initialDraft] = useState(() =>
-    args.openingNote === undefined
-      ? readComposerDraftSnapshot(args.address)
-      : {
-          content: openingDraftDocument(args.openingNote.text),
-          selection: args.openingNote.selection,
-        },
+    readComposerDraftSnapshot(storedAddress),
   );
   const initialSelection = initialDraft.selection;
   // Invariant, for every editor that follows the applied clear: key on the
@@ -99,21 +97,26 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       ? initialDraft.content
       : EMPTY_COMPOSER_DRAFT.content;
 
-  const draftResetEpoch = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? -1,
+  const draftResetEpoch = useComposerDraftStore((state) =>
+    storedAddress === undefined
+      ? -1
+      : (selectComposerDraft(state.drafts, storedAddress)?.resetEpoch ?? -1),
   );
   // What the composer reads of the document is booleans, so a keystroke
   // re-renders it only when one of them flips: the editor already shows the
   // text, and the attachment strip reads the document itself.
-  const draftHasText = useDraftContentFact(args.address, hasText);
-  const draftHasImageAtoms = useDraftContentFact(args.address, hasImageAtoms);
-  const draftHasFiles = useDraftContentFact(args.address, hasFiles);
-  const draftHasPendingFile = useDraftContentFact(args.address, hasPendingFile);
-  const draftAnnotationCount = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, args.address)?.browserAnnotations
-        .length ?? 0,
+  const draftHasText = useDraftContentFact(storedAddress, hasText);
+  const draftHasImageAtoms = useDraftContentFact(storedAddress, hasImageAtoms);
+  const draftHasFiles = useDraftContentFact(storedAddress, hasFiles);
+  const draftHasPendingFile = useDraftContentFact(
+    storedAddress,
+    hasPendingFile,
+  );
+  const draftAnnotationCount = useComposerDraftStore((state) =>
+    storedAddress === undefined
+      ? 0
+      : (selectComposerDraft(state.drafts, storedAddress)?.browserAnnotations
+          .length ?? 0),
   );
   const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
 
@@ -161,35 +164,17 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // reset epochs start again with that draft.
   const appliedClearRef = useRef(mountedClear);
   const appliedResetEpochRef = useRef(draftResetEpoch);
+  // Whether the editor has shown the stored draft: a box that took text only
+  // has not, until the bridge's first run once it follows the draft, whether
+  // or not there is a row to apply then. Nothing typed after that run is the
+  // draft being shown.
+  const showsStoredDraftRef = useRef(followsStoredDraft);
   const { editorRef, address } = args;
-  const privateEditor = useRef(args.openingNote !== undefined);
-  const isolated = address.destination?.isolated === true;
-  const wasIsolated = useRef(isolated);
-  const isPrivate = args.openingNote !== undefined;
-  useLayoutEffect(() => {
-    const editor = editorRef.current;
-    if (
-      isPrivate ||
-      (!privateEditor.current && wasIsolated.current === isolated) ||
-      !editor?.isReady()
-    )
-      return;
-    privateEditor.current = false;
-    wasIsolated.current = isolated;
-    const draft = readComposerDraftSnapshot(address);
-    appliedResetEpochRef.current =
-      selectComposerDraft(useComposerDraftStore.getState().drafts, address)
-        ?.resetEpoch ?? -1;
-    editor.projectHostDraft(draft.content, draft.selection, true, {
-      resetHistory: true,
-      applySelection: true,
-      applySelectionIfEquivalent: false,
-    });
-  }, [isPrivate, isolated, address, editorRef, args.editorReadyTick]);
   const applyPendingDraft = useCallback(() => {
-    if (isPrivate || privateEditor.current) return;
-    const editor = editorRef.current;
-    if (editor === null || !editor.isReady()) return;
+    const editor = followsStoredDraft ? readyEditor(editorRef) : null;
+    if (editor === null) return;
+    const shown = showsStoredDraftRef.current;
+    showsStoredDraftRef.current = true;
     const draft = selectComposerDraft(
       useComposerDraftStore.getState().drafts,
       address,
@@ -205,16 +190,8 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       return;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
-    if (cleared || draft === undefined) {
-      const next = draft ?? EMPTY_COMPOSER_DRAFT;
-      editor.resetContent(
-        next.content,
-        next.selection ?? EMPTY_COMPOSER_SELECTION,
-      );
-    } else if (shouldSyncDraft(editor, draft)) {
-      editor.syncContent(draft.content, draft.selection);
-    }
-  }, [editorRef, address, hasPendingEdit, isPrivate]);
+    showDraft(editor, draft, cleared, shown);
+  }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
   useEffect(() => {
     applyPendingDraft();
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
@@ -222,7 +199,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     address,
     editorRef,
     editorReadyTick: args.editorReadyTick,
-    takesMention: !isPrivate && args.takesMention === true,
+    takesMention: args.takesMention === true,
   });
 
   useEffect(() => {
@@ -298,15 +275,47 @@ const hasPendingFile = factPerDocument(containsPendingFileAttachment);
 
 /** `fact` of the document saved at `address`, the empty document when none. */
 function useDraftContentFact(
-  address: ChatDraftAddress,
+  address: ChatDraftAddress | undefined,
   fact: (content: JsonContent) => boolean,
 ): boolean {
   return useComposerDraftStore((state) =>
     fact(
-      selectComposerDraft(state.drafts, address)?.content ??
+      (address === undefined
+        ? undefined
+        : selectComposerDraft(state.drafts, address)?.content) ??
         EMPTY_COMPOSER_DRAFT.content,
     ),
   );
+}
+
+function readyEditor(
+  editorRef: RefObject<ComposerPromptEditorHandle | null>,
+): ComposerPromptEditorHandle | null {
+  const editor = editorRef.current;
+  return editor !== null && editor.isReady() ? editor : null;
+}
+
+/**
+ * Puts the stored draft in the editor. Shown for the first time (not
+ * `shown`), it is not an edit the person made in this box: no undo goes back
+ * to the box before it.
+ */
+function showDraft(
+  editor: ComposerPromptEditorHandle,
+  draft: DraftState | undefined,
+  cleared: boolean,
+  shown: boolean,
+): void {
+  if (cleared || draft === undefined) {
+    editor.resetContent(
+      draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
+      draft?.selection ?? EMPTY_COMPOSER_SELECTION,
+    );
+  } else if (!shown) {
+    editor.resetContent(draft.content, draft.selection);
+  } else if (shouldSyncDraft(editor, draft)) {
+    editor.syncContent(draft.content, draft.selection);
+  }
 }
 
 function shouldSyncDraft(

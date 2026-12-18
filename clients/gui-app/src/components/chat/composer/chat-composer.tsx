@@ -1,8 +1,9 @@
-import { commitOpeningEditor } from "@/lib/perf/task-open";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
-import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
-import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostMethodSchemaVersion,
+  useHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
@@ -26,8 +27,9 @@ import {
   useState,
   type ComponentProps,
   type DragEvent,
-  type ClipboardEventHandler,
+  type HTMLAttributes,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   ACCOUNTS_LOADING_HINT,
@@ -61,6 +63,7 @@ import {
   useComposerHashPaste,
 } from "@/hooks/composer/use-composer-paste";
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { settleFileNodeInContent } from "@/lib/composer/file-attachments";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import {
@@ -68,6 +71,7 @@ import {
   readComposerDraftSnapshot,
   selectComposerDraft,
   useComposerDraftStore,
+  type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
 import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
@@ -158,7 +162,16 @@ import { takeStartupKeys } from "@/lib/composer/startup-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
-import { createComposerPickerStore } from "./picker/composer-picker-store";
+import {
+  createComposerPickerStore,
+  type ComposerPickerStore,
+} from "./picker/composer-picker-store";
+import { TextOnlyBoxContext } from "./text-only-box-context";
+import {
+  useTextOnlyAllowList,
+  type TextOnlyAllowListProps,
+} from "./text-only-allow-list";
+import { ChatComposerBannerPortalContext } from "./chat-composer-banner-portal-context";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -245,7 +258,6 @@ export interface ChatComposerProps {
   /** The confirmed host-bound dock is inert while the task changes hosts. */
   readonly inertForHostChange?: boolean;
   readonly restoredDraft?: RestoredChatDraft | undefined;
-  readonly draftAddress?: ChatDraftAddress | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
   /**
    * The folder alias routes are read in for this chat's next run, or `null` when
@@ -617,10 +629,9 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     input.fallbackSettingsSeed,
     hostClient,
   );
-  const settingsWriteSupported = useUltracodeCarrierSupported(
-    input.hostId,
-    "epic.updateChatRunSettings",
-  );
+  const settingsWriteSupported =
+    useHostMethodSchemaVersion(input.hostId, "epic.updateChatRunSettings") !==
+    null;
   const { onSettingsChange } = input;
   const accountReady = useRef(input.defaultsSignedOutAccount !== true);
   const deferredEdit = useRef(false);
@@ -743,43 +754,6 @@ function queueEditNoteFor(input: {
     : null;
 }
 
-function blockOpeningDrop(event: DragEvent) {
-  event.stopPropagation();
-  event.preventDefault();
-}
-
-// ProseMirror takes just the text while opening. The live clipboard, file
-// drop and attachment controls only belong to the normal draft.
-function composerDraftPresentation(
-  restored: RestoredChatDraft | undefined,
-  resting: boolean,
-  client: HostClient<HostRpcRegistry> | null,
-) {
-  const opening = restored?.opening;
-  const plain = opening !== undefined;
-  return {
-    plain,
-    note: opening?.current,
-    runHostClient: resting || plain ? null : client,
-    paneProps: plain
-      ? { "data-pane-draft": "", onDropCapture: blockOpeningDrop }
-      : {},
-    controls: (content: ReactNode) => (plain ? null : content),
-    paste: (onPaste: ClipboardEventHandler<HTMLElement>) =>
-      plain ? () => undefined : onPaste,
-    pendingContent: (
-      images: {
-        readonly clearCount: number;
-        readonly content: JsonContent;
-      } | null,
-      clears: number,
-    ) =>
-      restored !== undefined && images?.clearCount === clears
-        ? images.content
-        : undefined,
-  };
-}
-
 function ChatComposerImpl(props: ChatComposerProps) {
   const {
     taskId,
@@ -822,8 +796,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // Where this composer's draft is kept: its chat in its task. One object per
   // pair, so every hook and callback that names it stays stable.
   const draftAddress = useMemo(
-    () => props.draftAddress ?? { epicId: currentEpicId, chatId: taskId },
-    [currentEpicId, taskId, props.draftAddress],
+    () => ({ epicId: currentEpicId, chatId: taskId }),
+    [currentEpicId, taskId],
   );
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
@@ -838,12 +812,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // published copy and whose sandbox answers nothing until it wakes. Its
   // providers, packs, profiles and limits say nothing about that send.
   const resting = restingSandbox !== null;
-  const presentation = composerDraftPresentation(
-    restoredDraft,
-    resting,
-    hostClient,
-  );
-  const { runHostClient } = presentation;
+  const runHostClient = resting ? null : hostClient;
   const putFileBlob = useDraftsPutFileBlob();
   // A file picked in the restored editor keeps its own verdict through the
   // handoff. Refusal or close disposes of the pick without an upload.
@@ -958,13 +927,13 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // three context signals default to `true` outside Epic surfaces.
   const paneFocused = usePaneFocused();
   const tabSelected = useTabBodySelected();
-  const paneActive = chatComposerFocused(isActive, paneFocused, tabSelected);
-  const focused = !presentation.plain && paneActive;
+  const focused = chatComposerFocused(isActive, paneFocused, tabSelected);
   useEffect(() => {
     if (focused) return;
     editorRef.current?.dismissActiveSuggestion();
     pickerStore.getState().close();
   }, [focused, pickerStore]);
+  const textOnlyBox = useTextOnlyBox(pickerStore, editorRef, focused, guideRef);
 
   // Display snapshots for the drafts list, recorded on this chat's draft row
   // (they are not on the wire). Read TOLERANTLY: this composer also mounts
@@ -994,8 +963,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   } = useChatComposerDraft({
     address: draftAddress,
     hostId: tabHostId,
+    followsStoredDraft: !textOnlyBox.textOnly,
     awaitingRestoredChat: restoredDraft !== undefined,
-    openingNote: presentation.note,
     hasPendingEdit,
     editorRef,
     editorReadyTick,
@@ -1003,32 +972,22 @@ function ChatComposerImpl(props: ChatComposerProps) {
     chatTitle,
     epicTitle,
   });
+  const {
+    editorStart,
+    editorStartSelection,
+    submittable: unsentSubmittable,
+    noteEdit: noteUnsentEdit,
+    noteSelection: noteUnsentSelection,
+  } = useUnsentDraftBox(restoredDraft, initialContent, initialSelection);
   // Text typed while the window was starting, when this composer is in the
   // tile the window restored. It goes into the draft as it is now: one that
   // arrived while the editor was being built is applied first.
   const startupTile = use(ComposerStartupTileContext);
-  useLayoutEffect(() => {
-    const element = guideRef.current;
-    if (!paneActive || !startupTile || !element) return undefined;
-    return commitOpeningEditor({
-      epicId: startupTile.epicId,
-      tabId: startupTile.viewTabId,
-      hostId: tabHostId,
-      mayEdit: restoredDraft?.mayEdit,
-      element,
-      node: {
-        id: startupTile.chatId,
-        instanceId: startupTile.tileInstanceId,
-        type: "chat",
-      },
-    });
-  }, [paneActive, startupTile, tabHostId, restoredDraft]);
   const signedInUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const startupText = useMemo<ComposerStartupText>(
     () => ({
       take: () => {
-        if (startupTile === null || restoredDraft?.opening !== undefined)
-          return null;
+        if (startupTile === null) return null;
         if (restoredDraft?.mayEdit() === false) return null;
         const text = takeStartupKeys(startupTile, signedInUserId);
         if (text !== null) applyPendingDraft();
@@ -1040,7 +999,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
-    isActive: focused,
+    isActive: textOnlyBox.controlsFocused,
   });
 
   // Toolbar leaves own their subscriptions; this component reads only the
@@ -1063,7 +1022,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     hostId: tabHostId,
     focused,
     resting,
-    settingsPending: restoredDraft !== undefined,
+    settingsPending: restoredSettingsPending(restoredDraft),
   });
   const prestartSupport = useHostMethodSupport(
     tabHostId,
@@ -1323,10 +1282,16 @@ function ChatComposerImpl(props: ChatComposerProps) {
         if (admission !== null && admission.draft === restoredDraft) {
           admission.verdict.resolve(true);
         }
-        const editor = editorRef.current;
         const edit = pendingEdit.current;
         pendingEdit.current = null;
-        if (editor === null || edit === null || !editor.isReady()) return;
+        if (restoredDraft.unsent !== undefined) {
+          // The task owner has already saved the held text and caret,
+          // even if the editor was absent when the answer arrived.
+          pickerStore.getState().setTextOnly(false);
+          return;
+        }
+        const editor = editorRef.current;
+        if (edit === null || editor === null || !editor.isReady()) return;
         const clearRevision = currentDesktopClearRevision();
         if (
           appliedClearCount() !== edit.clearCount ||
@@ -1340,7 +1305,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
           .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
         recordComposerAuthoredEdit(draftAddress);
       }),
-    [authority, draftAddress, restoredDraft],
+    [authority, draftAddress, pickerStore, restoredDraft],
   );
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
@@ -1350,17 +1315,17 @@ function ChatComposerImpl(props: ChatComposerProps) {
     recordComposerAuthoredEdit(draftAddress);
   }, [draftAddress, restoredDraft]);
   const handleDocumentChangeNotingEdit = useCallback(
-    (
-      content: JsonContent,
-      selection: { from: number; to: number },
-    ): boolean => {
-      if (restoredDraft?.opening !== undefined) {
-        return restoredDraft.opening.change(content, selection);
+    (content: JsonContent, selection: { from: number; to: number }): void => {
+      if (restoredDraft?.mayEdit() === false) return;
+      if (restoredDraft?.unsent !== undefined) {
+        // This window's slot is all the box has: nothing is stored.
+        noteUnsentEdit(content, selection);
+        deferredPrestartChatId.current = taskId;
+        return;
       }
-      if (restoredDraft?.mayEdit() === false) return false;
       if (restoredDraft !== undefined) {
         const editor = editorRef.current;
-        if (editor === null) return false;
+        if (editor === null) return;
         const generation = editor.draftGeneration();
         const edit = pendingEdit.current;
         if (edit === null || edit.draftGeneration !== generation) {
@@ -1391,15 +1356,21 @@ function ChatComposerImpl(props: ChatComposerProps) {
       // through no paste. Edge-triggered in the hook - a node whose job has
       // started is never looked at again this mount - so this costs one scan.
       noteContentImages(content);
-      return true;
     },
-    [authority, handleDocumentChange, restoredDraft, noteContentImages, taskId],
+    [
+      authority,
+      handleDocumentChange,
+      restoredDraft,
+      noteContentImages,
+      taskId,
+      noteUnsentEdit,
+    ],
   );
   const saveEditorSelection = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
       if (restoredDraft?.mayEdit() === false) return;
-      if (restoredDraft?.opening !== undefined) {
-        if (!documentChanged) restoredDraft.opening.change(null, selection);
+      if (restoredDraft?.unsent !== undefined) {
+        noteUnsentSelection(selection);
         return;
       }
       if (restoredDraft !== undefined && pendingEdit.current !== null) {
@@ -1408,7 +1379,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       }
       handleSelectionChange(selection, documentChanged);
     },
-    [handleSelectionChange, restoredDraft],
+    [handleSelectionChange, noteUnsentSelection, restoredDraft],
   );
 
   const steerEnabled = useSettingsStore((s) => s.steerOnModEnterEnabled);
@@ -1432,6 +1403,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
     useChatComposerSubmit({
       taskId,
       draftAddress,
+      draftStored: restoredDraft === undefined,
+      textOnly: textOnlyBox.textOnly,
       editorRef,
       pickerStore,
       toolbarStore,
@@ -1520,6 +1493,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     draftHasText,
     draftHasImages,
     draftHasFiles,
+    unsentSubmittable,
   });
   // Sending drops the phone sheet back to the compact card: an empty
   // full-screen editor over a reply that just started is the wrong thing to
@@ -1604,9 +1578,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
       <div
         ref={guideRef}
         data-chat-composer=""
-        {...presentation.paneProps}
-        data-open-submit={String(maySubmit)}
         {...KEYBOARD_FOCUS_OWNER_PROPS}
+        {...textOnlyBox.boxProps}
         className={cn("pointer-events-none", frame.gutter)}
       >
         <FirstTaskChatGuide
@@ -1668,30 +1641,31 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   dragOverlayVariant={frameDrop.overlayVariant}
                   utilityRail={null}
                   expansion={composerExpansion}
-                  attachmentsStrip={presentation.controls(
+                  attachmentsStrip={
                     <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
                       memoryOnly={restoredDraft !== undefined}
-                      pendingContent={presentation.pendingContent(
-                        pendingImages,
-                        clears,
-                      )}
+                      pendingContent={
+                        restoredDraft !== undefined &&
+                        pendingImages?.clearCount === clears
+                          ? pendingImages.content
+                          : undefined
+                      }
                       hostId={tabHostId}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
                       onRemoveImage={removeImage}
-                    />,
-                  )}
+                    />
+                  }
                   editor={
                     <ComposerStartupTextContext value={startupText}>
                       <ChatComposerEditorSlot
                         ref={editorRef}
                         chatId={taskId}
                         pickerStore={pickerStore}
-                        plainDraft={presentation.plain}
-                        initialContent={initialContent}
-                        initialSelection={initialSelection}
+                        initialContent={editorStart}
+                        initialSelection={editorStartSelection}
                         slashProviderId={harnessId}
                         hasPastedImageBytes={hasPastedImageBytes}
                         ingestPastedComposerImages={ingestPastedComposerImages}
@@ -1704,7 +1678,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         onSubmit={handleSubmitDraft}
                         steerHintActive={steerHintActive}
                         introPlaceholder={introPlaceholder}
-                        onPaste={presentation.paste(onPaste)}
+                        onPaste={onPaste}
                         onDragOver={onDragOver}
                         onDrop={onDrop}
                         onEditorReady={handleEditorReady}
@@ -1712,7 +1686,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       />
                     </ComposerStartupTextContext>
                   }
-                  toolbar={presentation.controls(
+                  toolbar={
                     <ChatComposerToolbarSlot
                       store={toolbarStore}
                       onAttachImages={attachImageFiles}
@@ -1734,8 +1708,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       autoPermissionModeProtocolSupported={
                         autoPermissionModeProtocolSupported
                       }
-                    />,
-                  )}
+                    />
+                  }
                 />
               </ComposerAttachmentDropZone>
               {workspaceControls !== null ? (
@@ -1769,6 +1743,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         // A plain send runs after the turn; a queued message's edit saved
         // with a steer is its Steer now, which still ends the turn.
         runsNext={editingQueueItemId === null}
+        waiting={null}
       />
     </>
   );
@@ -1797,6 +1772,153 @@ function composerFrame(
   return {
     gutter: "px-4",
     block: COMPOSER_TOP_PADDING[topSpacing],
+  };
+}
+
+/**
+ * The box's part of `TextOnlyBoxGate`: while it takes text only, nothing in
+ * it responds but its editor and the button that queues a follow-up
+ * (`useTextOnlyAllowList`), the editor holds lines of plain text and nothing
+ * else (`text-only-guard-extension.ts`), a paste inserts its plain text,
+ * nothing is dropped on it, and its dictation hotkey is off.
+ */
+function useTextOnlyBox(
+  pickerStore: ComposerPickerStore,
+  editorRef: RefObject<ComposerPromptEditorHandle | null>,
+  focused: boolean,
+  box: RefObject<HTMLDivElement | null>,
+): {
+  readonly textOnly: boolean;
+  readonly controlsFocused: boolean;
+  readonly boxProps: TextOnlyIntake & TextOnlyAllowListProps;
+} {
+  const textOnly = use(TextOnlyBoxContext);
+  useLayoutEffect(() => {
+    pickerStore.getState().setTextOnly(textOnly);
+  }, [pickerStore, textOnly]);
+  const allowList = useTextOnlyAllowList(
+    textOnly,
+    box,
+    use(ChatComposerBannerPortalContext),
+  );
+  const intake = useMemo<TextOnlyIntake>(
+    () =>
+      textOnly
+        ? {
+            // Ahead of the editor and the box's own paste handling, which
+            // read files, rich content, links and paths out of a clipboard.
+            onPasteCapture: (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              const transfer = event.clipboardData;
+              if (transfer.types.includes("Files")) return;
+              editorRef.current?.insertPlainText(
+                transfer.getData("text/plain"),
+              );
+            },
+            onDragEnterCapture: refuseDrag,
+            onDragOverCapture: refuseDrag,
+            onDropCapture: (event) => {
+              // A drop the page does not take would open a file in its place.
+              event.preventDefault();
+              event.stopPropagation();
+            },
+          }
+        : TAKE_ALL_INTAKE,
+    [editorRef, textOnly],
+  );
+  const boxProps = useMemo(
+    () => ({ ...intake, ...allowList }),
+    [allowList, intake],
+  );
+  return { textOnly, controlsFocused: focused && !textOnly, boxProps };
+}
+
+type TextOnlyIntake = Pick<
+  HTMLAttributes<HTMLDivElement>,
+  | "onPasteCapture"
+  | "onDragEnterCapture"
+  | "onDragOverCapture"
+  | "onDropCapture"
+>;
+
+function refuseDrag(event: DragEvent<HTMLDivElement>): void {
+  event.stopPropagation();
+  event.dataTransfer.dropEffect = "none";
+}
+
+const TAKE_ALL_INTAKE: TextOnlyIntake = {};
+
+/**
+ * A restored draft's toolbar waits for the chat's own settings, unless the
+ * draft is an unsent chat's, whose settings are the ones it was sent with.
+ */
+function restoredSettingsPending(
+  restoredDraft: RestoredChatDraft | undefined,
+): boolean {
+  return restoredDraft !== undefined && restoredDraft.unsent === undefined;
+}
+
+/**
+ * An unsent chat's box (`RestoredChatDraft.unsent`): where it starts, whether
+ * it holds a message, which no stored row says for it, and where its edits
+ * and its caret are kept: in this window's slot, and nowhere else.
+ */
+function useUnsentDraftBox(
+  restoredDraft: RestoredChatDraft | undefined,
+  storedStart: JsonContent,
+  storedSelection: DraftSelection | null,
+): {
+  readonly editorStart: JsonContent;
+  readonly editorStartSelection: DraftSelection | null;
+  readonly submittable: boolean;
+  readonly noteEdit: (content: JsonContent, selection: DraftSelection) => void;
+  readonly noteSelection: (selection: DraftSelection) => void;
+} {
+  const unsent = restoredDraft?.unsent;
+  const [start] = useState(() =>
+    unsent === undefined
+      ? null
+      : { content: unsent.start, selection: unsent.startSelection },
+  );
+  const [submittable, setSubmittable] = useState(
+    () =>
+      start !== null &&
+      start.content !== null &&
+      contentIsSubmittable(start.content),
+  );
+  const noteSelection = useCallback(
+    (selection: DraftSelection): void => {
+      if (unsent === undefined) return;
+      unsent.holdSelection(selection);
+    },
+    [unsent],
+  );
+  const noteEdit = useCallback(
+    (content: JsonContent, selection: DraftSelection): void => {
+      if (unsent === undefined) return;
+      unsent.hold(content);
+      noteSelection(selection);
+      setSubmittable(contentIsSubmittable(content));
+    },
+    [noteSelection, unsent],
+  );
+  // An unsent box shows this window's text only: a draft another window
+  // stored for the chat joins it above when the Send is answered.
+  if (start === null)
+    return {
+      editorStart: storedStart,
+      editorStartSelection: storedSelection,
+      submittable: false,
+      noteEdit,
+      noteSelection,
+    };
+  return {
+    editorStart: start.content ?? EMPTY_COMPOSER_DRAFT.content,
+    editorStartSelection: start.content === null ? null : start.selection,
+    submittable: unsent !== undefined && submittable,
+    noteEdit,
+    noteSelection,
   };
 }
 
@@ -1841,19 +1963,28 @@ function focusedProviderRefreshInputs(
 
 export const ChatComposer = memo(ChatComposerImpl);
 
+type DraftAttachmentsStripProps = Omit<
+  ComponentProps<typeof ChatComposerAttachmentsStrip>,
+  "content" | "draftAddress"
+> & {
+  readonly draftAddress: ChatDraftAddress;
+  readonly pendingContent: JsonContent | undefined;
+};
+
 /**
- * The strip over the chat's own draft. It reads the document itself, so a
- * keystroke re-renders the strip and not the composer around it.
+ * The strip over the chat's own draft; none while the box takes text only,
+ * which shows nothing of the stored draft.
  */
-function ChatComposerDraftAttachmentsStrip(
-  props: Omit<
-    ComponentProps<typeof ChatComposerAttachmentsStrip>,
-    "content" | "draftAddress"
-  > & {
-    readonly draftAddress: ChatDraftAddress;
-    readonly pendingContent: JsonContent | undefined;
-  },
-) {
+function ChatComposerDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
+  if (use(TextOnlyBoxContext)) return null;
+  return <StoredDraftAttachmentsStrip {...props} />;
+}
+
+/**
+ * It reads the document itself, so a keystroke re-renders the strip and not
+ * the composer around it.
+ */
+function StoredDraftAttachmentsStrip(props: DraftAttachmentsStripProps) {
   const { draftAddress, pendingContent, ...strip } = props;
   const content = useComposerDraftStore(
     (state) =>
@@ -1997,7 +2128,11 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
 }
 
 function composerSubmitAvailability(
-  args: CanSubmitDraftArgs & { readonly dispatchBlocked: boolean },
+  args: CanSubmitDraftArgs & {
+    readonly dispatchBlocked: boolean;
+    /** An unsent chat's box holds a message no stored row records. */
+    readonly unsentSubmittable: boolean;
+  },
 ): { readonly canSubmit: boolean; readonly maySubmit: boolean } {
   const canSubmit =
     args.activeTurnStatus !== "stopping" &&
@@ -2006,7 +2141,10 @@ function composerSubmitAvailability(
     !args.workspaceBlocked &&
     !args.imagesUnsupported &&
     !args.attachmentPreparationPending &&
-    (args.draftHasText || args.draftHasImages || args.draftHasFiles);
+    (args.draftHasText ||
+      args.draftHasImages ||
+      args.draftHasFiles ||
+      args.unsentSubmittable);
   return { canSubmit, maySubmit: canSubmit && !args.dispatchBlocked };
 }
 

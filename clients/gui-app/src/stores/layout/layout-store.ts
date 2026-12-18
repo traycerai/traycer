@@ -5,6 +5,9 @@ import {
   LAYOUT_PERSIST_VERSION,
   migrateLayoutPersistedState,
   isLayoutPresetId,
+  RAIL_DEFAULT_REVISION,
+  railDefaultDue,
+  storedRailDefaultRevision,
 } from "./layout-persisted";
 export { DEFAULT_LAYOUT_SNAPSHOT } from "./layout-persisted";
 import { create } from "zustand";
@@ -27,7 +30,12 @@ import {
   normalizeArrangement,
   resolvePersistedArrangement,
 } from "@/lib/layout/arrangement-persist";
-import { RAIL_REGION_IDS } from "@/lib/layout/rail";
+import {
+  areRailsEqual,
+  DEFAULT_RAIL,
+  RAIL_REGION_IDS,
+  type RailEntry,
+} from "@/lib/layout/rail";
 
 import {
   type LayoutOverrides,
@@ -66,6 +74,13 @@ import {
  * the last-applied preset (`layout-diff.ts`).
  */
 export interface LayoutStoreState extends LayoutSnapshot {
+  /**
+   * The shipped rail's revision the record's rail was saved against
+   * (`railDefaultDue`), persisted beside the snapshot and never part of it.
+   * A read keeps the record's own value; only a write that changes the rail
+   * raises it (`withRailRevision`).
+   */
+  readonly railDefaultRevision: number;
   /**
    * Every display value replaced by the preset's, the arrangement and the
    * panels the rail shows untouched: the rest of the delta is cleared and
@@ -142,6 +157,27 @@ const layoutStorage = {
   },
 };
 
+/**
+ * The revision a write saves beside a rail it sets: today's when the rail
+ * changes, nothing otherwise.
+ *
+ * INVARIANT: revision 1 is only ever written together with a rail. The desktop
+ * sends a write as a diff against what the store last read, and the rail it
+ * read is already the one it draws, so an edit that leaves the rail alone
+ * sends no rail. Saving the revision with such an edit would put "revision 1"
+ * beside a record that may still hold the earlier shipped rail, and that rail
+ * would come back on the next read. An edit that leaves the rail alone also
+ * leaves another window's rail change alone.
+ */
+function withRailRevision(
+  current: ReadonlyArray<RailEntry>,
+  next: ReadonlyArray<RailEntry>,
+): Partial<Pick<LayoutStoreState, "railDefaultRevision">> {
+  return areRailsEqual(current, next)
+    ? {}
+    : { railDefaultRevision: RAIL_DEFAULT_REVISION };
+}
+
 const LAYOUT_MIGRATION = {
   version: LAYOUT_PERSIST_VERSION,
   migrate: (state, version) =>
@@ -152,6 +188,9 @@ export const useLayoutStore = create<LayoutStoreState>()(
   persistRouted(
     (set, get) => ({
       ...DEFAULT_LAYOUT_SNAPSHOT,
+      railDefaultRevision: RAIL_DEFAULT_REVISION,
+      // applyPreset, setRegionValues and clearRegionValues write values only:
+      // they never change the rail, so they never touch its revision.
       applyPreset: (basePreset) => {
         // Re-applying the untouched current preset writes nothing: a set here
         // would still persist and rehydrate every other window.
@@ -173,9 +212,14 @@ export const useLayoutStore = create<LayoutStoreState>()(
         if (next !== null) set(next);
       },
       setArrangement: (arrangement) => {
-        set({ arrangement: normalizeArrangement(arrangement) });
+        const next = normalizeArrangement(arrangement);
+        set({
+          arrangement: next,
+          ...withRailRevision(get().arrangement.rail, next.rail),
+        });
       },
       replaceAll: (next) => {
+        const arrangement = normalizeArrangement(next.arrangement);
         set({
           basePreset: next.basePreset,
           // Verbatim, because this is the seam Undo, Redo and Discard restore
@@ -183,7 +227,8 @@ export const useLayoutStore = create<LayoutStoreState>()(
           // step that crosses a preset boundary lossy, which is the same
           // defect L-133 closed one level up.
           overrides: next.overrides,
-          arrangement: normalizeArrangement(next.arrangement),
+          arrangement,
+          ...withRailRevision(get().arrangement.rail, arrangement.rail),
         });
       },
     }),
@@ -195,7 +240,10 @@ export const useLayoutStore = create<LayoutStoreState>()(
       ),
       // Field by field against the defaults, like every resolver in this app:
       // a corrupt arrangement cannot reach the values, and a value union this
-      // build no longer has cannot reach a render path.
+      // build no longer has cannot reach a render path. Today's shipped rail
+      // is drawn here, on every read, rather than written by `migrate`: the
+      // record stays at a version an older build still reads, and keeps the
+      // earlier shipped rail until a write changes the rail (`railDefaultDue`).
       merge: (persistedState, currentState) => {
         const persisted: Record<string, unknown> = isRecord(persistedState)
           ? persistedState
@@ -203,6 +251,8 @@ export const useLayoutStore = create<LayoutStoreState>()(
         const basePreset = isLayoutPresetId(persisted.basePreset)
           ? persisted.basePreset
           : DEFAULT_LAYOUT_SNAPSHOT.basePreset;
+        const stored = resolvePersistedArrangement(persisted.arrangement);
+        const due = railDefaultDue(persisted);
         return {
           ...currentState,
           basePreset,
@@ -210,13 +260,15 @@ export const useLayoutStore = create<LayoutStoreState>()(
             persisted.overrides,
             basePreset,
           ),
-          arrangement: resolvePersistedArrangement(persisted.arrangement),
+          arrangement: due ? { ...stored, rail: DEFAULT_RAIL } : stored,
+          railDefaultRevision: storedRailDefaultRevision(persisted),
         };
       },
       partialize: (state) => ({
         basePreset: state.basePreset,
         overrides: state.overrides,
         arrangement: state.arrangement,
+        railDefaultRevision: state.railDefaultRevision,
       }),
     },
   ),

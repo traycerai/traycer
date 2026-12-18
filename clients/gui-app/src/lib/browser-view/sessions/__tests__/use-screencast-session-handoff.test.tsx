@@ -106,6 +106,7 @@ function Harness(props: {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
 }): React.JSX.Element {
   const session = useScreencastSession({
+    captureArea: null,
     client: props.client,
     scope: independentScope(),
     hostId: TAB.hostId,

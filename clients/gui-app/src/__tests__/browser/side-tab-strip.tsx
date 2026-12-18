@@ -19,6 +19,13 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
+import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
+import {
+  FIXTURE_LOCAL_HOST,
+  seedListedTasks,
+  type SeededTask,
+} from "./listed-tasks-seed";
+import { ViewerContext } from "./viewer-context";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { publishTabDetachHandler } from "@/components/layout/tabs/tab-detach-channel";
@@ -36,6 +43,7 @@ import {
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
@@ -44,7 +52,6 @@ import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   moveSideStripLongListTask,
-  seedSideStripIdleGroup,
   seedSideStripLongList,
   seedSideStripMarks,
   seedSideStripPairs,
@@ -63,8 +70,8 @@ import "@/index.css";
  * input.
  *
  * The real `SideTabStrip` at `?edge=left|right` inside the real
- * `RootDndProvider`, over a seeded tabs store (six tabs, one split, one
- * group), so the row list's scroller, its frames and the rows' drag handles
+ * `RootDndProvider`, over a seeded tabs store (six tabs, one split), so the
+ * row list's scroller, its frames and the rows' drag handles
  * are the ones the provider measures. The driver drags rows along y (a
  * reorder with neighbours displacing, a drop on a row's half that pairs two
  * tabs into a split, a split dragged whole) and sideways out of the strip
@@ -94,10 +101,6 @@ import "@/index.css";
  * the list, and `moveTask` puts one of them in another section as its state
  * changing would.
  *
- * `?tasks=idle-group` is the owner's grouping report instead: four idle tasks,
- * the second alone in an organization's group, in either view (add
- * `scene=sections` for the Activity view).
- *
  * `?tasks=pairs` is the split pairs' boards: a task, the current pair, a second
  * pair and Start Page, in either view.
  *
@@ -106,6 +109,10 @@ import "@/index.css";
  *
  * `&titles=long` gives the sections scene's Staging a title and a request
  * longer than an expanded strip's row, so their clip and fade have work to do.
+ *
+ * `&viewer=1` (with `?tasks=marks`) signs a person in and lists every row of
+ * the marks scene as a team's task, "Everything at once" as one shared with
+ * them, so each row draws the people icon beside its marks.
  *
  * `&rail=1` collapses the strip to the rail, which in the sections scene runs
  * the same tasks as tiles in the same sections.
@@ -154,8 +161,6 @@ const SECTIONS_SCENE =
 const LONG_LIST =
   new URLSearchParams(window.location.search).get("tasks") === "20";
 const RAIL = new URLSearchParams(window.location.search).get("rail") === "1";
-const IDLE_GROUP =
-  new URLSearchParams(window.location.search).get("tasks") === "idle-group";
 const PAIRS =
   new URLSearchParams(window.location.search).get("tasks") === "pairs";
 const WAITING_AGENTS =
@@ -176,12 +181,16 @@ const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
 /**
  * `?form=expanded`: the strip as the phone shell draws it, expanded, which
- * keeps the open tabs' rows and group headers rather than the task list.
+ * keeps the open tabs' rows rather than the task list.
  */
 const PHONE_FORM: MobileStripForm | null =
   new URLSearchParams(window.location.search).get("form") === "expanded"
     ? "expanded"
     : null;
+
+/** `?viewer=1`: a signed-in person, whose list marks a team's or shared tasks with the people icon. */
+const VIEWER =
+  new URLSearchParams(window.location.search).get("viewer") === "1";
 
 /** `?drafts=1`: six stored drafts, plus Settings and History. */
 const DRAFT_TABS =
@@ -203,14 +212,52 @@ function seedScene(): void {
       arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
     });
   }
-  if (IDLE_GROUP) seedSideStripIdleGroup();
-  else if (PAIRS) seedSideStripPairs();
+  if (PAIRS) seedSideStripPairs();
   else if (MARKS) seedSideStripMarks(MARK_NAMES);
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
   else seedSideStripSections(LONG_TITLES);
   if (DRAFT_TABS) seedDraftsAndSystemTabs();
 }
+/**
+ * Signs the person in and lists the marks scene's tasks as a team's, one of
+ * them shared, so the list knows whose they are.
+ */
+function seedViewerListing(): void {
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: FIXTURE_ORGANIZATION_OWNER_ID,
+      userName: "Ada Lovelace",
+      email: "ada@example.com",
+      avatarUrl: null,
+    },
+    { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "ada" },
+    [],
+  );
+  const tabs = useEpicCanvasStore.getState().tabsById;
+  const tasks = useTabsStore
+    .getState()
+    .stripOrder.flatMap((ref): SeededTask[] =>
+      ref.kind === "epic"
+        ? [
+            {
+              id: ref.id,
+              title: tabs[ref.id]?.name ?? ref.id,
+              placement: ref.id === "fixture-everything" ? "shared" : "team",
+            },
+          ]
+        : [],
+    );
+  void seedListedTasks({
+    queryClient,
+    accountId: FIXTURE_ORGANIZATION_OWNER_ID,
+    hostIds: [FIXTURE_LOCAL_HOST.hostId],
+    tasks,
+    includeTeam: true,
+    teamLabel: null,
+  });
+}
+
 const detachRequests: string[] = [];
 
 const queryClient = new QueryClient({
@@ -220,7 +267,7 @@ const queryClient = new QueryClient({
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
-  localHost: null,
+  localHost: VIEWER ? FIXTURE_LOCAL_HOST : null,
   hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
@@ -330,8 +377,6 @@ export function StripFixture(): ReactNode {
   const shell = (
     <div className="flex h-dvh bg-canvas text-canvas-foreground md:bg-shell-ground">
       <TabNavigationRouteBridge />
-      {/* The drivers here drag rows into and out of the seeded group, which
-          the drop refuses to write unless the account can be told. */}
       <FixtureOrganizationContext>
         <RootDndProvider>
           {EDGE === "left" ? margin : content}
@@ -397,7 +442,13 @@ function buildRouter() {
   const rootRoute = createRootRoute({
     component: () => (
       <Providers>
-        <StripFixture />
+        {VIEWER ? (
+          <ViewerContext>
+            <StripFixture />
+          </ViewerContext>
+        ) : (
+          <StripFixture />
+        )}
       </Providers>
     ),
   });
@@ -430,6 +481,7 @@ installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 useSideTabStripStore.getState().resetWidth();
 useSideTabStripStore.getState().setCollapsed(RAIL);
 seedScene();
+if (VIEWER) seedViewerListing();
 if (WAITING_AGENTS) seedSideStripWaitingAgents(PAIRS);
 
 const container = document.getElementById("root");

@@ -28,11 +28,13 @@ import type {
   Chat,
   ChatEvent,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type {
   ChatActiveTurn,
   ChatQueuedItem,
   ChatQueuedPromptItem,
   ChatRunSettings,
+  BackgroundItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
@@ -53,19 +55,24 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { ChatDiffTargetContext } from "@/components/chat/chat-diff-target";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
-  queuedPromptMessageIds,
+  localSendHiddenPromptIds,
   queueWithoutPersistedPrompts,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-settings-conflict-dialog";
+import {
+  WaitingSendContext,
+  type WaitingSend,
+  type WaitingSendOffer,
+} from "@/components/chat/waiting-send-context";
 import {
   ChatSessionMessagesSurface,
   type ChatSessionMessagesSurfaceProps,
@@ -73,6 +80,7 @@ import {
 import { useChatDockChrome } from "@/components/epic-canvas/renderers/use-chat-dock-chrome";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import {
+  SAMPLE_BACKGROUND_ITEMS,
   SAMPLE_NO_PENDING_STOPS,
   SAMPLE_RESTORE,
   sampleNoop,
@@ -96,7 +104,9 @@ import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { IDeviceDictationHost } from "@traycer-clients/shared/platform/runner-host";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -130,13 +140,8 @@ const SETTINGS: ChatRunSettings = {
 
 type ScenarioKind = "idle" | "background-only" | "activating" | "running";
 
-interface SendOptions {
-  readonly image: boolean;
-}
-
 interface SendDriver {
   open: (kind: ScenarioKind) => void;
-  send: (text: string, options: SendOptions) => string;
   /**
    * A message parked as the tile parks one for a chat its host dropped the
    * records of (`parkedSend`): nothing is sent, and the row is drawn through
@@ -147,6 +152,7 @@ interface SendDriver {
     accept: (messageId: string) => void;
     /** The host stores the message at this clock, after the rows before it. */
     acceptNow: (messageId: string) => void;
+    incomingAgentMessage: (text: string) => string;
     turnStarted: (messageId: string) => void;
     queueAdded: (messageId: string) => void;
     queueRemoved: () => void;
@@ -185,6 +191,8 @@ interface SendDriver {
   probe: () => ScrollProbe;
   /** The message id of the last send the composer made, or `null`. */
   lastMessageId: () => string | null;
+  /** Number of times the composer's Stop button has been pressed. */
+  stops: () => number;
   ready: boolean;
 }
 
@@ -226,6 +234,7 @@ const handle = createChatSessionStore({
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   },
@@ -291,6 +300,14 @@ const SEED_TURNS = 36;
 function seededMessages(withEarlier: boolean): Chat["messages"] {
   const out: Chat["messages"][number][] = [];
   for (let turn = 0; turn < SEED_TURNS; turn += 1) {
+    const replyText = DOCK_LIST
+      ? `Reply ${String(turn)}.`
+      : Array.from(
+          { length: 2 + (turn % 3) },
+          (_unused, paragraph) =>
+            `Reply ${String(turn)}, paragraph ${String(paragraph + 1)}. ` +
+            "The quick brown fox jumps over the lazy dog. ".repeat(5),
+        ).join("\n\n");
     out.push({
       role: "user",
       messageId: `seed-user-${String(turn)}`,
@@ -320,12 +337,7 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
           blockId: `seed-text-${String(turn)}`,
           status: "completed",
           timestamp: 11 + turn * 2,
-          text: Array.from(
-            { length: 2 + (turn % 3) },
-            (_unused, paragraph) =>
-              `Reply ${String(turn)}, paragraph ${String(paragraph + 1)}. ` +
-              "The quick brown fox jumps over the lazy dog. ".repeat(5),
-          ).join("\n\n"),
+          text: replyText,
           providerNotice: null,
         },
       ],
@@ -373,7 +385,6 @@ function chatRecord(withEarlier: boolean): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 
@@ -392,6 +403,9 @@ function open(kind: ScenarioKind): void {
     snapshot: {
       chat: chatRecord(busy),
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: kind === "idle" ? "idle" : "running",
       turnInProgress: busy,
@@ -420,14 +434,17 @@ function turnFor(messageId: string): ChatActiveTurn {
   };
 }
 
-function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
+function queuedItem(
+  messageId: string,
+  content: JsonContent,
+): ChatQueuedPromptItem {
   return {
     kind: "prompt",
     queueItemId: `queue-${messageId}`,
     messageId,
     message: {
       kind: "user",
-      content: promptContent(text, false),
+      content,
       browserAnnotations: [],
     },
     sender: { type: "user", userId: OWNER_ID },
@@ -445,7 +462,17 @@ function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
 }
 
 const sentTexts = new Map<string, string>();
+const sentContents = new Map<string, JsonContent>();
+let incomingAgentMessageCount = 0;
+
+function sentContent(messageId: string): JsonContent {
+  return (
+    sentContents.get(messageId) ??
+    promptContent(sentTexts.get(messageId) ?? "", false)
+  );
+}
 let lastSentMessageId: string | null = null;
+let stopCount = 0;
 let queued: ChatQueuedItem[] = [];
 
 function emitQueue(): void {
@@ -618,7 +645,7 @@ function readProbe(): ScrollProbe {
   const node = scrollNode();
   const bounds =
     node === null ? { top: null, bottom: null } : promptBounds(node);
-  const pill = document.querySelector('[aria-label="Scroll to end"]');
+  const pill = document.querySelector("[data-chat-scroll-pill]");
   const dock = document.querySelector("[data-chat-lower-surfaces-overlay]");
   const rowEls = Array.from(
     node?.querySelectorAll<HTMLElement>("[data-message-id]") ?? [],
@@ -648,6 +675,7 @@ const driver: SendDriver = {
   probe: readProbe,
   ready: false,
   lastMessageId: () => lastSentMessageId,
+  stops: () => stopCount,
   open,
   park: (text) => {
     const content = promptContent(text, false);
@@ -669,22 +697,6 @@ const driver: SendDriver = {
     ];
     for (const listener of parkedListeners) listener();
   },
-  send: (text, options) => {
-    const sent = handle.store.getState().sendMessage({
-      content: promptContent(text, options.image),
-      sender: { type: "user", userId: OWNER_ID },
-      settings: SETTINGS,
-      attachments: [],
-      deliveryPolicy: "auto",
-      restore: {
-        content: promptContent(text, options.image),
-        browserAnnotations: [],
-      },
-    });
-    if (sent === null) throw new Error("the send was refused");
-    sentTexts.set(sent.messageId, text);
-    return sent.messageId;
-  },
   host: {
     accept: (messageId) => {
       liveCallbacks().onMessageAccepted({
@@ -698,7 +710,7 @@ const driver: SendDriver = {
           sender: { type: "user", userId: OWNER_ID },
           message: {
             kind: "user",
-            content: promptContent(sentTexts.get(messageId) ?? "", false),
+            content: sentContent(messageId),
             browserAnnotations: [],
           },
           timestamp: 250,
@@ -718,13 +730,101 @@ const driver: SendDriver = {
           sender: { type: "user", userId: OWNER_ID },
           message: {
             kind: "user",
-            content: promptContent(sentTexts.get(messageId) ?? "", false),
+            content: sentContent(messageId),
             browserAnnotations: [],
           },
           timestamp: Date.now(),
           sessionAnchor: null,
         },
       });
+    },
+    incomingAgentMessage: (text) => {
+      incomingAgentMessageCount += 1;
+      const messageId = `incoming-agent-${String(incomingAgentMessageCount)}`;
+      const timestamp = Date.now() + incomingAgentMessageCount;
+      const turnId = `turn-${messageId}`;
+      const blockId = `${messageId}-send`;
+      const toolName = "mcp__traycer_a2a__traycer_send_message";
+      const agentMessageSend = {
+        receiverAgentId: COURIER_PERSON_RECIPIENT,
+        message: text,
+        responseId: null,
+        expectReply: false,
+      };
+      const activeTurn: ChatActiveTurn = {
+        ...earlierTurn("running"),
+        turnId,
+        userMessageId: `seed-user-${String(SEED_TURNS - 1)}`,
+        startedAt: timestamp,
+        updatedAt: timestamp,
+      };
+      liveCallbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "running",
+        activeTurn,
+        turnInProgress: true,
+        sendWouldQueue: false,
+      });
+      if (COURIER) {
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "tool_call.started",
+            blockId,
+            timestamp,
+            toolName,
+            input: {
+              receiverAgentId: COURIER_PERSON_RECIPIENT,
+              message: text,
+            },
+            agentMessageSend,
+          },
+        });
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "tool_call.completed",
+            blockId,
+            timestamp: timestamp + 1,
+            toolName,
+            agentMessageSend,
+            imageResults: [],
+          },
+        });
+      } else {
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "text.delta",
+            blockId: `${messageId}-text`,
+            timestamp: timestamp + 2,
+            delta: text,
+          },
+        });
+      }
+      liveCallbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "idle",
+        activeTurn: null,
+        turnInProgress: false,
+        sendWouldQueue: false,
+      });
+      return `assistant:turn-${messageId}`;
     },
     turnStarted: (messageId) => {
       liveCallbacks().onTurnStateChanged({
@@ -739,10 +839,7 @@ const driver: SendDriver = {
       });
     },
     queueAdded: (messageId) => {
-      queued = [
-        ...queued,
-        queuedItem(messageId, sentTexts.get(messageId) ?? ""),
-      ];
+      queued = [...queued, queuedItem(messageId, sentContent(messageId))];
       emitQueue();
     },
     queueRemoved: () => {
@@ -763,7 +860,7 @@ const driver: SendDriver = {
         : [
             ...queued,
             {
-              ...queuedItem(messageId, sentTexts.get(messageId) ?? ""),
+              ...queuedItem(messageId, sentContent(messageId)),
               status,
               delivery,
               targetTurnId,
@@ -795,7 +892,10 @@ const driver: SendDriver = {
       queued = [
         ...queued,
         {
-          ...queuedItem(messageId, "A note from another agent"),
+          ...queuedItem(
+            messageId,
+            promptContent("A note from another agent", false),
+          ),
           sender: {
             type: "agent",
             harnessId: "claude",
@@ -999,6 +1099,17 @@ useSettingsStore.setState({ uiFontSize: 16 });
  * (a bot's chat with the Detailed view off).
  */
 const COURIER = new URLSearchParams(window.location.search).has("courier");
+const DOCK_LIST = new URLSearchParams(window.location.search).has("dock-list");
+const DOCK_BACKGROUND_ITEMS: ReadonlyArray<BackgroundItem> =
+  SAMPLE_BACKGROUND_ITEMS.flatMap((item) => [
+    item,
+    {
+      ...item,
+      taskId: `${item.taskId}-extra`,
+      blockId: `${item.blockId}-extra`,
+    },
+  ]);
+if (DOCK_LIST) useLayoutStore.getState().applyPreset("compact");
 
 /**
  * `?bot=<name>`: the task holds this chat as a bot with that name, so the
@@ -1035,6 +1146,41 @@ if (KEYBOARD_INSET !== null) {
 }
 
 /**
+ * `?waiting`: "Waiting" on a person's message held for the next turn asks, in
+ * the steer dialog, whether to end the turn, and so does a queue row's Steer
+ * in the Detailed view, both for the settings switch this fixture plays (the
+ * running turn on another model). `?waiting=send-now` asks instead what a
+ * message under the turn's own settings asks: whether to try sending it now.
+ * `window.__waitingDialog` records what each answer sent.
+ */
+const WAITING_PARAM = new URLSearchParams(window.location.search).get(
+  "waiting",
+);
+const WAITING = WAITING_PARAM !== null;
+const WAITING_SEND_NOW = WAITING_PARAM === "send-now";
+const WAITING_REASONS: ReadonlyArray<"settings"> = WAITING_SEND_NOW
+  ? []
+  : ["settings"];
+const WAITING_CHANGED: ReadonlyArray<string> = WAITING_SEND_NOW
+  ? []
+  : ["model"];
+
+interface WaitingDialogProbe {
+  /** Queue item ids "End turn and send" sent. */
+  readonly steered: string[];
+  /** Queue item ids whose Waiting dialog was opened. */
+  readonly opened: string[];
+}
+
+declare global {
+  interface Window {
+    __waitingDialog?: WaitingDialogProbe;
+  }
+}
+const waitingDialogProbe: WaitingDialogProbe = { steered: [], opened: [] };
+window.__waitingDialog = waitingDialogProbe;
+
+/**
  * What the tile's `dispatchUserSend` does once the composer has built its
  * submit input: put it in the store as the person's own send.
  */
@@ -1049,6 +1195,7 @@ function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   });
   if (sent === null) return false;
   sentTexts.set(sent.messageId, input.contentText);
+  sentContents.set(sent.messageId, input.content);
   lastSentMessageId = sent.messageId;
   return true;
 }
@@ -1090,23 +1237,11 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** The epic the composer reads its title and attachments from. */
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
@@ -1136,6 +1271,7 @@ const EMPTY_SET: ReadonlySet<string> = new Set();
 
 export function Fixture(): ReactElement {
   const state = useStore(handle.store);
+  const [askedQueueItemId, setAskedQueueItemId] = useState<string | null>(null);
   const parked = useSyncExternalStore(subscribeParked, () => parkedSends);
   // As the tile hands them on: the session's own, then the parked ones.
   const pendingUserMessages = useMemo(
@@ -1163,7 +1299,7 @@ export function Fixture(): ReactElement {
     COURIER,
   );
   const queue = queueWithoutPersistedPrompts(queueSplit.panel, state.messages);
-  const queuedPromptIds = queuedPromptMessageIds(state.queue.items);
+  const queuedPromptIds = localSendHiddenPromptIds(state);
   const unansweredSendIds = useMemo(
     () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
     [state.pendingActions, state.hashOnlyRecoveries],
@@ -1219,8 +1355,8 @@ export function Fixture(): ReactElement {
     selfAgent: null,
     activeAgents: [],
     activeAgentsVisible: false,
-    backgroundVisible: false,
-    backgroundItems: [],
+    backgroundVisible: DOCK_LIST,
+    backgroundItems: DOCK_LIST ? DOCK_BACKGROUND_ITEMS : [],
     runningManagedCommands: [],
     heldManagedCommands: [],
     backgroundFailureToken: null,
@@ -1229,6 +1365,46 @@ export function Fixture(): ReactElement {
     queue,
     todo: null,
   });
+  const waitingSend = useMemo((): WaitingSend | null => {
+    if (!WAITING) return null;
+    const offers = new Map<string, WaitingSendOffer>();
+    if (
+      state.connectionStatus === "open" &&
+      state.access?.canAct === true &&
+      state.activeTurn !== null &&
+      state.activeTurn.status !== "stopping"
+    ) {
+      const action: WaitingSendOffer["action"] = WAITING_SEND_NOW
+        ? "send_now"
+        : "end_turn";
+      for (const item of state.queue.items) {
+        if (
+          item.kind !== "prompt" ||
+          item.delivery !== "next_turn" ||
+          (item.status !== "pending" && item.status !== "fallback")
+        ) {
+          continue;
+        }
+        offers.set(item.queueItemId, {
+          queueItemId: item.queueItemId,
+          action,
+          pending: false,
+        });
+      }
+    }
+    return {
+      open: (queueItemId) => {
+        waitingDialogProbe.opened.push(queueItemId);
+        setAskedQueueItemId(queueItemId);
+      },
+      offers,
+    };
+  }, [
+    state.access?.canAct,
+    state.activeTurn,
+    state.connectionStatus,
+    state.queue.items,
+  ]);
   return (
     <LayoutOverrideContext value={TIMESTAMPS_LAYOUT}>
       <CourierSkinContext value={COURIER}>
@@ -1237,50 +1413,75 @@ export function Fixture(): ReactElement {
             {composerStatus ?? "none"}
           </div>
           <div className="flex min-h-0 flex-1 flex-col">
-            <ChatSessionMessagesSurface
-              oldHistory={null}
-              snapshotLoaded={state.snapshotLoaded}
-              layoutHandleRef={null}
-              messageInput
-              thinkingTokensSource={handle.store}
-              connectionStatus="open"
-              fatalClose={null}
-              preSnapshotRetries={null}
-              onRetry={sampleNoop}
-              preContent={null}
-              restoreContext={RESTORE}
-              node={{ id: CHAT_ID, instanceId: "probe-instance", name: "Chat" }}
-              taskTitle="Chat"
-              epicId={EPIC_ID}
-              viewTabId="view-tab"
-              tabHostId={HOST_ID}
-              workspaceRoots={[]}
-              messages={rendered}
-              activeTurnId={state.activeTurn?.turnId ?? null}
-              transcriptWindow={null}
-              onVisibleOrdinalRangeChange={sampleNoop}
-              onFindReadOrdinalChange={sampleNoop}
-              baselineEpoch={state.transcriptBaselineEpoch}
-              hydrationSequence={state.transcriptHydrationSequence}
-              coldRewrittenMessageIds={EMPTY_SET}
-              backgroundItems={state.backgroundItems}
-              scrollRequest={scroll}
-              onScrollRequestSettled={sampleNoop}
-              surfaceVisible
-              systemOverlayActive={false}
-              getMessageActions={() => null}
-              nextStepActions={{ canSend: false, onSend: () => false }}
-              planActions={{
-                epicId: EPIC_ID,
-                chatId: CHAT_ID,
-                canSend: false,
-                pending: false,
-                onImplement: () => false,
-              }}
-              composerOverlayHeight={dockElement === null ? 0 : dockHeight}
-              subagentDrillIn={drillIn}
-            />
+            <WaitingSendContext value={waitingSend}>
+              <ChatSessionMessagesSurface
+                oldHistory={null}
+                snapshotLoaded={state.snapshotLoaded}
+                layoutHandleRef={null}
+                messageInput
+                thinkingTokensSource={handle.store}
+                connectionStatus="open"
+                fatalClose={null}
+                preSnapshotRetries={null}
+                onRetry={sampleNoop}
+                preContent={null}
+                restoreContext={RESTORE}
+                node={{
+                  id: CHAT_ID,
+                  instanceId: "probe-instance",
+                  name: "Chat",
+                }}
+                taskTitle="Chat"
+                epicId={EPIC_ID}
+                viewTabId="view-tab"
+                tabHostId={HOST_ID}
+                workspaceRoots={[]}
+                messages={rendered}
+                activeTurnId={state.activeTurn?.turnId ?? null}
+                transcriptWindow={null}
+                onVisibleOrdinalRangeChange={sampleNoop}
+                onFindReadOrdinalChange={sampleNoop}
+                baselineEpoch={state.transcriptBaselineEpoch}
+                hydrationSequence={state.transcriptHydrationSequence}
+                coldRewrittenMessageIds={EMPTY_SET}
+                backgroundItems={state.backgroundItems}
+                scrollRequest={scroll}
+                onScrollRequestSettled={sampleNoop}
+                surfaceVisible
+                systemOverlayActive={false}
+                getMessageActions={() => null}
+                nextStepActions={{ canSend: false, onSend: () => false }}
+                planActions={{
+                  epicId: EPIC_ID,
+                  chatId: CHAT_ID,
+                  canSend: false,
+                  pending: false,
+                  onImplement: () => false,
+                }}
+                composerOverlayHeight={dockElement === null ? 0 : dockHeight}
+                subagentDrillIn={drillIn}
+              />
+            </WaitingSendContext>
           </div>
+          <SteerSettingsConflictDialog
+            open={askedQueueItemId !== null}
+            onOpenChange={(open) => {
+              if (!open) setAskedQueueItemId(null);
+            }}
+            onRestart={() => {
+              if (askedQueueItemId !== null) {
+                waitingDialogProbe.steered.push(askedQueueItemId);
+              }
+              setAskedQueueItemId(null);
+            }}
+            reasons={WAITING_REASONS}
+            changed={WAITING_CHANGED}
+            waiting={
+              WAITING_SEND_NOW
+                ? { kind: "send_now", heldReason: null, mayEndTurn: false }
+                : null
+            }
+          />
           <div
             ref={setDockElement}
             className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
@@ -1302,8 +1503,10 @@ export function Fixture(): ReactElement {
                     folded={chrome.folded}
                     dockOrder={chrome.dockOrder}
                     hotspots={chrome.hotspots}
-                    backgroundItems={[]}
-                    runningManagedCommandCount={0}
+                    backgroundItems={DOCK_LIST ? DOCK_BACKGROUND_ITEMS : []}
+                    runningManagedCommandCount={
+                      DOCK_LIST ? DOCK_BACKGROUND_ITEMS.length : 0
+                    }
                     heldManagedCommandCount={0}
                     portForwardCount={0}
                     sandboxes={[]}
@@ -1313,19 +1516,22 @@ export function Fixture(): ReactElement {
                     backgroundSessionStopPending={false}
                     activeTurnStatus={composerStatus}
                     canAct
-                    queueResumeRequested={false}
-                    queueKeepPausedRequested={false}
                     readOnly={false}
                     editingQueueItemId={null}
                     topSpacing="normal"
                     scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-                    onQueuePause={() => null}
-                    onQueueResume={() => null}
+                    onQueueLegacyResume={null}
                     onQueueEdit={sampleNoop}
                     onQueueCancel={sampleNoop}
                     onQueueAbortSteer={sampleNoop}
                     onQueueReorder={sampleNoop}
-                    onQueueSteerNow={sampleNoop}
+                    onQueueSteerNow={
+                      WAITING
+                        ? (item) => {
+                            setAskedQueueItemId(item.queueItemId);
+                          }
+                        : sampleNoop
+                    }
                     onBackgroundItemClick={sampleNoop}
                     onBackgroundItemStop={sampleNoopAction}
                     onBackgroundItemsStopAll={sampleNoopAction}
@@ -1360,6 +1566,7 @@ export function Fixture(): ReactElement {
                       hasPendingApprovals={false}
                       stopDisabled={false}
                       onStopTurn={() => {
+                        stopCount += 1;
                         handle.store.getState().stopTurn();
                       }}
                       workspaceControls={null}

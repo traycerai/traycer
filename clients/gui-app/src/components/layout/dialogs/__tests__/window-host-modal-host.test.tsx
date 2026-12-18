@@ -488,7 +488,6 @@ function stubPageReload(): Mock<() => void> {
 function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {
   const snapshot: SelectionKernelSnapshot = {
     attached: true,
-    preferredHostId: null,
     targetHostId: null,
     effectiveHostId: null,
     servingPeer: null,
@@ -506,7 +505,6 @@ function syncAuthorityStore(authority: TestAuthority): void {
   const snapshot = authority.engine.snapshot();
   applySnapshot({
     attached: true,
-    preferredHostId: snapshot.preferredHostId,
     targetHostId: snapshot.targetHostId,
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
@@ -1203,9 +1201,6 @@ describe("<WindowHostModalHost />", () => {
           });
         });
       }
-      await act(async () => {
-        expect(await authorityClient.activate(hostId)).toEqual({ ok: true });
-      });
       await waitFor(() => expect(relay.openIdentities).toHaveLength(1));
       await relay.releaseStalledOpens();
       await waitFor(() => expect(relay.openDecisions).toHaveLength(1));
@@ -1252,7 +1247,7 @@ describe("<WindowHostModalHost />", () => {
         poolConfigured ? { kind: "pool" } : null,
       );
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
-      expect(useSelectionAuthorityStore.getState().targetHostId).toBe(hostId);
+      expect(useSelectionAuthorityStore.getState().targetHostId).toBeNull();
       if (poolConfigured) {
         expect(narratorSurface()).toBeNull();
         expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
@@ -1360,7 +1355,6 @@ describe("<WindowHostModalHost />", () => {
       },
       initialIdentityKey: USER_A,
       clock: authorityClock,
-      seedPreferred: hostId,
       poolConfigured,
       localHostEnsure: {
         ensureReady: () =>
@@ -3768,7 +3762,6 @@ describe("<WindowHostModalHost />", () => {
       attached: true,
       effectiveHostId: LOCAL_HOST_ID,
       targetHostId: LOCAL_HOST_ID,
-      preferredHostId: LOCAL_HOST_ID,
       leases: [lease({ hostId: LOCAL_HOST_ID, status: "ready", dead: null })],
       selectionRevision: 2,
     });

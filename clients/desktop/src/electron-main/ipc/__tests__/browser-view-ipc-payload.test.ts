@@ -263,4 +263,80 @@ describe("browserViewIpcPayload.agentFocusReport", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("keeps a finite bracketOpened guestScale, leaves it absent, and reads a non-finite one as 1", () => {
+    const parse = (extra: object): unknown =>
+      browserViewIpcPayload.agentFocusReport.parse({
+        kind: "bracketOpened",
+        bracketId: "b1",
+        ...extra,
+      });
+    expect(parse({ guestScale: 217 / 402 })).toEqual({
+      kind: "bracketOpened",
+      bracketId: "b1",
+      guestScale: 217 / 402,
+    });
+    expect(parse({})).toEqual({ kind: "bracketOpened", bracketId: "b1" });
+    for (const guestScale of [Number.NaN, Infinity, -Infinity]) {
+      expect(parse({ guestScale })).toMatchObject({ guestScale: 1 });
+    }
+    // The sender treats non-positive values as unit scale.
+    expect(parse({ guestScale: 0 })).toMatchObject({ guestScale: 0 });
+    expect(parse({ guestScale: -0.5 })).toMatchObject({ guestScale: -0.5 });
+  });
+});
+
+describe("browserViewIpcPayload.annotationTargetChatLabel", () => {
+  const tile = {
+    viewTabId: "view-1",
+    paneId: "pane-1",
+    tileInstanceId: "tile-1",
+    pageSessionId: "page-1",
+  };
+  const bot = {
+    kind: "bot",
+    chatId: "bot-1",
+    label: "Alpha",
+    lastUsed: false,
+    mascot: {
+      viewBox: "0 0 16 16",
+      layers: [{ fill: "#4a6fe3", path: "M0 0h4v4H0z" }],
+    },
+  };
+  const thread = {
+    kind: "thread",
+    chatId: "thread-1",
+    label: "Alpha thread",
+    lastUsed: true,
+  };
+
+  it("keeps a bot with its mascot and a thread as they were sent", () => {
+    const sent = { ...tile, targets: [bot, thread], defaultChatId: "bot-1" };
+
+    expect(browserViewIpcPayload.annotationTargetChatLabel.parse(sent)).toEqual(
+      sent,
+    );
+  });
+
+  it("rejects a bot sent without its mascot", () => {
+    const { mascot: _mascot, ...botWithoutMascot } = bot;
+
+    const parsed = browserViewIpcPayload.annotationTargetChatLabel.safeParse({
+      ...tile,
+      targets: [botWithoutMascot],
+      defaultChatId: "bot-1",
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it("rejects a target that is neither a bot nor a thread", () => {
+    const parsed = browserViewIpcPayload.annotationTargetChatLabel.safeParse({
+      ...tile,
+      targets: [{ chatId: "chat-1", label: "Plan", lastUsed: false }],
+      defaultChatId: "chat-1",
+    });
+
+    expect(parsed.success).toBe(false);
+  });
 });

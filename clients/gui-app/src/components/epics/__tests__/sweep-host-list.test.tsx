@@ -1,168 +1,425 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import type {
-  HostScopeOption,
-  HostScopeSandbox,
-} from "@/components/settings/host-scope/host-scope-model";
-import type { SweepHostPickerRow } from "@/components/epics/sweep-host-model";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  createFakeSandboxBinding,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import {
+  sandboxHostEntryFixture,
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
-// The list asks each row's own client and count; this suite is about what a
-// click does, so both are stubbed to "resolvable" and "not known".
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => ({}),
+const state = vi.hoisted(() => ({
+  binding: null as FakeSandboxBinding | null,
+  unresolvableHostIds: [] as readonly string[],
+  requesterHostIds: {} as Record<string, string | null>,
+  requesterReads: [] as string[],
+  listingByHost: {} as Record<
+    string,
+    {
+      isSuccess: boolean;
+      isFetching: boolean;
+      worktrees: readonly { owners: readonly { epicId: string }[] }[];
+    }
+  >,
+  listingReads: [] as Array<{ hostId: string | null; enabled: boolean }>,
 }));
-vi.mock("@/hooks/epic/use-epic-sweep-host-worktree-count-query", () => ({
-  useEpicSweepHostWorktreeCount: () => null,
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (
+    hostId: string,
+  ): HostClient<HostRpcRegistry> | null => {
+    state.requesterReads.push(hostId);
+    return state.unresolvableHostIds.includes(hostId)
+      ? null
+      : clientAddressing(
+          Object.hasOwn(state.requesterHostIds, hostId)
+            ? (state.requesterHostIds[hostId] ?? null)
+            : hostId,
+        );
+  },
+}));
+vi.mock("@/hooks/worktree/use-worktree-host-listing", () => ({
+  useWorktreeHostListingForClient: (
+    client: HostClient<HostRpcRegistry> | null,
+    enabled: boolean,
+  ) => {
+    const hostId = client?.getActiveHostId() ?? null;
+    state.listingReads.push({ hostId, enabled });
+    return enabled && hostId !== null
+      ? (state.listingByHost[hostId] ?? {
+          isSuccess: false,
+          isFetching: false,
+          worktrees: [],
+        })
+      : { isSuccess: false, isFetching: false, worktrees: [] };
+  },
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => state.binding,
 }));
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHostsPollLiveness: () => undefined,
 }));
-// The wake is the sandbox-wake suite's concern; here only that a pick asks.
-vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
-  wakeSandboxOnPick: vi.fn(),
-}));
 
 import { SweepHostList } from "@/components/epics/sweep-host-list";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 
-const onPick = vi.fn<(hostId: string) => void>();
+import {
+  installSweepRowObserver,
+  type IntersectSweepRow,
+} from "./sweep-host-row-observer";
 
-afterEach(() => {
-  cleanup();
-  vi.clearAllMocks();
-});
+let intersect: IntersectSweepRow;
+
+function clientAddressing(hostId: string | null): HostClient<HostRpcRegistry> {
+  const client: Pick<HostClient<HostRpcRegistry>, "getActiveHostId"> = {
+    getActiveHostId: () => hostId,
+  };
+  return client as HostClient<HostRpcRegistry>;
+}
 
 function sandboxOption(
   hostId: string,
-  sandbox: Pick<HostScopeSandbox, "state" | "frozen">,
+  stateName: "awake" | "suspended",
   connectable: boolean,
+  frozen: boolean,
 ): HostScopeOption {
   return hostScopeOptionFixture({
     hostId,
+    name: hostId,
     isLocalMachine: false,
     isActive: false,
     connectable,
     kind: "sandbox",
+    item: sandboxHostListItemFixture(hostId, stateName, frozen),
+    entry: sandboxHostEntryFixture(hostId, stateName, frozen),
     sandbox: {
-      ...sandbox,
-      summary: sandboxSummaryFixture({ hostId, burst: false }),
-      ownerKind: "unknown",
+      state: stateName,
+      frozen,
+      summary: sandboxSummaryFixture({
+        hostId,
+        burst: false,
+        state: stateName,
+      }),
+      ownerKind: "user",
       teamOwned: false,
     },
   });
 }
 
-const PERSONAL = hostScopeOptionFixture({ hostId: "laptop", name: "Laptop" });
-const AWAKE = sandboxOption(
-  "sbx-awake",
-  { state: "awake", frozen: false },
-  true,
-);
-const SUSPENDED = sandboxOption(
-  "sbx-suspended",
-  { state: "suspended", frozen: false },
-  false,
-);
-const FROZEN = sandboxOption(
-  "sbx-frozen",
-  { state: "suspended", frozen: true },
-  false,
-);
+const LAPTOP = hostScopeOptionFixture({ hostId: "laptop", name: "Laptop" });
+const STUDIO = hostScopeOptionFixture({ hostId: "studio", name: "Studio" });
+const SLEEPING = sandboxOption("sleeping-sandbox", "suspended", false, false);
+const FROZEN = sandboxOption("frozen-sandbox", "suspended", false, true);
 
-function renderList(hosts: readonly HostScopeOption[]): void {
-  renderListLoading(hosts, false);
+function hostRow(host: HostScopeOption, isDefault: boolean) {
+  return { host, isDefault };
 }
 
-function renderListLoading(
+function renderList(
   hosts: readonly HostScopeOption[],
-  isLoading: boolean,
-): void {
-  const rows: readonly SweepHostPickerRow[] = hosts.map((host) => ({
-    host,
-    isDefault: host.hostId === PERSONAL.hostId,
-  }));
+  currentHostCount: number | null,
+) {
+  const onPick = vi.fn<(choice: HostChoice) => void>();
   render(
     <SweepHostList
-      rows={rows}
+      rows={hosts.map((host) => hostRow(host, host.hostId === "laptop"))}
       selectedEpicIds={new Set(["epic-1"])}
-      currentHostCount={null}
-      isLoading={isLoading}
+      currentHostCount={currentHostCount}
+      disabled={false}
+      isLoading={false}
       listsFailed={false}
       onRetryLists={() => undefined}
       onPick={onPick}
+      onDismiss={() => undefined}
     />,
   );
+  return onPick;
 }
 
-function row(hostId: string): HTMLElement {
-  return screen.getByTestId(`sweep-host-option-${hostId}`);
+function option(hostId: string): HTMLElement {
+  return screen.getByTestId(`settings-host-switcher-option-${hostId}`);
 }
 
-describe("<SweepHostList /> picking a row", () => {
-  it("asks the wake with the row's host option, then hands the id to the dialog, for a sleeping sandbox", () => {
-    renderList([PERSONAL, SUSPENDED]);
-    // A sleeping sandbox has no route, yet is a legal `pin` pick.
-    expect(row("sbx-suspended").hasAttribute("disabled")).toBe(false);
-
-    fireEvent.click(row("sbx-suspended"));
-
-    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
-    expect(wakeSandboxOnPick).toHaveBeenCalledWith(SUSPENDED, null);
-    expect(onPick).toHaveBeenCalledTimes(1);
-    expect(onPick).toHaveBeenCalledWith("sbx-suspended");
-    // The wake is asked first, so a pick that throws still woke it.
-    expect(
-      vi.mocked(wakeSandboxOnPick).mock.invocationCallOrder[0],
-    ).toBeLessThan(onPick.mock.invocationCallOrder[0]);
-  });
-
-  it("asks the wake for an awake sandbox and a personal host too: the wake itself decides, and the id still goes to the dialog", () => {
-    renderList([PERSONAL, AWAKE]);
-
-    fireEvent.click(row("sbx-awake"));
-    expect(wakeSandboxOnPick).toHaveBeenLastCalledWith(AWAKE, null);
-    expect(onPick).toHaveBeenLastCalledWith("sbx-awake");
-
-    fireEvent.click(row("laptop"));
-    expect(wakeSandboxOnPick).toHaveBeenLastCalledWith(PERSONAL, null);
-    expect(onPick).toHaveBeenLastCalledWith("laptop");
-    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(2);
-    expect(onPick).toHaveBeenCalledTimes(2);
-  });
-
-  it("neither wakes nor picks a frozen sandbox: its row is inert", () => {
-    renderList([PERSONAL, FROZEN]);
-    expect(row("sbx-frozen").hasAttribute("disabled")).toBe(true);
-
-    fireEvent.click(row("sbx-frozen"));
-
-    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
-    expect(onPick).not.toHaveBeenCalled();
-  });
+beforeEach(() => {
+  state.binding = null;
+  state.unresolvableHostIds = [];
+  state.requesterHostIds = {};
+  state.requesterReads = [];
+  state.listingByHost = {};
+  state.listingReads = [];
+  intersect = installSweepRowObserver();
 });
 
-describe("<SweepHostList /> while a list is still loading", () => {
-  it("says more hosts are loading under the rows it has", () => {
-    renderListLoading([PERSONAL, AWAKE], true);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
 
-    expect(screen.getByTestId("sweep-host-loading-more").textContent).toBe(
-      "Loading more hosts…",
+describe("Sweep host list", () => {
+  it("keeps shortlist rows as options with their own detail, consequence, and checked destination", () => {
+    const onPick = renderList([LAPTOP, SLEEPING], 2);
+    const laptop = screen.getByRole("option", { name: /Laptop/ });
+    expect(laptop.getAttribute("aria-selected")).toBe("true");
+    expect(within(laptop).getByText("Laptop")).toBeTruthy();
+    expect(within(laptop).getByTestId("sweep-host-count").textContent).toBe(
+      "2 worktrees",
     );
-    expect(row("laptop")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(
+      expect.arrayContaining([expect.stringContaining("Wakes on switch")]),
+    );
+    expect(
+      within(option("sleeping-sandbox")).getByText(/Wakes on switch/),
+    ).toBeDefined();
+
+    fireEvent.click(option("sleeping-sandbox"));
+    expect(onPick).toHaveBeenCalledTimes(1);
+    const [[picked]] = onPick.mock.calls;
+    expect(picked).toMatchObject({
+      hostId: "sleeping-sandbox",
+      immediate: true,
+    });
+    expect(picked.consequence).toEqual(
+      expect.stringContaining("Wakes on switch"),
+    );
   });
 
-  it("says it is finding hosts, and not that more are coming, when there are no rows yet", () => {
-    renderListLoading([], true);
+  it("reuses the open census and mounts other counts only while the row is visible", () => {
+    state.listingByHost = {
+      laptop: {
+        isSuccess: true,
+        isFetching: false,
+        worktrees: [
+          { owners: [{ epicId: "epic-1" }] },
+          { owners: [{ epicId: "other" }] },
+        ],
+      },
+      studio: {
+        isSuccess: true,
+        isFetching: false,
+        worktrees: [
+          { owners: [{ epicId: "epic-1" }] },
+          { owners: [{ epicId: "epic-1" }] },
+          { owners: [{ epicId: "epic-1" }] },
+        ],
+      },
+    };
+    renderList([LAPTOP, STUDIO], 2);
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+    expect(
+      within(option("laptop")).getByTestId("sweep-host-count").textContent,
+    ).toBe("2 worktrees");
 
-    expect(screen.getByText("Finding your hosts…")).toBeDefined();
-    expect(screen.queryByTestId("sweep-host-loading-more")).toBeNull();
+    intersect(option("studio"), false, 1);
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+    intersect(option("studio"), true, 0.0005);
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+    intersect(option("studio"), true, 0.001);
+
+    expect(state.listingReads.filter((read) => read.enabled)).toEqual([
+      { hostId: "studio", enabled: true },
+    ]);
+    expect(
+      within(option("studio")).getByTestId("sweep-host-count").textContent,
+    ).toBe("3 worktrees");
+
+    intersect(option("studio"), true, 0);
+    expect(
+      within(option("studio")).queryByTestId("sweep-host-count"),
+    ).toBeNull();
   });
 
-  it("says nothing of loading once the lists are in", () => {
-    renderListLoading([PERSONAL, AWAKE], false);
+  it("drops a refusal on exit and counts a recovered host when it returns", () => {
+    state.unresolvableHostIds = ["studio"];
+    const onPick = renderList([LAPTOP, STUDIO], null);
+    const studio = option("studio");
+    intersect(studio, true, 1);
+    expect(studio.getAttribute("aria-disabled")).toBe("true");
+    expect(studio.textContent).toContain("Unavailable for Sweep");
 
-    expect(screen.queryByTestId("sweep-host-loading-more")).toBeNull();
+    state.requesterReads = [];
+    intersect(studio, false, 0);
+    expect(studio.getAttribute("aria-disabled")).toBe("false");
+    expect(studio.textContent).not.toContain("Unavailable for Sweep");
+    expect(state.requesterReads).toEqual([]);
+    expect(state.listingReads).toEqual([]);
+
+    state.unresolvableHostIds = [];
+    state.listingByHost.studio = {
+      isSuccess: true,
+      isFetching: false,
+      worktrees: [{ owners: [{ epicId: "epic-1" }] }],
+    };
+    intersect(studio, true, 1);
+    expect(within(studio).getByTestId("sweep-host-count").textContent).toBe(
+      "1 worktree",
+    );
+    fireEvent.click(studio);
+    expect(onPick).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "studio" }),
+    );
+  });
+
+  it("does not read counts for sleeping, non-dialable, refused, or undisplayed hosts", () => {
+    state.unresolvableHostIds = ["no-requester"];
+    state.requesterHostIds = { "null-proxy": null, "wrong-proxy": "studio" };
+    state.listingByHost = {
+      "sleeping-sandbox": {
+        isSuccess: true,
+        isFetching: false,
+        worktrees: [{ owners: [{ epicId: "epic-1" }] }],
+      },
+      "offline-box": {
+        isSuccess: true,
+        isFetching: false,
+        worktrees: [{ owners: [{ epicId: "epic-1" }] }],
+      },
+      "no-requester": {
+        isSuccess: true,
+        isFetching: false,
+        worktrees: [{ owners: [{ epicId: "epic-1" }] }],
+      },
+    };
+    const offline = hostScopeOptionFixture({
+      hostId: "offline-box",
+      name: "Offline box",
+      isLocalMachine: false,
+      isActive: false,
+      connectable: false,
+      health: {
+        state: "offline",
+        label: "Offline",
+        detail: null,
+        tone: "idle",
+      },
+    });
+    renderList(
+      [
+        LAPTOP,
+        STUDIO,
+        SLEEPING,
+        offline,
+        hostScopeOptionFixture({
+          hostId: "no-requester",
+          name: "No requester",
+        }),
+        hostScopeOptionFixture({ hostId: "null-proxy", name: "Null proxy" }),
+        hostScopeOptionFixture({ hostId: "wrong-proxy", name: "Wrong proxy" }),
+        ...Array.from({ length: 5 }, (_, index) =>
+          hostScopeOptionFixture({
+            hostId: `extra-${index}`,
+            name: `Extra ${index}`,
+          }),
+        ),
+      ],
+      null,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    for (const hostId of [
+      "studio",
+      "sleeping-sandbox",
+      "offline-box",
+      "no-requester",
+      "null-proxy",
+      "wrong-proxy",
+    ]) {
+      intersect(option(hostId), true, 1);
+    }
+    expect(state.listingReads.filter((read) => read.enabled)).toEqual([
+      { hostId: "studio", enabled: true },
+    ]);
+    expect(
+      within(option("sleeping-sandbox")).getByText(/Wakes on switch/),
+    ).toBeDefined();
+    expect(option("offline-box").getAttribute("aria-disabled")).toBe("true");
+    expect(option("no-requester").textContent).toContain(
+      "Unavailable for Sweep",
+    );
+    expect(option("null-proxy").textContent).toContain("Unavailable for Sweep");
+    expect(option("wrong-proxy").textContent).toContain(
+      "Unavailable for Sweep",
+    );
+  });
+
+  it("keeps a large inventory searchable and browsable without reading hidden rows", () => {
+    const fleet = [
+      LAPTOP,
+      STUDIO,
+      ...Array.from({ length: 36 }, (_, index) =>
+        hostScopeOptionFixture({
+          hostId: `computer-${index}`,
+          name: `Computer ${index}`,
+        }),
+      ),
+    ];
+    renderList(fleet, null);
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+    expect(
+      screen.getByRole("button", { name: "Browse all hosts" }),
+    ).toBeDefined();
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    expect(screen.getAllByRole("option")).toHaveLength(fleet.length);
+    const input = screen.getByPlaceholderText("Search computers and sandboxes");
+    fireEvent.change(input, { target: { value: "Computer 35" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: /Computer 35/ })).toBeDefined();
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+  });
+
+  it("leaves frozen choices disabled with their reason", () => {
+    const onPick = renderList([LAPTOP, FROZEN], null);
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    const frozen = option("frozen-sandbox");
+    expect(frozen.getAttribute("aria-disabled")).toBe("true");
+    expect(frozen.textContent).toMatch(/suspended/i);
+    fireEvent.click(frozen);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+  });
+
+  it("keeps the refresh button available when the host list is empty", () => {
+    const binding = createFakeSandboxBinding();
+    state.binding = binding;
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SweepHostList
+          rows={[]}
+          selectedEpicIds={new Set(["epic-1"])}
+          currentHostCount={null}
+          disabled={false}
+          isLoading={false}
+          listsFailed={false}
+          onRetryLists={() => undefined}
+          onPick={() => undefined}
+          onDismiss={() => undefined}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId("sweep-host-empty").textContent).toBe(
+      "No hosts to sweep on.",
+    );
+    const refresh = screen.getByRole("button", { name: "Refresh hosts" });
+    fireEvent.click(refresh);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
   });
 });

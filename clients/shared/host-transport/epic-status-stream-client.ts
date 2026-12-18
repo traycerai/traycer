@@ -25,6 +25,7 @@
  */
 import {
   epicStatusSubscribeServerFrameSchemaV13,
+  EPIC_STATUS_CHAT_MIGRATION_MINOR,
   EPIC_STATUS_DURABILITY_LEGS_MINOR,
   type EpicStatusSubscribeServerFrameV13,
 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -82,6 +83,7 @@ export interface EpicStatusStreamCallbacks {
     peerServesDurabilityLegs: boolean,
   ) => void;
   readonly onConnectionStatus: StatusChangeHandler;
+  readonly onHandshake?: (supports: (method: string) => boolean | null) => void;
 }
 
 export interface EpicStatusStreamClientOptions {
@@ -105,6 +107,10 @@ export class EpicStatusStreamClient {
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (status === "open")
+        this.callbacks.onHandshake?.(
+          (method) => this.session.getHandshakeMethodSupport?.(method) ?? null,
+        );
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
   }
@@ -122,6 +128,20 @@ export class EpicStatusStreamClient {
     return (
       negotiated.major === 1 &&
       negotiated.minor >= EPIC_STATUS_DURABILITY_LEGS_MINOR
+    );
+  }
+
+  /**
+   * Whether this session's negotiated minor carries the chat migration's
+   * generation and frames. Known once the open handshake has completed, so
+   * from the first frame on.
+   */
+  servesChatMigration(): boolean {
+    const negotiated = this.session.getNegotiatedSchemaVersion();
+    if (negotiated === null || negotiated === undefined) return false;
+    return (
+      negotiated.major === 1 &&
+      negotiated.minor >= EPIC_STATUS_CHAT_MIGRATION_MINOR
     );
   }
 

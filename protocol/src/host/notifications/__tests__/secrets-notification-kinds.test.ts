@@ -155,13 +155,10 @@ describe("secrets notification visibility", () => {
     }
   });
 
-  it("lights the pending-prompt glyph for the grant but not the export", () => {
-    expect(HOST_NOTIFICATION_PENDING_PROMPT_KINDS).toContain(
-      "secret.grant.requested",
-    );
-    expect(HOST_NOTIFICATION_PENDING_PROMPT_KINDS).not.toContain(
-      "secret.export.minted",
-    );
+  it("lights no pending-prompt glyph for either secret kind", () => {
+    for (const kind of SECRET_KINDS) {
+      expect(HOST_NOTIFICATION_PENDING_PROMPT_KINDS).not.toContain(kind);
+    }
   });
 });
 
@@ -232,25 +229,6 @@ describe("secrets notification kind-coupled payload parse", () => {
 });
 
 describe("secrets notification presentation", () => {
-  it("titles an unresolved grant row and says it waits for a decision", () => {
-    const presentation = formatHostNotificationPresentation(
-      hostNotificationEntrySchemaV23.parse(GRANT_ENTRY),
-    );
-    expect(presentation.title).toBe("Secret requested");
-    expect(presentation.body.endsWith("Waiting for your decision")).toBe(true);
-  });
-
-  it("says Decided once the grant row carries a resolvedAt", () => {
-    const presentation = formatHostNotificationPresentation(
-      hostNotificationEntrySchemaV23.parse({
-        ...GRANT_ENTRY,
-        resolvedAt: 1_700_000_000_500,
-      }),
-    );
-    expect(presentation.title).toBe("Secret requested");
-    expect(presentation.body.endsWith("Decided")).toBe(true);
-  });
-
   it("titles an export row", () => {
     const presentation = formatHostNotificationPresentation(
       hostNotificationEntrySchemaV23.parse(EXPORT_ENTRY),

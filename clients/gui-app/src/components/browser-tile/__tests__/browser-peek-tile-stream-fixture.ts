@@ -1,8 +1,4 @@
 import { act } from "@testing-library/react";
-import {
-  BROWSER_SCREENCAST_FRAME_MINOR,
-  type BrowserScreencastMetadata,
-} from "@traycer/protocol/host/browser/contracts";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
@@ -12,6 +8,12 @@ import type {
   MediaPeer,
   MediaPeerHandlers,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
+import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import {
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import {
   FakeStreamClient,
@@ -33,38 +35,6 @@ export const CURRENT_SCREENCAST_LINE: SchemaVersion = {
   major: currentHostScreencast.major,
   minor: currentHostScreencast.minor,
 };
-
-export const JPEG_METADATA: BrowserScreencastMetadata = {
-  offsetTop: 0,
-  pageScaleFactor: 1,
-  deviceWidth: 800,
-  deviceHeight: 600,
-  scrollOffsetX: 0,
-  scrollOffsetY: 0,
-  timestamp: 1,
-};
-
-export function emitJpegFrame(
-  stream: FakeStreamSession,
-  sequence: number,
-  bytes: Uint8Array,
-  metadata: BrowserScreencastMetadata,
-): void {
-  const line = stream.getNegotiatedSchemaVersion();
-  // The producer must specify provenance on 2.7, and older hosts reject it.
-  const sourced =
-    line?.major === 2 && line.minor >= BROWSER_SCREENCAST_FRAME_MINOR;
-  stream.emit(
-    {
-      kind: "frame",
-      hasBinaryPayload: true,
-      sequence,
-      metadata,
-      ...(sourced ? { provenance: { replaySeed: false, reuse: null } } : {}),
-    },
-    bytes,
-  );
-}
 
 /** A sent pointer frame as its type and the JPEG frame and video epoch it names. */
 export function pointerAim(frame: Record<string, unknown>): readonly unknown[] {
@@ -305,4 +275,66 @@ export function fakeMediaPeerModule(
 export function fakeMediaStream(id: string): MediaStream {
   const partial: Pick<MediaStream, "id"> = { id };
   return partial as MediaStream;
+}
+
+/** Sessions inventory whose peeked tab is bound to `boundWindowId` (`null` is headless). */
+export function peekSessions(
+  node: BrowserPeekNode,
+  boundWindowId: string | null,
+): BrowserSessionsState {
+  return {
+    viewports: {},
+    setViewport: () => Promise.resolve(),
+    reportViewport: () => undefined,
+    hostId: node.hostId,
+    lifecycle: "live",
+    inventoryReady: true,
+    canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
+    connectionGeneration: 1,
+    items: [
+      sessionInfo({
+        sessionId: node.sessionId,
+        hostId: node.hostId,
+        tabs: [tabInfo({ tabId: node.tabId, boundWindowId })],
+      }),
+    ],
+    errorMessage: null,
+    retry: () => undefined,
+    openTab: () => Promise.reject(new Error("unused")),
+    prepareOpenTab: () => {
+      throw new Error("unused");
+    },
+    closeTab: () => Promise.resolve(),
+    attachTab: () => Promise.resolve(),
+    moveTab: () => Promise.resolve(),
+  };
+}
+
+/** A held agent tab between bursts of agent activity. */
+export function agentOpenedHeldHereSessions(
+  node: BrowserPeekNode,
+): BrowserSessionsState {
+  return {
+    ...peekSessions(node, null),
+    supportsNativeBrowserShape: true,
+    viewports: {
+      [node.tabId]: {
+        sessionId: node.sessionId,
+        tabId: node.tabId,
+        intent: { mode: "fit" },
+        applied: null,
+        revision: 1,
+        source: "user",
+        fitOwnerId: JSON.stringify([browserTabId(), node.instanceId]),
+        touch: false,
+      },
+    },
+  };
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { isValidElement, type ReactNode } from "react";
+import { isValidElement, useMemo, type ReactNode } from "react";
 import type { ExternalToast } from "sonner";
 
 vi.mock(
@@ -67,12 +67,15 @@ import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-cont
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { ChatTileErrorNoticeToasts } from "../chat-tile-error-notice-toasts";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatTileRestoreResultToasts } from "../chat-tile-restore-result-toasts";
 import {
   PaneSurfaceActivityContext,
   PaneVisibilityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useChatSetupFailureRestoreDriver } from "@/hooks/chats/use-chat-setup-failure-restore-driver";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import {
   dismissRetainedDraftToasts,
   resetRetainedDraftToastsForTests,
@@ -188,9 +191,11 @@ function emitWindowedSnapshot(
         claudePendingWakes: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -265,9 +270,13 @@ afterEach(() => {
 
 describe("useChatSetupFailureRestoreDriver", () => {
   function DriverHost(props: { handle: ChatSessionStoreHandle }) {
+    const draftTarget = useMemo(
+      () => plainRestoreTarget(props.handle.epicId, CHAT_ID),
+      [props.handle.epicId],
+    );
     useChatSetupFailureRestoreDriver({
       handle: props.handle,
-      nodeId: CHAT_ID,
+      draftTarget,
     });
     return null;
   }
@@ -987,6 +996,38 @@ describe("<ChatTileErrorNoticeToasts />", () => {
     expect(
       JSON.stringify(useDesktopDialogStore.getState().reportIssueContext),
     ).not.toMatch(/alice@example\.com|\/Users\/alice|SECRET_/);
+  });
+
+  it("reports a chat its host could not check as the kind its tile names it", () => {
+    const harness = createHarness();
+    emitSnapshot(harness.callbacks(), [], []);
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
+    render(
+      <ChatTitleKindContext value="thread">
+        <ChatTileErrorNoticeToasts handle={harness.handle} />
+      </ChatTitleKindContext>,
+    );
+    act(() => {
+      harness.callbacks().onErrorNotice({
+        kind: "errorNotice",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        notice: {
+          code: CHAT_NOT_CHECKED_CODE,
+          message:
+            "We couldn't finish checking this thread. It's read-only for now.",
+          severity: "warning",
+          clientActionId: "action-1",
+        },
+      });
+    });
+    clickWarningReportAction();
+
+    expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
+      "Couldn't finish checking this thread",
+    );
   });
 
   it("keeps warning notices non-reportable when capability is unavailable", () => {

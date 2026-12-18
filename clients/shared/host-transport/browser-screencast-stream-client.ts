@@ -1,10 +1,8 @@
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import type { OpenViewBinding } from "@traycer/protocol/host/open-view";
 import {
-  browserScreencastServerFrameV27Schema,
-  BROWSER_SCREENCAST_FRAME_MINOR,
   browserScreencastServerFrameSchema,
   browserScreencastServerFrameV25Schema,
+  browserScreencastServerFrameV26Schema,
+  BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
   browserScreencastServerFrameV22Schema,
   projectBrowserScreencastClientFrameToV21,
@@ -13,7 +11,6 @@ import {
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import { projectBrowserScreencastOpenRequestToV10 } from "./browser-contracts-v1-bridge";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -40,7 +37,6 @@ export interface BrowserScreencastStreamCallbacks {
 
 export type BrowserScreencastStreamClientOptions =
   BrowserScreencastOpenRequest & {
-    readonly opening?: { binding: OpenViewBinding; canAct: () => boolean };
     readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
     readonly callbacks: BrowserScreencastStreamCallbacks;
   };
@@ -49,38 +45,20 @@ export type BrowserScreencastStreamClientOptions =
  * Typed wrapper over one `browser.screencast` subscription - a
  * scope-authorized, tab-addressed media stream for a single viewer.
  *
- * The frozen @1 and @2.0 lines share frames; @2.1 also reports the logical
- * viewport for padded video capture. The live schema lifts older epochs with
- * a null logicalViewport, retaining their original video geometry.
- *
- * Epic requests are projected per negotiated session. Independent requests
- * negotiate the newest scope-addressed minor; a @1 host refuses their strict
- * scope-shaped params rather than serving another inventory.
+ * @2.1 reports the logical viewport for padded video capture. The live schema
+ * lifts older minors with a null logicalViewport, retaining their original
+ * video geometry.
  */
 export class BrowserScreencastStreamClient {
   private readonly session: IStreamSession;
   private readonly callbacks: BrowserScreencastStreamCallbacks;
   private closed: boolean;
-  private inputGeneration = 0;
-  private readonly canAct: (() => boolean) | undefined;
 
   constructor(options: BrowserScreencastStreamClientOptions) {
-    const { wsStreamClient, callbacks, opening, ...openRequest } = options;
+    const { wsStreamClient, callbacks, ...openRequest } = options;
     this.callbacks = callbacks;
-    this.canAct = opening?.canAct;
     this.closed = false;
-    if (opening === undefined) {
-      this.session = openScreencastSubscription(wsStreamClient, openRequest);
-    } else {
-      if (wsStreamClient.subscribeAtVersion === undefined)
-        throw new Error("This connection cannot bind the viewer.");
-      const params = { ...openRequest, opening: opening.binding };
-      this.session = wsStreamClient.subscribeAtVersion(
-        "browser.screencast",
-        { major: 2, minor: BROWSER_SCREENCAST_FRAME_MINOR },
-        params,
-      );
-    }
+    this.session = openScreencastSubscription(wsStreamClient, openRequest);
     this.session.onServerFrame((envelope, binaryPayload) => {
       this.handleServerFrame(envelope, binaryPayload);
     });
@@ -91,21 +69,6 @@ export class BrowserScreencastStreamClient {
 
   sendClientFrame(frame: BrowserScreencastClientFrame): void {
     if (this.closed) return;
-    const action =
-      frame.kind !== "ack" &&
-      frame.kind !== "ping" &&
-      frame.kind !== "rttProbeAck";
-    if (this.canAct !== undefined && action) {
-      if (!this.canAct()) return;
-      const generation = this.inputGeneration;
-      guardHostDispatch(
-        frame,
-        () =>
-          generation === this.inputGeneration &&
-          !this.closed &&
-          this.canAct?.() === true,
-      );
-    }
     const version = this.session.getNegotiatedSchemaVersion();
     if (frame.kind === "composition" && !this.servesComposition()) return;
     if (!this.supportsNativeTouch()) {
@@ -180,6 +143,16 @@ export class BrowserScreencastStreamClient {
     return version !== null && version.major === 2 && version.minor >= 3;
   }
 
+  private servesFieldHints(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_FIELD_HINTS_MINOR))
+    );
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -190,36 +163,15 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    if (this.closed) return;
-    const version = this.session.getNegotiatedSchemaVersion();
-    const sourced =
-      version?.major === 2 && version.minor >= BROWSER_SCREENCAST_FRAME_MINOR;
-    if (
-      this.canAct !== undefined &&
-      (!sourced ||
-        version.minor !== BROWSER_SCREENCAST_FRAME_MINOR ||
-        envelope.hasBinaryPayload !== (binaryPayload !== null))
-    ) {
-      this.callbacks.onServerFrame(
-        { kind: "frameInvalidated", hasBinaryPayload: false },
-        null,
-      );
-      return;
-    }
-    const schema = sourced
-      ? browserScreencastServerFrameV27Schema
+    const schema = this.servesFieldHints()
+      ? browserScreencastServerFrameSchema
       : this.supportsNativeTouch()
-        ? browserScreencastServerFrameSchema
+        ? browserScreencastServerFrameV26Schema
         : this.servesComposition()
           ? browserScreencastServerFrameV25Schema
           : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
-      if (this.canAct !== undefined)
-        this.callbacks.onServerFrame(
-          { kind: "frameInvalidated", hasBinaryPayload: false },
-          null,
-        );
       // Issue paths only - a `dialogOpened` frame carries page-authored text
       // and `navState` carries the visited URL.
       const issuePaths = parsed.error.issues
@@ -232,8 +184,12 @@ export class BrowserScreencastStreamClient {
       );
       return;
     }
-    if (parsed.data.kind === "frameInvalidated") this.inputGeneration++;
-    this.callbacks.onServerFrame(parsed.data, binaryPayload);
+    const frame = parsed.data;
+    // Before 2.7 a tap's answer carries no field's hints.
+    this.callbacks.onServerFrame(
+      frame.kind === "textFocus" ? { field: null, ...frame } : frame,
+      binaryPayload,
+    );
   }
 }
 
@@ -244,11 +200,6 @@ function openScreencastSubscription(
   return wsStreamClient.subscribeWithParamsProvider(
     "browser.screencast",
     (version) => {
-      if (version?.major === 1 && request.scope.kind === "epic")
-        return projectBrowserScreencastOpenRequestToV10(
-          request,
-          request.scope.epicId,
-        );
       if (
         version !== null &&
         (version.major > 2 ||

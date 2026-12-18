@@ -85,6 +85,7 @@ import type {
 import type {
   BackoffSignalling,
   IStreamSession,
+  StreamDialCapture,
   ServerFrameHandler,
   StatusChangeHandler,
   StreamCloseReason,
@@ -95,8 +96,7 @@ import { isRetryableSessionLifecycleFatal } from "./i-stream-session";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 import { describeRetryableClose } from "./retryable-close-log";
-import { dialPriorityForMethod, OPENING_METHOD } from "./dial-priority";
-import { hostDialGate } from "./ws-dial-gate";
+import { dialPriorityForMethod } from "./dial-priority";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -2080,8 +2080,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private status: StreamConnectionStatus = "connecting";
   private negotiatedSchemaVersion: SchemaVersion | null = null;
+  private handshakeManifests: {
+    readonly client: ConnectionManifest;
+    readonly host: ConnectionManifest;
+  } | null = null;
   /** {@link IStreamSession.hasSentOpenRequest}. */
   private openRequestSent = false;
+  declare private firstDial?: StreamDialCapture;
   private serverFrameHandler: ServerFrameHandler | null = null;
   private statusHandler: StatusChangeHandler | null = null;
   private readonly backoffListeners = new Set<() => void>();
@@ -2380,6 +2385,23 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   getNegotiatedSchemaVersion(): SchemaVersion | null {
     return this.negotiatedSchemaVersion;
+  }
+
+  getHandshakeMethodSupport(method: string): boolean | null {
+    if (this.activeSocket === null || this.handshakeManifests === null)
+      return null;
+    const { client, host } = this.handshakeManifests;
+    return checkStreamMethodCompatibility(
+      this.config.registry,
+      client,
+      host,
+      "client",
+      method,
+    ).ok;
+  }
+
+  captureFirstSubscribeDial(capture: StreamDialCapture): void {
+    if (!this.openRequestSent) this.firstDial = capture;
   }
 
   hasSentOpenRequest(): boolean {
@@ -2839,12 +2861,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   ): Promise<void> {
     const pending = new AbortController();
     this.grantMintAbort = pending;
-    const release =
-      this.config.method === OPENING_METHOD
-        ? hostDialGate.reserveOpening()
-        : undefined;
-    if (release)
-      pending.signal.addEventListener("abort", release, { once: true });
     try {
       const readiness = await auth.ensureMemberReady(
         selected,
@@ -2925,8 +2941,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         this.grantMintAbort = null;
         this.dropAndReconnect(teamMembershipUnavailable());
       }
-    } finally {
-      release?.();
     }
   }
 
@@ -3447,8 +3461,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.onSendFailure(socket);
       return;
     }
+    if (this.firstDial) {
+      this.firstDial.dial = socket.dialTiming;
+      delete this.firstDial;
+    }
     this.openRequestSent = true;
     this.negotiatedSchemaVersion = onWireVersion;
+    this.handshakeManifests = { client: selectedManifest, host: theirManifest };
     this.config.onManifest(
       theirManifest,
       this.config.method,
@@ -4857,6 +4876,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private resetConnection(preserveManifest: boolean): void {
     this.negotiatedSchemaVersion = null;
+    this.handshakeManifests = null;
     if (!preserveManifest) this.config.onTransportReconnect(this.config.method);
     this.clearHeartbeat();
     if (this.openAckTimer !== null) {

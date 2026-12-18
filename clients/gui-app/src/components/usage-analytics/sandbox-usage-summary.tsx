@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
@@ -24,52 +25,74 @@ import { formatUsd } from "@/lib/usage-analytics/cost-format";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration";
 
-interface SandboxUsageSummaryProps {
+type SandboxUsageSummaryProps = (
+  | { readonly scope: "account" }
+  | { readonly scope: "task"; readonly allowEmptyList: boolean }
+) & {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly model: UsageSummaryResponse | null;
   readonly loading?: boolean;
-  readonly summaryPending?: boolean;
   readonly onSelect: ((sandboxId: string, name: string) => void) | null;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
   readonly sandboxRows?: readonly SandboxSummary[];
-}
+};
 
 export function SandboxUsageSummary(
   props: SandboxUsageSummaryProps,
 ): ReactNode {
   return props.taskRows === undefined ? (
-    <AccountSandboxUsageSummary {...props} />
+    <ReportSandboxUsageSummary {...props} />
   ) : (
     <SandboxUsageSummaryContent
       {...props}
-      sandboxes={props.sandboxRows ?? null}
-      listKnown={props.sandboxRows !== undefined}
+      confirmedEmptyList={props.sandboxRows?.length === 0}
     />
   );
 }
 
-function AccountSandboxUsageSummary(
-  props: SandboxUsageSummaryProps,
-): ReactNode {
+const NO_ROWS: readonly SandboxSummary[] = [];
+
+// Account Usage and tasks without navigation both resolve names from the list.
+function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
   const list = useSandboxList();
-  const sandboxes = list.data?.sandboxes ?? null;
+  const data = list.data;
+  const rows = useMemo(
+    () =>
+      data === undefined || data === null ? undefined : listedSandboxRows(data),
+    [data],
+  );
+  const confirmedEmptyList =
+    list.isSuccess && !list.isFetching && !list.isStale && rows?.length === 0;
   return (
     <SandboxUsageSummaryContent
       {...props}
-      sandboxes={sandboxes}
-      listKnown={!list.isError}
+      sandboxRows={rows ?? NO_ROWS}
+      confirmedEmptyList={confirmedEmptyList}
     />
+  );
+}
+
+type SandboxUsageSummaryContentProps = SandboxUsageSummaryProps & {
+  readonly confirmedEmptyList: boolean;
+};
+
+function hasNoSandboxUsage(props: SandboxUsageSummaryContentProps): boolean {
+  // A destroyed sandbox can leave the account list while its charges remain.
+  return (
+    !props.loading &&
+    (props.summary?.sandboxes.length ?? 0) === 0 &&
+    (props.summary?.coverage === "complete" ||
+      (props.scope === "task" &&
+        props.allowEmptyList &&
+        props.confirmedEmptyList))
   );
 }
 
 function SandboxUsageSummaryContent(
-  props: SandboxUsageSummaryProps & {
-    readonly sandboxes: readonly SandboxSummary[] | null;
-    readonly listKnown: boolean;
-  },
+  props: SandboxUsageSummaryContentProps,
 ): ReactNode {
-  const sandboxes = props.sandboxes ?? [];
+  const sandboxes = props.sandboxRows ?? [];
   const summary =
     props.summary?.coverage === "unavailable" ? null : props.summary;
   const empty = hasNoSandboxUsage(props);
@@ -141,22 +164,6 @@ function sandboxHeading(
 ): string {
   if (empty) return "Sandboxes";
   return `Sandboxes · ${loading ? "Loading…" : total}`;
-}
-
-function hasNoSandboxUsage(
-  props: SandboxUsageSummaryProps & {
-    readonly sandboxes: readonly SandboxSummary[] | null;
-    readonly listKnown: boolean;
-  },
-): boolean {
-  if (props.loading === true || props.summaryPending === true) return false;
-  if ((props.summary?.sandboxes.length ?? 0) > 0) return false;
-  return (
-    props.summary?.coverage === "complete" ||
-    (props.listKnown &&
-      props.sandboxes !== null &&
-      props.sandboxes.length === 0)
-  );
 }
 
 function SandboxUsageStatus(props: {

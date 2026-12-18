@@ -51,6 +51,7 @@ export function holdSession(
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       }),
@@ -126,11 +127,6 @@ export function warmTree(): void {
       title: "Builder",
       parentId: PARENT,
       hostId: "host-b",
-    }),
-    chatProjection("child-b", {
-      title: "Reviewer",
-      parentId: PARENT,
-      hostId: "host-c",
     }),
     chatProjection("grandchild", { title: "Tester", parentId: "child" }),
     chatProjection("thread", {

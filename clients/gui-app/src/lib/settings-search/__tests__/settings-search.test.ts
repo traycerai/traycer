@@ -76,11 +76,9 @@ const MOBILE: SettingsAvailabilityContext = {
 
 /** A desktop feature-settings bridge: only its presence gates Experimental. */
 const FEATURE_SETTINGS = {
-  get: () => Promise.resolve({ agentRoles: false, agentFeedback: true }),
+  get: () => Promise.resolve({ agentFeedback: true }),
   setAgentFeedbackEnabled: (enabled: boolean) =>
-    Promise.resolve({ agentRoles: false, agentFeedback: enabled }),
-  setAgentRolesEnabled: (enabled: boolean) =>
-    Promise.resolve({ agentRoles: enabled, agentFeedback: true }),
+    Promise.resolve({ agentFeedback: enabled }),
 };
 
 /** The labels a query returns, in rank order. */
@@ -281,7 +279,6 @@ describe("settings search", () => {
       ["Agents", "agents", "Agents"],
       ["Secrets", "secrets", "Secrets"],
       ["Connectors", "mcp-servers", "Connectors"],
-      ["Skills", "skills", "Skills"],
       ["Providers", "providers", "Providers"],
       ["Permissions", "permissions", "Permissions"],
       ["Sandboxes", "sandboxes", "Sandboxes"],
@@ -291,6 +288,17 @@ describe("settings search", () => {
     }
     expect(pageScopeFor("Credits", "credits", "Credits")).toBe("Account");
     expect(pageScopeFor("Worktrees", "worktrees", "Worktrees")).toBe("Host");
+  });
+
+  it("leads a search for skills to the Skills page under Account", () => {
+    const page = searchSettings("skills", DESKTOP).find(
+      (result) =>
+        result.entry.kind === "section" &&
+        result.entry.section === "skills" &&
+        result.entry.label === "Skills",
+    );
+
+    expect(page?.scopeLabel).toBe("Account");
   });
 
   it("finds the Members page when searching for the viewer role", () => {
@@ -512,14 +520,16 @@ describe("settings search", () => {
       }
     });
 
-    it("offers Agent roles exactly while the feature-settings bridge exists", () => {
-      expect(labelsFor("Agent roles", DESKTOP)).not.toContain("Agent roles");
+    it("offers Let agents draft feedback for you to review exactly while the feature-settings bridge exists", () => {
       expect(
-        labelsFor("Agent roles", {
+        labelsFor("Let agents draft feedback for you to review", DESKTOP),
+      ).not.toContain("Let agents draft feedback for you to review");
+      expect(
+        labelsFor("Let agents draft feedback for you to review", {
           ...DESKTOP,
           featureSettings: FEATURE_SETTINGS,
         }),
-      ).toContain("Agent roles");
+      ).toContain("Let agents draft feedback for you to review");
     });
 
     it("finds delivery and chime words under Alerts, never under Sounds", () => {

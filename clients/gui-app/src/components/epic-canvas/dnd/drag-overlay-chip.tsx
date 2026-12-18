@@ -21,8 +21,8 @@ import {
   Lock,
   Smartphone,
   Trash2,
+  ArrowLeftRight,
 } from "lucide-react";
-import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { LEFT_PANEL_RAIL_TILE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
@@ -46,14 +46,10 @@ import {
 } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
-  TASK_PANEL_CHAT_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
   type EpicCanvasDragSourceData,
   type EpicCanvasLeftPanelRailDragData,
-  type EpicCanvasTaskPanelChatDragData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
-import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -65,6 +61,7 @@ import {
   isBrowserSessionTileRef,
   isCommGraphTileRef,
   isDeletedArtifactsTileRef,
+  isAgentConversationTileRef,
   isPublishedChatTileRef,
   isDiffTileRef,
   isGitDiffTileRef,
@@ -141,8 +138,6 @@ export function EpicRootDragOverlayContent() {
     activeSource?.kind === LEFT_PANEL_RAIL_ITEM_DND_TYPE ? activeSource : null;
   const folderSource =
     activeSource?.kind === WORKSPACE_FOLDER_DND_TYPE ? activeSource : null;
-  const taskPanelChatSource =
-    activeSource?.kind === TASK_PANEL_CHAT_DND_TYPE ? activeSource : null;
 
   return (
     // One wrapper for every chip variant. dnd-kit's `<DragOverlay>` takes no
@@ -185,14 +180,6 @@ export function EpicRootDragOverlayContent() {
         )}
       </AnimatePresence>
       <AnimatePresence initial={false}>
-        {taskPanelChatSource === null ? null : (
-          <TaskPanelChatDragOverlay
-            key={taskPanelChatSource.occurrenceId}
-            source={taskPanelChatSource}
-          />
-        )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
         {railSource === null ? null : (
           <LeftPanelRailDragOverlay
             key={railSource.panelId}
@@ -220,44 +207,6 @@ function WorkspaceFolderDragOverlay(props: { readonly name: string }) {
       <span className="min-w-0 truncate font-medium">{props.name}</span>
     </m.div>
   );
-}
-
-/**
- * A task panel row on its way to a message box: the thread mark or the bot's
- * mascot, and the title the row showed. The bot's look is read once from the
- * open task; a row with none draws the figure its id determines.
- */
-function TaskPanelChatDragOverlay(props: {
-  readonly source: EpicCanvasTaskPanelChatDragData;
-}) {
-  const { source } = props;
-  return (
-    <m.div
-      {...CHIP_MOTION}
-      className={cn(CHIP_CLASS)}
-      data-testid="task-panel-chat-drag-overlay"
-      data-row-kind={source.rowKind}
-    >
-      {source.rowKind === "thread" ? (
-        <ThreadMark className="size-3.5" />
-      ) : (
-        <BotMascot
-          chatId={source.chatId}
-          appearance={overlayBotAppearance(source)}
-        />
-      )}
-      <span className="min-w-0 truncate font-medium">{source.label}</span>
-    </m.div>
-  );
-}
-
-function overlayBotAppearance(
-  source: EpicCanvasTaskPanelChatDragData,
-): ChatAppearance | null {
-  const chats = getOpenEpicRegistry().peek(source.epicId)?.store.getState()
-    .chats.byId;
-  if (chats === undefined || !Object.hasOwn(chats, source.chatId)) return null;
-  return chats[source.chatId].appearance ?? null;
 }
 
 function HeaderTabOverlayChip(props: {
@@ -372,6 +321,21 @@ function EpicCanvasNodeDragOverlay(props: {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
         <CommGraphTileIcon className="size-3.5" />
+        <span className="min-w-0 truncate font-medium">{props.node.name}</span>
+      </m.div>
+    );
+  }
+  if (props.node.type === "chat-draft") {
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        {props.node.name}
+      </m.div>
+    );
+  }
+  if (isAgentConversationTileRef(props.node)) {
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );

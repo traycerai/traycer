@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { transcriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {

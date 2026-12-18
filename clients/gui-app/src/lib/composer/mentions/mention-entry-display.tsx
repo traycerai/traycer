@@ -7,10 +7,10 @@ import {
   GitBranch,
   Globe2,
   Layers,
-  MessagesSquare,
   Monitor,
   type LucideIcon,
 } from "lucide-react";
+import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import type { ReactElement } from "react";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import {
@@ -183,7 +183,7 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
     case "epic":
       return epicIcon();
     // A node row draws its node the way the sidebar does, tinted by kind. The
-    // category icons (`agentCategoryIcon` and its siblings) stay muted, since
+    // category icons (`workerCategoryIcon` and its siblings) stay muted, since
     // a category is not a node.
     case "epic-artifact":
       return (
@@ -214,8 +214,8 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
   }
 }
 
-/** Icon for the **Agents** mention category: the task panel's Agents tab icon. */
-export function agentCategoryIcon(): ReactElement {
+/** Icon for the **Workers** mention category: the mark a worker wears. */
+export function workerCategoryIcon(): ReactElement {
   return <BotMessageSquare className={MENU_ICON_CLASS} aria-hidden />;
 }
 
@@ -229,9 +229,9 @@ export function hostCategoryIcon(): ReactElement {
   return <Monitor className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Threads** mention category: the Threads tab icon. */
+/** Icon for the **Threads** mention category. */
 export function threadCategoryIcon(): ReactElement {
-  return <MessagesSquare className={MENU_ICON_CLASS} aria-hidden />;
+  return <ThreadGlyph className={MENU_ICON_CLASS} aria-hidden />;
 }
 
 /** Icon for the **Terminals** mention category and its rows. */

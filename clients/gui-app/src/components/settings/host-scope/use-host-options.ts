@@ -62,8 +62,6 @@ export interface HostOptions {
   readonly hosts: readonly HostScopeOption[];
   /** Rebuild the offered rows from the current sources at a gesture edge. */
   readonly readHosts: () => readonly HostScopeOption[];
-  /** The app-wide active host — where new work lands and the bell reads from. */
-  readonly activeHostId: string | null;
   /**
    * A host list is still on its first read, or the sandbox list is and is
    * withholding a sandbox row from the pickers (`sandboxSummariesPending`).
@@ -183,6 +181,14 @@ function mutationTakesHostDown(kind: MutationKind): boolean {
     case "refreshService":
       return false;
   }
+}
+
+/** The list's latest read failed after the answer its cached rows came from. */
+function sandboxListReadFailed(state: {
+  readonly errorUpdatedAt: number;
+  readonly dataUpdatedAt: number;
+}): boolean {
+  return state.errorUpdatedAt > state.dataUpdatedAt;
 }
 
 export function useHostOptions(): HostOptions {
@@ -318,6 +324,7 @@ export function useHostOptions(): HostOptions {
   // list that did not come back.
   const sandboxListQuery = useSandboxList();
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
+  const sandboxListFailed = sandboxListReadFailed(sandboxListQuery);
 
   const hosts = useMemo(
     () =>
@@ -334,6 +341,7 @@ export function useHostOptions(): HostOptions {
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes,
+        sandboxListFailed,
         nowMs,
       }),
     [
@@ -349,6 +357,7 @@ export function useHostOptions(): HostOptions {
       localHostSettingUp,
       localHostTerminalRunNote,
       sandboxes,
+      sandboxListFailed,
       nowMs,
     ],
   );
@@ -387,9 +396,10 @@ export function useHostOptions(): HostOptions {
       const registry = queryClient.getQueryData<typeof registryQuery.data>(
         authQueryKeys.registeredHosts(binding.auth, userId),
       );
-      const sandboxes = queryClient.getQueryData<typeof sandboxListQuery.data>(
-        sandboxQueryKeys.list(binding.auth, userId),
-      );
+      const listKey = sandboxQueryKeys.list(binding.auth, userId);
+      const sandboxes =
+        queryClient.getQueryData<typeof sandboxListQuery.data>(listKey);
+      const listState = queryClient.getQueryState(listKey);
       const installed =
         management === null
           ? undefined
@@ -415,10 +425,11 @@ export function useHostOptions(): HostOptions {
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes: sandboxes?.sandboxes ?? null,
+        sandboxListFailed:
+          listState !== undefined && sandboxListReadFailed(listState),
         nowMs,
       });
     },
-    activeHostId,
     isLoading:
       directoryQuery.isLoading || registryQuery.isLoading || sandboxesPending,
     directoryResolved: directory !== undefined || directoryQuery.isError,

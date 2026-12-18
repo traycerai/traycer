@@ -34,33 +34,11 @@ vi.mock("@/providers/use-resolved-theme", () => ({
 // detail panel this suite opens reaches other selectors in the same module.
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
-  /**
-   * ONE INSTANCE EACH, FOR THE LIFE OF THE MODULE - and that is load-bearing,
-   * not tidiness.
-   *
-   * Returning `new Map()` / `{}` per call handed the canvas a fresh identity on
-   * every render. Two effects push these at the runtime and then ask for a
-   * frame because nothing else would - role claims at `:2239`, scene input at
-   * `:2532` - so ANY re-render of the canvas, for any reason at all, quietly
-   * invalidated the frame gate. A case that then changed some unrelated state
-   * and watched the floor repaint was reading the mock, not the product.
-   *
-   * That is exactly how the idle-repaint bug hid: a theme change re-renders
-   * this component, the churn asked for a frame, and the office looked like it
-   * repainted itself. Production does no such thing - the real activity tiers
-   * are a cached empty singleton and the real role claims are stable - so the
-   * mock has to be stable too or every frame-gate case here is false
-   * confidence.
-   */
+  // A new Map on every render would trigger a repaint and mask idle frame bugs.
   const activityTiers = new Map();
-  const roleClaims = {};
   return {
     ...actual,
     useEpicAgentActivityTiers: () => activityTiers,
-    // The office reads every agent's role claims in one bulk selector for the
-    // door plates; like the activity tiers above, it resolves an epic session
-    // this suite deliberately renders without.
-    useEpicAgentRoleClaimsByAgentId: () => roleClaims,
     // The hover card resolves these per-agent, the same way the graph node
     // does - and this suite renders no `EpicSessionProvider` for the real
     // selector to read through.
@@ -3378,6 +3356,68 @@ describe("CommGraphOfficeCanvas", () => {
     // hover trigger sits ON the floor, not ahead of its gesture.
     expect(afterAgent?.width).toBeCloseTo(1040 / 1.25);
   });
+
+  it.each([
+    ["no model", null, null],
+    ["a large model", "claude-opus-4-5", "· large model"],
+    ["a model no size marker names", "house-model-7", "· medium model"],
+  ])(
+    "reads the hovered agent's size class from %s",
+    (_label, model, modelWord) => {
+      vi.mocked(AgentHoverTooltip).mockImplementation((props) => (
+        <>
+          {props.trigger}
+          {props.extraContent}
+        </>
+      ));
+      try {
+        const { step } = installCanvas();
+        const frames = vi.spyOn(OfficeScene.prototype, "frame");
+        render(
+          withQueryClient(
+            officeElement(
+              new Set([ORCHESTRATOR.id, REVIEWER.id]),
+              STATIC_OFFICE,
+              {
+                agents: [{ ...ORCHESTRATOR, model }, REVIEWER],
+                view: { ...OFFICE_VIEW, x: 1 },
+              },
+            ),
+          ),
+        );
+        setIntersecting(true);
+        step();
+        const hit = lastHitRegions(frames).find(
+          (r) => r.agentId === ORCHESTRATOR.id,
+        );
+        if (hit === undefined) throw new Error("no real agent hit region");
+        fireEvent.pointerMove(
+          screen.getByRole("img", {
+            name: "Office view of the communication graph",
+          }),
+          {
+            clientX: hit.rect.x + hit.rect.width / 2 + 1,
+            clientY: hit.rect.y + hit.rect.height / 2,
+          },
+        );
+        fireEvent.focus(
+          screen.getByTestId(
+            `comm-graph-office-hover-trigger-${ORCHESTRATOR.id}`,
+          ),
+        );
+
+        const line = screen.getByTestId(
+          "comm-graph-office-hover-supplement",
+        ).textContent;
+        if (modelWord === null) expect(line).not.toContain("model");
+        else expect(line).toContain(modelWord);
+      } finally {
+        vi.mocked(AgentHoverTooltip).mockImplementation(
+          AGENT_HOVER_TOOLTIP_TRIGGER_ONLY,
+        );
+      }
+    },
+  );
 
   /**
    * Double-clicks empty floor and the agent hit target from the SAME starting
@@ -7577,7 +7617,6 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
       statusById: new Map(),
       nameById: new Map(),
       hostNameById: new Map(),
-      roleClaims: {},
       zoom: args.zoom,
       measure: plateMeasure,
       projector: MISSION_CONTROL.painter.projector(args.layout),

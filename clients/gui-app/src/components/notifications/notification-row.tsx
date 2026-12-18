@@ -7,11 +7,11 @@ import {
   Check,
   CheckCircle2,
   FolderX,
-  KeyRound,
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
   Shield,
+  ShieldAlert,
   UserMinus,
   UserPlus,
   type LucideIcon,
@@ -23,13 +23,13 @@ import {
   TERMINAL_FAILURE_TONE,
 } from "@/components/notifications/notification-indicator-tones";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
 import {
   NotificationChatMark,
   NotificationMarkBadge,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
-import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostUnavailability,
@@ -44,8 +44,11 @@ import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   type MergedNotificationRow,
+  type ReviewQueueDetail,
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
 import {
   type NotificationEvent,
   NOTIFICATION_EVENT_TYPES,
@@ -309,7 +312,7 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
 }
 
 /**
- * A row's own controls (a grant request's card, a feedback draft's Send) sit
+ * A row's own controls (a feedback draft's Send) sit
  * UNDER the row's main area and never inside it, because that area is one
  * button when the row is navigable and the controls are buttons of their own.
  *
@@ -337,15 +340,6 @@ function notificationRowInlineControls(
   row: MergedNotificationRow,
   originUnavailable: boolean,
 ): ReactNode {
-  const secrets = row.secrets ?? null;
-  if (secrets !== null) {
-    return (
-      <SecretGrantRequestCard
-        detail={secrets}
-        resolved={row.resolvedAt !== null}
-      />
-    );
-  }
   if (
     row.payload === null ||
     row.payload.kind !== "feedbackDraft" ||
@@ -375,13 +369,21 @@ function NotificationRowMain(props: {
   const description = useAgentActivityStore((state) =>
     notificationBody(props.row, state.byHost),
   );
-  const body = (
-    <NotificationRowBody
-      title={props.row.title}
-      body={description}
-      isRead={props.isRead}
-    />
-  );
+  const reviewQueue = props.row.reviewQueue ?? null;
+  const body =
+    reviewQueue === null ? (
+      <NotificationRowBody
+        title={props.row.title}
+        body={description}
+        isRead={props.isRead}
+      />
+    ) : (
+      <ReviewQueueRowBody
+        queue={reviewQueue}
+        body={description}
+        isRead={props.isRead}
+      />
+    );
 
   if (props.isNavigable && props.originUnavailability === null) {
     return (
@@ -433,6 +435,8 @@ function NotificationRowTrailingControl(
           : "notification-acknowledge"
       }
       onClick={() => props.onAcknowledge(props.row)}
+      // The feed's read mutations keep no pending state per row to show here.
+      isPending={false}
     />
   );
 }
@@ -441,13 +445,15 @@ interface NotificationRowControlButtonProps {
   readonly label: string;
   readonly testId: string;
   readonly onClick: () => void;
+  /** Its press is on its way: the tick is disabled and shows dots. */
+  readonly isPending: boolean;
 }
 
 /** The shared right-edge tick button. Mark-as-read and acknowledge use the
  * same affordance visually. It is a sibling of the
  * navigable body button, never nested inside it, so a click can't activate the
  * row. */
-function NotificationRowControlButton(
+export function NotificationRowControlButton(
   props: NotificationRowControlButtonProps,
 ): ReactNode {
   return (
@@ -460,11 +466,21 @@ function NotificationRowControlButton(
       <button
         type="button"
         onClick={props.onClick}
+        disabled={props.isPending}
+        aria-busy={props.isPending}
         aria-label={props.label}
         data-testid={props.testId}
-        className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/8 hover:text-foreground active:press-scrim focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/8 hover:text-foreground active:press-scrim focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
       >
-        <Check className="size-3.5" aria-hidden />
+        {props.isPending ? (
+          <AgentSpinningDots
+            className="size-3.5"
+            testId={`${props.testId}-spinner`}
+            variant={undefined}
+          />
+        ) : (
+          <Check className="size-3.5" aria-hidden />
+        )}
       </button>
     </TooltipWrapper>
   );
@@ -476,12 +492,38 @@ interface NotificationRowBodyProps {
   readonly isRead: boolean;
 }
 
+/**
+ * A team's waiting count, titled with the team's name when the person's
+ * environment list names it, else "your team". Mounted only for those rows,
+ * so no other row reads the list.
+ */
+function ReviewQueueRowBody(props: {
+  readonly queue: ReviewQueueDetail;
+  readonly body: string;
+  readonly isRead: boolean;
+}): ReactNode {
+  const environments = useEnvironmentListQuery(true);
+  const team = environments.data?.environments.find(
+    (row) =>
+      row.environmentId === props.queue.environmentId &&
+      row.ownerKind === "organization",
+  );
+  return (
+    <NotificationRowBody
+      title={a2aReviewPendingTitle(
+        props.queue.pendingCount,
+        team?.label ?? "your team",
+      )}
+      body={props.body}
+      isRead={props.isRead}
+    />
+  );
+}
+
 function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
   const { title, body, isRead } = props;
   const { ref: titleRef, isTruncated } =
     useIsTextTruncated<HTMLSpanElement>(title);
-  const { ref: bodyRef, isTruncated: isBodyTruncated } =
-    useIsTextTruncated<HTMLSpanElement>(body);
   return (
     <>
       <TooltipWrapper
@@ -505,20 +547,12 @@ function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
       </TooltipWrapper>
       {/* Two lines, not one: a failure row's body ends in what went wrong,
           after an agent name long enough to push it off a single line. */}
-      <TooltipWrapper
-        label={isBodyTruncated ? body : null}
-        side="bottom"
-        sideOffset={6}
-        align="start"
+      <span
+        data-testid="notification-body"
+        className="line-clamp-2 text-ui-xs wrap-anywhere text-muted-foreground"
       >
-        <span
-          ref={bodyRef}
-          data-testid="notification-body"
-          className="line-clamp-2 text-ui-xs wrap-anywhere text-muted-foreground"
-        >
-          {body}
-        </span>
-      </TooltipWrapper>
+        {body}
+      </span>
     </>
   );
 }
@@ -530,7 +564,9 @@ interface NotificationTimestampProps {
 // Isolated leaf so the shared 60s clock only re-renders this span - the
 // surrounding row, glyph, and button subtree stay still between ticks (and,
 // critically, never touch the frozen outer shell dimensions).
-function NotificationTimestamp(props: NotificationTimestampProps): ReactNode {
+export function NotificationTimestamp(
+  props: NotificationTimestampProps,
+): ReactNode {
   const label = useRelativeTimestamp(props.createdAt);
   return (
     <span
@@ -586,10 +622,6 @@ const FAILED_CHAT: RowGlyph = {
   icon: MessageSquareX,
   colorClassName: FAILURE_COLOR,
 };
-const SECRET_GLYPH: RowGlyph = {
-  icon: KeyRound,
-  colorClassName: NEUTRAL_COLOR,
-};
 
 /**
  * The fallback glyph of every host kind. A record, so a new kind cannot
@@ -615,8 +647,6 @@ const HOST_KIND_GLYPHS: Record<
     icon: NOTIFICATION_STATUS_TONES.browser.Icon,
     colorClassName: NOTIFICATION_STATUS_TONES.browser.className,
   },
-  // A secret is the subject of this row, whatever the request's state.
-  "secret.grant.requested": SECRET_GLYPH,
   // The reader's own role is the subject, so the row carries the same shield as
   // the task-sharing role change it mirrors.
   "team.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
@@ -640,7 +670,13 @@ const HOST_KIND_GLYPHS: Record<
     icon: MessageSquareX,
     colorClassName: FAILURE_COLOR,
   },
+  // A team's review of the reader's agent message; the title names the
+  // decision, so the glyph stays neutral for all three.
+  "a2a.review.decided": { icon: Shield, colorClassName: NEUTRAL_COLOR },
+  // Messages waiting for the reader's team review: a queue to work through.
+  "a2a.review.pending": { icon: ShieldAlert, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
+  "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,
   "secret.rotated": NEUTRAL_BELL,
   "secret.removed": NEUTRAL_BELL,

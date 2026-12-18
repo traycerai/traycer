@@ -419,8 +419,8 @@ function renderInModal(onClose: () => void): void {
         <SystemTabModalSurface
           active={{ kind: "history", section: null }}
           editingTheme={false}
+          onPromote={null}
           onClose={onClose}
-          onPromote={() => undefined}
         />
       </DialogPrimitive.Root>
     ),
@@ -1703,7 +1703,7 @@ describe("History scope bar: badges", () => {
         },
       },
       {
-        name: "the host cannot apply the chat-host filter",
+        name: "the server cannot apply the chat-host filter",
         arrange: () => {
           testState.chatHostFilterUnsupported = true;
         },

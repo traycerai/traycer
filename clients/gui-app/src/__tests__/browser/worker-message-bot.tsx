@@ -2,6 +2,8 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { ChatReadOnlyReasonContext } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -27,6 +29,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
@@ -39,8 +42,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import { Editor } from "@tiptap/core";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { setMobileApp } from "@/lib/mobile-app";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -103,6 +105,15 @@ const PARAMS = new URLSearchParams(window.location.search);
 if (PARAMS.get("mobile") === "1") setMobileApp(true);
 
 const SINGLE_TILE = PARAMS.get("single") === "1";
+const RUNNING = PARAMS.get("running") === "1";
+const VIEWER = PARAMS.get("viewer") === "1";
+const REASON = PARAMS.get("reason") === "unchecked" ? "unchecked" : null;
+if (REASON === "unchecked") {
+  recordNegotiatedHostManifest(HOST_ID, {
+    "epic.retryChatMigration": { major: 1, minor: 0 },
+  });
+  useDesktopDialogStore.setState({ reportIssueAvailable: true });
+}
 const NOW = Date.now();
 
 const SETTINGS: ChatRunSettings = {
@@ -126,12 +137,7 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-const META: SnapshotMetaEpic = {
-  schemaVersion: "1.0",
+const META: EarlyMetaEpic = {
   epicLight: {
     id: EPIC_ID,
     title: "Task",
@@ -152,14 +158,12 @@ const META: SnapshotMetaEpic = {
   repoMapping: [],
   workspaceFolders: [],
   unresolvedRepos: [],
-  hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
 };
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: META,
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: META,
 });
 // The session's host is known, as it is in the app once the task has loaded.
 handleHostIds.set(SESSION, HOST_ID);
@@ -185,7 +189,7 @@ const CHATS = [
     title: "Fix the login redirect",
     hostId: HOST_ID,
     userId: OWNER_ID,
-    chatKind: "agent",
+    chatKind: REASON === "unchecked" ? undefined : "agent",
     parentId: RELEASE_ID,
     createdAt: NOW - 100_000,
     updatedAt: NOW - 50_000,
@@ -196,6 +200,32 @@ SESSION.store.setState({
     allIds: CHATS.map((chat) => chat.id),
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
+  ...(REASON === "unchecked"
+    ? {
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds: [
+              {
+                ownerUserId: OWNER_ID,
+                chatId: WORKER_ID,
+                reason: "unreachable",
+              },
+            ],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+          },
+          lastFinished: null,
+        },
+      }
+    : {}),
 });
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
@@ -297,16 +327,29 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
     chatId: WORKER_ID,
     hostId: HOST_ID,
     runtime: { snapshotLoaded: true },
-    access: {
-      isViewer: false,
-      sandboxesReadOnly: false,
-      isCopy: false,
-      canAct: true,
-      readOnlyNotice: null,
-      messageInput: false,
-    },
+    access: VIEWER
+      ? {
+          isViewer: true,
+          sandboxesReadOnly: false,
+          isCopy: false,
+          canAct: false,
+          readOnlyNotice: null,
+          messageInput: true,
+          accessPending: false,
+          onRetryAccess: undefined,
+        }
+      : {
+          isViewer: false,
+          sandboxesReadOnly: false,
+          isCopy: false,
+          canAct: true,
+          readOnlyNotice: null,
+          messageInput: false,
+          accessPending: false,
+          onRetryAccess: undefined,
+        },
     turn: {
-      activeTurnStatus: null,
+      activeTurnStatus: RUNNING ? "running" : null,
       steerCapable: true,
       steerProtocolSupported: true,
       autoPermissionModeProtocolSupported: null,
@@ -346,10 +389,6 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "running", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: sampleNoop,
       onCancel: sampleNoop,
       onAbortSteer: sampleNoop,
@@ -358,6 +397,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: sampleNoop,
+      onLegacyResume: null,
       onSteerNow: sampleNoop,
     },
     composer: {
@@ -424,7 +464,13 @@ export function WorkerTile(): ReactNode {
         aria-label="Another input"
         className="mx-4 mb-2 rounded-md border border-canvas-border/70 bg-canvas px-2 py-1 text-ui-sm"
       />
-      <ChatLowerInteractionSurfaces {...surfaceProps()} />
+      {REASON === null ? (
+        <ChatLowerInteractionSurfaces {...surfaceProps()} />
+      ) : (
+        <ChatReadOnlyReasonContext value={REASON}>
+          <ChatLowerInteractionSurfaces {...surfaceProps()} />
+        </ChatReadOnlyReasonContext>
+      )}
     </div>
   );
 }

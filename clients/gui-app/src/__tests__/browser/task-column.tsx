@@ -3,9 +3,10 @@ import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   LIST_CLOUD_TASKS_REQUEST,
@@ -31,9 +32,11 @@ import {
   dispatchAction,
   type KeybindingRouter,
 } from "@/lib/keybindings/dispatch";
+import { hostQueryKeys } from "@/lib/query-keys";
 import type { RailPanelId } from "@/lib/left-panel-ids";
 import {
   RAIL_REGION_IDS,
+  railDividerId,
   railStackId,
   type RailEntry,
 } from "@/lib/layout/rail";
@@ -61,7 +64,7 @@ import "@/index.css";
 /**
  * THE TASK'S DESKTOP COLUMN, in real Chrome.
  *
- * The real `EpicSidebarColumn` (side "left", the default width) beside an
+ * The real `EpicSidebarColumn` (side "left" unless `side=right`, the default width) beside an
  * empty main area, inside the real `RootDndProvider`, over a task of one bot
  * ("Release helper"), two artifacts and one running terminal.
  * `window.__taskColumnProbe` collapses and expands the column, reads which
@@ -79,10 +82,13 @@ interface TaskColumnProbe {
   readonly setActivePanel: (panelId: RailPanelId) => void;
   readonly setWarningStatus: (warning: boolean) => void;
   readonly setPendingChange: (present: boolean) => void;
+  readonly setWorktrees: (count: number) => Promise<void>;
+  readonly setRejectedChange: (present: boolean) => void;
   readonly setReparentFailure: (present: boolean) => void;
   readonly setMusicControls: (enabled: boolean) => void;
   readonly setMusicWaitingForLock: (waiting: boolean) => void;
   readonly setTeamSlug: (slug: string | null) => void;
+  readonly openedTiles: () => ReadonlyArray<string>;
 }
 
 declare global {
@@ -95,6 +101,40 @@ const EPIC_ID = "task-column-epic";
 const HOST_ID = "task-column-host";
 const OWNER_ID = "task-column-owner";
 const NOW = Date.now();
+let taskWorktreeCount = 0;
+
+function taskWorktree(index: number): WorktreeHostEntryV16 {
+  return {
+    worktreePath: `/home/fixture/worktrees/task-${String(index + 1)}`,
+    repoLabel: "Fixture",
+    repoIdentifier: null,
+    branch: "main",
+    inUse: false,
+    uncommittedCount: 0,
+    gitRemovable: true,
+    scripts: null,
+    lastActivityAt: NOW,
+    owners: [
+      {
+        epicId: EPIC_ID,
+        ownerKind: "chat",
+        ownerId: "task-column-bot",
+        updatedAt: NOW,
+      },
+    ],
+    branchStatus: null,
+    createdAt: NOW,
+    prState: null,
+    prNumber: null,
+    prUrl: null,
+    mergedHeadShaMatches: false,
+    submodules: [],
+    atBaseCommit: false,
+    resolvedAt: NOW,
+    presence: "present",
+    gitUnreadable: false,
+  };
+}
 
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
 if (PAGE_PARAMS.get("theme") === "dark") {
@@ -103,6 +143,8 @@ if (PAGE_PARAMS.get("theme") === "dark") {
 if (PAGE_PARAMS.get("dir") === "rtl") {
   document.documentElement.dir = "rtl";
 }
+/** `side=right` puts the column at the window's right edge, after the main area. */
+const COLUMN_SIDE = PAGE_PARAMS.get("side") === "right" ? "right" : "left";
 useAuthStore.setState({
   status: "signed-in",
   contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
@@ -118,7 +160,16 @@ recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "host.usage.summary": { major: 1, minor: 0 },
 });
+recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+  "worktree.listAllForHost": { major: 1, minor: 7 },
+});
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "worktree.listAllForHost": () => ({
+    worktrees: Array.from({ length: taskWorktreeCount }, (_unused, index) =>
+      taskWorktree(index),
+    ),
+    nextCursor: null,
+  }),
   "terminal.list": () => ({
     sessions: [
       {
@@ -154,13 +205,8 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: TERMINAL_HANDLERS,
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -181,15 +227,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -377,17 +421,30 @@ export function Column(): ReactNode {
         showEveryRailRegion();
       },
       showOverflowWithTrailingStack: () => {
+        const dividerAfter = new Map<string, number>([
+          ["railBots", 1],
+          ["railTerminals", 2],
+          ["railGitDiff", 3],
+        ]);
         const entries: RailEntry[] = RAIL_REGION_IDS.flatMap(
-          (id): ReadonlyArray<RailEntry> =>
-            id === "railSharing"
-              ? [
+          (id): ReadonlyArray<RailEntry> => {
+            if (id === "railSharing") {
+              return [
+                { kind: "panel", id },
+                {
+                  kind: "stack",
+                  id: railStackId(["railSharing", "railComments"]),
+                },
+              ];
+            }
+            const dividerSeq = dividerAfter.get(id);
+            return dividerSeq === undefined
+              ? [{ kind: "panel", id }]
+              : [
                   { kind: "panel", id },
-                  {
-                    kind: "stack",
-                    id: railStackId(["railSharing", "railComments"]),
-                  },
-                ]
-              : [{ kind: "panel", id }],
+                  { kind: "divider", id: railDividerId(dividerSeq) },
+                ];
+          },
         );
         applyRail(entries);
         showEveryRailRegion();
@@ -418,6 +475,42 @@ export function Column(): ReactNode {
                   attempts: 1,
                   expectedEntityVersion: null,
                   resolution: null,
+                },
+              ]
+            : [],
+        });
+      },
+      setWorktrees: async (count) => {
+        taskWorktreeCount = count;
+        await queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            mockLocalHostEntry.hostId,
+            "worktree.listAllForHost",
+          ),
+        });
+      },
+      setRejectedChange: (present) => {
+        SESSION.store.setState({
+          writeCommands: present
+            ? [
+                {
+                  commandId: "task-column-rejected-1",
+                  intent: {
+                    kind: "rename-artifact",
+                    artifactId: "task-column-plan",
+                    title: "Release plan v2",
+                  },
+                  state: "rejected",
+                  delivery: "settled",
+                  issuedAtMs: NOW,
+                  attempts: 1,
+                  expectedEntityVersion: null,
+                  resolution: {
+                    kind: "rejected",
+                    code: "CONFLICT",
+                    reason: "Change was refused",
+                    retryable: false,
+                  },
                 },
               ]
             : [],
@@ -511,6 +604,18 @@ export function Column(): ReactNode {
           },
         );
       },
+      openedTiles: () => {
+        const tiles: string[] = [];
+        for (const canvas of Object.values(
+          useEpicCanvasStore.getState().canvasByTabId,
+        )) {
+          if (canvas === undefined) continue;
+          for (const ref of Object.values(canvas.tilesByInstanceId)) {
+            if (ref !== undefined) tiles.push(`${ref.type}:${ref.id}`);
+          }
+        }
+        return tiles;
+      },
     };
     return () => {
       window.__taskColumnProbe = undefined;
@@ -519,8 +624,17 @@ export function Column(): ReactNode {
   return (
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
-        <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="task-column-main" className="min-w-0 flex-1" />
+        {COLUMN_SIDE === "right" ? (
+          <main data-testid="task-column-main" className="min-w-0 flex-1" />
+        ) : null}
+        <EpicSidebarColumn
+          epicId={EPIC_ID}
+          tabId={VIEW_TAB_ID}
+          side={COLUMN_SIDE}
+        />
+        {COLUMN_SIDE === "left" ? (
+          <main data-testid="task-column-main" className="min-w-0 flex-1" />
+        ) : null}
       </RootDndProvider>
     </div>
   );

@@ -22,7 +22,6 @@ import {
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { useConfigurationBillingUrl } from "@/hooks/sandboxes/use-configuration-billing-url";
 import { useOpenLink } from "@/lib/links/open-link";
-import { usePaneDispatch } from "@/components/epic-canvas/opening/selected-pane";
 
 /**
  * The resolver's footer line under a chat: a resting sandbox whose
@@ -61,11 +60,7 @@ function FrozenSandboxFooter(props: {
   readonly state: RestingChatSandbox;
 }): ReactNode {
   const { sandbox, configuration } = props.state;
-  const verb = useSandboxVerb(sandbox.id);
-  const dispatch = usePaneDispatch();
-  const wake = (action: "start" | "resume") => {
-    if (dispatch === null || dispatch.begin() !== null) verb.mutate(action);
-  };
+  const verb = useSandboxVerb(sandbox);
   const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const wakeVerb = sandbox.state === "stopped" ? "start" : "resume";
@@ -101,7 +96,7 @@ function FrozenSandboxFooter(props: {
           size="sm"
           variant="ghost"
           disabled={pending}
-          onClick={() => wake(wakeVerb)}
+          onClick={() => verb.mutate(wakeVerb)}
         >
           {showPending ? (
             <AgentSpinningDots
@@ -128,7 +123,7 @@ function FrozenSandboxFooter(props: {
         configuration={configuration}
         operation={retryVerb === null ? null : operation}
         busy={pending}
-        onRetry={retryVerb === null ? null : () => wake(retryVerb)}
+        onRetry={retryVerb === null ? null : () => verb.mutate(retryVerb)}
       />
     </div>
   );
@@ -143,7 +138,7 @@ function UnreachableSandboxFooter(props: {
     lastSeenAt === null
       ? null
       : Math.max(0, Math.floor((now - lastSeenAt) / 60_000));
-  const stop = useSandboxVerb(sandbox.id);
+  const stop = useSandboxVerb(sandbox);
   const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const retryVerb =

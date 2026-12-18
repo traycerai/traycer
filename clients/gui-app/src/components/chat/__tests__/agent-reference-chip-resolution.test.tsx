@@ -1,18 +1,14 @@
 /**
- * Agent reference chip resolution for role claims, ties, offline/disconnected
+ * Agent reference chip resolution for ties, offline/disconnected
  * hosts, dynamic list changes, tooltips, signed-in viewer switches, and
  * recreated chats.
  */
 import {
   CHAT_A,
   CHAT_A_ID,
-  CHAT_B_ID,
-  CHAT_C_ID,
-  CLAIM_SUFFIX,
   PUBLIC_A,
   addressOf,
   answerReference,
-  auxclick,
   chatInstancesOnCanvas,
   chipOfChatA,
   holdChatTile,
@@ -21,7 +17,6 @@ import {
   reCheckSignal,
   reference,
   renderMarkdown,
-  roleClaim,
   setHostReady,
   statePublicIds,
   toastError,
@@ -38,7 +33,6 @@ import {
   OWNER_KEY,
   askedParams,
   askedTexts,
-  chatProjection,
   answerListWith,
   artifactProjection,
   listedRefRow,
@@ -51,241 +45,6 @@ import {
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-
-const NOTHING_ID = "9f9f9f9f-8888-4777-8666-555544443333";
-
-/** The task ids each `epic.getTaskContexts` request asked about. */
-function askedTaskIds(request: typeof mocks.request): ReadonlyArray<string> {
-  return request.mock.calls
-    .filter(([method]) => method === "epic.getTaskContexts")
-    .flatMap(([, params]) => {
-      const { taskIds } = params as { readonly taskIds: readonly string[] };
-      return taskIds;
-    });
-}
-
-function onlyChip(container: HTMLElement): HTMLElement {
-  const chip = container.querySelector("button");
-  if (chip === null) throw new Error("the text drew no chip");
-  return chip;
-}
-
-describe("a role claim chip", () => {
-  const ROLE_CLAIM_ID = `7c1d2e3f${CLAIM_SUFFIX}`;
-  const cases = [
-    {
-      name: "a role claim",
-      prefix: "7c1d2e3f",
-      openedId: CHAT_B_ID,
-      install: (): OpenEpicStoreHandle => {
-        mocks.roleClaims.current = {
-          [CHAT_B_ID]: [roleClaim(ROLE_CLAIM_ID, CHAT_B_ID)],
-        };
-        return openEpicListing({
-          chats: [chatProjection(CHAT_B_ID, "Planner"), CHAT_A],
-        });
-      },
-    },
-  ];
-
-  it.each(cases)(
-    "is drawn and opened with no agent.resolveReference request when $name is all its prefix names",
-    ({ prefix, openedId, install }) => {
-      const { container } = renderMarkdown(install(), `Ask ${prefix} now.`);
-
-      const chip = container.querySelector("button");
-      if (chip === null) throw new Error("the prefix drew no chip");
-      fireEvent.click(chip);
-
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
-      expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
-        node: { id: openedId },
-        target: { epicId: OPEN_TASK_ID },
-      });
-      expect(mocks.request).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(cases)(
-    "says no agent is assigned when $name is removed between the draw and the click",
-    ({ prefix, install }) => {
-      const handle = install();
-      const { container } = renderMarkdown(handle, `Ask ${prefix} now.`);
-      const chip = onlyChip(container);
-
-      act(() => {
-        handle.store.setState({ agentRoles: { byAgentId: {} } });
-        fireEvent.click(chip);
-      });
-
-      expect(toastError.mock.calls).toEqual([
-        ["No agent is assigned to this role."],
-      ]);
-      expect(mocks.openTile).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(cases)(
-    "opens $name's chip with an explicit gesture",
-    ({ prefix, install }) => {
-      const { container } = renderMarkdown(install(), `Ask ${prefix} now.`);
-
-      fireEvent.click(onlyChip(container));
-
-      // A chip is a button: there is no double-click on it to promote a
-      // preview, so `single` would leave the tile evictable by the next one.
-      expect(mocks.openTile).toHaveBeenCalledWith(
-        expect.objectContaining({ gesture: "explicit", dedupe: true }),
-        "user",
-      );
-    },
-  );
-
-  it.each(cases)(
-    "opens a middle-click on $name's chip in the background, which only auxclick carries",
-    ({ prefix, install }) => {
-      const { container } = renderMarkdown(install(), `Ask ${prefix} now.`);
-
-      auxclick(onlyChip(container), 1);
-
-      expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
-        modifiers: { middle: true },
-      });
-    },
-  );
-
-  it.each(cases)(
-    "leaves a right-click on $name's chip to the context menu",
-    ({ prefix, install }) => {
-      const { container } = renderMarkdown(install(), `Ask ${prefix} now.`);
-
-      auxclick(onlyChip(container), 2);
-
-      expect(mocks.openTile).not.toHaveBeenCalled();
-      expect(mocks.request).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(cases)(
-    "is plain text once a distinct listed chat's public id begins with the same 8 characters as $name's",
-    ({ prefix, install }) => {
-      const handle = install();
-      handle.store.setState((state) => ({
-        chats: {
-          allIds: [...state.chats.allIds, CHAT_C_ID],
-          byId: {
-            ...state.chats.byId,
-            [CHAT_C_ID]: chatProjection(CHAT_C_ID, "Other chat"),
-          },
-        },
-      }));
-      const { container } = renderMarkdown(handle, `Ask ${prefix} now.`);
-      expect(container.querySelector("button")).not.toBeNull();
-
-      act(() => {
-        statePublicIds(handle, [
-          {
-            chatId: CHAT_C_ID,
-            publicId: `${prefix}-9999-4888-8777-666655554444`,
-          },
-        ]);
-      });
-
-      expect(container.querySelector("button")).toBeNull();
-      expect(container.textContent).toBe(`Ask ${prefix} now.`);
-      expect(mocks.request).not.toHaveBeenCalled();
-    },
-  );
-});
-
-describe("a tie between a listed chat and a role claim", () => {
-  it("is plain text and never asks agent.resolveReference, even for a complete id", async () => {
-    const claimedId = `7c1d2e3f${CLAIM_SUFFIX}`;
-    mocks.roleClaims.current = {
-      [CHAT_B_ID]: [roleClaim(claimedId, CHAT_B_ID)],
-    };
-    const handle = openEpicListing({
-      chats: [chatProjection(CHAT_B_ID, "Planner"), CHAT_A],
-    });
-    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: claimedId }]);
-    const { container } = renderMarkdown(
-      handle,
-      `Tie ${claimedId} and ${NOTHING_ID}.`,
-    );
-
-    // The id that names nothing is asked of the host, so the tie's silence is
-    // not a host that never answers.
-    await waitFor(() => {
-      expect(askedTexts(mocks.request)).toEqual([NOTHING_ID]);
-    });
-    expect(container.textContent).toBe(`Tie ${claimedId} and ${NOTHING_ID}.`);
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(askedTexts(mocks.request)).toEqual([NOTHING_ID]);
-    expect(askedTaskIds(mocks.request)).not.toContain(claimedId);
-  });
-});
-
-describe("a role claim on a storage id the list holds under one owner", () => {
-  /** Begins both the claim's id and the listed row's public id. */
-  const SHARED_PREFIX = PUBLIC_A.slice(0, 8);
-
-  /** The list holds chat A under `OWNER_KEY`; the projection's chat A is `owner`'s. */
-  function claimedWithProjectionOwner(
-    owner: string | null,
-  ): OpenEpicStoreHandle {
-    mocks.roleClaims.current = {
-      [CHAT_A_ID]: [roleClaim(`${SHARED_PREFIX}${CLAIM_SUFFIX}`, CHAT_A_ID)],
-    };
-    const handle = openEpicListing({
-      chats: [{ ...CHAT_A, userId: owner }],
-    });
-    answerListWith(handle, [
-      listedRefRow({
-        chatId: CHAT_A_ID,
-        ownerUserId: OWNER_KEY,
-        publicId: PUBLIC_A,
-        title: "Fix the build",
-      }),
-    ]);
-    return handle;
-  }
-
-  it.each([
-    ["another owner", "owner-key-2"],
-    ["no owner", null],
-  ])(
-    "is plain text, and nothing is asked of it, when the projection's chat under that id records %s",
-    async (_case, owner) => {
-      const text = `Tie ${SHARED_PREFIX} and ${NOTHING_ID}.`;
-      const { container } = renderMarkdown(
-        claimedWithProjectionOwner(owner),
-        text,
-      );
-
-      // The id that names nothing is asked of the host, so the tie's silence
-      // is not a host that never answers.
-      await waitFor(() => {
-        expect(askedTexts(mocks.request)).toEqual([NOTHING_ID]);
-      });
-      expect(container.textContent).toBe(text);
-      expect(screen.queryByRole("button")).toBeNull();
-      expect(askedTaskIds(mocks.request)).not.toContain(SHARED_PREFIX);
-    },
-  );
-
-  it("is the listed chat's one chip when the projection's chat records the same owner", async () => {
-    renderMarkdown(
-      claimedWithProjectionOwner(OWNER_KEY),
-      `Ask ${SHARED_PREFIX} now.`,
-    );
-
-    const chip = await chipOfChatA();
-
-    expect(chip.getAttribute("data-agent-reference")).toBe(CHAT_A_ID);
-    expect(chip.getAttribute("data-role-claim-reference")).toBeNull();
-    expect(screen.getAllByRole("button")).toHaveLength(1);
-  });
-});
 
 describe("two owners' chats under one storage id", () => {
   const SECOND_OWNER = "owner-key-2";
@@ -372,21 +131,6 @@ describe.each([
     expect(mocks.openTile).toHaveBeenCalledTimes(1);
     expect(toastError).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-    expect(mocks.request).not.toHaveBeenCalled();
-  });
-
-  it("opens an ordinary tile for a listed chat the old lookup does not single out, because a role claim of that chat also matches", async () => {
-    const prefix = CHAT_A_ID.slice(0, 8);
-    mocks.roleClaims.current = {
-      [CHAT_A_ID]: [roleClaim(`${prefix}${CLAIM_SUFFIX}`, CHAT_A_ID)],
-    };
-    const handle = openEpicListing({ chats: [CHAT_A] });
-    renderMarkdown(handle, `Ask ${prefix} now.`);
-
-    clickOffline(await chipOfChatA());
-
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    expect(toastError).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 });
@@ -950,6 +694,9 @@ describe("a chat recreated under another owner while the list was in flight", ()
         kind: "remove",
         epicId: OPEN_TASK_ID,
         chatId: CHAT_A_ID,
+        ownerUserId: OWNER_KEY,
+        originHostId: HOST_ID,
+        ownerEpoch: 0,
         reason: "deleted",
       },
       signedInViewerId(),

@@ -1169,18 +1169,7 @@ export function readFeatureSettingsSync(): FeatureSettings {
   } catch {
     // Feature gates must remain safe even when config cannot be read.
   }
-  return { agentRoles: false, artifactVersioning: false };
-}
-
-/** Enables or disables agent roles while preserving the rest of the config. */
-export async function setAgentRolesEnabled(enabled: boolean): Promise<void> {
-  await updateCliConfig((current) => ({
-    next: {
-      ...current,
-      features: { ...current.features, agentRoles: enabled },
-    },
-    result: undefined,
-  }));
+  return { artifactVersioning: false };
 }
 
 /**
@@ -1351,16 +1340,6 @@ export async function setWorktreeRecoverMissing(
 }
 
 /**
- * The `visualization` block. Throws on a malformed block, like
- * `readBrowserConfig`, so the Settings row shows an error rather than a false
- * "on".
- */
-export async function readVisualizationConfig(): Promise<VisualizationConfig> {
-  return visualizationOnlyConfigSchema.parse(await readCliConfig())
-    .visualization;
-}
-
-/**
  * Best-effort synchronous read for the launch-time gate on the page tools.
  * Fails OPEN to `agentPages: true`, for the reason `readBrowserConfigSync`
  * does.
@@ -1374,20 +1353,6 @@ export function readVisualizationConfigSync(): VisualizationConfig {
     // An unreadable config must not take the tools away.
   }
   return { agentPages: true };
-}
-
-/** Turns the page tools on or off while preserving the rest of the config. */
-export async function setAgentPages(enabled: boolean): Promise<void> {
-  await updateCliConfig((current) => {
-    const { visualization } = visualizationOnlyConfigSchema.parse(current);
-    return {
-      next: {
-        ...current,
-        visualization: { ...visualization, agentPages: enabled },
-      },
-      result: undefined,
-    };
-  });
 }
 
 /**

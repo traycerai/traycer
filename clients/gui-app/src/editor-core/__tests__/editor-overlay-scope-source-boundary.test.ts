@@ -68,8 +68,6 @@ const OVERLAY_BASELINE: Readonly<Partial<Record<string, readonly string[]>>> = {
   "editor-core/toolbar/toolbar-action-button.tsx": ["TooltipWrapper"],
 };
 const EDITOR_RENDERERS: Readonly<Partial<Record<string, string>>> = {
-  ArtifactQuoteTargets:
-    "components/epic-canvas/renderers/artifact-quote/artifact-quote-popover.tsx",
   LinkPreview: "editor-core/links/artifact-link-popover.tsx",
   FormattingControls: TOOLBAR,
   MermaidFullscreenDialog:

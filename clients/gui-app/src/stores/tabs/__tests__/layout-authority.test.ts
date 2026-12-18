@@ -352,10 +352,10 @@ describe("TAB_KINDS surface exhaustiveness", () => {
       {
         tab: historyTabModule.build(HISTORY_SOURCE),
         surface: historyTabModule.descriptor.surface,
-        expectedNewWindow: "copy",
+        expectedNewWindow: "none",
       },
-      // Settings is the phone's page, and a window of its own would open
-      // as the modal over a page, so it answers `none` too.
+      // History and Settings are the phone's pages, and a window of its own
+      // would open as the modal over a page, so they answer `none` too.
       {
         tab: settingsTabModule.build(SETTINGS_SOURCE),
         surface: settingsTabModule.descriptor.surface,
@@ -1276,6 +1276,37 @@ describe("migrateTabsPersistedState", () => {
     expect(migrated.activeItemId).toBe(tabItemId(HISTORY));
     expect(tabActivationHistory(migrated)).toEqual([HISTORY, DRAFT_A, EPIC_A]);
     expect(migrated.systemTabs.history?.lastPath).toBe("/epics");
+  });
+
+  it("restores whether Settings was opened as a tab", () => {
+    const held = migrateTabsPersistedState({
+      stripOrder: [SETTINGS],
+      systemTabs: {
+        history: null,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+          openedAsTab: true,
+        },
+      },
+    });
+    const modalOnly = migrateTabsPersistedState({
+      stripOrder: [SETTINGS],
+      systemTabs: {
+        history: null,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+        },
+      },
+    });
+
+    expect(held.systemTabs.settings?.openedAsTab).toBe(true);
+    expect(modalOnly.systemTabs.settings?.openedAsTab).toBeUndefined();
   });
 
   it("persists and repairs top-level activation history", () => {

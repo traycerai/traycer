@@ -17,7 +17,6 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
@@ -364,7 +363,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 });
 
 vi.mock("@/lib/epic-selectors", () => ({
-  useEpicAgentRoleClaims: () => [],
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
@@ -381,8 +379,7 @@ const stubHostClient = {
 vi.mock("@/lib/host", () => ({
   useHostClient: () => stubHostClient,
   // The modal's per-host memory key for the unpinned path subscribes through
-  // the binding; null = no active host, so memory reads fall to the legacy tier
-  // and writes no-op - inert here.
+  // the binding. Without a host, reads use legacy memory and writes do nothing.
   //
   // This comment used to name `useAddressableHostId` as the subscriber. That
   // hook no longer exists anywhere in the tree; the sentence is left describing
@@ -1008,21 +1005,6 @@ function hashOnlyDoc(text: string): JsonContent {
   };
 }
 
-function docText(content: JsonContent): string {
-  const parts: string[] = [];
-  const walk = (node: JsonContent): void => {
-    if (typeof node.text === "string") parts.push(node.text);
-    for (const child of node.content ?? []) walk(child);
-  };
-  walk(content);
-  return parts.join("");
-}
-
-// Both of these are about the window between pressing send and the create going
-// out. The modal's editor is NOT disabled across the image read, and the create
-// ends in `cleanupAfterSubmit` - which clears the draft store AND the editor. So
-// a submit that dispatches the document it captured and then clears the current
-// one destroys whatever was typed during the read, with no way back.
 describe("NewConversationModalBody submit generation guard", () => {
   beforeEach(() => {
     useAuthStore.setState({
@@ -1036,16 +1018,14 @@ describe("NewConversationModalBody submit generation guard", () => {
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
   });
 
-  it("typing during the await is preserved: the create carries the NEW document", async () => {
+  it("typing during the await sends nothing, keeps the newer draft and asks for another Send", async () => {
     let releaseRead: ((bytes: Uint8Array) => void) | null = null;
-    imageStoreMocks.getImageBytes.mockImplementation(() => {
-      // Only the FIRST read is held open; the re-resolution of the edited
-      // document resolves at once.
-      if (releaseRead !== null) return Promise.resolve(MODAL_BYTES);
-      return new Promise<Uint8Array | undefined>((resolve) => {
-        releaseRead = resolve;
-      });
-    });
+    imageStoreMocks.getImageBytes.mockImplementation(
+      () =>
+        new Promise<Uint8Array | undefined>((resolve) => {
+          releaseRead = resolve;
+        }),
+    );
 
     render(<Med4Harness focused />, { wrapper: QueryWrapper });
     act(() => {
@@ -1070,23 +1050,49 @@ describe("NewConversationModalBody submit generation guard", () => {
       await flushMicrotasks();
     });
 
-    expect(testState.createChat).toHaveBeenCalledTimes(1);
-    const sent = testState.createChat.mock.calls[0][0].initialMessage;
-    // Narrowed rather than asserted-and-then-indexed: `expect().not.toBeNull()`
-    // does not narrow for the compiler, and a named sentence beats the
-    // TypeError three lines down if the modal ever ships a message-less create.
-    if (sent === null || sent === undefined) {
-      throw new Error("the modal dispatched a create with no initial message");
-    }
-    // The create carries the text typed DURING the read. With the captured
-    // document this reads "first".
-    expect(docText(sent.content)).toContain("and then more");
-    // It was re-resolved from scratch rather than sent stale and patched up.
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(2);
-    const atoms = collectImageAtoms(sent.content);
-    expect(atoms[0]?.b64content).toBe(
-      btoa(String.fromCharCode(...MODAL_BYTES)),
+    expect(testState.createChat).not.toHaveBeenCalled();
+    // Prepared once for the submitted draft, never again for the newer one.
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(typed);
+    expect(screen.getByTestId("composer-host-notice").textContent).toMatch(
+      /send again/i,
     );
+  });
+
+  it("a late create success after the draft was edited leaves the new text in place", async () => {
+    imageStoreMocks.getImageBytes.mockResolvedValue(MODAL_BYTES);
+    const created = Promise.withResolvers<{ initialTurnStarted: boolean }>();
+    testState.createChat.mockImplementationOnce(() => created.promise);
+
+    render(<Med4Harness focused />, { wrapper: QueryWrapper });
+    act(() => {
+      testState.installEditor?.();
+    });
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(testState.createChat).toHaveBeenCalledTimes(1);
+
+    const edited = hashOnlyDoc("typed after Send");
+    act(() => {
+      testState.editorDoc = edited;
+      useNewConversationModalStore.getState().setContent("epic-1", edited);
+    });
+    await act(async () => {
+      created.resolve({ initialTurnStarted: false });
+      await flushMicrotasks();
+    });
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(edited);
   });
 
   it("a second submit during the await is a no-op, including via the synchronous path", async () => {
@@ -1276,6 +1282,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };

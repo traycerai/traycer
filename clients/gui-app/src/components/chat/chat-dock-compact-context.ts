@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { DiffLineCounts } from "@/lib/file-change-diff-hunks";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import type { ChatDockPanel } from "@/lib/chat/chat-dock-sections";
 import { cn } from "@/lib/utils";
 
 /**
@@ -20,18 +20,64 @@ import { cn } from "@/lib/utils";
  * the one thing that says "background" wherever it appears. The panel's rows
  * keep their per-kind icons; that is where a kind is worth telling apart.
  */
-export type ChatDockCompactChipGlyph = ChatDockSection;
+export type ChatDockCompactChipGlyph = ChatDockPanel;
+
+/**
+ * One section of the dock's line as data: a segment of the pill, the phone's
+ * single chip when it is the most urgent, and its tab in the phone's switcher.
+ */
+export interface ChatDockLineSection {
+  readonly key: string;
+  readonly testId: string;
+  /** The DOM id of its segment's box, which a list it opens returns focus to. */
+  readonly segmentId: string | null;
+  readonly icon: ReactNode;
+  /** The tab's word and the tooltip's first line. */
+  readonly name: string;
+  /** The count, as the segment prints it. */
+  readonly text: string;
+  /**
+   * What its segment, or the phone's one chip while it stands for this
+   * section, prints in place of the count while the pill has room for it on
+   * the line (`ChatDockCompactStrip`); `null` for a section that only ever
+   * prints its count.
+   */
+  readonly words: ReactNode;
+  /** `attention` is the requests that wait on the person, in the warning role. */
+  readonly tone: "default" | "failure" | "attention";
+  readonly working: boolean;
+  readonly lineDeltas: DiffLineCounts | null;
+  readonly awake: boolean;
+  /** The accessible sentence. */
+  readonly label: string;
+  /** The tooltip's second line. */
+  readonly detail: string;
+  /** Whether its list is the one open below the line. */
+  readonly open: boolean;
+  /** The open list's DOM id while it is open, else `null`. */
+  readonly controls: string | null;
+  /**
+   * What makes its chip ring when it changes (a failure's carries the failure
+   * prefix); `null` for a section that does not ring.
+   */
+  readonly pulseToken: string | null;
+  /** Opens its list in place of whichever is open, or closes it when open. */
+  readonly toggle: () => void;
+}
 
 /**
  * What the bots view adds to the dock's line, each part in its own place: the
- * status text at the line's left, its workers' segments at the head of the
+ * status text at the line's left, its workers' sections at the head of the
  * pill, and the open worker list where a pill's list opens, between the line
  * and the box.
  */
 export interface ChatDockRowLead {
   readonly status: ReactNode;
-  /** `null` while no worker is working, waiting or failed. */
-  readonly segments: ReactNode;
+  /**
+   * The worker lists with workers in them, working first as the pill draws
+   * them; empty with none.
+   */
+  readonly workerSections: ReadonlyArray<ChatDockLineSection>;
   /** `null` while no worker list is open. */
   readonly list: ReactNode;
 }
@@ -41,9 +87,43 @@ export const ChatDockRowLeadContext = createContext<ChatDockRowLead | null>(
   null,
 );
 
+/**
+ * The chat's open requests as the line's first section, and their list, which
+ * opens where a pill's list opens; `null` while none is open or the chat takes
+ * no message from the person.
+ */
+export interface ChatDockRequestsLine {
+  readonly section: ChatDockLineSection;
+  /** `null` while the list is closed. */
+  readonly list: ReactNode;
+}
+
+/**
+ * The line on a phone, where one chip stands for every section and the open
+ * list carries a switcher over them; `null` elsewhere, where each section has
+ * its own segment.
+ */
+export interface ChatDockPhoneLine {
+  /** Every section the line holds, most urgent first. */
+  readonly sections: ReadonlyArray<ChatDockLineSection>;
+  /**
+   * The DOM id of the switcher's tab for the open list, which that list is
+   * labelled by; `null` while no switcher is drawn (nothing open, or one
+   * section only).
+   */
+  readonly tab: string | null;
+  /** The DOM id of the switcher's tab for a section. */
+  readonly tabId: (key: string) => string;
+}
+
+export const ChatDockPhoneLineContext = createContext<ChatDockPhoneLine | null>(
+  null,
+);
+
 export interface ChatDockCompactChipModel {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly glyph: ChatDockCompactChipGlyph;
+  readonly tone?: "default" | "failure";
   /** This pill's Customize hotspot - it is the member's one anchor (L-142). */
   readonly hotspotRef: ((node: HTMLElement | null) => void) | null;
   /**
@@ -106,10 +186,10 @@ export interface ChatDockCompactStripValue {
    * One value, not a set: the pills are a switcher, so clicking another pill
    * REPLACES what is open rather than stacking a second panel on the composer.
    */
-  readonly openSection: ChatDockSection | null;
+  readonly openSection: ChatDockPanel | null;
   /** The DOM id of the attached panel, for the open pill's `aria-controls`. */
   readonly panelId: string;
-  readonly onToggle: (section: ChatDockSection) => void;
+  readonly onToggle: (section: ChatDockPanel) => void;
 }
 
 /**
@@ -144,7 +224,7 @@ export function useChatDockCompactStrip(): ChatDockCompactStripValue | null {
  * collapsible header entirely (the pill is its header) and sends its actions
  * to the pill row.
  */
-export function useChatDockSectionAttached(section: ChatDockSection): boolean {
+export function useChatDockSectionAttached(section: ChatDockPanel): boolean {
   const value = useChatDockCompactStrip();
   return value !== null && value.openSection === section;
 }

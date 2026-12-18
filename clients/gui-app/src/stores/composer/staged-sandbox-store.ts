@@ -1,4 +1,11 @@
-import { storedJsonEquals } from "@/lib/json-values-equal";
+import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
+import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import {
+  isTaskTerminalSurface,
+  isWindowComposerSurfaceKey,
+  landingDraftIdOfOwnSurfaceKey,
+} from "@/stores/host/surface-host-selection-store";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import type {
   SandboxRateLimit,
@@ -24,7 +31,11 @@ import type {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createPendingStageStorage,
+  readTerminalRequest,
+  releaseTerminalRequestLive,
   requestPendingStageRetry,
+  swapTerminalRequest,
+  swapTerminalRequestIf,
   type PendingStageRetryRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -42,7 +53,9 @@ import {
  * only: a reload or a restart starts with nothing staged. The one exception is
  * a send already handed to its task ({@link PENDING_SEND_SURFACE_PREFIX}): its
  * stage is persisted, so a reload observes the same create, under the same
- * key, and never makes a second sandbox.
+ * key, and never makes a second sandbox. A terminal opened on a draft or a
+ * task tab keeps only its create request, saved apart from the stages
+ * ({@link saveTerminalRequest}); its draft or tab stages that again.
  */
 export type StagedSandboxTarget =
   | {
@@ -107,7 +120,7 @@ type StagedSandboxFailureDetail =
     }
   /** The budget ran out with the sandbox still on its way. */
   | { readonly kind: "timed-out"; readonly step: StagedSandboxStep }
-  /** A reload's run found the sandbox at rest: nobody asked it to wake. */
+  /** A cancelled wake or a return to rest ends the wait until the next gesture. */
   | { readonly kind: "rested" }
   /** The sandbox is up, and runs no agent the send can take. */
   | { readonly kind: "no-provider" }
@@ -157,6 +170,8 @@ export interface StagedChatLaunch {
 }
 
 export interface StagedSandbox {
+  /** Preparation before Send only places the draft and its workspace. */
+  readonly draftStart?: boolean;
   /** Account that owns a persisted pending-send stage. */
   readonly userId?: string | null;
   /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
@@ -166,6 +181,8 @@ export interface StagedSandbox {
   } | null;
   /** The create's latest quota wait, refreshed by accepted and polled rows. */
   readonly rateLimit?: SandboxRateLimit | null;
+  /** A reloaded send must not follow a replacement Start or Resume. */
+  readonly wakeOperationId?: string | null;
   /** A same-account window asks the exclusive owner to retry this stage. */
   readonly retryRequest?: PendingStageRetryRequest;
   /** Only the owner acknowledges a mailbox request after executing its retry. */
@@ -346,8 +363,10 @@ interface StagedSandboxStoreState {
         | "stepAt"
         | "failure"
         | "rateLimit"
+        | "wakeOperationId"
         | "chatLaunch"
         | "openTerminal"
+        | "draftStart"
         | "sendTaken"
         | "handedOffSandboxId"
         | "retryHandledId"
@@ -584,6 +603,161 @@ function persistedStages(
   );
 }
 
+/**
+ * The request a surface's last press saved itself: the only one its Cancel
+ * removes. It ends with that stage: a stage put in its place, cleared or
+ * torn down takes the mark with it, so a restored key reads as held.
+ */
+const installedTerminalRequests = new Map<
+  string,
+  {
+    readonly userId: string;
+    readonly anchor: string;
+    readonly request: StoredReturnedSandbox;
+  }
+>();
+
+const retiringTerminalRequests = new Map<string, number>();
+
+function retiringTerminalRequestKey(
+  userId: string,
+  anchor: string,
+  clientRequestId: string | null,
+): string {
+  return `${userId}\u0000${anchor}\u0000${clientRequestId ?? ""}`;
+}
+
+/** Whether a Cancel on this window is already retiring `userId`'s saved request on `anchor`. */
+export function isTerminalRequestRetiring(
+  userId: string | null,
+  anchor: string,
+  clientRequestId: string,
+): boolean {
+  if (userId === null) return false;
+  return (
+    (retiringTerminalRequests.get(
+      retiringTerminalRequestKey(userId, anchor, clientRequestId),
+    ) ?? 0) > 0
+  );
+}
+
+interface RememberedTerminalRequestAnchor {
+  readonly clientRequestId: string;
+  readonly anchor: string;
+}
+
+/**
+ * The saved-request anchor a stage's key belongs to, kept in memory so a
+ * cross-draft Send takeover (`report({ ownerId: draft2, sendTaken: true })`)
+ * or handover (`pending-send:*`) still verifies and retires the original
+ * draft's saved request.
+ */
+const terminalRequestAnchors = new Map<
+  string,
+  RememberedTerminalRequestAnchor
+>();
+
+/** Binds `surfaceKey`'s `clientRequestId` to its saved-request `anchor`. */
+export function rememberTerminalRequestAnchor(
+  surfaceKey: string,
+  clientRequestId: string,
+  anchor: string,
+): void {
+  terminalRequestAnchors.set(surfaceKey, { clientRequestId, anchor });
+}
+
+/** Forgets `surfaceKey`'s remembered anchor if it still matches `clientRequestId` and `anchor`. */
+export function forgetTerminalRequestAnchor(
+  surfaceKey: string,
+  clientRequestId: string | null,
+  anchor: string | null,
+): void {
+  const current = terminalRequestAnchors.get(surfaceKey);
+  if (current === undefined) return;
+  if (
+    (clientRequestId === null || current.clientRequestId === clientRequestId) &&
+    (anchor === null || current.anchor === anchor)
+  )
+    terminalRequestAnchors.delete(surfaceKey);
+}
+
+function savedAnchorBacked(entry: RememberedTerminalRequestAnchor): boolean {
+  const userId = signedInUserId();
+  return (
+    userId !== null &&
+    readTerminalRequest(userId, entry.anchor)?.clientRequestId ===
+      entry.clientRequestId &&
+    !isTerminalRequestRetiring(userId, entry.anchor, entry.clientRequestId)
+  );
+}
+
+function activeOwnerSavedAnchor(
+  stage: StagedSandbox,
+): RememberedTerminalRequestAnchor | undefined {
+  if (stage.ownerId === null || stage.clientRequestId === null)
+    return undefined;
+  const candidate: RememberedTerminalRequestAnchor = {
+    clientRequestId: stage.clientRequestId,
+    anchor: stage.ownerId,
+  };
+  return savedAnchorBacked(candidate) ? candidate : undefined;
+}
+
+function rememberOwnerAnchorBeforeChange(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  nextOwnerId: string | null | undefined,
+): void {
+  if (nextOwnerId === undefined || nextOwnerId === stage.ownerId) return;
+  const remembered = terminalRequestAnchors.get(surfaceKey);
+  if (
+    remembered !== undefined &&
+    stage.phase !== "creating" &&
+    !savedAnchorBacked(remembered)
+  )
+    terminalRequestAnchors.delete(surfaceKey);
+  if (stage.ownerId === null || stage.clientRequestId === null) return;
+  if (
+    terminalRequestAnchors.get(surfaceKey)?.clientRequestId ===
+    stage.clientRequestId
+  )
+    return;
+  const saved = activeOwnerSavedAnchor(stage);
+  if (saved !== undefined) terminalRequestAnchors.set(surfaceKey, saved);
+}
+
+function anchorForHandover(
+  fromSurfaceKey: string,
+  stage: StagedSandbox,
+): RememberedTerminalRequestAnchor | undefined {
+  if (stage.clientRequestId === null) return undefined;
+  const remembered = terminalRequestAnchors.get(fromSurfaceKey);
+  if (
+    remembered !== undefined &&
+    remembered.clientRequestId === stage.clientRequestId
+  )
+    return remembered;
+  return activeOwnerSavedAnchor(stage);
+}
+
+let surfaceVersionSeq = 0;
+let clearAllSurfaceVersion = 0;
+const surfaceVersions = new Map<string, number>();
+
+function bumpSurfaceVersion(surfaceKey: string): void {
+  surfaceVersionSeq += 1;
+  surfaceVersions.set(surfaceKey, surfaceVersionSeq);
+}
+
+/**
+ * Monotonic per-surface version incremented on `stage`, `clear`, `cancel`,
+ * handover and `clearAll`, so awaiting terminal-request calls notice when the
+ * stage moved under them.
+ */
+export function stagedSurfaceVersion(surfaceKey: string): number {
+  return surfaceVersions.get(surfaceKey) ?? clearAllSurfaceVersion;
+}
+
 export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
   persist(
     (set, get) => ({
@@ -592,6 +766,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
       stage: (surfaceKey, target) =>
         set((state) => {
           forgetStageLineage(state.bySurface[surfaceKey]);
+          installedTerminalRequests.delete(surfaceKey);
+          terminalRequestAnchors.delete(surfaceKey);
+          bumpSurfaceVersion(surfaceKey);
           return {
             bySurface: { ...state.bySurface, [surfaceKey]: freshStage(target) },
           };
@@ -600,12 +777,16 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         set((state) => {
           if (state.bySurface[surfaceKey] === undefined) return state;
           forgetStageLineage(state.bySurface[surfaceKey]);
+          installedTerminalRequests.delete(surfaceKey);
+          terminalRequestAnchors.delete(surfaceKey);
+          bumpSurfaceVersion(surfaceKey);
           const next = { ...state.bySurface };
           delete next[surfaceKey];
           return { bySurface: next };
         }),
       pick: (surfaceKey, target, pickedHostId) => {
         const stage = get().bySurface[surfaceKey];
+        retireTerminalRequest(surfaceKey, stage ?? null);
         if (target === null) get().clear(surfaceKey);
         else get().stage(surfaceKey, target);
         return retireStageCreates(stage, { kind: "pick", pickedHostId });
@@ -622,6 +803,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           (stage.clientRequestId === null && !stageCreates.has(stage))
         )
           return null;
+        retireTerminalRequest(surfaceKey, stage);
         get().clear(surfaceKey);
         void retireStageCreates(stage, { kind: "close" });
         return stage.target;
@@ -665,6 +847,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               createdHostId: fresh ? null : current.createdHostId,
               createAttempt: fresh ? null : (current.createAttempt ?? null),
               rateLimit: fresh ? null : (current.rateLimit ?? null),
+              wakeOperationId: resumed
+                ? (current.wakeOperationId ?? null)
+                : null,
               startedAt: resumed ? current.startedAt : now,
               step: resumed ? current.step : "creating",
               stepAt: resumed ? current.stepAt : now,
@@ -679,6 +864,11 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
         if (creates !== undefined && clientRequestId !== stage.clientRequestId)
           delete creates.request;
+        if (
+          terminalRequestAnchors.get(surfaceKey)?.clientRequestId !==
+          clientRequestId
+        )
+          terminalRequestAnchors.delete(surfaceKey);
         return clientRequestId;
       },
       rejoin: (surfaceKey) =>
@@ -690,15 +880,26 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         })),
       report: (surfaceKey, patch) =>
         set((state) => ({
-          bySurface: withStage(state.bySurface, surfaceKey, (stage) => ({
-            ...stage,
-            ...(patch.ownerId !== undefined && patch.ownerId !== stage.ownerId
-              ? { chatLaunch: null }
-              : {}),
-            ...patch,
-          })),
+          bySurface: withStage(state.bySurface, surfaceKey, (stage) => {
+            rememberOwnerAnchorBeforeChange(surfaceKey, stage, patch.ownerId);
+            return {
+              ...stage,
+              ...(patch.ownerId !== undefined && patch.ownerId !== stage.ownerId
+                ? { chatLaunch: null }
+                : {}),
+              ...patch,
+            };
+          }),
         })),
-      cancel: (surfaceKey) =>
+      cancel: (surfaceKey) => {
+        bumpSurfaceVersion(surfaceKey);
+        cancelInstalledTerminalRequest(
+          surfaceKey,
+          get().bySurface[surfaceKey] ?? null,
+        );
+        const remembered = terminalRequestAnchors.get(surfaceKey);
+        if (remembered !== undefined && !savedAnchorBacked(remembered))
+          terminalRequestAnchors.delete(surfaceKey);
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (stage) => {
             forgetStageLaunch(stage);
@@ -721,7 +922,8 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               failure: null,
             };
           }),
-        })),
+        }));
+      },
       requestRetry: async (surfaceKey, userId, action) => {
         if ((useAuthStore.getState().profile?.userId ?? null) !== userId)
           return null;
@@ -746,6 +948,11 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         set((state) => {
           for (const stage of Object.values(state.bySurface))
             forgetStageLineage(stage);
+          installedTerminalRequests.clear();
+          terminalRequestAnchors.clear();
+          surfaceVersionSeq += 1;
+          clearAllSurfaceVersion = surfaceVersionSeq;
+          surfaceVersions.clear();
           return {
             bySurface: persistedStages(state.bySurface),
             teardowns: state.teardowns + 1,
@@ -958,7 +1165,13 @@ export function handOverStagedSandbox(input: {
     adopted: StagedSandbox | null;
     adoptedMap: StagedSandboxStoreState["bySurface"] | null;
     lineage: StagedSandboxLineage | undefined;
-  } = { adopted: null, adoptedMap: null, lineage: undefined };
+    anchor: RememberedTerminalRequestAnchor | undefined;
+  } = {
+    adopted: null,
+    adoptedMap: null,
+    lineage: undefined,
+    anchor: undefined,
+  };
   const isCurrent = (): boolean =>
     handover.adopted !== null &&
     useStagedSandboxStore.getState().bySurface[toSurfaceKey] ===
@@ -986,6 +1199,7 @@ export function handOverStagedSandbox(input: {
         return state;
       const next = { ...state.bySurface };
       delete next[toSurfaceKey];
+      terminalRequestAnchors.delete(toSurfaceKey);
       // Without an owner check, a write to another surface does not cost the
       // stage its way back; a newer choice on the source still keeps it out.
       if (restoreCurrent === null ? sourceEmpty : exact) {
@@ -996,6 +1210,8 @@ export function handOverStagedSandbox(input: {
           stageLineages.set(stage, handover.lineage);
         if (launch !== null && launchToken !== undefined)
           launchTokens.set(launch, launchToken);
+        if (handover.anchor !== undefined)
+          terminalRequestAnchors.set(fromSurfaceKey, handover.anchor);
         next[fromSurfaceKey] = stage;
         result.restored = true;
       }
@@ -1017,8 +1233,14 @@ export function handOverStagedSandbox(input: {
       )
         return state;
       handover.lineage = stageLineages.get(stage);
+      handover.anchor = anchorForHandover(fromSurfaceKey, stage);
       if (launch !== null) launchToken = launchTokens.get(launch);
       forgetStageLineage(stage);
+      installedTerminalRequests.delete(fromSurfaceKey);
+      terminalRequestAnchors.delete(fromSurfaceKey);
+      if (handover.anchor !== undefined)
+        terminalRequestAnchors.set(toSurfaceKey, handover.anchor);
+      bumpSurfaceVersion(fromSurfaceKey);
       stageCreates.delete(stage);
       handover.adopted = {
         ...stage,
@@ -1166,6 +1388,12 @@ export function holdHandoffOwner(
     owner.stopWatching?.();
     owner.stopWatching = null;
     const stage = readStagedSandbox(surfaceKey);
+    if (stage !== null && stage.ownerId === ownerId && preparingDraft(stage)) {
+      if (stage.phase === "handoff")
+        useStagedSandboxStore.getState().clear(surfaceKey);
+      else if (stage.phase === "creating")
+        useStagedSandboxStore.getState().cancel(surfaceKey);
+    }
     if (stage !== null && stage.sendTaken && stage.ownerId === ownerId) {
       if (stage.phase === "creating" || stage.phase === "staged") {
         useStagedSandboxStore.getState().report(surfaceKey, {
@@ -1195,21 +1423,12 @@ export function holdHandoffOwner(
   };
 }
 
-/** The stage a surface holds, or `null`. */
-/** Only the tab that submitted the send can finish the detached modal's handoff. */
-export function modalHandoffPending(
-  stage: StagedSandbox | undefined,
-  tabId: string,
-): boolean {
-  return (
-    stage !== undefined &&
-    stage.sendTaken &&
-    stage.ownerId === tabId &&
-    stage.phase !== "staged" &&
-    stage.failure === null
-  );
+/** A later explicit terminal or send takes over the existing create. */
+export function preparingDraft(stage: StagedSandbox): boolean {
+  return stage.draftStart === true && !stage.sendTaken && !stage.openTerminal;
 }
 
+/** The stage a surface holds, or `null`. */
 export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore((s) => s.bySurface[surfaceKey] ?? null);
 }
@@ -1225,4 +1444,232 @@ export function stagedSandboxRecordMatches(
 ): boolean {
   const { retryRequest: _retryRequest, ...stored } = stage;
   return storedJsonEquals(raw, stored);
+}
+
+function stageSurfaceAnchor(
+  surfaceKey: string,
+  stage: StagedSandbox,
+): string | null {
+  if (stage.target.kind !== "new") return null;
+  if (isTaskTerminalSurface(surfaceKey)) return surfaceKey;
+  const startPage =
+    isWindowComposerSurfaceKey(surfaceKey) ||
+    landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null;
+  return startPage ? stage.ownerId : null;
+}
+
+/**
+ * The draft or task tab whose saved terminal request (`readTerminalRequest`)
+ * `stage` may hold and must retire on handoff, replacement, close or failure.
+ * Still resolves after a terminal-first stage takes a Send (`sendTaken: true`);
+ * retirement verifies the saved key matches `stage.clientRequestId`.
+ */
+export function terminalRequestRetireAnchor(
+  surfaceKey: string,
+  stage: StagedSandbox,
+): string | null {
+  if (stage.target.kind !== "new") return null;
+  const remembered = terminalRequestAnchors.get(surfaceKey);
+  if (
+    remembered !== undefined &&
+    remembered.clientRequestId === stage.clientRequestId
+  )
+    return remembered.anchor;
+  return stageSurfaceAnchor(surfaceKey, stage);
+}
+
+/**
+ * The draft or task tab whose saved terminal request (`readTerminalRequest`)
+ * a stage's run keeps: a task tab's terminal picker, or a terminal a draft
+ * opened alone on the Start Page. `null` for a send, an existing sandbox, or
+ * a Start Page with no draft.
+ */
+export function terminalRequestAnchor(
+  surfaceKey: string,
+  stage: StagedSandbox,
+): string | null {
+  const anchor = stageSurfaceAnchor(surfaceKey, stage);
+  if (anchor === null || isTaskTerminalSurface(surfaceKey)) return anchor;
+  return stage.openTerminal && !stage.sendTaken ? anchor : null;
+}
+
+/** A terminal press on a draft or a task tab, by the account signed in. */
+export interface TerminalPress {
+  readonly surfaceKey: string;
+  readonly anchor: string;
+  readonly userId: string | null;
+}
+
+/**
+ * Before a terminal press keys its run. A pick with no key takes up the
+ * request saved for its exact target, whichever window or session saved it.
+ * A saved request this stage did not make is not this press's to replace,
+ * and the press makes nothing.
+ */
+export function admitTerminalPress(
+  press: TerminalPress,
+  stage: StagedSandbox,
+): "admitted" | "adopted" | "declined" {
+  if (press.userId === null) return "declined";
+  const saved = readTerminalRequest(press.userId, press.anchor);
+  if (saved === null || saved.clientRequestId === stage.clientRequestId)
+    return "admitted";
+  if (
+    stage.clientRequestId !== null ||
+    saved.clientRequestId === null ||
+    !jsonValuesEqual(saved.target, stage.target)
+  )
+    return "declined";
+  useStagedSandboxStore.getState().report(press.surfaceKey, {
+    clientRequestId: saved.clientRequestId,
+    keptCreateRequestId: saved.clientRequestId,
+  });
+  return "adopted";
+}
+
+export type SaveTerminalRequestOutcome =
+  | "saved"
+  | "stale"
+  | "conflict"
+  | "refused"
+  | "unproven";
+
+function clearInstalledTerminalRequest(
+  surfaceKey: string,
+  request: StoredReturnedSandbox,
+): void {
+  if (installedTerminalRequests.get(surfaceKey)?.request === request)
+    installedTerminalRequests.delete(surfaceKey);
+}
+
+function classifyFailedTerminalSave(
+  userId: string,
+  anchor: string,
+  clientRequestId: string,
+  beforeClientRequestId: string | null,
+): "unproven" | "conflict" | "refused" {
+  const after = readTerminalRequest(userId, anchor);
+  if (after?.clientRequestId === clientRequestId) return "unproven";
+  return after !== null && after.clientRequestId !== beforeClientRequestId
+    ? "conflict"
+    : "refused";
+}
+
+/**
+ * Before a run joins, wakes or creates: the saved request is the run's key,
+ * saved now if none is, or if it is this stage's own earlier key. Resolves
+ * with whether it holds, went stale, conflicted, was refused, or may have
+ * landed unconfirmed (`unproven`).
+ */
+export async function saveTerminalRequest(input: {
+  readonly press: TerminalPress;
+  readonly before: StagedSandbox;
+  readonly clientRequestId: string;
+  readonly isCurrent: () => boolean;
+  readonly releaseLive: () => Promise<void>;
+}): Promise<SaveTerminalRequestOutcome> {
+  const { press, before, clientRequestId, isCurrent, releaseLive } = input;
+  const { surfaceKey, anchor, userId } = press;
+  if (!isCurrent()) return "stale";
+  if (userId === null) return "refused";
+  const saved = readTerminalRequest(userId, anchor);
+  if (saved?.clientRequestId === clientRequestId) {
+    rememberTerminalRequestAnchor(surfaceKey, clientRequestId, anchor);
+    return "saved";
+  }
+  if (saved !== null && saved.clientRequestId !== before.clientRequestId)
+    return "conflict";
+  const request = { target: before.target, clientRequestId, userId };
+  // Marked first: a Cancel while the write waits for its lock removes it.
+  installedTerminalRequests.set(surfaceKey, { userId, anchor, request });
+  const written = await swapTerminalRequestIf({
+    userId,
+    anchor,
+    expected: saved,
+    next: request,
+    allow: isCurrent,
+  });
+  if (written) {
+    if (isCurrent()) {
+      rememberTerminalRequestAnchor(surfaceKey, clientRequestId, anchor);
+      return "saved";
+    }
+    clearInstalledTerminalRequest(surfaceKey, request);
+    await releaseLive();
+    void swapTerminalRequest(userId, anchor, request, null);
+    return "stale";
+  }
+  clearInstalledTerminalRequest(surfaceKey, request);
+  if (!isCurrent()) return "stale";
+  return classifyFailedTerminalSave(
+    userId,
+    anchor,
+    clientRequestId,
+    before.clientRequestId,
+  );
+}
+
+/**
+ * A handoff, a replacement, a close or a definite failure ends the saved
+ * request `stage` ran, and no other.
+ */
+export function retireTerminalRequest(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+): void {
+  installedTerminalRequests.delete(surfaceKey);
+  const anchor =
+    stage === null ? null : terminalRequestRetireAnchor(surfaceKey, stage);
+  terminalRequestAnchors.delete(surfaceKey);
+  const userId = signedInUserId();
+  const saved = anchor === null ? null : readTerminalRequest(userId, anchor);
+  if (
+    anchor === null ||
+    userId === null ||
+    saved === null ||
+    saved.clientRequestId !== stage?.clientRequestId
+  )
+    return;
+  // This surface's own run lets go first; another window's live run keeps it.
+  void releaseTerminalRequestLive(surfaceKey, null).then(() =>
+    swapTerminalRequest(userId, anchor, saved, null),
+  );
+}
+
+/** Cancel removes only a request this press saved; one held before it stays. */
+function cancelInstalledTerminalRequest(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+): void {
+  const installed = installedTerminalRequests.get(surfaceKey);
+  if (
+    installed === undefined ||
+    installed.request.clientRequestId !== stage?.clientRequestId
+  )
+    return;
+  installedTerminalRequests.delete(surfaceKey);
+  terminalRequestAnchors.delete(surfaceKey);
+  const retiringKey = retiringTerminalRequestKey(
+    installed.userId,
+    installed.anchor,
+    installed.request.clientRequestId,
+  );
+  retiringTerminalRequests.set(
+    retiringKey,
+    (retiringTerminalRequests.get(retiringKey) ?? 0) + 1,
+  );
+  void releaseTerminalRequestLive(surfaceKey, null)
+    .then(() =>
+      swapTerminalRequest(
+        installed.userId,
+        installed.anchor,
+        installed.request,
+        null,
+      ),
+    )
+    .finally(() => {
+      const remaining = (retiringTerminalRequests.get(retiringKey) ?? 1) - 1;
+      if (remaining <= 0) retiringTerminalRequests.delete(retiringKey);
+      else retiringTerminalRequests.set(retiringKey, remaining);
+    });
 }

@@ -253,6 +253,8 @@ class FakeMain {
   unissuedPrepares = 0;
   /** Sends whose landing source main committed as retired, by pending id. */
   readonly retiredSources = new Set<string>();
+  /** Whether main holds its answer to every unclaimed-source-absence check. */
+  sourceAbsenceHeld = false;
   private readonly returns = new Map<string, { token: string; raw: string }>();
   private prepareHolds = 0;
   private readonly syncWaiters: Array<{
@@ -275,6 +277,7 @@ class FakeMain {
     this.commits = 0;
     this.unissuedPrepares = 0;
     this.retiredSources.clear();
+    this.sourceAbsenceHeld = false;
     this.prepareHolds = 0;
     this.prepareGate = null;
   }
@@ -406,7 +409,7 @@ class FakeMain {
         return "source-removal-v1";
       // The landing draft this send came from is gone from main's drafts.
       case "unclaimed-source-absence":
-        return "source-absent";
+        return this.sourceAbsenceHeld ? "held" : "source-absent";
       case "source-retired":
         return this.retiredSources.has(request.pendingId)
           ? "source-retired"

@@ -104,6 +104,38 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "method-on-non-schema admitted.includes (protocol/src/host/factory-dashboard/schemas.ts)",
+    {
+      count: 1,
+      reason:
+        "The metric query refinement checks membership in a readonly list of origin strings for the selected traffic filter. Array.includes only reads that list at parse time.",
+    },
+  ],
+  [
+    "method-on-non-schema UNPAIRED_SURROGATE.test (protocol/src/host/environment/configuration-contracts.ts)",
+    {
+      count: 1,
+      reason:
+        "The guide refinement runs at parse time. Its regex has neither the global nor sticky flag, so testing a guide does not advance lastIndex.",
+    },
+  ],
+  [
+    "method-on-non-schema utf8.encode (protocol/src/host/environment/configuration-contracts.ts)",
+    {
+      count: 1,
+      reason:
+        "The guide refinement uses a stateless TextEncoder at parse time and reads the byte length of the fresh output.",
+    },
+  ],
+  [
+    "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/a2a-review/schemas.ts)",
+    {
+      count: 1,
+      reason:
+        "The comment refinement calls protocol/utils/text/utf8.ts outside the scanned src tree. It only measures a fresh TextEncoder result at parse time.",
+    },
+  ],
+  [
     "method-on-non-schema PADDED_BASE64.test (protocol/src/environment/connector-bot-picture.ts)",
     {
       count: 1,
@@ -251,13 +283,6 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
       count: 1,
       reason:
         "/^[a-f0-9]{64}$/ has no g or y flag, so `.test` keeps no lastIndex",
-    },
-  ],
-  [
-    "method-on-non-schema SURVIVING_CONTROL_CHARACTER.test (protocol/src/persistence/epic/role-claims.ts)",
-    {
-      count: 1,
-      reason: "the regex has the u flag only, so `.test` keeps no lastIndex",
     },
   ],
   [
@@ -1363,10 +1388,6 @@ const REGEX_PREMISES: readonly {
     name: "SEMVER_PATTERN",
   },
   { file: "protocol/src/config/installation-records.ts", name: "SHA256_HEX" },
-  {
-    file: "protocol/src/persistence/epic/role-claims.ts",
-    name: "SURVIVING_CONTROL_CHARACTER",
-  },
   {
     file: "protocol/src/host/workspace/unary-schemas.ts",
     name: "ABSOLUTE_HOST_PATH",

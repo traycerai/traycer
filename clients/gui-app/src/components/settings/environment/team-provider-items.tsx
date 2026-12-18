@@ -84,7 +84,7 @@ export function TeamPackItem(props: {
   );
 }
 
-export function PackPolicyReadout(props: {
+function PackPolicyReadout(props: {
   readonly packId: string;
   readonly pinnedVersion: string | null;
   readonly autoDownload: boolean;
