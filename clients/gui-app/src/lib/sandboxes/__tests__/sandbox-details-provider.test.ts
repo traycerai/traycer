@@ -18,10 +18,7 @@ import {
   formatSandboxDate,
   formatSandboxUtcDay,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import {
-  NODE_DELETED_HISTORY_VERB,
-  SANDBOX_LIST_FAILED,
-} from "@/lib/sandboxes/sandbox-strings";
+import { SANDBOX_LIST_FAILED } from "@/lib/sandboxes/sandbox-strings";
 import { getDetailsProvider } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -982,10 +979,10 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         ],
         {},
       ).map((e) => e.label),
-    ).toEqual([NODE_DELETED_HISTORY_VERB]);
+    ).toEqual(["Stopped unexpectedly"]);
   });
 
-  describe("a stop nobody asked for reads Stopped unexpectedly, with its own span and cost", () => {
+  describe("a stop nobody asked for reads Stopped unexpectedly, names no one, and keeps its own span and cost", () => {
     const suspended = entryOperation({
       at: at(12, 40),
       untilAt: at(12, 54),
@@ -1000,6 +997,8 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       untilAt: at(12, 54),
       millicredits: 5,
     });
+    // A system stop has no actor. One that cut short a press carries the
+    // presser, since an operation's actor is its first step's.
     const stopped = (overrides: Partial<SandboxHistoryEntry>) =>
       entryOperation({
         state: "stopped",
@@ -1028,7 +1027,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         name: "the provider lost it during a Resume",
         history: [
           suspended,
-          stopped({ fromState: "suspended", cause: "verb" }),
+          stopped({ fromState: "suspended", cause: "verb", actor: ME }),
         ],
         before: {
           label: "Suspended",
@@ -1037,7 +1036,10 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       },
       {
         name: "the provider lost it during a Suspend",
-        history: [resumed, stopped({ fromState: "awake", cause: "verb" })],
+        history: [
+          resumed,
+          stopped({ fromState: "awake", cause: "verb", actor: ME }),
+        ],
         before: {
           label: "Resumed",
           value: "by you · awake until Oct 25 at 12:54 · under $0.01",
@@ -1059,6 +1061,38 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         },
       },
       {
+        name: "its node was deleted during a Resume",
+        history: [
+          suspended,
+          stopped({
+            fromState: "suspended",
+            cause: "verb",
+            outcomeDetail: "node-deleted",
+            actor: ME,
+          }),
+        ],
+        before: {
+          label: "Suspended",
+          value: "by you until Oct 25 at 12:54 · under $0.01",
+        },
+      },
+      {
+        name: "its node was deleted during a Suspend",
+        history: [
+          resumed,
+          stopped({
+            fromState: "awake",
+            cause: "verb",
+            outcomeDetail: "node-deleted",
+            actor: ME,
+          }),
+        ],
+        before: {
+          label: "Resumed",
+          value: "by you · awake until Oct 25 at 12:54 · under $0.01",
+        },
+      },
+      {
         name: "guard: its node was deleted",
         history: [
           suspended,
@@ -1077,7 +1111,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       expect(events(history, { state: "stopped" })).toEqual([
         before,
         {
-          label: NODE_DELETED_HISTORY_VERB,
+          label: "Stopped unexpectedly",
           value: "until Oct 25 at 12:58 · under $0.01",
         },
       ]);
@@ -1726,6 +1760,60 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
           null,
         ),
       ).toEqual([]);
+    });
+
+    it.each(["provider-lost", "node-deleted"])(
+      "names no one for a stop nobody asked for (%s) that cut short the person's Resume",
+      (detail) => {
+        expect(
+          fallback(
+            {
+              state: "stopped",
+              operation: {
+                ...pressedSuspend,
+                at: at(12, 54),
+                fromState: "suspended",
+                state: "stopped",
+                cause: "verb",
+                outcomeCause: "failure",
+                outcomeDetail: detail,
+              },
+            },
+            null,
+          ),
+        ).toContainEqual({
+          at: at(12, 54),
+          label: "Stopped unexpectedly",
+          value: "resting from then",
+        });
+      },
+    );
+
+    it("reads a failed create as Failed to start, never as Created", () => {
+      expect(
+        fallback(
+          {
+            state: "failed",
+            failureCode: "create:kube-create-service-account",
+            operation: {
+              ...pressedSuspend,
+              at: at(12, 33),
+              fromState: "creating",
+              state: "failed",
+              outcomeCause: "failure",
+              outcomeDetail: "create:kube-create-service-account",
+            },
+          },
+          null,
+        ),
+      ).toEqual([
+        {
+          at: at(12, 33),
+          label:
+            "Failed to start · The sandbox service couldn't start it. · SBX-0412",
+          value: "by you",
+        },
+      ]);
     });
   });
 

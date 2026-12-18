@@ -39,7 +39,7 @@ import {
   idleLine,
   sandboxAfterFailedWake,
   sandboxSizeLabel,
-  NODE_DELETED_HISTORY_VERB,
+  STOPPED_UNEXPECTEDLY_VERB,
   sandboxStoppedUnexpectedly,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -876,6 +876,21 @@ export function sandboxWakeCancelled(summary: SandboxSummary): boolean {
 }
 
 /**
+ * A Start that failed and left the row stopped where it was. History reads
+ * it as a failed wake whatever code the failure left, and so does the lead.
+ */
+function startFailedBackToStopped(summary: SandboxSummary): boolean {
+  const operation = summary.operation;
+  return (
+    operation !== null &&
+    operation.fromState === "stopped" &&
+    operation.state === "stopped" &&
+    operation.outcomeCause === "failure" &&
+    !sandboxWakeCancelled(summary)
+  );
+}
+
+/**
  * Who or what stopped the row: `Stopped by you`, `Stopped unexpectedly` for
  * a stop nobody asked for (its node deleted, or its provider lost it),
  * `Stopped after a failed wake` for a wake rolled back to stopped, else
@@ -887,13 +902,14 @@ function stoppedLead(
 ): string {
   const word = hostSandboxStateWord(summary.state);
   const operation = summary.operation;
+  if (startFailedBackToStopped(summary)) return sandboxAfterFailedWake(word);
   // The card keys on the failure code, so the row agrees without an operation.
   if (
     sandboxStoppedUnexpectedly(summary.failureCode) ||
     (operation?.state === "stopped" &&
       sandboxStoppedUnexpectedly(operation.outcomeDetail))
   )
-    return NODE_DELETED_HISTORY_VERB;
+    return STOPPED_UNEXPECTEDLY_VERB;
   if (
     operation === null ||
     operation.state !== "stopped" ||

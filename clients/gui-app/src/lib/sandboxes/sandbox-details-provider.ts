@@ -40,7 +40,7 @@ import {
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   KEPT_UNTIL_YOU_DESTROY_IT,
-  NODE_DELETED_HISTORY_VERB,
+  STOPPED_UNEXPECTEDLY_VERB,
   SANDBOX_LIST_FAILED,
   WAITING_FOR_CAPACITY,
   formatSandboxCost,
@@ -347,14 +347,21 @@ function unmovedVerb(entry: SandboxOperation): string | null {
     : null;
 }
 
+/** A stop nobody asked for: its node was deleted, or its provider lost it. */
+function stoppedUnasked(entry: SandboxOperation): boolean {
+  return (
+    (entry.state === "stopping" || entry.state === "stopped") &&
+    sandboxStoppedUnexpectedly(entry.outcomeDetail)
+  );
+}
+
 /**
- * What a stop did: `Stopped unexpectedly` for one nobody asked for (its node
- * deleted, or its provider lost it), `Stopped after a failed wake` for a wake
- * rolled back to stopped, else `Stopped`.
+ * What a stop did: `Stopped unexpectedly` for one nobody asked for,
+ * `Stopped after a failed wake` for a wake rolled back to stopped, else
+ * `Stopped`.
  */
 function stoppedVerb(entry: SandboxOperation): string {
-  if (sandboxStoppedUnexpectedly(entry.outcomeDetail))
-    return NODE_DELETED_HISTORY_VERB;
+  if (stoppedUnasked(entry)) return STOPPED_UNEXPECTEDLY_VERB;
   return entry.outcomeCause === "failure"
     ? sandboxAfterFailedWake("Stopped")
     : "Stopped";
@@ -396,13 +403,15 @@ function operationVerb(entry: SandboxOperation): string | null {
 
 /**
  * Who or what started it: `by you (Open terminal)`, `after 10 idle minutes`,
- * or nothing for the control plane's own moves.
+ * or nothing for the control plane's own moves. A stop nobody asked for names
+ * no one, even when it cut short a Resume or Suspend someone pressed.
  */
 function operationCause(
   entry: SandboxHistoryEntry,
   input: SandboxDetailsInput,
 ): string | null {
   const { summary, viewerUserId } = input;
+  if (stoppedUnasked(entry)) return null;
   if (entry.actor !== null) {
     const who = `by ${sandboxMemberName(entry.actor, viewerUserId)}`;
     return entry.gesture === null
@@ -500,30 +509,60 @@ function historyLines(
   return lines;
 }
 
+/** The states a row's current operation can have landed in at rest, or failed in. */
+const LANDED_ROW_STATES: ReadonlySet<string> = new Set([
+  "suspended",
+  "stopped",
+  "released",
+  "failed",
+]);
+
 /**
- * A resting row's rest when no operations were read: the row's current
- * operation, read as the operations read it once they arrive. The summary's
+ * A resting or failed row's current operation when no operations were read,
+ * read as the operations read it once they arrive. The summary's
  * `restingSince` is set by every rest, the person's Suspend as well as the
  * idle rule's, so it names no cause. Out of credits has its own line, and an
  * operation still moving has no outcome yet.
  */
-function restEvent(input: SandboxDetailsInput): SandboxDetailsEvent | null {
-  const rest = input.summary.operation;
+function currentOperationEvent(
+  input: SandboxDetailsInput,
+): SandboxDetailsEvent | null {
+  const operation = input.summary.operation;
   if (
-    rest === null ||
-    !RESTING_STATES.has(rest.state) ||
-    MOVING_STATES.has(rest.state) ||
-    rest.cause === "freeze"
+    operation === null ||
+    !LANDED_ROW_STATES.has(operation.state) ||
+    operation.cause === "freeze"
   )
     return null;
-  const label = operationVerb(rest);
+  const label = operationVerb(operation);
   return label === null
     ? null
     : historyEntryEvent(
-        { ...rest, untilAt: null, millicredits: 0 },
+        { ...operation, untilAt: null, millicredits: 0 },
         label,
         input,
       );
+}
+
+/**
+ * The Created line when no operations were read, from the row's own create
+ * time. None while the create is still moving, and none for a create that
+ * failed: its line is Failed to start, as in the full History.
+ */
+function createdEvent(input: SandboxDetailsInput): SandboxDetailsEvent | null {
+  const { summary } = input;
+  const operation = summary.operation;
+  if (
+    summary.state === "creating" ||
+    (operation?.fromState === "creating" && operation.state === "failed")
+  )
+    return null;
+  const creator = creatorName(input);
+  let created = "";
+  if (summary.kind === "automation") created = `by ${AUTOMATIONS_STARTER}`;
+  else if (summary.burst) created = "by an agent";
+  else if (creator !== null) created = `by ${creator}`;
+  return { at: summary.createdAt, label: "Created", value: created };
 }
 
 function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
@@ -542,16 +581,9 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
     }
     return events.sort(byTime);
   }
-  const creator = creatorName(input);
-  let created = "";
-  if (summary.kind === "automation") created = `by ${AUTOMATIONS_STARTER}`;
-  else if (summary.burst) created = "by an agent";
-  else if (creator !== null) created = `by ${creator}`;
-  // A create still moving has no outcome yet: it can still fail.
-  const events: SandboxDetailsEvent[] =
-    summary.state === "creating"
-      ? []
-      : [{ at: summary.createdAt, label: "Created", value: created }];
+  const events: SandboxDetailsEvent[] = [];
+  const created = createdEvent(input);
+  if (created !== null) events.push(created);
   for (const segment of cost?.segments ?? []) {
     events.push({
       at: segment.fromAt,
@@ -559,8 +591,8 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
       value: `until ${formatSandboxDate(segment.toAt, true)} · ${formatSandboxCost(segment.millicredits)}`,
     });
   }
-  const rest = restEvent(input);
-  if (rest !== null) events.push(rest);
+  const current = currentOperationEvent(input);
+  if (current !== null) events.push(current);
   if (summary.frozenAt !== null) {
     events.push({ at: summary.frozenAt, label: HOST_FROZEN_WORD, value: "" });
   }

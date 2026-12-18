@@ -1189,6 +1189,38 @@ describe("a stopped row's clock, by who stopped it", () => {
     expect(leadOf(summary)).toBe("Stopped unexpectedly");
   });
 
+  it.each([
+    { name: "the operation's detail", failureCode: null },
+    { name: "the row's failure code too", failureCode: "node-deleted" },
+  ])(
+    "says Stopped after a failed wake for a Start that failed back to stopped whose node was deleted ($name), as History does",
+    ({ failureCode }) => {
+      expect(
+        leadOf({
+          failureCode,
+          operation: operation({
+            fromState: "stopped",
+            outcomeCause: "failure",
+            outcomeDetail: "node-deleted",
+          }),
+        }),
+      ).toBe("Stopped after a failed wake");
+    },
+  );
+
+  it("guard: says Stopped for a Start cancelled while it waited", () => {
+    expect(
+      leadOf({
+        failureCode: "capacity-wait-cancelled",
+        operation: operation({
+          fromState: "stopped",
+          outcomeCause: "failure",
+          outcomeDetail: "capacity-wait-cancelled",
+        }),
+      }),
+    ).toBe("Stopped");
+  });
+
   it("leads a stopped row whose start was refused for image verification with that sentence", () => {
     const line = sandboxClockLine({
       summary: sandboxSummaryFixture({
