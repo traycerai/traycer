@@ -170,7 +170,7 @@ desktop in its own flag (`moveInvitationAnswered`), not the reminder's, so
 someone who dismissed the reminder long ago is still asked once; it settles
 the reminder too. Afterwards the checklist's move card is the only place the
 move waits. A computer that runs a team's settings, or has moved, is never
-asked (`useThisComputersMove` answers `team` or `moved`); a computer whose
+asked (`useThisComputersMove` answers `team`, `moving` or `moved`); a computer whose
 move waits for consent is asked again whatever its planes read. One ask at a time:
 while the invitation is owed, or the move sheet is open, the session-import
 and login-import announcements are held, unclaimed, and show once it is

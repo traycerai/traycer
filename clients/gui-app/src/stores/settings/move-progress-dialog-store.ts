@@ -6,6 +6,8 @@ export interface MoveProgressDialogTarget extends MoveSheetTarget {
   readonly planId?: string;
   /** Destination name shown in the dialog (defaults to `"Personal"`). */
   readonly destinationLabel?: string;
+  /** How many moves the review promised; the finished move says this many were applied. */
+  readonly movedCount?: number;
   /** Destination kind for detecting completion (defaults to `"personal"`). */
   readonly destinationKind?: "local" | "personal" | "team";
 }

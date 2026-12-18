@@ -20,7 +20,6 @@ import {
   screen,
   waitFor,
   within,
-  waitForElementToBeRemoved,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -29,7 +28,6 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentMovePlanResponseV20,
   EnvironmentMoveStageResponse,
@@ -38,7 +36,6 @@ import type {
 import { TEAM_TRANSFER_DISCLOSURE_VERSION } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type {
   AuthEra,
   RequestContextListener,
@@ -52,20 +49,15 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { MoveSheet } from "@/components/settings/move-sheet";
 import { MOVE_DISCLOSURE_VERSION } from "@/components/settings/move-sheet-model";
-import { TeamGiveDialog } from "@/components/settings/panels/team-give-dialog";
 import {
   GIVE_DISCLOSURE_HASH,
-  GIVE_PLAN,
   GIVE_TEAM_ID,
-  giveMoveStatus,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
-import { TEAM_TRANSFER_NOT_CONFIRMED } from "@/components/settings/panels/team-give-copy";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
-import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
@@ -281,20 +273,10 @@ interface Computer {
   servesRetry: boolean;
 }
 
-type OwnershipReader = (
-  hostId: string,
-  era: AuthEra,
-) => Promise<HostOwnershipResult>;
-
 interface Harness {
   readonly computer: Computer;
   readonly queryClient: QueryClient;
   readonly firstPlanAnswer: Promise<void>;
-  readonly auth: object;
-  readonly setOwnershipReader: (reader: OwnershipReader) => void;
-  readonly ownershipReads: () => number;
-  readonly waitForOwnershipReads: (count: number) => Promise<void>;
-  readonly rotateBearer: () => void;
   readonly planReads: () => number;
   readonly retries: () => number;
   readonly statusReads: () => number;
@@ -434,21 +416,11 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
       return () => sessionVerifications.delete(listener);
     },
   };
-  let ownershipReader: OwnershipReader = () =>
-    Promise.resolve({ kind: "unauthorized" });
-  let ownershipReadCount = 0;
-  const ownershipReadWaiters = new Map<number, () => void>();
   const auth = {
     environmentCloud: () => authn.cloud,
     listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
     currentAuthEra: () => authEra,
     getRequestContextProvider: () => requestContextProvider,
-    readHostOwnership: (hostId: string, era: AuthEra) => {
-      ownershipReadCount += 1;
-      ownershipReadWaiters.get(ownershipReadCount)?.();
-      ownershipReadWaiters.delete(ownershipReadCount);
-      return ownershipReader(hostId, era);
-    },
   };
   fixtureMock.client = client;
   fixtureMock.binding = {
@@ -474,24 +446,6 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
     client,
     queryClient,
     firstPlanAnswer: firstPlanAnswer.promise,
-    auth,
-    setOwnershipReader: (reader) => {
-      ownershipReader = reader;
-    },
-    ownershipReads: () => ownershipReadCount,
-    waitForOwnershipReads: (count) => {
-      if (ownershipReadCount >= count) return Promise.resolve();
-      return new Promise((resolve) => {
-        ownershipReadWaiters.set(count, resolve);
-      });
-    },
-    rotateBearer: () => {
-      authEra = {
-        ...authEra,
-        credentialGeneration: authEra.credentialGeneration + 1,
-      };
-      for (const listener of [...bearerRotations]) listener(true);
-    },
     planReads: () =>
       messenger.calls.filter((call) => call.method === "environment.move.plan")
         .length,
@@ -559,51 +513,6 @@ function closeMoveSheet(): void {
   act(() => {
     useMoveSheetStore.getState().closeSheet();
   });
-}
-
-const TEAM: EnvironmentDescriptorV11 = {
-  environmentId: "env-team",
-  ownerKind: "organization",
-  ownerId: GIVE_TEAM_ID,
-  roomId: "room-team",
-  label: "Acme",
-  effectiveRole: "admin",
-  kind: "team",
-  hostCount: 1,
-  providerHandle: "handle-a",
-};
-
-function mountGiveDialog(
-  computer: Computer,
-  onClose: (() => void) | undefined,
-): Harness {
-  const harness = mountComputer(computer, shortLivedQueryClient());
-  renderGiveDialog(harness, onClose, undefined);
-  return harness;
-}
-
-function renderGiveDialog(
-  harness: Harness,
-  onClose: (() => void) | undefined,
-  onGiveMet: ((attemptId: string) => void) | undefined,
-): void {
-  render(
-    <QueryClientProvider client={harness.queryClient}>
-      <TeamGiveDialog
-        client={harness.client}
-        hostId={HOST_ID}
-        hostName="Old laptop"
-        currentEnvironmentId={null}
-        team={TEAM}
-        onClose={onClose ?? (() => undefined)}
-        onSent={() => () => undefined}
-        onGiven={() => undefined}
-        giveUnderWay={null}
-        openedUnfinished={false}
-        onGiveMet={onGiveMet ?? (() => undefined)}
-      />
-    </QueryClientProvider>,
-  );
 }
 
 /** Lets a pending read land and render. */
@@ -1261,283 +1170,6 @@ describe("<MoveSheet /> after a refused plan read", () => {
     expect(harness.planReads()).toBe(readsBeforeRetry + 1);
     expect(summaryText()).toBe("2 variables");
     expect(acceptIsDisabled()).toBe(false);
-  });
-});
-
-describe("<TeamGiveDialog /> after a refused plan read", () => {
-  it("holds Confirm at this computer when the re-read is refused", async () => {
-    const harness = mountGiveDialog(
-      {
-        plan: GIVE_PLAN,
-        planFailure: null,
-        status: awaitingConsentStatus(),
-        servesRetry: true,
-      },
-      undefined,
-    );
-    await settle();
-    const confirm = (): HTMLElement =>
-      screen.getByRole("button", { name: "Confirm at this computer" });
-    expect(confirm().hasAttribute("disabled")).toBe(false);
-
-    harness.computer.planFailure = NOT_AWAITING;
-    await rereadPlan(harness);
-
-    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
-    expect(confirm().hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-
-    const readsBeforeRetry = harness.planReads();
-    harness.computer.planFailure = null;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await settle();
-
-    expect(harness.planReads()).toBe(readsBeforeRetry + 1);
-    expect(confirm().hasAttribute("disabled")).toBe(false);
-  });
-
-  it.each(["running", "retry"] as const)(
-    "keeps the give dialog running while a move is %s, then closes when it ends",
-    async (moveState) => {
-      const onClose = vi.fn();
-      const runningStatus =
-        moveState === "retry"
-          ? environmentStatusFixture({
-              setup: { stage: "registering", state: "running" },
-              move: {
-                state: "retry",
-                cause: "unavailable",
-                attemptId: ATTEMPT_ID,
-                acceptanceId: ACCEPTANCE_ID,
-                target: PERSONAL_TARGET,
-              },
-            })
-          : environmentStatusFixture({
-              move: {
-                state: "running",
-                attemptId: ATTEMPT_ID,
-                acceptanceId: ACCEPTANCE_ID,
-                target: PERSONAL_TARGET,
-              },
-            });
-      const harness = mountGiveDialog(
-        {
-          plan: GIVE_PLAN,
-          planFailure: NOT_AWAITING,
-          status: runningStatus,
-          servesRetry: true,
-        },
-        onClose,
-      );
-
-      expect(
-        await screen.findByTestId("team-computer-transfer-progress"),
-      ).toBeTruthy();
-      expect(
-        screen
-          .getByRole("button", { name: "Confirm at this computer" })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-      expect(
-        screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled"),
-      ).toBe(false);
-      expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
-      expect(screen.queryByRole("status")).toBeNull();
-      expect(harness.starts).toEqual([]);
-
-      harness.computer.status = environmentStatusFixture({
-        setup: { stage: "done", state: "done" },
-        consent: { acceptedAt: 1, planHash: GIVE_PLAN.planHash },
-        move: {
-          state: "done",
-          attemptId: ATTEMPT_ID,
-          acceptanceId: ACCEPTANCE_ID,
-          target: PERSONAL_TARGET,
-        },
-      });
-      const readsBeforeFinished = harness.statusReads();
-      await act(async () => {
-        await harness.queryClient.invalidateQueries({
-          predicate: (query) => query.queryKey.includes("environment.status"),
-        });
-      });
-      await waitFor(() =>
-        expect(harness.statusReads()).toBeGreaterThan(readsBeforeFinished),
-      );
-
-      expect(onClose).toHaveBeenCalledOnce();
-      expect(harness.starts).toEqual([]);
-    },
-  );
-
-  it("reports a same-team give found after a refused plan", async () => {
-    const onGiveMet = vi.fn();
-    const harness = mountComputer(
-      {
-        plan: GIVE_PLAN,
-        planFailure: NOT_AWAITING,
-        status: environmentStatusFixture({
-          move: {
-            state: "running",
-            attemptId: ATTEMPT_ID,
-            acceptanceId: ACCEPTANCE_ID,
-            target: TEAM_TARGET,
-          },
-        }),
-        servesRetry: true,
-      },
-      shortLivedQueryClient(),
-    );
-    renderGiveDialog(harness, undefined, onGiveMet);
-    await waitFor(() => expect(onGiveMet).toHaveBeenCalledWith(ATTEMPT_ID));
-    expect(harness.starts).toEqual([]);
-  });
-
-  it("shows the plan refusal and Retry when the busy computer's status cannot be read", async () => {
-    const harness = mountComputer(
-      {
-        plan: GIVE_PLAN,
-        planFailure: NOT_AWAITING,
-        status: environmentStatusFixture({
-          move: {
-            state: "running",
-            attemptId: ATTEMPT_ID,
-            acceptanceId: ACCEPTANCE_ID,
-            target: PERSONAL_TARGET,
-          },
-        }),
-        servesRetry: true,
-      },
-      shortLivedQueryClient(),
-    );
-    harness.failNextStatusReads(1);
-    renderGiveDialog(harness, undefined, undefined);
-
-    expect(await screen.findByText(NOT_AWAITING.message)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    await waitFor(() => expect(harness.statusReads()).toBeGreaterThan(0));
-    expect(screen.queryByTestId("team-computer-transfer-progress")).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: "Confirm at this computer" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(harness.starts).toEqual([]);
-  });
-
-  it("keeps a confirmed read when a sign-in move lands before its effect cleanup", async () => {
-    const recovery = Promise.withResolvers<HostOwnershipResult>();
-    const harness = mountGiveDialog(
-      {
-        plan: GIVE_PLAN,
-        planFailure: null,
-        status: giveMoveStatus("done", ATTEMPT_ID, TEAM_TARGET),
-        servesRetry: true,
-      },
-      undefined,
-    );
-    let readNumber = 0;
-    harness.setOwnershipReader(() => {
-      readNumber += 1;
-      if (readNumber === 1) return Promise.resolve({ kind: "unauthorized" });
-      if (readNumber === 2) return recovery.promise;
-      return Promise.resolve({ kind: "unauthorized" });
-    });
-    await settle();
-
-    expect(
-      screen
-        .getByRole("button", { name: "Confirm at this computer" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm at this computer" }),
-    );
-    await settle();
-    expect(harness.stages()).toBe(1);
-    expect(harness.starts).toHaveLength(1);
-    await harness.waitForOwnershipReads(1);
-    expect(await screen.findByText(TEAM_TRANSFER_NOT_CONFIRMED)).toBeTruthy();
-    harness.rotateBearer();
-    await harness.waitForOwnershipReads(2);
-
-    const queryKey = authQueryKeys.hostOwnershipAfterMove(
-      harness.auth,
-      "user-me",
-      HOST_ID,
-      ATTEMPT_ID,
-    );
-    const query = harness.queryClient.getQueryCache().find({
-      queryKey,
-      exact: true,
-    });
-    if (query === undefined) throw new Error("Ownership read is not cached");
-    let movedAfterConfirmation = false;
-    const unsubscribe = harness.queryClient
-      .getQueryCache()
-      .subscribe((event) => {
-        if (
-          event.type === "updated" &&
-          event.query.queryHash === query.queryHash &&
-          event.action.type === "success" &&
-          event.query.state.data === "confirmed"
-        ) {
-          movedAfterConfirmation = true;
-          harness.rotateBearer();
-        }
-      });
-    await act(async () => {
-      recovery.resolve({
-        kind: "ok",
-        host: {
-          hostId: HOST_ID,
-          owner: { kind: "team", id: GIVE_TEAM_ID, name: "Acme" },
-          kind: "personal",
-          sharingGeneration: null,
-          environmentId: null,
-        },
-      });
-      await recovery.promise;
-    });
-    unsubscribe();
-
-    expect(movedAfterConfirmation).toBe(true);
-    await waitForElementToBeRemoved(() =>
-      screen.queryByText(TEAM_TRANSFER_NOT_CONFIRMED),
-    );
-    expect(harness.ownershipReads()).toBe(2);
-    expect(harness.queryClient.getQueryData(queryKey)).toBe("confirmed");
-  });
-});
-
-describe("<TeamGiveDialog /> reopened over an earlier opening's answer", () => {
-  it("holds Confirm at this computer on a reopen until this opening's read answers", async () => {
-    const harness = mountComputer(
-      {
-        plan: GIVE_PLAN,
-        planFailure: null,
-        status: awaitingConsentStatus(),
-        servesRetry: true,
-      },
-      createAppQueryClient(),
-    );
-    renderGiveDialog(harness, undefined, undefined);
-    await settle();
-    const confirm = (): HTMLElement =>
-      screen.getByRole("button", { name: "Confirm at this computer" });
-    expect(confirm().hasAttribute("disabled")).toBe(false);
-    cleanup();
-
-    const answer = harness.holdNextPlanRead();
-    renderGiveDialog(harness, undefined, undefined);
-    await settle();
-
-    expect(confirm().hasAttribute("disabled")).toBe(true);
-
-    answer();
-    await settle();
-
-    expect(confirm().hasAttribute("disabled")).toBe(false);
   });
 });
 

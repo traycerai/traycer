@@ -3,7 +3,6 @@ import {
   claimFailureText,
   useTeamComputerClaim,
 } from "@/hooks/auth/use-team-computers";
-import type { GiveAnswer } from "@/components/settings/panels/team-give-dialog";
 import {
   giveNotFinishedLine,
   givingComputerLine,
@@ -46,6 +45,7 @@ import { OverviewCardDetailsLine } from "@/components/settings/details/overview-
 import {
   isStaleLocalPick,
   localPickerRow,
+  unresolvedSetupText,
 } from "@/components/settings/environment/environment-picker-model";
 import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import {
@@ -107,10 +107,6 @@ export interface CardGive {
 export interface OwnershipReceipt {
   readonly line: string | null;
   readonly show: (line: string) => void;
-  readonly giveSent: (
-    give: StartedGive,
-    answer: Promise<GiveAnswer>,
-  ) => () => void;
   readonly give: CardGive | null;
   readonly attemptSeen: (attemptId: string, give: StartedGive | null) => void;
   readonly giveMet: (give: StartedGive, attemptId: string) => void;
@@ -243,6 +239,7 @@ export function HostOverviewSettingsCard(props: {
     <>
       <PersonalOrLocalHostSettingsRow
         lineProps={lineProps}
+        setupText={unresolvedSetupText(props.status)}
         isLocal={model.value === "local"}
         upgradeCardShown={upgradeCardShown}
         canEdit={canEdit}
@@ -256,6 +253,8 @@ export function HostOverviewSettingsCard(props: {
 
 function PersonalOrLocalHostSettingsRow(props: {
   readonly lineProps: OverviewCardLineProps;
+  /** Where an unfinished setup stands, when it cannot yet say what the computer runs. */
+  readonly setupText: string | null;
   readonly isLocal: boolean;
   readonly upgradeCardShown: boolean;
   readonly canEdit: boolean;
@@ -264,10 +263,13 @@ function PersonalOrLocalHostSettingsRow(props: {
     readonly held: boolean;
   };
 }): ReactNode {
-  const { lineProps, isLocal, upgradeCardShown, canEdit, give } = props;
-  const statusText = isLocal
-    ? `Local · settings stay on ${lineProps.hostName}`
-    : (give.givingLine ?? "Personal");
+  const { lineProps, setupText, isLocal, upgradeCardShown, canEdit, give } =
+    props;
+  const statusText =
+    setupText ??
+    (isLocal
+      ? `Local · settings stay on ${lineProps.hostName}`
+      : (give.givingLine ?? "Personal"));
   const showMoveButton = !(isLocal && upgradeCardShown);
   let control: ReactNode = null;
   if (showMoveButton && isLocal) {

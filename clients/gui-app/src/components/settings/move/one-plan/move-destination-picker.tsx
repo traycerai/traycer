@@ -16,6 +16,11 @@ import {
   Search,
   Users,
 } from "lucide-react";
+import {
+  configurationRoleOf,
+  mayChangeConfiguration,
+} from "@/components/settings/environment/configuration-source";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
 import { buildCloudDetailMetaLine } from "@/components/settings/environments/environments-page-model";
 import { Button } from "@/components/ui/button";
@@ -110,7 +115,7 @@ export function MoveDestinationPicker(props: {
       envList.data?.environments ?? [];
     for (const env of environments) {
       if (env.kind !== "team") continue;
-      if (env.effectiveRole === "viewer") continue;
+      if (!mayChangeConfiguration(configurationRoleOf(env))) continue;
       if (currentTeamId !== null && env.ownerId === currentTeamId) continue;
       const memberCount = readCachedMemberCount(
         queryClient,
@@ -192,6 +197,12 @@ export function MoveDestinationPicker(props: {
               data-testid="move-destination-search"
             />
           </div>
+        ) : null}
+        {envList.isError ? (
+          <TeamReadFailed
+            message="Couldn't load teams."
+            onRetry={() => void envList.refetch()}
+          />
         ) : null}
         {envList.isPending && options.length === 0 ? (
           <div className="flex flex-col gap-2">

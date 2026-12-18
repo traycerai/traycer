@@ -45,6 +45,7 @@ import {
 import {
   buildMoveReview,
   destinationLabel,
+  plannedMoveCount,
   type MoveReview,
   type MoveReviewDestination,
 } from "@/components/settings/move/one-plan/move-review-model";
@@ -536,6 +537,7 @@ function handleConfirmOutcome(input: {
         hostId: input.hostId,
         hostName: input.hostName,
         planId: input.reading.plan.planId,
+        movedCount: plannedMoveCount(input.reading.plan),
         destinationLabel: input.destinationName,
         destinationKind: input.destination.kind,
       });

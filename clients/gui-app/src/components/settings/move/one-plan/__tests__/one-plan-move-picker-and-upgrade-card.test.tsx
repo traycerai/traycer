@@ -12,6 +12,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -390,6 +391,9 @@ function handlePickerAcceptanceRequest(rawBody: unknown) {
   };
 }
 
+/** How many of the next environment-list reads the account's directory refuses. */
+let failedListReads = 0;
+
 function mountPickerAndCardHarness(input: {
   readonly localHostId: string;
   readonly probeHostId: string | null;
@@ -493,11 +497,16 @@ function mountPickerAndCardHarness(input: {
     host: input.scopeHosts[0] ?? null,
   });
   boundary.auth = createFakeEnvironmentCloudAuth({
-    listEnvironments: () =>
-      Promise.resolve({
+    listEnvironments: () => {
+      if (failedListReads > 0) {
+        failedListReads -= 1;
+        return Promise.resolve({ kind: "unavailable" as const });
+      }
+      return Promise.resolve({
         kind: "ok" as const,
         list: { environments: [...input.environments] },
-      }),
+      });
+    },
     transport: cloud,
   });
   const shareableTeams = input.environments
@@ -559,6 +568,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  failedListReads = 0;
   resetNegotiatedManifests();
   boundary.client = null;
   boundary.auth = null;
@@ -650,6 +660,101 @@ describe("<MoveDestinationPicker />", () => {
       screen.queryByTestId(`move-destination-team:${TEST_VIEWER_TEAM_ID}`),
     ).toBeNull();
     expect(screen.queryByTestId("move-destination-search")).toBeNull();
+  });
+
+  it("omits a team whose role is unknown, and a team that is not the person's to add a computer to", async () => {
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [],
+      registeredOwner: undefined,
+      scopeHosts: [
+        hostScopeOptionFixture({ hostId: TEST_HOST_ID, name: TEST_HOST_NAME }),
+      ],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(0),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_VIEWER_ENV_ID,
+          ownerId: TEST_VIEWER_TEAM_ID,
+          label: "Unknown role team",
+          effectiveRole: undefined,
+        }),
+      ],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+
+    await screen.findByTestId(`move-destination-team:${TEST_TEAM_A_ID}`);
+    expect(
+      screen.queryByTestId(`move-destination-team:${TEST_VIEWER_TEAM_ID}`),
+    ).toBeNull();
+  });
+
+  it("says the teams could not be loaded, with a Retry that reads them again", async () => {
+    failedListReads = 1;
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [],
+      registeredOwner: undefined,
+      scopeHosts: [
+        hostScopeOptionFixture({ hostId: TEST_HOST_ID, name: TEST_HOST_NAME }),
+      ],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(0),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+      ],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+
+    const failed = await screen.findByText("Couldn't load teams.");
+    expect(
+      screen.queryByTestId(`move-destination-team:${TEST_TEAM_A_ID}`),
+    ).toBeNull();
+    fireEvent.click(
+      within(failed.closest("p") ?? failed).getByRole("button", {
+        name: "Retry",
+      }),
+    );
+
+    await screen.findByTestId(`move-destination-team:${TEST_TEAM_A_ID}`);
+    expect(screen.queryByText("Couldn't load teams.")).toBeNull();
   });
 
   it("from Team omits current team, shows Local and 3 hosts on Personal, and returns to picker via Back", async () => {

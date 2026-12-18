@@ -193,6 +193,11 @@ function groupsOf(
   return groups;
 }
 
+/** How many moves the review promised, as its subtitle counts them. */
+export function plannedMoveCount(plan: OnePlanMovePlan): number {
+  return rowsIn(plan, "move").length;
+}
+
 function rowsIn(
   plan: OnePlanMovePlan,
   category: MoveRow["category"],

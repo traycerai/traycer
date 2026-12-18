@@ -20,7 +20,6 @@ import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-s
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { giveNotFinishedLine } from "@/components/settings/panels/team-give-copy";
-import type { GiveAnswer } from "@/components/settings/panels/team-give-dialog";
 import {
   useGiveAttempt,
   type GiveAttemptRecord,
@@ -183,10 +182,6 @@ function useOwnershipReceipt(
         setStarted(null);
         setLast(null);
       },
-      giveSent: (give, answer) =>
-        followSentGive(answer, (sentAttemptId, send) =>
-          follow(heldGive(give, sentAttemptId, send)),
-        ),
       give: cardGive(withSeenAttempt(startedGive, attemptId), last, holder),
       attemptSeen: (seenAttemptId, give) => {
         if (last?.ending === "not_finished") setLast(null);
@@ -299,39 +294,6 @@ function useOwnerReadAgain(facts: {
   useEffect(() => {
     if (ownerBehind) void refetch();
   }, [ownerBehind, refetch]);
-}
-
-/**
- * One press's start answer. A start that answered, or whose answer was lost,
- * is followed (`follow`): the status's give to this team, or the owner read,
- * says how it went. An end the released dialog would have shown is said here.
- * Returns the dialog's release.
- */
-function followSentGive(
-  answer: Promise<GiveAnswer>,
-  follow: (attemptId: string | null, send: GiveSend) => void,
-): () => void {
-  const sent: GiveSend = { watched: true };
-  void answer.then((settled) => {
-    switch (settled.kind) {
-      case "started":
-        follow(settled.attemptId, sent);
-        return;
-      case "unknown":
-        follow(null, sent);
-        return;
-      case "not_finished":
-      case "failed":
-        if (!sent.watched) toast.error(settled.failure);
-        return;
-      case "not_awaiting":
-      case "sign_in_changed":
-        return;
-    }
-  });
-  return () => {
-    sent.watched = false;
-  };
 }
 
 /** A lost start's give carries the attempt a status has shown since. */

@@ -497,14 +497,52 @@ async function deliverNextStatusRead(): Promise<void> {
   await advance(1);
 }
 
-/** Advances until the done view shows, which closes itself a few seconds after. */
-async function advanceUntilDone(): Promise<void> {
-  for (
-    let step = 0;
-    step < 20 && screen.queryByTestId("move-progress-dialog-done") === null;
-    step += 1
-  )
-    await advance(500);
+/**
+ * The next status read of a computer whose move is not running (stopped, or
+ * at rest): the steady lane asks every 5 s.
+ */
+async function deliverSteadyStatusRead(): Promise<void> {
+  await advance(5_000);
+  await advance(1);
+}
+
+/** Opens the dialog the way the one-plan review does once the move is committed. */
+function openOnePlan(input: {
+  readonly planId: string;
+  readonly movedCount: number;
+  readonly destinationLabel: string;
+  readonly destinationKind: "local" | "personal" | "team";
+}): void {
+  act(() => {
+    useMoveProgressDialogStore
+      .getState()
+      .openDialog({ hostId: HOST_ID, hostName: "Old laptop", ...input });
+  });
+}
+
+/**
+ * The computer after the commit but before the follow, as the host reports
+ * it: the follow is the last owed step, so setup stays at `moving_settings`
+ * while the computer is unbound on its own planes and no row is owed.
+ */
+function unfollowedStatus(): EnvironmentStatusResponseV13 {
+  return environmentStatusFixture({
+    planes: LOCAL_PLANES,
+    principal: null,
+    bindingGeneration: null,
+    setup: { stage: "moving_settings", state: "running" },
+  });
+}
+
+/** A team computer with `setup` as the host reports it. */
+function teamStatus(
+  teamName: string,
+  setup: EnvironmentStatusResponseV13["setup"],
+): EnvironmentStatusResponseV13 {
+  return environmentStatusFixture({
+    principal: { kind: "team", teamName },
+    setup,
+  });
 }
 
 /** Lets the dialog's pending status read land and render. */
@@ -976,9 +1014,6 @@ describe("<MoveProgressDialog />", () => {
       await settle();
 
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() =>
-        expect(harness.requests("environment.setup.retry")).toEqual([{}]),
-      );
       await settle();
 
       expect(harness.requests("environment.setup.retry")).toEqual([{}]);
@@ -1019,13 +1054,13 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
 
       harness.feed.answer = owedStatus("stalled", ["b:y"]);
-      await advance(10_000);
+      await deliverSteadyStatusRead();
       expect(
         screen.getByTestId("move-progress-dialog-stopped").textContent,
       ).toBe("Moving stopped: it timed out. 1 item left.");
 
       harness.feed.answer = followedStatus();
-      await advanceUntilDone();
+      await deliverSteadyStatusRead();
       expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
       expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
     });
@@ -1037,7 +1072,7 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
 
       harness.feed.answer = followedStatus();
-      await advanceUntilDone();
+      await deliverSteadyStatusRead();
 
       expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
       expect(
@@ -1045,19 +1080,111 @@ describe("<MoveProgressDialog />", () => {
       ).toBe("3 of 3 items applied");
     });
 
-    it("stays on Moving while the host still reports a setup stage to run after the follow", async () => {
+    it("says Done with the number of moves the review promised, not the host's item count", async () => {
       const harness = mount(localStatus());
-      openDialog();
+      act(() => {
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-six",
+          movedCount: 6,
+        });
+      });
+      await settle();
+
+      harness.feed.answer = {
+        ...followedStatus(),
+        items: followedStatus().items.slice(0, 1),
+      };
+      await deliverSteadyStatusRead();
+
+      expect(
+        screen.getByTestId("move-progress-dialog-done-count").textContent,
+      ).toBe("6 of 6 items applied");
+    });
+
+    it("says Done with no count when the review promised no move", async () => {
+      const harness = mount(localStatus());
+      act(() => {
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-none",
+          movedCount: 0,
+        });
+      });
+      await settle();
+
+      harness.feed.answer = followedStatus();
+      await deliverSteadyStatusRead();
+
+      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+      expect(
+        screen.queryByTestId("move-progress-dialog-done-count"),
+      ).toBeNull();
+    });
+
+    it("stays on Moving, and reaches Done, while the follow is the only step owed and the computer is still unbound", async () => {
+      const harness = mount(owedStatus("running", ["a:x"]));
+      openOnePlan({
+        planId: "plan-owed",
+        movedCount: 3,
+        destinationLabel: "Personal",
+        destinationKind: "personal",
+      });
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+
+      harness.feed.answer = unfollowedStatus();
+      await deliverNextStatusRead();
+      expect(dialogIsGone()).toBe(false);
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      harness.feed.answer = followedStatus();
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+    });
+
+    it("stays on Moving, and reaches Done, while the first start still applies after the follow", async () => {
+      const harness = mount(owedStatus("running", ["a:x"]));
+      openOnePlan({
+        planId: "plan-owed",
+        movedCount: 3,
+        destinationLabel: "Personal",
+        destinationKind: "personal",
+      });
       await settle();
 
       harness.feed.answer = {
         ...followedStatus(),
         setup: { stage: "applying", state: "running" },
       };
-      await advance(10_000);
-
+      await deliverNextStatusRead();
+      expect(dialogIsGone()).toBe(false);
       expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      harness.feed.answer = followedStatus();
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+    });
+
+    it("is Done on a team computer only once its setup is settled", async () => {
+      const harness = mount(
+        teamStatus("Acme", { stage: "applying", state: "running" }),
+      );
+      openOnePlan({
+        planId: "plan-team",
+        movedCount: 3,
+        destinationLabel: "Acme",
+        destinationKind: "team",
+      });
+      await settle();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      harness.feed.answer = teamStatus("Acme", null);
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
     });
 
     it("names the computer's real destination in the moving line, and shows none for Local", async () => {
@@ -1088,6 +1215,42 @@ describe("<MoveProgressDialog />", () => {
       await settle();
       expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
       expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+    });
+
+    it("counts a staged operation authn has accepted as applied, and an operation the reader already lists once", async () => {
+      mount(
+        environmentStatusFixture({
+          setup: { stage: "moving_settings", state: "running" },
+          items: itemStatusesOf(3, 3).map((status, index) =>
+            itemStatusFixture({
+              kind: "variable",
+              key: `ITEM_${String(index)}`,
+              status,
+            }),
+          ),
+          pendingUploads: [
+            pendingUploadFixture({
+              kind: "model_provider_key",
+              key: "a",
+              receipt: "accepted",
+            }),
+            pendingUploadFixture({ kind: "model_provider_key", key: "b" }),
+            pendingUploadFixture({
+              kind: "variable",
+              key: "ITEM_0",
+              receipt: "accepted",
+            }),
+          ],
+        }),
+      );
+      openDialog();
+      await settle();
+
+      expect(
+        screen.getByTestId("move-progress-dialog-progress").textContent,
+      ).toBe(
+        "Moving this computer's settings to Personal · 4 of 5 items applied",
+      );
     });
 
     it("shows no count of items left when none is owed", async () => {
@@ -1123,11 +1286,10 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.queryByText(/still on its own settings/)).toBeNull();
 
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() =>
-        expect(harness.requests("environment.setup.retry")).toEqual([{}]),
-      );
+      await settle();
+      expect(harness.requests("environment.setup.retry")).toEqual([{}]);
       harness.feed.answer = owedStatus("running", ["a:x"]);
-      await advance(10_000);
+      await deliverSteadyStatusRead();
 
       expect(harness.requests("environment.setup.retry")).toEqual([{}]);
       expect(screen.queryByTestId("move-progress-dialog-stopped")).toBeNull();
@@ -1164,6 +1326,25 @@ describe("<MoveProgressDialog />", () => {
         ).toBe(shown);
       },
     );
+  });
+
+  describe("a stopped move to Local", () => {
+    it("says only that Retry applies nothing twice, whether or not the computer has left", async () => {
+      mount(owedStatus("stalled", ["a:x"]));
+      openOnePlan({
+        planId: "plan-local",
+        movedCount: 3,
+        destinationLabel: "Local",
+        destinationKind: "local",
+      });
+      await settle();
+
+      expect(
+        screen.getByTestId("move-progress-dialog-stopped").textContent,
+      ).toBe("Moving stopped: it timed out. 1 item left.");
+      expect(screen.getByText("Retry applies nothing twice.")).toBeTruthy();
+      expect(screen.queryByText(/still on its own settings/)).toBeNull();
+    });
   });
 
   describe("Export diagnostics on a computer with no binding", () => {
@@ -1339,6 +1520,69 @@ describe("<MoveProgressDialog />", () => {
 
       expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
       expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+    });
+  });
+
+  describe("when a committed one-plan move's computer drops its connection", () => {
+    function openCommittedToLocal(): void {
+      openOnePlan({
+        planId: "plan-team-to-local",
+        movedCount: 3,
+        destinationLabel: "Local",
+        destinationKind: "local",
+      });
+    }
+
+    it("keeps showing the move, not the can't-reach notice, while the computer is unreachable, and says it is done once it answers on its own settings", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openCommittedToLocal();
+      await settle();
+      expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
+
+      let answer: () => void = () => undefined;
+      harness.feed.hold = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      act(() => {
+        hostsMock.setConnectable(false);
+      });
+      await deliverNextStatusRead();
+
+      expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+      expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
+
+      harness.feed.hold = null;
+      harness.feed.answer = localStatus();
+      act(() => {
+        hostsMock.setConnectable(true);
+      });
+      answer();
+      await settle();
+
+      expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
+    });
+
+    it("keeps showing the move after a read the connection lost", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openCommittedToLocal();
+      await settle();
+
+      harness.feed.hold = Promise.reject(
+        new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "The relay did not answer.",
+          requestId: "req-away",
+          method: "environment.status",
+          fatalDetails: null,
+        }),
+      );
+      harness.feed.hold.catch(() => undefined);
+      await deliverNextStatusRead();
+      await settle();
+
+      expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+      expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
     });
   });
 

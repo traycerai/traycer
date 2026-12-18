@@ -9,6 +9,7 @@ import {
   MoveExportDiagnosticsButton,
   MoveRetryButton,
 } from "@/components/settings/move/move-progress-line";
+import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import {
   hostSettingsCardState,
   type HostSettingsCardState,
@@ -16,7 +17,6 @@ import {
   moveProgressText,
   moveStoppedText,
 } from "@/components/settings/panels/host-overview-settings-card-model";
-import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -114,9 +114,10 @@ function MoveProgressDialogBody(props: {
   // finish, a stop or a count is read only from an answer since.
   const data = useAnsweredSinceMount(queryClient, statusHash, status.data);
   const state = data === null ? null : hostSettingsCardState(data);
-  const moved = useFinishSeen(
-    moveFinishedForDestination(state, data, destinationKind, destinationLabel),
-  );
+  const onDestination =
+    data !== null &&
+    computerOnDestination(data, destinationKind, destinationLabel);
+  const moved = useFinishSeen(onDestination && moveSettled(state, data));
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -130,7 +131,9 @@ function MoveProgressDialogBody(props: {
     };
   }, [moved, onClose]);
   const allApplied =
-    destinationKind === "personal" ? appliedAtFinish(state, data) : null;
+    destinationKind === "personal"
+      ? (target.movedCount ?? appliedAtFinish(moved, data))
+      : null;
   const awaitingCount =
     destinationKind === "personal" && moved && allApplied === null;
   // While the finished view waits on its count, this host's status is asked
@@ -167,7 +170,9 @@ function MoveProgressDialogBody(props: {
   // Once the status has shown this move past the accept, a computer read back
   // as Local (asked again, given to a team, or a plane still local) has no
   // move here to show: the dialog closes rather than wait on a bar that never
-  // fills. Before then, Local is the status from before the accept.
+  // fills. A computer that runs the destination and is still finishing is not
+  // read back: the Done rule above waits for it. Before the accept, Local is
+  // the status from before it.
   const pastAccept = useRef(false);
   const kind = state?.kind ?? null;
   useEffect(() => {
@@ -176,9 +181,14 @@ function MoveProgressDialogBody(props: {
       pastAccept.current = true;
       return;
     }
-    if ((kind === "local" || kind === "other") && pastAccept.current && !moved)
+    if (
+      (kind === "local" || kind === "other") &&
+      pastAccept.current &&
+      !moved &&
+      !onDestination
+    )
       onClose();
-  }, [destinationKind, kind, moved, onClose]);
+  }, [destinationKind, kind, moved, onDestination, onClose]);
   const lineProps: OverviewCardLineProps | null =
     client === null || data === null
       ? null
@@ -198,8 +208,13 @@ function MoveProgressDialogBody(props: {
     finished: moved,
     allApplied,
     owedCounts: owedMoveCounts(state, data),
-    following: computerFollows(data, destinationKind, destinationLabel),
-    away: moveAway({ scope, readError, refusal }),
+    stillOnOwnSettings: !onDestination && destinationKind !== "local",
+    away: moveAway({
+      scope,
+      readError,
+      refusal,
+      committed: target.planId !== undefined,
+    }),
     client,
     lineProps,
     onClose,
@@ -226,41 +241,12 @@ interface MoveAway {
   readonly retry: () => void;
 }
 
-function moveFinishedForDestination(
-  state: HostSettingsCardState | null,
-  data: EnvironmentStatusResponseV13 | null,
-  destinationKind: "local" | "personal" | "team",
-  destinationLabel: string,
-): boolean {
-  if (state === null || data === null) return false;
-  switch (destinationKind) {
-    case "personal":
-      return state.kind === "moved" || computerRunsPersonal(state, data);
-    case "local":
-      return state.kind === "local";
-    case "team":
-      return computerRunsTeam(data, destinationLabel);
-  }
-}
-
-function computerRunsTeam(
+/** Whether the computer runs the environment this move goes to, whatever steps are still owed. */
+function computerOnDestination(
   data: EnvironmentStatusResponseV13,
-  destinationLabel: string,
-): boolean {
-  return (
-    data.principal?.kind === "team" &&
-    (destinationLabel === "Team" ||
-      data.principal.teamName === destinationLabel)
-  );
-}
-
-/** Whether the computer already runs the environment it is moving to, whatever steps are still owed. */
-function computerFollows(
-  data: EnvironmentStatusResponseV13 | null,
   destinationKind: "local" | "personal" | "team",
   destinationLabel: string,
 ): boolean {
-  if (data === null) return false;
   switch (destinationKind) {
     case "personal":
       return (
@@ -268,37 +254,37 @@ function computerFollows(
         localRowCohort(data).kind === "none"
       );
     case "local":
-      return false;
+      return localRowCohort(data).kind === "local";
     case "team":
-      return computerRunsTeam(data, destinationLabel);
+      return (
+        data.principal?.kind === "team" &&
+        (destinationLabel === "Team" ||
+          data.principal.teamName === destinationLabel)
+      );
   }
 }
 
 /**
- * A one-plan move into Personal ends with the computer on Personal's planes
- * and no accepted-move marker: its status keeps `consent` null, which reads as
- * `other`, never `moved`. It is finished once no setup stage is left to run.
+ * Whether a computer on the destination has nothing left to run: no move
+ * stage under way and no setup stage (a first start can still be applying
+ * after the follow). Setup answers null or done once the host has nothing
+ * owed, and the host keeps `moving_settings` until the follow has landed.
  */
-function computerRunsPersonal(
-  state: HostSettingsCardState,
-  data: EnvironmentStatusResponseV13,
+function moveSettled(
+  state: HostSettingsCardState | null,
+  data: EnvironmentStatusResponseV13 | null,
 ): boolean {
-  return (
-    state.kind === "other" &&
-    data.principal?.kind === "personal" &&
-    (data.setup === null || data.setup.stage === "done")
-  );
+  if (state === null || data === null) return false;
+  if (state.kind === "moving" || state.kind === "move_stopped") return false;
+  return data.setup === null || data.setup.stage === "done";
 }
 
 /** What the finished move applied, once the status shows it finished; null before. */
 function appliedAtFinish(
-  state: HostSettingsCardState | null,
+  finished: boolean,
   data: EnvironmentStatusResponseV13 | null,
 ): number | null {
-  if (state === null || data === null) return null;
-  return state.kind === "moved" || computerRunsPersonal(state, data)
-    ? completedMoveCount(data)
-    : null;
+  return finished && data !== null ? completedMoveCount(data) : null;
 }
 
 /** The count of a move that still owes uploads; null while it owes none. */
@@ -323,7 +309,8 @@ function moveDialogView(input: {
   readonly allApplied: number | null;
   /** The count of a move that still owes uploads; null while it owes none. */
   readonly owedCounts: MovingCounts | null;
-  readonly following: boolean;
+  /** Whether the stopped move says the computer is still on its own settings. */
+  readonly stillOnOwnSettings: boolean;
   readonly away: MoveAway | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
@@ -351,7 +338,7 @@ function moveDialogView(input: {
         hostName={target.hostName}
         destinationLabel={destinationLabel}
         text={moveStoppedText(state.reason, state.left)}
-        following={input.following}
+        stillOnOwnSettings={input.stillOnOwnSettings}
         client={input.client}
         lineProps={input.lineProps}
       />
@@ -372,19 +359,26 @@ function moveDialogView(input: {
  * A computer the app cannot reach, whose last read the connection lost, or
  * that refuses this app (a sign-out there, after which an accepted move still
  * finishes) is not shown as moving or stopped: its last answer is no longer
- * news.
+ * news. A committed one-plan move (opened with its plan) expects the computer
+ * to restart and drop its connection while it finishes, so a lost connection
+ * is not the notice there: the move keeps showing until the computer answers
+ * again. A refusal or a computer that left the account is shown either way.
  */
 function moveAway(input: {
   readonly scope: HostScope;
   readonly readError: HostRpcError | null;
   readonly refusal: HostReadRefusal;
+  readonly committed: boolean;
 }): MoveAway | null {
-  const { scope, readError, refusal } = input;
+  const { scope, readError, refusal, committed } = input;
   const lost = readError !== null && isHostTransportFailure(readError);
+  // A refused status read counts a lost connection too: a committed move
+  // reads that as the computer restarting, not as a refusal.
+  const refused = refusal.refused && !(committed && lost);
   if (
-    refusal.refused ||
-    lost ||
-    scope.status === "unreachable" ||
+    refused ||
+    (!committed && lost) ||
+    (!committed && scope.status === "unreachable") ||
     scope.status === "vanished"
   ) {
     return { scope, retry: refusal.retryStatus };
@@ -546,8 +540,7 @@ function MoveStoppedView(props: {
   readonly hostName: string;
   readonly destinationLabel: string;
   readonly text: string;
-  /** The computer already runs the environment it is moving to. */
-  readonly following: boolean;
+  readonly stillOnOwnSettings: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
 }): ReactNode {
@@ -565,9 +558,9 @@ function MoveStoppedView(props: {
         {props.text}
       </p>
       <DialogDescription>
-        {props.following
-          ? "Retry applies nothing twice."
-          : "This computer is still on its own settings. Retry applies nothing twice."}
+        {props.stillOnOwnSettings
+          ? "This computer is still on its own settings. Retry applies nothing twice."
+          : "Retry applies nothing twice."}
       </DialogDescription>
       <DialogFooter>
         {lineProps === null ? null : (

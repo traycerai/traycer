@@ -12,22 +12,13 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type Mock,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Toaster, toast } from "sonner";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentMovePlanResponseV20,
   EnvironmentMoveStageResponse,
@@ -43,19 +34,15 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { MoveSheet } from "@/components/settings/move-sheet";
 import { MOVE_DISCLOSURE_VERSION } from "@/components/settings/move-sheet-model";
-import { TeamGiveDialog } from "@/components/settings/panels/team-give-dialog";
 import {
   GIVE_ACCEPTANCE_ID,
   GIVE_ATTEMPT_ID,
   GIVE_PLAN,
   GIVE_PLAN_HASH,
   GIVE_TARGET,
-  GIVE_TEAM_ID,
   giveMoveStatus,
-  giveStageFixture,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
 import {
-  GIVE_NEEDS_CONNECTION,
   MOVE_NEEDS_CONNECTION,
   STOP_NEEDS_CONNECTION,
 } from "@/lib/environment/computer-needs-connection";
@@ -80,17 +67,6 @@ const PERSONAL_DIRECTORY: EnvironmentDirectoryResult = {
       },
     ],
   },
-};
-const TEAM: EnvironmentDescriptorV11 = {
-  environmentId: "env-team",
-  ownerKind: "organization",
-  ownerId: GIVE_TEAM_ID,
-  roomId: "room-team",
-  label: "Acme",
-  effectiveRole: "admin",
-  kind: "team",
-  hostCount: 1,
-  providerHandle: "handle-a",
 };
 
 const fixtureMock = vi.hoisted(
@@ -199,12 +175,6 @@ const PERSONAL_STAGE: EnvironmentMoveStageResponse = {
   authorization: { manifestHash: "c".repeat(64) },
 };
 
-const TEAM_STAGE = giveStageFixture({
-  hostId: HOST_ID,
-  environmentId: TEAM.environmentId,
-  teamId: GIVE_TEAM_ID,
-});
-
 interface Computer {
   readonly failures: Failures;
   /** The host methods the computer was asked to change something with, in order. */
@@ -229,11 +199,10 @@ function connectComputer(initial: Partial<Failures>): Computer {
   const { client } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
-      "environment.move.plan": (request) =>
-        request.target.kind === "team" ? GIVE_PLAN : MOVE_PLAN,
-      "environment.move.stage": (request) => {
+      "environment.move.plan": () => MOVE_PLAN,
+      "environment.move.stage": () => {
         answer("environment.move.stage", failures.stage);
-        return request.target.kind === "team" ? TEAM_STAGE : PERSONAL_STAGE;
+        return PERSONAL_STAGE;
       },
       "environment.move.start": () => {
         answer("environment.move.start", failures.start);
@@ -385,53 +354,6 @@ async function openMove(): Promise<Surface> {
   };
 }
 
-async function openGive(onStarted: Mock<() => void>): Promise<Surface> {
-  render(
-    <Screen>
-      <TeamGiveDialog
-        client={connectedClient()}
-        hostId={HOST_ID}
-        hostName="Old laptop"
-        currentEnvironmentId={null}
-        team={TEAM}
-        giveUnderWay={null}
-        openedUnfinished={false}
-        onClose={() => undefined}
-        onGiveMet={() => undefined}
-        onSent={(_team, answer) => {
-          void answer.then((result) => {
-            if (result.kind === "started") onStarted();
-          });
-          return () => undefined;
-        }}
-        onGiven={() => undefined}
-      />
-    </Screen>,
-  );
-  const confirm = (): HTMLElement =>
-    screen.getByRole("button", { name: "Confirm at this computer" });
-  await waitFor(() => expect(confirm().hasAttribute("disabled")).toBe(false));
-  let started = 0;
-  return {
-    toasts: false,
-    pressButton: confirm,
-    failureLine: async (text) => {
-      expect((await screen.findByRole("alert")).textContent).toBe(text);
-    },
-    endsAfterPress: async () => {
-      started += 1;
-      await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(started));
-      expect(screen.queryByRole("alert")).toBeNull();
-    },
-    staysAfterPress: async () => {
-      await waitFor(() =>
-        expect(confirm().hasAttribute("disabled")).toBe(false),
-      );
-      expect(onStarted).toHaveBeenCalledTimes(started);
-    },
-  };
-}
-
 async function openStop(): Promise<Surface> {
   render(
     <Screen>
@@ -475,7 +397,7 @@ interface Press {
 
 interface Row {
   readonly title: string;
-  readonly surface: "move" | "give" | "stop";
+  readonly surface: "move" | "stop";
   readonly computer: Partial<Failures>;
   /** The Stop preview line shown before any press. */
   readonly preview: {
@@ -558,75 +480,6 @@ const ROWS: readonly Row[] = [
         computer: null,
         tells: MOVE_FALLBACK,
         notTold: MOVE_NEEDS_CONNECTION,
-        asked: [STAGE],
-        acceptances: 0,
-      },
-    ],
-  },
-  {
-    title:
-      "Give, unreachable before the press: nothing posted, nothing started",
-    surface: "give",
-    computer: { stage: UNREACHABLE },
-    preview: null,
-    presses: [
-      {
-        computer: null,
-        tells: GIVE_NEEDS_CONNECTION,
-        notTold: null,
-        asked: [STAGE],
-        acceptances: 0,
-      },
-    ],
-  },
-  {
-    title: "Give, reachable again: a second press starts",
-    surface: "give",
-    computer: { stage: UNREACHABLE },
-    preview: null,
-    presses: [
-      {
-        computer: null,
-        tells: GIVE_NEEDS_CONNECTION,
-        notTold: null,
-        asked: [STAGE],
-        acceptances: 0,
-      },
-      {
-        computer: { stage: null },
-        tells: null,
-        notTold: null,
-        asked: [STAGE, STAGE, START],
-        acceptances: 1,
-      },
-    ],
-  },
-  {
-    title:
-      "Give, a start answering the code after the acceptance: the host's own line",
-    surface: "give",
-    computer: { start: UNREACHABLE },
-    preview: null,
-    presses: [
-      {
-        computer: null,
-        tells: UNREACHABLE.message,
-        notTold: GIVE_NEEDS_CONNECTION,
-        asked: [STAGE, START],
-        acceptances: 1,
-      },
-    ],
-  },
-  {
-    title: "Give, a different failure: the host's own line",
-    surface: "give",
-    computer: { stage: REFUSED },
-    preview: null,
-    presses: [
-      {
-        computer: null,
-        tells: REFUSED.message,
-        notTold: GIVE_NEEDS_CONNECTION,
         asked: [STAGE],
         acceptances: 0,
       },
@@ -728,14 +581,10 @@ describe("a computer that cannot reach Traycer", () => {
     "%s",
     async (_title, row) => {
       const computer = connectComputer(row.computer);
-      const onStarted = vi.fn<() => void>();
       let surface: Surface;
       switch (row.surface) {
         case "move":
           surface = await openMove();
-          break;
-        case "give":
-          surface = await openGive(onStarted);
           break;
         case "stop":
           surface = await openStop();

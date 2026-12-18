@@ -431,8 +431,9 @@ describe("Add skill dialog", () => {
         ],
       }),
     });
-    // The environment is gone from the list, so its page says so and the
-    // pick stored for it is dropped: the page that remains offers no Add.
+    // The shell stored a pick for the environment that has left the list. The
+    // page keeps a stored pick only inside the sidebar's environment, so the
+    // test clears it, as choosing another environment does.
     act(() => {
       useSkillsPickStore.setState({ pick: null });
     });

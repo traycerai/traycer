@@ -611,6 +611,8 @@ function mountConfirmableLocalToPersonal(): E2eHarness {
 }
 
 /** Mounts the dialog on a local-to-personal move whose execute answers `conflict`. */
+const ANY_COUNT: unknown = expect.any(Number);
+
 function mountConflict(reason: string | undefined): E2eHarness {
   return mountE2eDialog({
     initialSnapshot: localMoveSnapshot(),
@@ -1385,6 +1387,37 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(harness.executeRequests).toHaveLength(1);
   });
 
+  it("sends the acceptance in the press's own turn, before any timer runs", async () => {
+    const harness = mountConfirmableLocalToPersonal();
+    const held = harness.holdAcceptance();
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
+    await screen.findByTestId("one-plan-move-confirm");
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    const first = await Promise.race([
+      held.reached.then(() => "sent"),
+      new Promise<string>((resolve) => {
+        setTimeout(() => {
+          resolve("a timer ran first");
+        }, 0);
+      }),
+    ]);
+    expect(first).toBe("sent");
+
+    await act(async () => {
+      held.release();
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    expect(harness.acceptanceRequests).toHaveLength(1);
+  });
+
   it("keeps a newer dialog when a held confirm completes after Escape", async () => {
     const harness = mountConfirmableLocalToPersonal();
     const held = harness.holdAcceptance();
@@ -1787,6 +1820,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       planId,
       destinationLabel: "Alpha",
       destinationKind: "team",
+      movedCount: ANY_COUNT,
     });
   });
 
@@ -1805,6 +1839,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           planId: harness.plansServed[0]?.planId,
           destinationLabel: "Personal",
           destinationKind: "personal",
+          movedCount: ANY_COUNT,
         });
         await waitFor(() =>
           expect(harness.environmentListReads()).toBeGreaterThan(
@@ -1813,6 +1848,56 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         );
       },
     );
+
+    it("hands the progress dialog the number of moves the review promised", async () => {
+      const six = makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {
+          variables: {
+            V1: "1",
+            V2: "2",
+            V3: "3",
+            V4: "4",
+            V5: "5",
+            V6: "6",
+          },
+        },
+      });
+      mountE2eDialog({
+        initialSnapshot: six,
+        destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(0)],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: () => ({
+          outcome: "conflict",
+          newEnvironmentId: null,
+          reason: "owed",
+        }),
+        extraHostHandlers: {},
+      });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+      await screen.findByTestId("one-plan-move-confirm");
+      expect(screen.getByText(/^6 move/)).toBeTruthy();
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+      await waitFor(() =>
+        expect(useMoveProgressDialogStore.getState().target?.movedCount).toBe(
+          6,
+        ),
+      );
+    });
 
     it.each([
       "refused",

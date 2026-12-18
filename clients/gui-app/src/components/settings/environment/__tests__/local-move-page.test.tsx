@@ -212,6 +212,27 @@ describe("LocalMovePageOr", () => {
     expect(screen.queryByTestId("local-move-page-move")).toBeNull();
   });
 
+  it("names Personal while a Local to Personal move runs before the computer has a principal", async () => {
+    renderPage(
+      "sandboxes",
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+        setup: { stage: "moving_settings", state: "running" },
+        items: [
+          itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
+          itemStatusFixture({ kind: "variable", key: "B", status: "pending" }),
+        ],
+      }),
+    );
+
+    expect(
+      (await screen.findByTestId("host-settings-card-progress")).textContent,
+    ).toBe(
+      "Moving this computer's settings to Personal · 1 of 2 items applied",
+    );
+  });
+
   it("shows no count while the move has registered no item", async () => {
     renderPage(
       "sandboxes",

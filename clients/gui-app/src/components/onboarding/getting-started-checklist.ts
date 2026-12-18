@@ -135,7 +135,7 @@ function cardApplies(
   if (card.id === "provider") return facts.providerSetUp !== null;
   if (card.id === "move") {
     const move = facts.thisComputersMove;
-    return move === "not_moved" || move === "moved";
+    return move === "not_moved" || move === "moving" || move === "moved";
   }
   return true;
 }

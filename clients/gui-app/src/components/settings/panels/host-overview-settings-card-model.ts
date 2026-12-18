@@ -56,6 +56,24 @@ export function moveStoppedText(reason: string, left: number): string {
 }
 
 /**
+ * Where a move that is still owing steps is taking the computer, from the
+ * computer's own status: Personal for a Personal principal, a team's name for
+ * a team principal. A computer with no principal is on its own planes until a
+ * Local → Personal move follows, so it is going to Personal; once those planes
+ * have left it has no destination to name.
+ */
+export function statusDestination(
+  status: EnvironmentStatusResponseV11,
+): string | null {
+  const principal = status.principal;
+  if (principal === null) {
+    return localRowCohort(status).kind === "local" ? "Personal" : null;
+  }
+  if (principal.kind === "personal") return "Personal";
+  return principal.teamName === "" ? null : principal.teamName;
+}
+
+/**
  * Kinds no count reports: a configuration's sandbox defaults, storage policy
  * and snapshot policy change nothing on a host (every host answers them
  * applied).
@@ -73,8 +91,16 @@ export function moveItemCounts(status: EnvironmentStatusResponseV11): {
   const items = status.items.filter(
     (item) => !UNREPORTED_ITEM_KINDS.has(item.kind),
   );
-  const applied = items.filter((item) => item.status === "applied").length;
-  return { applied, total: items.length + status.pendingUploads.length };
+  const reported = new Set(items.map((item) => `${item.kind}:${item.key}`));
+  // A staged operation is a row until authn has it, then an accepted one; one
+  // the reader already lists as an item counts once, as that item.
+  const rows = status.pendingUploads.filter(
+    (row) => !reported.has(`${row.kind}:${row.key}`),
+  );
+  const applied =
+    items.filter((item) => item.status === "applied").length +
+    rows.filter((row) => row.receipt === "accepted").length;
+  return { applied, total: items.length + rows.length };
 }
 
 export function hostSettingsCardState(

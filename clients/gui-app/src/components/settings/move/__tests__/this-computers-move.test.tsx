@@ -168,7 +168,19 @@ describe("useThisComputersMove", () => {
         consent: null,
         setup: { stage: "moving_settings", state: "running" },
       }),
-      "moved",
+      "moving",
+    );
+  });
+
+  it("reads an owed Personal to Local finish as moving, whatever its planes say", async () => {
+    await settlesTo(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+        consent: null,
+        setup: { stage: "moving_settings", state: "stalled" },
+      }),
+      "moving",
     );
   });
 
@@ -180,7 +192,7 @@ describe("useThisComputersMove", () => {
         consent: null,
         setup: { stage: "moving_settings", state: "failed" },
       }),
-      "moved",
+      "moving",
     );
   });
 
