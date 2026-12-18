@@ -273,6 +273,9 @@ describe("traycer sandbox waits", () => {
       ],
     });
     expect(result.human).toContain(
+      `${SANDBOX_ID} · Waiting for room in this region`,
+    );
+    expect(result.human).toContain(
       `traycer sandbox cancel-wake ${SANDBOX_ID} ${OPERATION_ID}`,
     );
     expect(result.human).not.toContain("sbx_2");

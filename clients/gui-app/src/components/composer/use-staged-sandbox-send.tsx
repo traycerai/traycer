@@ -83,6 +83,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
+  isTaskTerminalSurface,
   isWindowComposerSurfaceKey,
   stagedSandboxPinSurfaceKey,
   useSurfaceHostSelectionStore,
@@ -518,7 +519,10 @@ export function useStagedSandboxSend(input: {
     [ownerId, run, surfaceKey],
   );
 
-  const facts = useSetupLineFacts(stage);
+  const facts = useSetupLineFacts(
+    stage,
+    surfaceKey !== null && stagedTerminalOnly(surfaceKey, stage),
+  );
   // A sandbox that rested on its own ends the wait with the draft kept, as
   // Cancel and keep the draft does: the next send wakes it.
   const rested =
@@ -630,12 +634,26 @@ function stagedCapacityWaitSummary(
 }
 
 /**
+ * A start on a composer surface that carries no message: the task's New
+ * terminal picker's, or one a terminal ask started that no send took since.
+ */
+function stagedTerminalOnly(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+): boolean {
+  if (stage === null) return false;
+  if (isTaskTerminalSurface(surfaceKey)) return true;
+  return stage.openTerminal && !stage.sendTaken;
+}
+
+/**
  * The facts the setup line reads beyond its stage: the cost line, and for the
  * shape refusal the region, the shape and whether a smaller one is affordable.
- * `null` while there is no stage.
+ * `terminalOnly` is the surface's to say. `null` while there is no stage.
  */
 export function useSetupLineFacts(
   stage: StagedSandbox | null,
+  terminalOnly: boolean,
 ): (SandboxSetupLineFacts & { readonly canPrepare: boolean }) | null {
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
@@ -705,6 +723,7 @@ export function useSetupLineFacts(
         sandboxResting,
         sandboxWakeRefusalMessage,
         capacityWaitSummary,
+        terminalOnly,
       };
     }
     const { shape, configuration } = stage.target;
@@ -749,6 +768,7 @@ export function useSetupLineFacts(
       sandboxResting,
       sandboxWakeRefusalMessage,
       capacityWaitSummary,
+      terminalOnly,
     };
   }, [
     catalogue,
@@ -761,6 +781,7 @@ export function useSetupLineFacts(
     capacityWaitSummary,
     stage,
     teamBalanceMc,
+    terminalOnly,
     user,
   ]);
 }

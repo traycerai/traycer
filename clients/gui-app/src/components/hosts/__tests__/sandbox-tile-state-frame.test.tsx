@@ -852,11 +852,13 @@ describe("<SandboxTileStateFrame />", () => {
     binding.auth.listSandboxes.mockResolvedValue({ kind: "ok", response });
 
     const first = renderFrame(false);
-    await screen.findByText("Waiting for capacity");
+    await screen.findByText("Waiting for room in this region");
     first.unmount();
     renderFrame(false);
 
-    expect(await screen.findByText("Waiting for capacity")).toBeTruthy();
+    expect(
+      await screen.findByText("Waiting for room in this region"),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     await waitFor(() =>

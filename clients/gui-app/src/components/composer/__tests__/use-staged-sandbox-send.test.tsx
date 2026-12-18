@@ -104,6 +104,7 @@ import {
 } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 import {
   landingDraftOwnSurfaceKey,
+  tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -347,8 +348,16 @@ function stageCreated(
   step: StagedSandboxStep,
   failure: StagedSandboxFailure | null,
 ): void {
+  stageCreatedOn(SURFACE, step, failure);
+}
+
+function stageCreatedOn(
+  surface: string,
+  step: StagedSandboxStep,
+  failure: StagedSandboxFailure | null,
+): void {
   const store = useStagedSandboxStore.getState();
-  store.stage(SURFACE, {
+  store.stage(surface, {
     kind: "new",
     configuration: { kind: "personal" },
     shape: {
@@ -363,8 +372,8 @@ function stageCreated(
     name: "api-refactor",
     wakeString: null,
   });
-  store.begin(SURFACE, false, Date.now(), false);
-  store.report(SURFACE, {
+  store.begin(surface, false, Date.now(), false);
+  store.report(surface, {
     createdSandboxId: "sbx-1",
     createdHostId: NEW_HOST,
     step,
@@ -383,14 +392,38 @@ function listCreatedAwake(): void {
   ];
 }
 
+/** A create the server refused before making anything. */
+function stageRefused(failure: StagedSandboxFailure): void {
+  stageCreated("creating", failure);
+  useStagedSandboxStore.getState().report(SURFACE, {
+    createdSandboxId: null,
+    createdHostId: null,
+  });
+}
+
+/** A resume of the existing sandbox `sbx-1`. */
+function stageExisting(): void {
+  stageCreated("booting", null);
+  useStagedSandboxStore.getState().stage(SURFACE, {
+    kind: "existing",
+    hostId: NEW_HOST,
+    sandboxId: "sbx-1",
+    name: "api-refactor",
+    configuration: { kind: "personal" },
+    verb: "resume",
+  });
+  useStagedSandboxStore.getState().begin(SURFACE, false, Date.now(), false);
+}
+
 function Harness(props: {
+  readonly surfaceKey: string;
   readonly openTerminal: (
     target: TerminalLaunchTarget,
     provenance: NestedFocusProvenance,
   ) => void;
 }) {
   const send = useStagedSandboxSend({
-    surfaceKey: SURFACE,
+    surfaceKey: props.surfaceKey,
     terminal: { epicId: "epic-1", open: props.openTerminal },
     taskId: "epic-1",
     ownerId: null,
@@ -416,9 +449,19 @@ function mount(
     provenance: NestedFocusProvenance,
   ) => void,
 ): void {
+  mountOn(SURFACE, openTerminal);
+}
+
+function mountOn(
+  surfaceKey: string,
+  openTerminal: (
+    target: TerminalLaunchTarget,
+    provenance: NestedFocusProvenance,
+  ) => void,
+): void {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <Harness openTerminal={openTerminal} />
+      <Harness surfaceKey={surfaceKey} openTerminal={openTerminal} />
     </QueryClientProvider>,
   );
 }
@@ -483,7 +526,7 @@ afterEach(() => {
 });
 
 describe("useStagedSandboxSend's setup line", () => {
-  it("opens a folderless terminal on the new host from the Booting step", () => {
+  it("opens a folderless terminal on the new host from the Starting up step", () => {
     stageCreated("booting", null);
     const openTerminal =
       vi.fn<
@@ -495,6 +538,9 @@ describe("useStagedSandboxSend's setup line", () => {
     mount(openTerminal);
 
     fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+    expect(
+      screen.getByTestId("sandbox-setup-step-booting").textContent,
+    ).toContain("Starting up");
     fireEvent.click(screen.getByTestId("sandbox-setup-booting-open-terminal"));
 
     expect(openTerminal).toHaveBeenCalledWith(
@@ -758,7 +804,7 @@ describe("useStagedSandboxSend's setup line", () => {
         const answer = Promise.withResolvers<void>();
         const view = render(
           <QueryClientProvider client={client}>
-            <Harness openTerminal={vi.fn()} />
+            <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
           </QueryClientProvider>,
         );
         act(() => {
@@ -784,7 +830,7 @@ describe("useStagedSandboxSend's setup line", () => {
         mocks.sandboxesAt = Date.now();
         view.rerender(
           <QueryClientProvider client={client}>
-            <Harness openTerminal={vi.fn()} />
+            <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
           </QueryClientProvider>,
         );
         expect(screen.getByTestId("sandbox-setup-stop")).toBeTruthy();
@@ -836,7 +882,7 @@ describe("useStagedSandboxSend's setup line", () => {
       const client = new QueryClient();
       render(
         <QueryClientProvider client={client}>
-          <Harness openTerminal={vi.fn()} />
+          <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
         </QueryClientProvider>,
       );
       expect(screen.getByTestId("sandbox-setup-stop")).toBeTruthy();
@@ -914,15 +960,6 @@ describe("useStagedSandboxSend's setup line", () => {
 });
 
 describe("useStagedSandboxSend's line after a refusal", () => {
-  /** A create the server refused before making anything. */
-  function stageRefused(failure: StagedSandboxFailure): void {
-    stageCreated("creating", failure);
-    useStagedSandboxStore.getState().report(SURFACE, {
-      createdSandboxId: null,
-      createdHostId: null,
-    });
-  }
-
   describe("for credits, from the viewer's balance and the catalogue's smallest shape", () => {
     function viewerWithCredits(totalPlanCredits: number): AuthenticatedUser {
       return userWith(
@@ -1070,25 +1107,12 @@ describe("useStagedSandboxSend's line after a refusal", () => {
 
 /** A failed line makes no claim about what was or wasn't charged. */
 function expectNoFailureCostSentence(text: string): void {
-  expect(text).not.toContain("Compute is charged while it is awake.");
+  expect(text).not.toContain("You pay while it is awake.");
   expect(text).not.toContain("Nothing was charged");
   expect(text).not.toContain("Nothing was billed");
 }
 
 describe("useStagedSandboxSend's setup line prices and names what it stages", () => {
-  function stageExisting(): void {
-    stageCreated("booting", null);
-    useStagedSandboxStore.getState().stage(SURFACE, {
-      kind: "existing",
-      hostId: NEW_HOST,
-      sandboxId: "sbx-1",
-      name: "api-refactor",
-      configuration: { kind: "personal" },
-      verb: "resume",
-    });
-    useStagedSandboxStore.getState().begin(SURFACE, false, Date.now(), false);
-  }
-
   function detail(): string {
     fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
     return screen.getByTestId("sandbox-setup-line-detail").textContent;
@@ -1216,7 +1240,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
     expect(detail()).toContain("Billed by the hour while awake");
   });
 
-  it("says compute is charged while it is awake once the resume is ticked, in the taking-longer line", () => {
+  it("says you pay while it is awake once the resume is ticked, in the taking-longer line", () => {
     stageExisting();
     useStagedSandboxStore.getState().report(SURFACE, {
       startedAt: Date.now() - 200_000,
@@ -1226,7 +1250,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
     mount(vi.fn());
 
     expect(shownDetail()).toContain(
-      "Last step: Delivering your message, reported 2:36 ago · your message waits · compute is charged while it is awake",
+      "Last step: Delivering your message, reported 2:36 ago · your message waits · you pay while it is awake",
     );
   });
 
@@ -1243,7 +1267,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
     expect(text).toContain(
       "Last step: Resuming, reported 2:36 ago · your message waits · nothing is billed until it is awake",
     );
-    expect(text).not.toContain("compute is charged while it is awake");
+    expect(text).not.toContain("you pay while it is awake");
   });
 
   it("shows the confirmed capacity wait for a staged sandbox", () => {
@@ -1263,7 +1287,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
     ];
     mount(vi.fn());
 
-    expect(screen.getByText("Waiting for capacity")).toBeDefined();
+    expect(screen.getByText("Waiting for room in this region")).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Cancel and keep the draft" }),
     ).toBeDefined();
@@ -1407,6 +1431,214 @@ async function afterCommit(): Promise<void> {
   });
 }
 
+describe("useStagedSandboxSend's setup line on a start that carries no message", () => {
+  /** A terminal ask started the stage; no send took it. */
+  function terminalOnly(): void {
+    useStagedSandboxStore.getState().report(SURFACE, { openTerminal: true });
+  }
+
+  function shownDetail(): string {
+    return screen.getByTestId("sandbox-setup-line-detail").textContent;
+  }
+
+  /** The step the run last reported, `2:36` ago, long past the taking-longer wait. */
+  function takingLonger(step: StagedSandboxStep): void {
+    useStagedSandboxStore.getState().report(SURFACE, {
+      startedAt: Date.now() - 200_000,
+      step,
+      stepAt: Date.now() - 156_500,
+    });
+  }
+
+  function buttonNames(): string[] {
+    return screen.getAllByRole("button").map((button) => button.textContent);
+  }
+
+  it("names the delivering step Opening your terminal", () => {
+    stageCreated("delivering", null);
+    terminalOnly();
+    mount(vi.fn());
+    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+
+    const text = shownDetail();
+    expect(text).toContain("Opening your terminal");
+    expect(text).not.toContain("Delivering your message");
+  });
+
+  it("drops your message waits from the taking-longer detail", () => {
+    stageCreated("delivering", null);
+    terminalOnly();
+    takingLonger("delivering");
+    mount(vi.fn());
+
+    expect(shownDetail()).toContain(
+      "Last step: Opening your terminal, reported 2:36 ago · you pay while it is awake",
+    );
+    expect(shownDetail()).not.toContain("your message waits");
+  });
+
+  it("says nothing is pending and offers no Cancel the message after a create that failed before it woke", () => {
+    stageCreated("creating", {
+      kind: "failed",
+      code: "PROVIDER_CREATE_FAILED",
+      step: "creating",
+    });
+    terminalOnly();
+    mount(vi.fn());
+
+    expect(shownDetail()).not.toContain("Your message is still pending.");
+    expect(buttonNames()).toContain("Use This computer");
+    expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Cancel the message" }),
+    ).toBeNull();
+  });
+
+  it("cancels a slow start with Cancel, back to staged on the same sandbox", () => {
+    stageCreated("booting", null);
+    terminalOnly();
+    takingLonger("booting");
+    mount(vi.fn());
+
+    expect(
+      screen.queryByRole("button", { name: "Cancel and keep the draft" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      phase: "staged",
+      createdSandboxId: "sbx-1",
+    });
+    expect(mocks.runVerb).not.toHaveBeenCalled();
+  });
+
+  it("offers Cancel, not Cancel the message, once the wait ran out", () => {
+    stageCreated("applying", { kind: "timed-out", step: "applying" });
+    terminalOnly();
+    mount(vi.fn());
+
+    expect(buttonNames()).toContain("Cancel");
+    expect(
+      screen.queryByRole("button", { name: "Cancel the message" }),
+    ).toBeNull();
+  });
+
+  it("offers Cancel in the capacity wait", () => {
+    stageExisting();
+    terminalOnly();
+    mocks.sandboxes = [
+      sandboxSummaryFixture({
+        id: "sbx-1",
+        hostId: NEW_HOST,
+        state: "resuming",
+        capacityWait: {
+          operationId: "550e8400-e29b-41d4-a716-446655440000",
+          since: Date.now() - 240_000,
+        },
+        wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
+        capacityWaitSupported: true,
+      }),
+    ];
+    mount(vi.fn());
+
+    expect(screen.getByText("Waiting for room in this region")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Cancel and keep the draft" }),
+    ).toBeNull();
+  });
+
+  it("offers no Cancel the message after a credit refusal, and keeps the host choice", () => {
+    mocks.user = userWith(
+      userSubscription({
+        totalPlanCredits: 0,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 0,
+      }),
+      [],
+    );
+    stageRefused({ kind: "credits", shortfallMc: 120 });
+    terminalOnly();
+    mount(vi.fn());
+
+    const line = within(screen.getByTestId("sandbox-refusal-line"));
+    expect(
+      line.getByRole("button", { name: "Use This computer" }),
+    ).toBeDefined();
+    expect(
+      line.queryByRole("button", { name: "Cancel the message" }),
+    ).toBeNull();
+  });
+
+  it("keeps every message wording once a send took the stage", () => {
+    stageCreated("creating", {
+      kind: "failed",
+      code: "PROVIDER_CREATE_FAILED",
+      step: "creating",
+    });
+    useStagedSandboxStore
+      .getState()
+      .report(SURFACE, { openTerminal: true, sendTaken: true });
+    mount(vi.fn());
+
+    expect(shownDetail()).toContain("Your message is still pending.");
+    expect(buttonNames()).toContain("Cancel the message");
+
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        step: "delivering",
+        failure: null,
+        startedAt: Date.now() - 200_000,
+        stepAt: Date.now() - 156_500,
+      });
+    });
+
+    expect(shownDetail()).toContain(
+      "Last step: Delivering your message, reported 2:36 ago · your message waits · you pay while it is awake",
+    );
+    expect(buttonNames()).toContain("Cancel and keep the draft");
+  });
+
+  describe("on the task's New terminal picker", () => {
+    const PICKER = tabSurfaceKey("new-terminal", "tab-1");
+
+    /** The picker's Open terminal takes the stage as a send with no message. */
+    function stagePicker(
+      step: StagedSandboxStep,
+      failure: StagedSandboxFailure | null,
+    ): void {
+      stageCreatedOn(PICKER, step, failure);
+      useStagedSandboxStore.getState().report(PICKER, { sendTaken: true });
+    }
+
+    it("names the delivering step Opening your terminal", () => {
+      stagePicker("delivering", null);
+      mountOn(PICKER, vi.fn());
+      fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+
+      const text = shownDetail();
+      expect(text).toContain("Opening your terminal");
+      expect(text).not.toContain("Delivering your message");
+    });
+
+    it("says no message waits when the settings did not apply, and offers no Cancel the message", () => {
+      listCreatedAwake();
+      stagePicker("applying", { kind: "settings", code: "SBX-0520" });
+      mountOn(PICKER, vi.fn());
+
+      expect(shownDetail()).not.toContain(
+        "Your message waits until they apply.",
+      );
+      expect(buttonNames()).toContain("Use This computer");
+      expect(
+        screen.queryByRole("button", { name: "Cancel the message" }),
+      ).toBeNull();
+    });
+  });
+});
+
 describe("useStagedSandboxSend when its sandbox rested on its own", () => {
   function listCreated(state: "suspended" | "awake"): void {
     mocks.sandboxes = [
@@ -1429,7 +1661,9 @@ describe("useStagedSandboxSend when its sandbox rested on its own", () => {
       failure: null,
     });
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
-    expect(document.body.textContent).not.toContain("compute is charged");
+    expect(document.body.textContent).not.toContain(
+      "you pay while it is awake",
+    );
   });
 
   it("keeps waiting while the same sandbox is awake", () => {

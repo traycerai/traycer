@@ -398,7 +398,7 @@ export async function readyTaskSandbox(
       onCapacityWait: (sandboxId, operationId) => {
         if (!SANDBOX_ID_PATTERN.test(sandboxId)) return;
         reportBoundedWait(
-          `Waiting for capacity. To cancel, run ${cancelWakeInstruction(sandboxId, operationId)}`,
+          `Waiting for room in this region. To cancel, run ${cancelWakeInstruction(sandboxId, operationId)}`,
         );
       },
       wake: async (sandboxId, verb, timeoutMs, waitForCapacity) => {

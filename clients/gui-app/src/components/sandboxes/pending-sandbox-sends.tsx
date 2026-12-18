@@ -3784,7 +3784,7 @@ function PendingDispatchSettingsDetail(props: {
 }): ReactNode {
   return (
     <div className="flex w-full flex-col gap-1">
-      <p>Compute is charged while it is awake.</p>
+      <p>You pay while it is awake.</p>
       <p>{sandboxSettingsStepsLine(props.steps)}</p>
       <p>Your message waits until they apply.</p>
     </div>
@@ -4739,7 +4739,7 @@ function PendingStagedSendItem(props: {
     },
     [send.id, send.userId],
   );
-  const facts = useSetupLineFacts(stage);
+  const facts = useSetupLineFacts(stage, send.request.kind === "terminal");
   const runner = useStagedSandboxRunner();
   const retrySend = usePendingStagedSendRetry(send, runner);
   const sandboxId = stage?.createdSandboxId ?? "";

@@ -1397,6 +1397,18 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     ).toContain("Delivering your message");
   });
 
+  it("names the delivering step Opening your terminal for a pending terminal send", () => {
+    seed({ ...SEEDED, send: { request: { kind: "terminal" }, text: "" } });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+
+    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+
+    const step = screen.getByTestId("sandbox-setup-step-delivering");
+    expect(step.textContent).toContain("Opening your terminal");
+    expect(step.textContent).not.toContain("Delivering your message");
+  });
+
   it("opens a terminal on the staged sandbox once it is up, sends no agent, and ends the send", async () => {
     seed({
       ...SEEDED,
@@ -2792,7 +2804,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       );
     });
     const setupLine = screen.getByTestId("sandbox-setup-line");
-    expect(setupLine.textContent).toContain("Waiting for capacity");
+    expect(setupLine.textContent).toContain("Waiting for room in this region");
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       "fix the login bug",
     );
@@ -2805,6 +2817,44 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       "fix the login bug",
     );
     expect(createChatCalls()).toEqual([]);
+  });
+
+  it("offers Cancel, not Cancel the message, while a pending terminal send waits for capacity", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      send: { request: { kind: "terminal" }, text: "" },
+      phase: "creating",
+      created: true,
+      elapsedSeconds: 240,
+    });
+    const queued = {
+      ...rowIn("resuming"),
+      capacityWait: {
+        operationId: "550e8400-e29b-41d4-a716-446655440000",
+        since: Date.now() - 240_000,
+      },
+      wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
+      capacityWaitSupported: true as const,
+    } satisfies SandboxSummary;
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [queued];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([queued]));
+    mount();
+
+    await waitFor(() => {
+      expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBe(
+        queued.wakeOperationId,
+      );
+    });
+    expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+      "Waiting for room in this region",
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Cancel the message" }),
+    ).toBeNull();
   });
 
   it("holds a reloaded message on 'Wake cancelled' when its own saved wait was cancelled while the app was away, never sending it", async () => {

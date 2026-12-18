@@ -1203,7 +1203,7 @@ function SandboxRowSetupEvidence(props: {
   if (!props.visible) return null;
   return (
     <div className="text-ui-xs text-muted-foreground wrap-anywhere">
-      <p>Compute is charged while it is awake.</p>
+      <p>You pay while it is awake.</p>
       <p>{props.steps}</p>
     </div>
   );

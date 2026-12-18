@@ -31,7 +31,10 @@ import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
-import { WorktreeFolderListBody } from "@/components/worktree/worktree-folder-list-body";
+import {
+  WorktreeFolderListBody,
+  type WorktreeFolderListBodyProps,
+} from "@/components/worktree/worktree-folder-list-body";
 import { WorktreePickerHostSection } from "@/components/worktree/worktree-picker-host-section";
 import {
   useStageTaskSandboxDefault,
@@ -239,7 +242,9 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
           composer={staging === null ? null : staging.composer}
         />
         {consequences === null ? (
-          <WorktreeFolderListBody
+          <TerminalFolderList
+            noFolders={hasLoadedNoRows}
+            defaultFolder={folderlessCwd}
             isPending={bindingsQuery.isPending}
             isError={bindingsQuery.isError}
             rows={rows}
@@ -289,6 +294,21 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
       </div>
     </>
   );
+}
+
+/**
+ * The folders to launch in. A task with none, on a computer with a default
+ * folder, has no list: Launch opens there.
+ */
+function TerminalFolderList(
+  props: WorktreeFolderListBodyProps & {
+    readonly noFolders: boolean;
+    readonly defaultFolder: string | null;
+  },
+): ReactNode {
+  const { noFolders, defaultFolder, ...list } = props;
+  if (noFolders && defaultFolder !== null) return null;
+  return <WorktreeFolderListBody {...list} />;
 }
 
 function TerminalFolderRetry(props: {

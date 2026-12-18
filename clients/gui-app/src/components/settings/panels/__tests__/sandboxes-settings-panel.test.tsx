@@ -1219,9 +1219,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
       "Running, but Traycer can't connect",
     );
-    expect(
-      failed.getAllByText("Compute is charged while it is awake."),
-    ).toHaveLength(1);
+    expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
     expect(failed.getByTestId("row-primary").textContent).toBe("Stop");
   });
 
@@ -1251,9 +1249,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
         "Personal's settings didn't apply · SBX-0520",
       );
-      expect(
-        failed.getAllByText("Compute is charged while it is awake."),
-      ).toHaveLength(1);
+      expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
       for (const name of [
         "Retry applying",
         "Open terminal",
@@ -1294,9 +1290,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(burst.getByTestId("sandboxes-row-clock").textContent).toBe(
       "Personal's settings didn't apply · SBX-0520",
     );
-    expect(
-      burst.getByText("Compute is charged while it is awake."),
-    ).toBeTruthy();
+    expect(burst.getByText("You pay while it is awake.")).toBeTruthy();
     expect(burst.getByText("Sandbox setup did not apply.")).toBeTruthy();
   });
 
@@ -1313,9 +1307,7 @@ describe("<SandboxesSettingsPanel />", () => {
 
     for (const sandbox of [healthy, frozen]) {
       expect(
-        within(rowOf(sandbox.id)).queryByText(
-          "Compute is charged while it is awake.",
-        ),
+        within(rowOf(sandbox.id)).queryByText("You pay while it is awake."),
       ).toBeNull();
     }
   });

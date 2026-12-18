@@ -73,7 +73,7 @@ export const listSandboxWaitsCommand: CommandFn = async () => {
         : waits
             .map(
               ({ sandboxId, operationId }) =>
-                `${sandboxId} · Waiting for capacity\n  ${cancelWakeInstruction(sandboxId, operationId)}`,
+                `${sandboxId} · Waiting for room in this region\n  ${cancelWakeInstruction(sandboxId, operationId)}`,
             )
             .join("\n"),
     exitCode: 0,

@@ -32,7 +32,7 @@ import {
  */
 export const CONSEQUENCES_WORDING_VERSION = 4;
 
-export const WAITING_FOR_CAPACITY = "Waiting for capacity";
+export const WAITING_FOR_CAPACITY = "Waiting for room in this region";
 
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
@@ -738,27 +738,32 @@ export const RESUMING_TAKING_LONGER =
   "Resuming sandbox is taking longer than usual";
 
 export const STEP_CREATING = "Creating sandbox";
-export const STEP_BOOTING = "Booting";
+export const STEP_BOOTING = "Starting up";
 export const STEP_RESUMING = "Resuming";
 export function stepApplyingSettings(configuration: string): string {
   return `Applying ${configuration}'s settings`;
 }
 export const STEP_DELIVERING = "Delivering your message";
+export const STEP_OPENING_TERMINAL = "Opening your terminal";
 
 /**
- * The taking-longer detail: `Last step: Booting, reported 3:50 ago · …`.
- * `awake` once the sandbox has woken: compute is charged from then on.
+ * The taking-longer detail: `Last step: Starting up, reported 3:50 ago · …`.
+ * `awake` once the sandbox has woken: the person pays from then on.
+ * `messageWaits` is `false` for a start that only opens a terminal.
  */
 export function takingLongerDetail(
   step: string,
   age: string,
   awake: boolean,
+  messageWaits: boolean,
 ): string {
-  return `Last step: ${step}, reported ${age} ago · your message waits · ${awake ? "compute is charged while it is awake" : "nothing is billed until it is awake"}`;
+  const waits = messageWaits ? " · your message waits" : "";
+  return `Last step: ${step}, reported ${age} ago${waits} · ${awake ? "you pay while it is awake" : "nothing is billed until it is awake"}`;
 }
 
 export const KEEP_WAITING = "Keep waiting";
 export const CANCEL_AND_KEEP_THE_DRAFT = "Cancel and keep the draft";
+export const CANCEL = "Cancel";
 
 export function couldntStartLine(name: string): string {
   return `Couldn't start ${name}`;

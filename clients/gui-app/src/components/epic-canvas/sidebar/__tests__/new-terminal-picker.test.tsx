@@ -1508,7 +1508,7 @@ describe("<NewTerminalPicker />", () => {
     ).toBe(true);
   });
 
-  it("launches a terminal in the host default cwd when no workspaces are bound", () => {
+  it("shows no folder list and launches in the computer's default folder when the task has no folders", () => {
     bindingsQuery.current = {
       data: { rows: [], folderlessCwd: "/Users/tgill" },
       isPending: false,
@@ -1516,11 +1516,12 @@ describe("<NewTerminalPicker />", () => {
     };
     const tabId = openPicker();
 
+    expect(screen.queryByRole("region", { name: "Folders" })).toBeNull();
     expect(
-      screen.getByText(
+      screen.queryByText(
         "No folders available. Add a folder to this task first.",
       ),
-    ).toBeDefined();
+    ).toBeNull();
     expect(
       screen.getByRole("button", { name: "Launch" }).hasAttribute("disabled"),
     ).toBe(false);
@@ -1555,7 +1556,7 @@ describe("<NewTerminalPicker />", () => {
     expect(terminals).toHaveLength(0);
   });
 
-  it("keeps Launch disabled when the host cannot resolve a folderless cwd", () => {
+  it("keeps the empty folder list and Launch disabled when the host cannot resolve a folderless cwd", () => {
     // A v1.0 host predates folderless workspaces; the bridged response
     // carries `folderlessCwd: null`.
     bindingsQuery.current = {
@@ -1565,6 +1566,12 @@ describe("<NewTerminalPicker />", () => {
     };
     const tabId = openPicker();
 
+    expect(screen.getByRole("region", { name: "Folders" })).toBeDefined();
+    expect(
+      screen.getByText(
+        "No folders available. Add a folder to this task first.",
+      ),
+    ).toBeDefined();
     expect(
       screen.getByTestId("new-terminal-folderless-cwd-error"),
     ).toBeDefined();

@@ -1007,7 +1007,7 @@ describe("readyTaskSandbox", () => {
           ).toEqual([true]);
           expect(verbMock).toHaveBeenCalledTimes(1);
           expect(messages).toContain(
-            `Waiting for capacity. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
+            `Waiting for room in this region. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
           );
         });
 
@@ -1111,7 +1111,9 @@ describe("readyTaskSandbox", () => {
           );
 
           expect(verbMock.mock.calls[0]).not.toContain(true);
-          expect(messages.join("\n")).not.toContain("Waiting for capacity");
+          expect(messages.join("\n")).not.toContain(
+            "Waiting for room in this region",
+          );
         });
 
         it("points a person at the queued-waits listing when the wake times out", async () => {

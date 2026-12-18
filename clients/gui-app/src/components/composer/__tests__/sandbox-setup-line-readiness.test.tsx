@@ -108,7 +108,7 @@ const STAGED_NEW: StagedSandbox = {
 };
 
 function StagedLine() {
-  const facts = useSetupLineFacts(STAGED_NEW);
+  const facts = useSetupLineFacts(STAGED_NEW, false);
   return facts === null ? null : (
     <SandboxSetupLine
       stage={STAGED_NEW}
