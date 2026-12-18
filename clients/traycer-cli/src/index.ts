@@ -4265,6 +4265,7 @@ async function executeWindowsHostStopRequest(
       exitCode: 1,
     });
   }
+  selectSandboxReportSpool(config.environment);
   const worker: HostStopWorker = { command: request.command, outcome: null };
   hostStopWorker = worker;
   try {

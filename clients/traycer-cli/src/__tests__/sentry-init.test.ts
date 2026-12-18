@@ -1,6 +1,4 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import * as http from "node:http";
-import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
 import { dirname, join } from "node:path";
 import type { NodeOptions } from "@sentry/node";
 import {
@@ -16,7 +14,12 @@ import {
 import { dataLocationRecordPath } from "@traycer/protocol/config/data-root";
 import type { ClientSentryEvent } from "@traycer-clients/shared/platform/sentry-scrub";
 import { config } from "../config";
+import type { Environment } from "../runner/environment";
 import { hostHomeDir } from "../store/paths";
+import {
+  startLocalIngest,
+  type LocalIngest,
+} from "./support/sentry-local-ingest";
 
 interface CapturedInitOptions {
   beforeSend?: (event: ClientSentryEvent) => ClientSentryEvent | null;
@@ -51,34 +54,40 @@ vi.mock("@sentry/node", async (importOriginal) => {
   };
 });
 
+// Calls the build with no reporting address must not make, seen through the
+// real functions: `vi.resetModules()` gives each import fresh copies, so the
+// counts live outside them.
+const reads = vi.hoisted(() => ({
+  hostHomeDir: vi.fn<(environment: string) => void>(),
+  spoolSentryEnvelopesTo: vi.fn<(dir: string | null) => void>(),
+}));
+
+vi.mock("../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../store/paths")>();
+  return {
+    ...actual,
+    hostHomeDir: (environment: Environment) => {
+      reads.hostHomeDir(environment);
+      return actual.hostHomeDir(environment);
+    },
+  };
+});
+
+vi.mock("../sentry-transport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../sentry-transport")>();
+  return {
+    ...actual,
+    spoolSentryEnvelopesTo: (dir: string | null) => {
+      reads.spoolSentryEnvelopesTo(dir);
+      actual.spoolSentryEnvelopesTo(dir);
+    },
+  };
+});
+
 const ENDPOINT = "https://o1.ingest.sentry.invalid/api/2/envelope/";
 const SPOOL_DIRNAME = "crash-spool";
 
-// Counts the requests a transport makes and answers each from a local server.
-let ingest: http.Server;
-let ingestPort = 0;
-let requests = 0;
-const recordingModule = {
-  request(
-    options: RequestOptions | string | URL,
-    callback: ((res: IncomingMessage) => void) | undefined,
-  ): ClientRequest {
-    if (typeof options === "string" || options instanceof URL) {
-      throw new Error("the transport passes request options");
-    }
-    requests += 1;
-    return http.request(
-      {
-        method: options.method,
-        path: options.path,
-        headers: options.headers,
-        hostname: "127.0.0.1",
-        port: ingestPort,
-      },
-      callback,
-    );
-  },
-};
+let ingest: LocalIngest;
 
 async function sendThroughCapturedTransport(): Promise<void> {
   const factory = captured[0]?.transport;
@@ -86,7 +95,7 @@ async function sendThroughCapturedTransport(): Promise<void> {
   await factory({
     url: ENDPOINT,
     recordDroppedEvent: () => undefined,
-    httpModule: recordingModule,
+    httpModule: ingest.httpModule,
   }).send([
     { event_id: "0".repeat(32), sent_at: new Date(0).toISOString() },
     [[{ type: "event" }, { message: "boom", level: "error" }]],
@@ -99,27 +108,17 @@ const spoolFolder = (): string =>
 const MARKER = (): string => join(hostHomeDir(config.environment), "host-kind");
 
 beforeAll(async () => {
-  ingest = http.createServer((_request, response) => {
-    response.writeHead(200).end();
-  });
-  await new Promise<void>((resolve) => {
-    ingest.listen(0, "127.0.0.1", resolve);
-  });
-  const address = ingest.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("the local ingest has no TCP address");
-  }
-  ingestPort = address.port;
+  ingest = await startLocalIngest();
 });
 
 beforeEach(() => {
-  requests = 0;
+  ingest.reset();
   // Any worker can be a sandbox's own: the cases choose it explicitly.
   vi.stubEnv("TRAYCER_SANDBOX", undefined);
 });
 
 afterAll(async () => {
-  await new Promise<void>((resolve) => ingest.close(() => resolve()));
+  await ingest.close();
   rmSync(osHome.dir, { recursive: true, force: true });
 });
 
@@ -230,7 +229,7 @@ describe("CLI Sentry init", () => {
       const folder = spool.crashReportSpoolDir(hostHomeDir(config.environment));
       const entries = await spool.listSpooledCrashReports(folder, Date.now());
       expect(entries).toHaveLength(1);
-      expect(requests).toBe(0);
+      expect(ingest.requestCount()).toBe(0);
     },
   );
 
@@ -242,7 +241,7 @@ describe("CLI Sentry init", () => {
     expect(captured).toHaveLength(1);
     sentry.selectSandboxReportSpool(config.environment);
     await sendThroughCapturedTransport();
-    expect(requests).toBe(1);
+    expect(ingest.requestCount()).toBe(1);
     expect(existsSync(spoolFolder())).toBe(false);
   });
 
@@ -260,7 +259,22 @@ describe("CLI Sentry init", () => {
       sentry.selectSandboxReportSpool(config.environment);
     }).not.toThrow();
     await sendThroughCapturedTransport();
-    expect(requests).toBe(0);
+    expect(ingest.requestCount()).toBe(0);
+  });
+
+  it("with no reporting address starts no client and reads no file", async () => {
+    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", undefined);
+    mkdirSync(hostHomeDir(config.environment), { recursive: true });
+    writeFileSync(MARKER(), "sandbox");
+    reads.hostHomeDir.mockClear();
+    reads.spoolSentryEnvelopesTo.mockClear();
+
+    const sentry = await import("../sentry");
+    sentry.selectSandboxReportSpool(config.environment);
+
+    expect(captured).toHaveLength(0);
+    expect(reads.hostHomeDir).not.toHaveBeenCalled();
+    expect(reads.spoolSentryEnvelopesTo).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -289,12 +303,4 @@ describe("CLI Sentry init", () => {
       expect(captured).toHaveLength(1);
     },
   );
-
-  it("starts the client once on a computer: no mark in the process and none in the host home", async () => {
-    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
-
-    await import("../sentry");
-
-    expect(captured).toHaveLength(1);
-  });
 });

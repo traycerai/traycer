@@ -10,6 +10,7 @@ import * as stdio from "../runner/std-write";
 import * as transport from "../sentry-transport";
 import { hostHomeDir } from "../store/paths";
 
+const DSN = "https://public@sentry.invalid/1";
 const originalArgv = process.argv;
 const originalStderrIsTTY = Object.getOwnPropertyDescriptor(
   process.stderr,
@@ -63,7 +64,7 @@ const hostCrash: crashTelemetry.HostCrashTelemetry = {
 
 it("keeps a sandbox's early supervised failure and its host crash reports in the spool and dials nothing", async () => {
   vi.stubEnv("TRAYCER_SANDBOX", "1");
-  vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
+  vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", DSN);
   const dials = vi.spyOn(transport.trackingHttpModule, "request");
   vi.spyOn(admission, "admitCliInvocation").mockResolvedValue({
     kind: "admitted",
@@ -96,7 +97,7 @@ it("keeps a sandbox's early supervised failure and its host crash reports in the
   const readBodies = async (): Promise<string[]> => {
     const entries = await spool.listSpooledCrashReports(folder, Date.now());
     const records = await Promise.all(
-      entries.map((entry) => spool.readSpooledCrashReport(folder, entry)),
+      entries.map((entry) => spool.readSpooledCrashReport(folder, entry, DSN)),
     );
     return records.map((record) =>
       Buffer.from(record?.body ?? []).toString("utf8"),

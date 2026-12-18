@@ -1,5 +1,4 @@
-import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
-import * as http from "node:http";
+import type { ClientRequest } from "node:http";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,69 +20,23 @@ import {
   sandboxSentryTransport,
   spoolSentryEnvelopesTo,
 } from "../sentry-transport";
+import {
+  startLocalIngest,
+  type LocalIngest,
+} from "./support/sentry-local-ingest";
 
 const ENDPOINT = "https://o1.ingest.sentry.io/api/2/envelope/";
+const DSN = "https://public@o1.ingest.sentry.io/2";
 
-interface NetworkRequest {
-  readonly url: string;
-  readonly body: Buffer;
-}
-
-// What the native transport sends, received by a local server: the fake
-// module keeps the request's method, path and headers, records the host it
-// was asked for, and sends it there over plain HTTP.
-let ingest: http.Server;
-let ingestPort = 0;
-let received: NetworkRequest[] = [];
-const requestedHosts: string[] = [];
+let ingest: LocalIngest;
 
 beforeAll(async () => {
-  ingest = http.createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
-      received.push({
-        url: `https://${requestedHosts.shift() ?? ""}${request.url ?? ""}`,
-        body: Buffer.concat(chunks),
-      });
-      response.writeHead(200).end();
-    });
-  });
-  await new Promise<void>((resolve) => {
-    ingest.listen(0, "127.0.0.1", resolve);
-  });
-  const address = ingest.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("the local ingest has no TCP address");
-  }
-  ingestPort = address.port;
+  ingest = await startLocalIngest();
 });
 
 afterAll(async () => {
-  await new Promise<void>((resolve) => ingest.close(() => resolve()));
+  await ingest.close();
 });
-
-const localIngestModule = {
-  request(
-    options: RequestOptions | string | URL,
-    callback: ((res: IncomingMessage) => void) | undefined,
-  ): ClientRequest {
-    if (typeof options === "string" || options instanceof URL) {
-      throw new Error("the transport passes request options");
-    }
-    requestedHosts.push(options.hostname ?? "");
-    return http.request(
-      {
-        method: options.method,
-        path: options.path,
-        headers: options.headers,
-        hostname: "127.0.0.1",
-        port: ingestPort,
-      },
-      callback,
-    );
-  },
-};
 
 let dials = 0;
 const recordingModule = {
@@ -104,7 +57,7 @@ const nativeTransport = () =>
   Sentry.makeNodeTransport({
     url: ENDPOINT,
     recordDroppedEvent: () => undefined,
-    httpModule: localIngestModule,
+    httpModule: ingest.httpModule,
   });
 
 const ENVELOPE_HEADERS = {
@@ -162,7 +115,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  received = [];
+  ingest.reset();
   spoolSentryEnvelopesTo(null);
   await rm(spoolDir, { recursive: true, force: true });
 });
@@ -170,7 +123,7 @@ afterEach(async () => {
 describe("sandboxSentryTransport", () => {
   it("writes the exact request the native transport sends, and dials nothing", async () => {
     await sendEnvelope("native", "event");
-    const [sent, ...more] = received;
+    const [sent, ...more] = ingest.received;
     if (sent === undefined) throw new Error("expected one network request");
     expect(more).toEqual([]);
 
@@ -183,7 +136,7 @@ describe("sandboxSentryTransport", () => {
     );
     if (entry === undefined) throw new Error("expected one spooled record");
     expect(others).toEqual([]);
-    const record = await readSpooledCrashReport(spoolDir, entry);
+    const record = await readSpooledCrashReport(spoolDir, entry, DSN);
     expect(record?.url).toBe(sent.url);
     expect(Buffer.from(record?.body ?? [])).toEqual(sent.body);
     expect(dials).toBe(0);

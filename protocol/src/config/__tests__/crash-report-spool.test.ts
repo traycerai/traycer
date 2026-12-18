@@ -2,6 +2,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   rm,
   symlink,
   stat,
@@ -49,6 +50,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const URL_OK = "https://o1.ingest.sentry.io/api/2/envelope/";
+const DSN_OK = "https://public@o1.ingest.sentry.io/2";
 const T0 = 1_800_000_000_000;
 
 let root: string;
@@ -73,7 +75,7 @@ describe("crash report spool", () => {
 
     const entries = await listSpooledCrashReports(dir, T0 + 2);
     const [first, second] = await Promise.all(
-      entries.map((entry) => readSpooledCrashReport(dir, entry)),
+      entries.map((entry) => readSpooledCrashReport(dir, entry, DSN_OK)),
     );
     expect(entries).toHaveLength(2);
     expect(first?.url).toBe(URL_OK);
@@ -200,15 +202,75 @@ describe("crash report spool", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
-  it("removes a temporary file older than a minute and keeps a fresh one", async () => {
+  it("removes a temporary file older than a minute and keeps a fresh one or any other name", async () => {
     await mkdir(dir, { recursive: true });
     const stale = `.tmp-${T0 - 61_000}-aaaaaaaaaaaa`;
     const fresh = `.tmp-${T0 - 1_000}-bbbbbbbbbbbb`;
-    await writeFile(join(dir, stale), "x");
-    await writeFile(join(dir, fresh), "x");
+    const notes = ".tmp-notes";
+    for (const name of [stale, fresh, notes]) {
+      await writeFile(join(dir, name), "x");
+    }
 
     expect(await listSpooledCrashReports(dir, T0)).toEqual([]);
-    expect(await readdir(dir)).toEqual([fresh]);
+    expect((await readdir(dir)).sort()).toEqual([fresh, notes].sort());
+  });
+
+  it.each([
+    ["another origin", "https://attacker.example/api/2/envelope/", DSN_OK],
+    [
+      "a path that is not an envelope",
+      "https://o1.ingest.sentry.io/upload",
+      DSN_OK,
+    ],
+    [
+      "a reporting address that is not https",
+      URL_OK,
+      "http://public@o1.ingest.sentry.io/2",
+    ],
+  ])(
+    "refuses to read a record whose endpoint is elsewhere: %s",
+    async (_label, url, reportingAddress) => {
+      expect(await spoolCrashReport(dir, url, "x", T0)).toBe(true);
+      const [entry] = await listSpooledCrashReports(dir, T0);
+
+      expect(entry).toBeDefined();
+      expect(await readSpooledCrashReport(dir, entry!, reportingAddress)).toBe(
+        null,
+      );
+    },
+  );
+
+  it("does not spool into a symlinked folder or touch what it points at", async () => {
+    const elsewhere = join(root, "elsewhere");
+    await mkdir(elsewhere);
+    const recordNamed = `${String(T0 - 1_000).padStart(13, "0")}-aaaaaaaaaaaa-a0.envelope`;
+    await writeFile(join(elsewhere, ".tmp-notes"), "keep");
+    await writeFile(join(elsewhere, recordNamed), "keep");
+    await symlink(elsewhere, dir);
+
+    expect(await spoolCrashReport(dir, URL_OK, "x", T0)).toBe(false);
+    expect(await listSpooledCrashReports(dir, T0 + 1)).toEqual([]);
+
+    expect((await readdir(elsewhere)).sort()).toEqual(
+      [".tmp-notes", recordNamed].sort(),
+    );
+    expect(await readFile(join(elsewhere, ".tmp-notes"), "utf8")).toBe("keep");
+    expect(await readFile(join(elsewhere, recordNamed), "utf8")).toBe("keep");
+  });
+
+  it("does not read a symlinked record, and removes the link but not its target", async () => {
+    await mkdir(dir, { recursive: true });
+    const target = join(root, "outside.txt");
+    await writeFile(target, `${URL_OK}\nsecret`);
+    const name = `${String(T0).padStart(13, "0")}-aaaaaaaaaaaa-a0.envelope`;
+    await symlink(target, join(dir, name));
+    const entry = { name, writtenAt: T0, attempts: 0, bytes: 10 };
+
+    expect(await readSpooledCrashReport(dir, entry, DSN_OK)).toBe(null);
+    expect(await listSpooledCrashReports(dir, T0)).toEqual([]);
+
+    expect(await readdir(dir)).toEqual([]);
+    expect(await readFile(target, "utf8")).toBe(`${URL_OK}\nsecret`);
   });
 
   it("names records by the grammar alone, with no part of the request", async () => {

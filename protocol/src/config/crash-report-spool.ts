@@ -1,14 +1,10 @@
-import {
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readRegularFileBytesNoFollowSync } from "./host-update-attempt-fs";
+import { errorCode } from "./credentials-fs";
+import {
+  readRegularFileBytesNoFollowSync,
+  type RegularFileBytesRead,
+} from "./host-update-attempt-fs";
 
 // A small on-disk queue of crash and error reports from a sandbox that had no
 // path out when they were made.
@@ -24,6 +20,13 @@ import { readRegularFileBytesNoFollowSync } from "./host-update-attempt-fs";
 //
 // Written by the CLI and the host, drained by the host only. Every function
 // here is best-effort and never throws.
+//
+// A record's endpoint is only a claim: anything that can write the host data
+// directory can place a record. So the reader returns a record only when its
+// endpoint is an envelope endpoint of the reporting address the drainer is
+// configured with, and the drainer never posts a body somewhere a record
+// chose. The spool directory, its records and its temporary files are used
+// only as they are: a symbolic link in their place is refused, never followed.
 
 /** The spool directory inside a host data directory. */
 export const CRASH_REPORT_SPOOL_DIRNAME = "crash-spool";
@@ -42,6 +45,9 @@ const MAX_URL_LENGTH = 2048;
 // `<written at, ms>-<random>-a<attempts made>.envelope`: no account, host or
 // team identifier, and names sort oldest first.
 const RECORD_NAME = /^(\d{13})-([a-z0-9]{12})-a(\d)\.envelope$/;
+// `.tmp-<written at, ms>-<random>`, a writer's file before it is published.
+const TEMPORARY_NAME = /^\.tmp-(\d{1,16})-[a-z0-9]{12}$/;
+const TEMPORARY_FILE_GRACE_MS = 60_000;
 
 export function crashReportSpoolDir(hostDataDir: string): string {
   return join(hostDataDir, CRASH_REPORT_SPOOL_DIRNAME);
@@ -108,9 +114,45 @@ function isSpoolableUrl(url: string): boolean {
   );
 }
 
-async function sizeOf(path: string): Promise<number | null> {
+/**
+ * Whether `url` is an envelope endpoint of the reporting service at
+ * `reportingAddress` (`https://<key>@<host>[/<path>]/<project>`): the same
+ * origin, and the path `[/<path>]/api/<project id>/envelope/`. Any project id
+ * is accepted, so one drainer can deliver records whose writers report to
+ * different projects of that service.
+ */
+function isEnvelopeEndpointOf(url: string, reportingAddress: string): boolean {
+  let endpoint: URL;
+  let address: URL;
   try {
-    const stats = await stat(path);
+    endpoint = new URL(url);
+    address = new URL(reportingAddress);
+  } catch {
+    return false;
+  }
+  if (address.protocol !== "https:" || endpoint.origin !== address.origin) {
+    return false;
+  }
+  const prefix = address.pathname.slice(0, address.pathname.lastIndexOf("/"));
+  if (!endpoint.pathname.startsWith(`${prefix}/`)) return false;
+  return /^\/api\/\d+\/envelope\/$/.test(
+    endpoint.pathname.slice(prefix.length),
+  );
+}
+
+/** The spool directory itself, not a symbolic link to one. */
+async function isSpoolDirectory(dir: string): Promise<boolean> {
+  try {
+    return (await lstat(dir)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** A regular file's size; `null` for anything else, a symbolic link included. */
+async function regularFileSize(path: string): Promise<number | null> {
+  try {
+    const stats = await lstat(path);
     return stats.isFile() ? stats.size : null;
   } catch {
     return null;
@@ -126,6 +168,7 @@ export async function listSpooledCrashReports(
   dir: string,
   now: number,
 ): Promise<readonly SpooledReportEntry[]> {
+  if (!(await isSpoolDirectory(dir))) return [];
   let names: string[];
   try {
     names = await readdir(dir);
@@ -138,13 +181,17 @@ export async function listSpooledCrashReports(
     const path = join(dir, name);
     if (parsed === null) {
       // A writer's temporary file stays until it is old: it may be mid-write.
-      if (name.startsWith(".tmp-")) {
-        const writtenAt = Number(name.split("-")[1]);
-        if (!(now - writtenAt < 60_000)) await removeQuietly(path);
+      // Any other name is not the spool's, and stays.
+      const temporary = TEMPORARY_NAME.exec(name);
+      if (
+        temporary !== null &&
+        now - Number(temporary[1]) >= TEMPORARY_FILE_GRACE_MS
+      ) {
+        await removeQuietly(path);
       }
       continue;
     }
-    const bytes = await sizeOf(path);
+    const bytes = await regularFileSize(path);
     if (
       bytes === null ||
       bytes > CRASH_REPORT_SPOOL_MAX_RECORD_BYTES ||
@@ -188,8 +235,9 @@ function encodeRecord(url: string, body: string | Uint8Array): Uint8Array {
 
 /**
  * Keep one request for later. Dropped, without a write, when it alone is over
- * the record limit or its URL is not a plain `https:` endpoint; otherwise the
- * oldest records go to make room. Resolves `true` once the record is on disk.
+ * the record limit, its URL is not a plain `https:` endpoint, or the spool
+ * directory is a symbolic link; otherwise the oldest records go to make room.
+ * Resolves `true` once the record is on disk.
  */
 export async function spoolCrashReport(
   dir: string,
@@ -203,10 +251,17 @@ export async function spoolCrashReport(
   const record = encodeRecord(url, body);
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (!(await isSpoolDirectory(dir))) return false;
     const id = Math.random().toString(36).slice(2).padEnd(12, "0").slice(0, 12);
     const temporary = join(dir, `.tmp-${now}-${id}`);
     try {
-      await writeFile(temporary, record, { mode: 0o600 });
+      await writeFile(temporary, record, { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      // A name already taken is another file, not this call's to remove.
+      if (errorCode(error) !== "EEXIST") await removeQuietly(temporary);
+      return false;
+    }
+    try {
       await rename(temporary, join(dir, recordName(now, id, 0)));
     } catch {
       await removeQuietly(temporary);
@@ -220,23 +275,36 @@ export async function spoolCrashReport(
   }
 }
 
-/** One record's request; `null` for a record that is gone or malformed. */
+/**
+ * One record's request, when its endpoint is an envelope endpoint of
+ * `reportingAddress`, the reporting address (DSN) the drainer is configured
+ * with. `null` for a record that is gone, malformed, over the record limit, a
+ * symbolic link, or addressed anywhere else: deliver only what this returns.
+ */
 export async function readSpooledCrashReport(
   dir: string,
   entry: SpooledReportEntry,
+  reportingAddress: string,
 ): Promise<SpooledReport | null> {
-  let bytes: Buffer;
+  if (parseRecordName(entry.name) === null) return null;
+  if (!(await isSpoolDirectory(dir))) return null;
+  let read: RegularFileBytesRead;
   try {
-    bytes = await readFile(join(dir, entry.name));
+    read = readRegularFileBytesNoFollowSync(
+      join(dir, entry.name),
+      CRASH_REPORT_SPOOL_MAX_RECORD_BYTES,
+    );
   } catch {
     return null;
   }
-  if (bytes.byteLength > CRASH_REPORT_SPOOL_MAX_RECORD_BYTES) return null;
-  const newline = bytes.indexOf(0x0a);
+  if (read.kind !== "bytes") return null;
+  const newline = read.bytes.indexOf(0x0a);
   if (newline <= 0) return null;
-  const url = bytes.subarray(0, newline).toString("utf8");
-  if (!isSpoolableUrl(url)) return null;
-  return { url, body: new Uint8Array(bytes.subarray(newline + 1)) };
+  const url = read.bytes.subarray(0, newline).toString("utf8");
+  if (!isSpoolableUrl(url) || !isEnvelopeEndpointOf(url, reportingAddress)) {
+    return null;
+  }
+  return { url, body: new Uint8Array(read.bytes.subarray(newline + 1)) };
 }
 
 /** The record was delivered, or can never be: remove it. */
@@ -244,6 +312,8 @@ export async function deleteSpooledCrashReport(
   dir: string,
   entry: SpooledReportEntry,
 ): Promise<void> {
+  if (parseRecordName(entry.name) === null) return;
+  if (!(await isSpoolDirectory(dir))) return;
   await removeQuietly(join(dir, entry.name));
 }
 
@@ -256,11 +326,9 @@ export async function recordSpooledCrashReportAttempt(
   entry: SpooledReportEntry,
 ): Promise<void> {
   const parsed = parseRecordName(entry.name);
+  if (parsed === null || !(await isSpoolDirectory(dir))) return;
   const path = join(dir, entry.name);
-  if (
-    parsed === null ||
-    parsed.attempts + 1 >= CRASH_REPORT_SPOOL_MAX_ATTEMPTS
-  ) {
+  if (parsed.attempts + 1 >= CRASH_REPORT_SPOOL_MAX_ATTEMPTS) {
     await removeQuietly(path);
     return;
   }

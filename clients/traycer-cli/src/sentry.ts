@@ -39,7 +39,9 @@ function inSandbox(): boolean {
 const sandbox = dsn ? inSandbox() : false;
 if (dsn) {
   const isProd = config.environment === "production";
-  const samplingRate = isProd ? 0.1 : 1.0;
+  // Inside a sandbox the transport keeps only error and message events, so
+  // traces and profiles would be recorded only to be dropped.
+  const samplingRate = sandbox ? 0 : isProd ? 0.1 : 1.0;
 
   Sentry.init({
     dsn,
@@ -54,6 +56,9 @@ if (dsn) {
     // Inside a sandbox the client dials nothing: its reports wait in the
     // host's spool for the host to deliver.
     transport: sandbox ? sandboxSentryTransport : Sentry.makeNodeTransport,
+    // Left unset, the SDK reads `SENTRY_SPOTLIGHT` and posts every envelope to
+    // that address ahead of the transport: a dial of its own.
+    spotlight: sandbox ? false : undefined,
     tracesSampleRate: samplingRate,
     profilesSampleRate: samplingRate,
     attachStacktrace: true,
