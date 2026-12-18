@@ -14,6 +14,7 @@ import type {
   WriteCommandOutcome,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { createOpenEpicStore } from "@/stores/epics/open-epic/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
@@ -53,6 +54,8 @@ export interface LaneSeam {
   readonly requests: HostRequest[];
   /** Every `command/enqueue` main let through to the worker, in order. */
   readonly enqueued: unknown[];
+  /** Every `command/adopt-replacement` main posted to the worker, in order. */
+  readonly adoptions: unknown[];
   /** Every attempt main's last check refused, in order. */
   readonly refused: { readonly commandId: string; readonly attempt: number }[];
   /** Holds main's evidence back from the worker until released. */
@@ -73,14 +76,44 @@ export const COMMITTED_AT_SEAM: WriteCommandOutcome = {
   lane: null,
 };
 
-export async function openLaneSeam(
+/** Where a seam's worker sits: the host it answers for, and the epoch its lane is on. */
+export interface SeamPlace {
+  readonly hostId: string;
+  /** The authority the index lane answers for, `null` for the lane's own. */
+  readonly epoch: string | null;
+  /** The signed-in viewer a pool session carries writes for, `null` off the pool. */
+  readonly viewer: string | null;
+}
+
+export function openLaneSeam(
   entries: readonly FakeIndexEntry[],
 ): Promise<LaneSeam> {
+  return openSeamAt(entries, { hostId: SEAM_HOST, epoch: null, viewer: null });
+}
+
+/** A pool session: the same seam on the pool host, its lane on `epoch`, ready to adopt a replaced session's writes. */
+export function openPoolSeam(
+  entries: readonly FakeIndexEntry[],
+  epoch: string,
+  viewer: string,
+): Promise<LaneSeam> {
+  return openSeamAt(entries, { hostId: POOL_HOST_ID, epoch, viewer });
+}
+
+async function openSeamAt(
+  entries: readonly FakeIndexEntry[],
+  place: SeamPlace,
+): Promise<LaneSeam> {
   const records = openLaneRecords(entries);
+  if (place.epoch !== null) {
+    records.lane.changeAuthorityEpoch(place.epoch);
+    records.settle();
+  }
   const epoch = records.authority();
   const requests: HostRequest[] = [];
   const refused: { commandId: string; attempt: number }[] = [];
   const enqueued: unknown[] = [];
+  const adoptions: unknown[] = [];
   const handleHolder: { current: OpenEpicStoreHandle | null } = {
     current: null,
   };
@@ -93,7 +126,7 @@ export async function openLaneSeam(
   const worker = await openRecordsWorkerWith(
     { major: 2, statusMinor: 4, waitForRecordsLead: false },
     {
-      hostId: SEAM_HOST,
+      hostId: place.hostId,
       projection: target.handlers,
       writeCommand: (commandId, intent, attempt) => {
         const narrowed = readWriteCommandIntent(intent);
@@ -138,13 +171,14 @@ export async function openLaneSeam(
   const holding = { on: false };
   const handle = createOpenEpicStore({
     epicId: "epic-lane-writes",
-    userId: null,
-    hostId: SEAM_HOST,
+    userId: place.viewer,
+    hostId: place.hostId,
     onWakeTransport: () => undefined,
     runtime: {
       port: {
         call: (kind, request, transfer) => {
           if (kind === "command/enqueue") enqueued.push(request);
+          if (kind === "command/adopt-replacement") adoptions.push(request);
           return worker.handle.port.call(kind, request, transfer);
         },
       },
@@ -154,12 +188,13 @@ export async function openLaneSeam(
         else worker.handle.command(command);
       },
       awarenessOut: () => undefined,
-      currentUser: () => undefined,
+      currentUser: (userId, viewerEpoch) =>
+        worker.handle.currentUser(userId, viewerEpoch),
       detach: () => undefined,
       dispose: () => undefined,
     },
     accounting: createProcessBackedAccountingPort({
-      hostId: SEAM_HOST,
+      hostId: place.hostId,
       epicId: "epic-lane-writes",
       environment: createRendererRuntimeEnvironment(),
     }),
@@ -174,12 +209,19 @@ export async function openLaneSeam(
     if (handle.store.getState().artifactRecordMode === null)
       throw new Error("the store has no record mode yet");
   });
+  if (place.viewer !== null) {
+    await vi.waitFor(() => {
+      if (worker.view().poolTaskStatus !== "status-ready")
+        throw new Error("the pool session is not ready");
+    });
+  }
   return {
     records,
     worker,
     handle,
     requests,
     enqueued,
+    adoptions,
     refused,
     holdEvidence: () => {
       holding.on = true;

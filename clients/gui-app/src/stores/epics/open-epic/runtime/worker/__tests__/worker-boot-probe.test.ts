@@ -760,6 +760,7 @@ describe("fresh status and records on an open task", () => {
                     taskId: "worker-records-task",
                     title: "Original pool title",
                   },
+                  laneAuthority: null,
                 },
               ],
             },
@@ -769,7 +770,7 @@ describe("fresh status and records on an open task", () => {
         await expect(
           rig.handle.port.call(
             "command/adopt-replacement",
-            { phase: "activate" },
+            { phase: "activate", proven: [] },
             [],
           ),
         ).resolves.toEqual({ accepted: true });

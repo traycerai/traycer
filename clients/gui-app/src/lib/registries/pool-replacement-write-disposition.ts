@@ -12,7 +12,12 @@ import type {
   CommandRecord,
   CommandResolution,
 } from "@traycer-clients/shared/replica-runtime";
-import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import {
+  carriedLaneAdmission,
+  isLaneWriteIntent,
+  laneWriteTouches,
+  type EpicWriteCommandIntent,
+} from "@/stores/epics/open-epic/runtime/epic-write-command";
 
 /** A write whose answer was lost: the outcome stays unknown. */
 function unknownOutcome(): Promise<never> {
@@ -53,6 +58,24 @@ function settledBySend(
   return unknownOutcome();
 }
 
+/**
+ * Whether a lane write with complete enqueue evidence can follow: no earlier
+ * write that does not follow touches it (`laneWriteTouches`). Such a request
+ * may still be in flight from the replaced session and land after the
+ * replacement's own check, so the later write cannot rely on that check.
+ */
+function laneWriteFollows(
+  intent: EpicWriteCommandIntent,
+  left: readonly EpicWriteCommandIntent[],
+): boolean {
+  const lane = carriedLaneAdmission(intent);
+  return (
+    lane !== null &&
+    isLaneWriteIntent(intent) &&
+    !left.some((earlier) => laneWriteTouches(earlier, intent, lane))
+  );
+}
+
 export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
   outgoing,
   successor,
@@ -69,6 +92,8 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
 
   const prefix: EpicWriteAdoptionCandidate[] = [];
   const acceptedPredecessors = new Set<string>();
+  /** The writes so far that do not follow, in queue order. */
+  const left: EpicWriteCommandIntent[] = [];
   const settlements = new Map<
     string,
     Promise<CommandRecord<EpicWriteCommandIntent>>
@@ -76,6 +101,7 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
   for (const { command, dispatch, baseline } of writes) {
     const { commandId, intent } = command;
     if (dispatch === "sent-or-possibly-sent") {
+      left.push(intent);
       const send = previous.writeCommandSend(commandId);
       settlements.set(
         commandId,
@@ -85,12 +111,15 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
       );
     } else if (
       baseline !== null &&
-      (baseline.kind !== "dependent" ||
-        baseline.predecessorIds.every((id) => acceptedPredecessors.has(id)))
+      (baseline.kind === "lane"
+        ? laneWriteFollows(intent, left)
+        : baseline.kind !== "dependent" ||
+          baseline.predecessorIds.every((id) => acceptedPredecessors.has(id)))
     ) {
       prefix.push({ command, baseline });
       acceptedPredecessors.add(commandId);
     } else {
+      left.push(intent);
       if (intent.kind === "reparent-artifact") {
         reparentFailures.push({ state: "abandoned", commandId, intent });
       }

@@ -27,7 +27,10 @@
  * - all answered, it is dropped at once 30 s after its last-stamped write
  *   lands, never while a write in it is unanswered.
  * A write made from a row at a peer's value for the chain's earlier writes on
- * that artifact drops them, and is judged from its own baseline. A command
+ * that artifact drops them, and is judged from its own baseline. A write
+ * carried unsent from a replaced pool session draws from the baseline it was
+ * made on, under the authority this session bound it to; a pin informs only
+ * what is drawn, never whether it may go out. A command
  * the queue refuses, abandons or supersedes drops its own write, and a
  * dropped write never returns.
  */
@@ -55,6 +58,7 @@ import {
   createLaneWriteEvidence,
   identityOf,
   statusOf,
+  type CarriedProof,
 } from "./lane-write-evidence";
 import {
   mutationTarget,
@@ -65,6 +69,7 @@ import {
   type PendingReparent,
 } from "./pending-metadata-overlay";
 import {
+  carriedLaneAdmission,
   sameLaneIdentity,
   type EpicWriteCommandIntent,
   type LaneChainLink,
@@ -129,6 +134,18 @@ export interface LaneWriteOverlay {
    * destination path raw rows do not show.
    */
   begin(intent: LaneWriteIntent): LaneWriteStart | null;
+  /**
+   * Draws and holds a write carried unsent from a replaced pool session, from
+   * the evidence it was made on, under `authorityEpoch`, the authority this
+   * session bound it to. `false` where that evidence is not complete.
+   */
+  adopt(
+    commandId: string,
+    intent: LaneWriteIntent,
+    authorityEpoch: string,
+  ): boolean;
+  /** See `LaneWriteEvidence.carriedProof`. */
+  carriedProof(commandId: string): CarriedProof;
   /** Follows the queue's records of the writes this overlay holds. */
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
@@ -680,6 +697,32 @@ export function createLaneWriteOverlay(
         },
       };
     },
+    adopt(commandId, intent, authorityEpoch) {
+      const lane = carriedLaneAdmission(intent);
+      if (
+        disposed ||
+        lane === null ||
+        lane.baseline === null ||
+        held.has(commandId) ||
+        !evidence.adopt(commandId, intent, authorityEpoch)
+      ) {
+        return false;
+      }
+      const release = records.hold(intent.artifactId);
+      held.set(commandId, {
+        intent,
+        authorityEpoch,
+        identity: lane.identity,
+        mutation: laneMutation(commandId, intent, lane.baseline.value),
+        unknownOutcome: false,
+        timer: null,
+        release,
+      });
+      sweep();
+      republish();
+      return true;
+    },
+    carriedProof: (commandId) => evidence.carriedProof(commandId),
     followCommands(commands) {
       evidence.followCommands(commands);
       const byId = new Map(

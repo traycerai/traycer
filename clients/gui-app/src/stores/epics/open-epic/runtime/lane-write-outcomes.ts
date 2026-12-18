@@ -59,6 +59,12 @@
  * checks once more as the request goes out. What was heard of an artifact is
  * forgotten when a write naming it is admitted, since nothing was heard of it
  * while no write named it, and until main's answer arrives nothing decides.
+ *
+ * A write carried unsent from a replaced pool session keeps its intent, the
+ * evidence it was made on, as it was. It executes under the authority this
+ * session bound it to as it was adopted, and "its authority" above means that
+ * one: the session it came from answered under another, and nothing heard
+ * there is heard here.
  */
 import type {
   CommandQueue,
@@ -127,6 +133,21 @@ export interface LaneWriteOutcomes {
    * after the admission.
    */
   admit(command: CommandRecord<EpicWriteCommandIntent>): boolean;
+  /**
+   * A lane write carried unsent from a replaced pool session: it executes
+   * under `authorityEpoch`, the authority this session bound it to, for every
+   * judgement, guard and reply, never under the one it was made on, which
+   * its intent keeps. Nothing heard before is judged against it.
+   */
+  adopt(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    authorityEpoch: string,
+  ): void;
+  /**
+   * The authority a lane write executes under: its own, or the one this
+   * session bound it to when it was carried here. `null` for any other write.
+   */
+  authorityOf(command: CommandRecord<EpicWriteCommandIntent>): string | null;
   /** The command's current attempt went to main. */
   sent(command: CommandRecord<EpicWriteCommandIntent>): void;
   /**
@@ -301,6 +322,8 @@ export function createLaneWriteOutcomes(
    * artifact it was made on, as main judged that same sighting.
    */
   const ownAtReply = new Map<string, number>();
+  /** Each carried write's authority in this session, by its command. */
+  const bindings = new Map<string, string>();
   // The queue judges a path when it is asked, so an ending veto owes nothing.
   const moveVetoes = createMoveVetoes(environment.scheduler, null);
   const chainTimers = new Map<string, RuntimeTimer>();
@@ -381,7 +404,7 @@ export function createLaneWriteOutcomes(
       if (command.state !== "pending" && command.state !== "committed") {
         continue;
       }
-      if (command.intent.lane.authorityEpoch !== authorityEpoch) continue;
+      if (authorityOf(command) !== authorityEpoch) continue;
       const key = chainKeyOf(command);
       byChain.set(key, [...(byChain.get(key) ?? []), command]);
     }
@@ -538,7 +561,7 @@ export function createLaneWriteOutcomes(
     command: AdmittedCommand,
     link: LaneChainLink,
   ): boolean {
-    const { authorityEpoch } = command.intent.lane;
+    const authorityEpoch = authorityOf(command);
     for (const earlier of queue.list()) {
       if (earlier.commandId === command.commandId) break;
       if (
@@ -546,13 +569,20 @@ export function createLaneWriteOutcomes(
         earlier.state === "pending" &&
         earlier.intent.kind === "reparent-artifact" &&
         earlier.intent.artifactId === link.artifactId &&
-        earlier.intent.lane.authorityEpoch === authorityEpoch &&
+        authorityOf(earlier) === authorityEpoch &&
         earlier.intent.parentId !== link.parentId
       ) {
         return true;
       }
     }
     return moveVetoes.conflicts(authorityEpoch, link);
+  }
+
+  /** The authority the write executes under; see `LaneWriteOutcomes.adopt`. */
+  function authorityOf(command: AdmittedCommand): string {
+    return (
+      bindings.get(command.commandId) ?? command.intent.lane.authorityEpoch
+    );
   }
 
   /** Whether the write was made on `identity`, or on no artifact known. */
@@ -646,7 +676,7 @@ export function createLaneWriteOutcomes(
       const mark = marks.get(commandId);
       moveVetoes.take(commandId, {
         artifactId: intent.artifactId,
-        authorityEpoch: intent.lane.authorityEpoch,
+        authorityEpoch: authorityOf(command),
         identity: intent.lane.identity,
         parentId: intent.parentId,
         observedThrough:
@@ -688,10 +718,7 @@ export function createLaneWriteOutcomes(
   /** Every chain still judged, on whichever authority it was admitted under. */
   function everyChain(): AdmittedCommand[][] {
     const authorities = new Set(
-      queue
-        .list()
-        .filter(isAdmitted)
-        .map((command) => command.intent.lane.authorityEpoch),
+      queue.list().filter(isAdmitted).map(authorityOf),
     );
     return [...authorities].flatMap((authorityEpoch) => [
       ...chainsOn(authorityEpoch).values(),
@@ -749,8 +776,7 @@ export function createLaneWriteOutcomes(
     const timer = environment.scheduler.schedule(LANE_WRITE_SETTLE_MS, () => {
       chainTimers.delete(tail.commandId);
       if (disposed) return;
-      const current =
-        chainsOn(tail.intent.lane.authorityEpoch).get(chainKeyOf(tail)) ?? [];
+      const current = chainsOn(authorityOf(tail)).get(chainKeyOf(tail)) ?? [];
       if (
         current.at(-1)?.commandId !== tail.commandId ||
         current.some((command) => command.state !== "committed")
@@ -790,10 +816,15 @@ export function createLaneWriteOutcomes(
         expiries.delete(commandId);
       }
     }
-    for (const commandId of [...finished, ...ownAtReply.keys()]) {
+    for (const commandId of [
+      ...finished,
+      ...ownAtReply.keys(),
+      ...bindings.keys(),
+    ]) {
       if (!listed.has(commandId)) {
         finished.delete(commandId);
         ownAtReply.delete(commandId);
+        bindings.delete(commandId);
       }
     }
   }
@@ -878,6 +909,13 @@ export function createLaneWriteOutcomes(
       for (const artifactId of namedBy(command)) heard.delete(artifactId);
       return true;
     },
+    adopt(command, authorityEpoch) {
+      if (!isAdmitted(command)) return;
+      bindings.set(command.commandId, authorityEpoch);
+      for (const artifactId of namedBy(command)) heard.delete(artifactId);
+    },
+    authorityOf: (command) =>
+      isAdmitted(command) ? authorityOf(command) : null,
     sent(command) {
       if (isAdmitted(command)) {
         sentAttempts.set(command.commandId, command.attempts);
@@ -887,7 +925,11 @@ export function createLaneWriteOutcomes(
       if (!isAdmitted(command)) return;
       if (
         sighting?.attempt === command.attempts &&
-        sightingShowsOwnArtifact(sighting, command.intent.lane)
+        sightingShowsOwnArtifact(
+          sighting,
+          authorityOf(command),
+          command.intent.lane.identity,
+        )
       ) {
         ownAtReply.set(command.commandId, command.attempts);
       } else {

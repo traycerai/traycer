@@ -114,21 +114,24 @@ export interface LaneWriteAdmission {
 }
 
 /**
- * Whether main's pin showed the write's own artifact live, under the
- * write's authority and a current record mode, as the host's reply came back.
- * Only then does a replacement seen later read as coming after the request
- * landed; a missing or mismatched sighting never does.
+ * Whether main's pin showed the write's own artifact (`identity`) live, under
+ * the authority the write executes on and a current record mode, as the
+ * host's reply came back. Only then does a replacement seen later read as
+ * coming after the request landed; a missing or mismatched sighting never
+ * does. `authorityEpoch` is the write's own, or for a write carried to a
+ * replacement pool session, the one that session bound it to.
  */
 export function sightingShowsOwnArtifact(
   sighting: LaneReplySighting,
-  lane: LaneWriteAdmission,
+  authorityEpoch: string,
+  identity: LaneArtifactIdentity | null,
 ): boolean {
   const { heardUnder, answer } = sighting;
   return (
-    lane.identity !== null &&
-    heardUnder?.authorityEpoch === lane.authorityEpoch &&
+    identity !== null &&
+    heardUnder?.authorityEpoch === authorityEpoch &&
     answer.state === "live" &&
-    sameLaneIdentity(answer.identity, lane.identity)
+    sameLaneIdentity(answer.identity, identity)
   );
 }
 
@@ -181,6 +184,51 @@ export function isLaneWriteIntent(
     intent.kind === "rename-artifact" ||
     intent.kind === "update-artifact-status" ||
     intent.kind === "reparent-artifact"
+  );
+}
+
+/**
+ * A lane write's enqueue evidence where it is complete enough to carry to a
+ * replacement pool session: the artifact it was made on and the field's value
+ * there, and for a move its destination path. `null` for any other write,
+ * which a replacement abandons.
+ */
+export function carriedLaneAdmission(
+  intent: EpicWriteCommandIntent,
+): LaneWriteAdmission | null {
+  if (!isLaneWriteIntent(intent) || intent.lane === undefined) return null;
+  const { lane } = intent;
+  return lane.baseline !== null &&
+    lane.identity !== null &&
+    (intent.kind !== "reparent-artifact" || lane.destinationChain !== null)
+    ? lane
+    : null;
+}
+
+/**
+ * Whether `earlier`, a write ahead of a carried lane write in the queue, can
+ * change what that write is checked against: the same field of its artifact,
+ * or for a move, a move of its own artifact or of a link of its destination
+ * path, or a deletion of any of them.
+ */
+export function laneWriteTouches(
+  earlier: EpicWriteCommandIntent,
+  later: LaneWriteIntent,
+  lane: LaneWriteAdmission,
+): boolean {
+  if (earlier.kind === "update-epic-title") return false;
+  if (earlier.kind === later.kind && earlier.artifactId === later.artifactId) {
+    return true;
+  }
+  const named = [
+    later.artifactId,
+    ...(lane.destinationChain ?? []).map((link) => link.artifactId),
+  ];
+  return (
+    (earlier.kind === "delete-artifact" ||
+      (earlier.kind === "reparent-artifact" &&
+        later.kind === "reparent-artifact")) &&
+    named.includes(earlier.artifactId)
   );
 }
 

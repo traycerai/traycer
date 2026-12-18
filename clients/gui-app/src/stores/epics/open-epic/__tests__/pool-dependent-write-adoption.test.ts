@@ -294,6 +294,7 @@ it("checks dependent prefix membership and ordering through the worker bridge", 
           expectedEntityVersion: command.expectedEntityVersion,
         },
         baseline: proof.baseline,
+        laneAuthority: null,
       };
     };
     const first = candidate(firstId);
