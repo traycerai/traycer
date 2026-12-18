@@ -6,6 +6,7 @@ import {
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
+import { NODE_DELETED_STOPPED_LINE } from "@/lib/sandboxes/sandbox-strings";
 import {
   sandboxCardActions,
   sandboxFrozenLine,
@@ -252,6 +253,17 @@ describe("sandboxStateLine", () => {
     ).toBe(
       "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.",
     );
+  });
+
+  it("heads a stopped row whose node was deleted with its own line", () => {
+    const summary = summaryOf({
+      state: "stopped",
+      failureCode: "node-deleted",
+    });
+
+    expect(
+      sandboxHeaderFailureLine({ state: "stopped", frozen: false, summary }),
+    ).toBe(NODE_DELETED_STOPPED_LINE);
   });
 
   it("names the support reference of a start that did not finish on a stopped row", () => {
