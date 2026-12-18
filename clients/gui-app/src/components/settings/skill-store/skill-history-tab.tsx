@@ -42,6 +42,12 @@ export function SkillHistoryTab(props: {
   readonly canRestore: boolean;
   readonly openedAt: string | null;
   readonly onClose: () => void;
+  /**
+   * What turns a dialog showing Traycer's own to the owner's copy once a
+   * restore here makes it a change of its own; null where the dialog shows
+   * the copy already.
+   */
+  readonly onRestoredChange: ((version: string) => void) | null;
 }): ReactNode {
   const { skill } = props;
   const changeable = changeableSkill(skill);
@@ -61,6 +67,7 @@ export function SkillHistoryTab(props: {
               available: props.canRestore,
               onRestored: (restored) => {
                 if (skill.builtIn?.settled === restored) props.onClose();
+                else props.onRestoredChange?.(restored);
               },
             }
       }

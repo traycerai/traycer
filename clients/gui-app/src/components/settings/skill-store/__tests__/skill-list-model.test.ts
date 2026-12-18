@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
   deletedSkillsSchema,
   skillListSchema,
@@ -217,6 +218,8 @@ describe("what a pick's list holds", () => {
     taskId: RELEASE_TASK_ID,
     chatId: "chat-ops",
     name: "Ops bot",
+    appearance: null,
+    taskName: null,
     environment: TEAM_ENVIRONMENT,
   };
 
@@ -332,6 +335,39 @@ describe("what pressing a sub-heading picks", () => {
       "Task · A task": null,
       "Bot · A bot": null,
       "Bot · Old bot": null,
+    });
+  });
+
+  it("carries a bot's saved look into the pick its sub-heading makes, and none where the server sent none", () => {
+    const savedLook: ChatAppearance = {
+      mark: { kind: "mascot", shape: "cat" },
+      color: "#e5484d",
+    };
+    const list = listFor(TEAM_PICK, [
+      skillOn(TEAM_OWNER, "styled-skill", [
+        { ...RELEASE_BOT, appearance: savedLook },
+      ]),
+      skillOn(TEAM_OWNER, "plain-skill", [
+        {
+          kind: "bot",
+          taskId: RELEASE_TASK_ID,
+          chatId: "chat-docs",
+          name: "Docs bot",
+        },
+      ]),
+    ]);
+
+    expect(picksBy(list.inside)).toEqual({
+      "Bot · Docs bot": {
+        kind: "bot",
+        taskId: RELEASE_TASK_ID,
+        chatId: "chat-docs",
+        name: "Docs bot",
+        appearance: null,
+        taskName: null,
+        environment: TEAM_ENVIRONMENT,
+      },
+      "Bot · Release bot": { ...RELEASE_BOT_PICK, appearance: savedLook },
     });
   });
 

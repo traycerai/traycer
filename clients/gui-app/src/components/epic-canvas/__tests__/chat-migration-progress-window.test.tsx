@@ -76,7 +76,7 @@ async function deliver(overrides: Partial<ResultFrame>): Promise<void> {
     outcome: "updating",
     reason: null,
     kindlessAreUpdating: true,
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [],
     setAsideChatIds: [],
     hasBinaryPayload: false,

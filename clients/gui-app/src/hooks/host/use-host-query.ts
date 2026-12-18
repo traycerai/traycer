@@ -801,6 +801,13 @@ export interface UseHostMutationOptions<
    * way to have a command applied twice under one name.
    */
   readonly idempotencyKey?: (variables: TVariables) => string | null;
+  /** Keep a refused write pending on its original press, before any settlement. */
+  readonly sendPending?: (
+    client: HostRequester<Registry>,
+    request: RequestOfMethod<Registry, Method>,
+    send: () => Promise<ResponseOfMethod<Registry, Method>>,
+    signal: AbortSignal | undefined,
+  ) => Promise<ResponseOfMethod<Registry, Method>>;
   /**
    * Substitutes the response the rest of the mutation sees, with the ability to
    * SEND AGAIN first.
@@ -1098,23 +1105,32 @@ function dispatchOnPress<
             });
     const send = (): Promise<ResponseOfMethod<Registry, Method>> =>
       sendOnPress(write, args.method, null, mappedDispatch);
-    const dispatched =
-      settings === null
-        ? await send()
-        : await sendFollowedSave(
-            pendingOnPress(
-              write,
-              await settings.follow.follow(params, client, settings.origin),
-            ),
+    let dispatched: ResponseOfMethod<Registry, Method>;
+    if (settings !== null) {
+      dispatched = await sendFollowedSave(
+        pendingOnPress(
+          write,
+          await settings.follow.follow(params, client, settings.origin),
+        ),
+        send,
+        (saved) =>
+          settings.follow.answerSaved({
+            request: params,
+            client,
+            saved,
             send,
-            (saved) =>
-              settings.follow.answerSaved({
-                request: params,
-                client,
-                saved,
-                send,
-              }),
-          );
+          }),
+      );
+    } else if (args.sendPending !== undefined) {
+      dispatched = await args.sendPending(
+        client,
+        params,
+        send,
+        args.signalFor?.(variables),
+      );
+    } else {
+      dispatched = await send();
+    }
     // Between the dispatch and `onResponse`, so a substituted response is
     // what every arm below sees - including the caller's `onSuccess` and
     // whatever `mutateAsync` resolves with.

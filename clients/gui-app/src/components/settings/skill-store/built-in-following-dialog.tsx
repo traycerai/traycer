@@ -55,6 +55,8 @@ type BuiltInFollowingDialogProps = {
   readonly onClose: () => void;
   readonly onRemoved: () => void;
   readonly onReview: (change: WaitingChange) => void;
+  /** A restore in History made the owner's copy a change of its own. */
+  readonly onRestoredChange: (version: string) => void;
 };
 
 export function BuiltInFollowingDialog(
@@ -224,6 +226,7 @@ function followingHistory(
       canRestore={canRestore}
       openedAt={props.historyAt}
       onClose={props.onClose}
+      onRestoredChange={props.onRestoredChange}
     />
   );
 }

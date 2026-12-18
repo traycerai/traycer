@@ -29,22 +29,9 @@ import {
   epicCreateChatUpgradeV16ToV17,
   epicCreateChatUpgradeV17ToV18,
   epicCreateChatUpgradeV15ToV16,
-  epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
-  epicUpdateChatRunSettingsUpgradeV11ToV12,
-  epicUpdateChatRunSettingsUpgradeV12ToV13,
-  epicGetChatRunSettingsV41,
   epicGetChatRunSettingsV42,
-  epicGetChatRunSettingsUpgradeV40ToV41,
-  epicGetChatRunSettingsUpgradeV41ToV42,
-  epicGetChatRunSettingsDowngradeV42ToV10,
-  epicGetChatRunSettingsDowngradeV42ToV20,
-  epicGetChatRunSettingsDowngradeV42ToV30,
-  epicGetChatRunSettingsBatchV21,
   epicGetChatRunSettingsBatchV22,
-  epicGetChatRunSettingsBatchUpgradeV20ToV21,
-  epicGetChatRunSettingsBatchUpgradeV21ToV22,
-  epicGetChatRunSettingsBatchDowngradeV22ToV10,
 } from "./epic/contracts";
 import {
   chatSubscribeV141,
@@ -932,17 +919,7 @@ import {
   epicEditCommentV11,
   epicEditCommentUpgradeV10ToV11,
   epicFinishArtifactImageV10,
-  epicGetTaskContextsV10,
-  epicGetTaskContextsV11,
-  epicGetTaskContextsV12,
-  epicGetTaskContextsV13,
-  epicGetTaskContextsV14,
   epicGetTaskContextsV15,
-  epicGetTaskContextsUpgradeV10ToV11,
-  epicGetTaskContextsUpgradeV11ToV12,
-  epicGetTaskContextsUpgradeV12ToV13,
-  epicGetTaskContextsUpgradeV13ToV14,
-  epicGetTaskContextsUpgradeV14ToV15,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -964,19 +941,6 @@ import {
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
-  epicGetChatRunSettingsDowngradeV20ToV10,
-  epicGetChatRunSettingsDowngradeV30ToV10,
-  epicGetChatRunSettingsDowngradeV30ToV20,
-  epicGetChatRunSettingsUpgradeV10ToV20,
-  epicGetChatRunSettingsUpgradeV20ToV30,
-  epicGetChatRunSettingsV10,
-  epicGetChatRunSettingsV20,
-  epicGetChatRunSettingsV30,
-  epicGetChatRunSettingsV40,
-  epicGetChatRunSettingsUpgradeV30ToV40,
-  epicGetChatRunSettingsBatchV10,
-  epicGetChatRunSettingsBatchV20,
-  epicGetChatRunSettingsBatchUpgradeV10ToV20,
   epicListChatPublicationTargetsV10,
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV13,
@@ -999,29 +963,7 @@ import {
   epicReadCloudChatPayloadV10,
   epicResolveCloudChatHeadV12,
   epicGetChatTitleV10,
-  epicListTasksV10,
-  epicListTasksV11,
-  epicListTasksV12,
-  epicListTasksV13,
-  epicListTasksV14,
-  epicListTasksV15,
-  epicListTasksV16,
-  epicListTasksV17,
-  epicListTasksV18,
-  epicListTasksV19,
-  epicListTasksV110,
   epicListTasksV111,
-  epicListTasksUpgradeV110ToV111,
-  epicListTasksUpgradeV10ToV11,
-  epicListTasksUpgradeV11ToV12,
-  epicListTasksUpgradeV12ToV13,
-  epicListTasksUpgradeV13ToV14,
-  epicListTasksUpgradeV14ToV15,
-  epicListTasksUpgradeV15ToV16,
-  epicListTasksUpgradeV16ToV17,
-  epicListTasksUpgradeV17ToV18,
-  epicListTasksUpgradeV18ToV19,
-  epicListTasksUpgradeV19ToV110,
   epicMentionArtifactsV10,
   epicMentionEpicsV10,
   epicMentionReviewsV10,
@@ -1034,9 +976,6 @@ import {
   epicRenameArtifactV10,
   epicRenameChatV10,
   epicUpdateChatProfileV10,
-  epicUpdateChatRunSettingsUpgradeV10ToV11,
-  epicUpdateChatRunSettingsV10,
-  epicUpdateChatRunSettingsV11,
   epicReparentArtifactV10,
   epicReparentChatV10,
   epicReplyToCommentThreadV10,
@@ -9519,57 +9458,9 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
     1: {
       latestMinor: 11,
       versions: {
-        0: {
-          contract: epicListTasksV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicListTasksV11,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV10ToV11,
-        },
-        2: {
-          contract: epicListTasksV12,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV11ToV12,
-        },
-        3: {
-          contract: epicListTasksV13,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV12ToV13,
-        },
-        4: {
-          contract: epicListTasksV14,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV13ToV14,
-        },
-        5: {
-          contract: epicListTasksV15,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV14ToV15,
-        },
-        6: {
-          contract: epicListTasksV16,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV15ToV16,
-          // `pending` is emitted only when this negotiated 1.6 request carries
-          // `localFirstPhase: "initial"`; lower-minor contracts strip that
-          // directive and therefore retain their released response values.
-          responseGrowthProjectionGated: true,
-        },
-        7: {
-          contract: epicListTasksV17,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV16ToV17,
-        },
-        8: {
-          contract: epicListTasksV18,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV17ToV18,
-        },
-        9: {
-          contract: epicListTasksV19,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV18ToV19,
-        },
-        10: {
-          contract: epicListTasksV110,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV19ToV110,
-        },
         11: {
           contract: epicListTasksV111,
-          upgradeFromPreviousVersion: epicListTasksUpgradeV110ToV111,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -9611,7 +9502,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       // released enum, so a `@1.0` peer's frozen response schema strips it at
       // parse time and the minor needs no `responseGrowthProjectionGated`.
       // The host still gates emission on the negotiated minor rather than
-      // trusting the strip - same discipline as `epic.listTasks@1.5`.
+      // trusting the strip.
       latestMinor: 1,
       versions: {
         0: {
@@ -9645,37 +9536,11 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   // E_HOST_UNSUPPORTED for this call only and degrade to cache-only titles.
   "epic.getTaskContexts": {
     1: {
-      // @1.1's new row-union values are projection-gated in host dispatch:
-      // a v1.0 caller receives its released nullable rows, never a union arm.
-      // @1.3's local-home list, @1.4's activity map and @1.5's kind map are
-      // siblings; older peers' frozen response schemas strip these optional
-      // keys.
       latestMinor: 5,
       versions: {
-        0: {
-          contract: epicGetTaskContextsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicGetTaskContextsV11,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
-        },
-        2: {
-          contract: epicGetTaskContextsV12,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV11ToV12,
-        },
-        3: {
-          contract: epicGetTaskContextsV13,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV12ToV13,
-        },
-        4: {
-          contract: epicGetTaskContextsV14,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV13ToV14,
-        },
         5: {
           contract: epicGetTaskContextsV15,
-          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV14ToV15,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -10247,25 +10112,9 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
     1: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: epicUpdateChatRunSettingsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        // v1.1: wire-strict settings tuple - a subset-field patch fails
-        // validation at the canonical minor instead of silently null-
-        // clobbering omitted fields. Profile-only changes belong on
-        // `epic.updateChatProfile`.
-        1: {
-          contract: epicUpdateChatRunSettingsV11,
-          upgradeFromPreviousVersion: epicUpdateChatRunSettingsUpgradeV10ToV11,
-        },
-        2: {
-          contract: epicUpdateChatRunSettingsV12,
-          upgradeFromPreviousVersion: epicUpdateChatRunSettingsUpgradeV11ToV12,
-        },
         3: {
           contract: epicUpdateChatRunSettingsV13,
-          upgradeFromPreviousVersion: epicUpdateChatRunSettingsUpgradeV12ToV13,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11725,68 +11574,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // talking to a host without it renders the harness mark alone, which is what
   // that host's client already showed.
   "epic.getChatRunSettings": {
-    1: {
-      latestMinor: 0,
+    4: {
+      latestMinor: 2,
       versions: {
-        0: {
-          contract: epicGetChatRunSettingsV10,
+        2: {
+          contract: epicGetChatRunSettingsV42,
           upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
-    },
-    // Major 2 carries the post-v1.2.0 harness ids. v1.0 is frozen at the id set
-    // those tags shipped: its response embeds the PERSISTED harness enum, so it
-    // absorbed every new id silently until the tag-based gate caught it.
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicGetChatRunSettingsV20,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV10ToV20,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: epicGetChatRunSettingsDowngradeV20ToV10,
-      },
-    },
-    // Major 3 carries the post-1.3.0 harness ids. v2.0 is frozen at the set
-    // those tags shipped: it was opened to carry what v1.0 froze off and then
-    // bound the live PERSISTED enum, so the next id reached it the same way.
-    3: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicGetChatRunSettingsV30,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV20ToV30,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: epicGetChatRunSettingsDowngradeV30ToV10,
-        2: epicGetChatRunSettingsDowngradeV30ToV20,
-      },
-    },
-    4: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: epicGetChatRunSettingsV40,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV30ToV40,
-        },
-        1: {
-          contract: epicGetChatRunSettingsV41,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV40ToV41,
-        },
-        2: {
-          contract: epicGetChatRunSettingsV42,
-          upgradeFromPreviousVersion: epicGetChatRunSettingsUpgradeV41ToV42,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: epicGetChatRunSettingsDowngradeV42ToV10,
-        2: epicGetChatRunSettingsDowngradeV42ToV20,
-        3: epicGetChatRunSettingsDowngradeV42ToV30,
-      },
     },
     degrade: { kind: "unsupported" },
   },
@@ -11795,38 +11591,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // an old host answers `E_HOST_UNSUPPORTED` and the client falls back to
   // N singles of `epic.getChatRunSettings`.
   "epic.getChatRunSettingsBatch": {
-    1: {
-      latestMinor: 0,
+    2: {
+      latestMinor: 2,
       versions: {
-        0: {
-          contract: epicGetChatRunSettingsBatchV10,
+        2: {
+          contract: epicGetChatRunSettingsBatchV22,
           upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: epicGetChatRunSettingsBatchV20,
-          upgradeFromPreviousVersion:
-            epicGetChatRunSettingsBatchUpgradeV10ToV20,
-        },
-        1: {
-          contract: epicGetChatRunSettingsBatchV21,
-          upgradeFromPreviousVersion:
-            epicGetChatRunSettingsBatchUpgradeV20ToV21,
-        },
-        2: {
-          contract: epicGetChatRunSettingsBatchV22,
-          upgradeFromPreviousVersion:
-            epicGetChatRunSettingsBatchUpgradeV21ToV22,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: epicGetChatRunSettingsBatchDowngradeV22ToV10,
-      },
     },
     degrade: { kind: "unsupported" },
   },

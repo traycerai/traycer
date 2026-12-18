@@ -322,7 +322,7 @@ function setAside(chatIds: ReadonlyArray<string>): void {
           outcome: "done",
           reason: null,
           kindlessAreUpdating: false,
-          exemptChatIds: [],
+          chatCreateReadiness: "ready",
           uncheckedChatIds: [],
           setAsideChatIds: chatIds.map((chatId) => ({
             ownerUserId: ME,

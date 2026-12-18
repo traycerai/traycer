@@ -20,6 +20,10 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { Toaster } from "@/components/ui/sonner";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -58,13 +62,12 @@ import "@/index.css";
  * catalog the composer sends with is seeded. The host serves Try again and
  * reporting is available. The tile decides for itself what a reason closes.
  *
- * `window.__migrationComposer` is the driver: `giveReason` writes the task's
- * migration result naming the chat, `endReason` the result that leaves it open, and `sent`
- * lists the frames sent to the chat's stream. The chat has no stated kind and
- * is open at load, because the task's result names it exempt; a reason
- * replaces that result, and `endReason` puts it back.
- * `browser-tests/chat-migration-composer.spec.ts` types into it and takes the
- * pictures of its screens.
+ * `window.__migrationComposer` is the driver: the chat starts with no stated
+ * kind and noted as created here so it is open at load; `giveReason` drops
+ * that note and writes the task's migration result naming the kindless chat,
+ * `endReason` labels it a bot with no reason, and `sent` lists the frames sent
+ * to the chat's stream. `browser-tests/chat-migration-composer.spec.ts` types
+ * into it and takes the pictures of its screens.
  */
 
 type Reason = "updating" | "unchecked" | "set-aside";
@@ -306,15 +309,11 @@ const NO_REASON: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
-
-// The result that leaves the chat open: it names the chat exempt, so a chat
-// with no stated kind takes a person's message. A reason REPLACES it.
-const OPEN: Partial<ChatMigrationResult> = { exemptChatIds: NAMED };
 
 const REASONS: Readonly<Record<Reason, Partial<ChatMigrationResult>>> = {
   updating: { kindlessAreUpdating: true },
@@ -327,6 +326,7 @@ const REASONS: Readonly<Record<Reason, Partial<ChatMigrationResult>>> = {
 };
 
 let seq = 0;
+let revision = 0;
 
 function setResult(result: Partial<ChatMigrationResult>): void {
   seq += 1;
@@ -340,9 +340,8 @@ function setResult(result: Partial<ChatMigrationResult>): void {
   });
 }
 
-// The chat as the task lists it, on the status lane's host. With no stated
-// kind and no migration result it carries no reason.
-function listChat(chatKind: "agent" | null, revision: number): void {
+function listChat(chatKind: "bot" | "agent" | null): void {
+  revision += 1;
   SESSION.store.getState().applyChatRecords(
     [
       {
@@ -370,8 +369,15 @@ function listChat(chatKind: "agent" | null, revision: number): void {
     null,
   );
 }
-listChat(null, 1);
-setResult(OPEN);
+
+function endReason(): void {
+  listChat("bot");
+  setResult({});
+}
+
+listChat(null);
+noteChatCreatedHere(CHAT_ID);
+setResult({});
 
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.retryChatMigration": { major: 1, minor: 0 },
@@ -385,6 +391,7 @@ function askQuestion(): void {
 }
 
 function giveReason(reason: Reason): void {
+  forgetChatCreatedHere(CHAT_ID);
   setResult(REASONS[reason]);
 }
 
@@ -535,9 +542,9 @@ createRoot(container).render(<RouterProvider router={router} />);
 window.__migrationComposer = {
   ready: true,
   giveReason,
-  endReason: () => setResult(OPEN),
+  endReason,
   sent: () => [...sentFrames],
   askQuestion,
-  labelAgent: () => listChat("agent", 2),
+  labelAgent: () => listChat("agent"),
   setDarkTheme: () => useSettingsStore.getState().setTheme("dark"),
 };

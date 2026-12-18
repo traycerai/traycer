@@ -96,7 +96,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -246,18 +246,6 @@ describe("the hover card of an open task", () => {
 describe("the hover card of an open task, under a bot with no stated kind that a person may write to", () => {
   afterEach(() => {
     forgetChatCreatedHere("bot-1");
-  });
-
-  it("offers New thread under a chat the lane names exempt", () => {
-    openTaskWithKindlessBot();
-    renderCard(OPEN_TASK);
-
-    setResult({
-      kindlessAreUpdating: true,
-      exemptChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }],
-    });
-
-    expect(offersNewThread()).toBe(true);
   });
 
   it("offers New thread under a chat this window made", () => {

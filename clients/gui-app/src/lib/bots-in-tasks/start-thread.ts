@@ -440,8 +440,7 @@ function showTaskUpdatingToast(
   taskUpdatingToastWatches.set(
     id,
     handle.store.subscribe((state) => {
-      const outcome = state.chatMigration.result?.outcome;
-      if (outcome !== "done" && outcome !== "updating") return;
+      if (state.chatMigration.result?.chatCreateReadiness !== "ready") return;
       stopWatching();
       toast.dismiss(id);
     }),

@@ -76,6 +76,14 @@ export const READ_SKILL_FAILED = "Couldn't read this skill.";
 
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
 
+export function resetTitle(name: string): string {
+  return `Reset ${name}?`;
+}
+
+/** Reset replaces the environment's text, so it asks once, as Remove does. */
+export const RESET_DESCRIPTION =
+  "Agents use Traycer's own again. The earlier version stays in History.";
+
 export function removeTitle(name: string): string {
   return `Remove ${name}?`;
 }

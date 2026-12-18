@@ -16,6 +16,7 @@ import {
   type SettingsSegmentedOption,
 } from "@/components/settings/controls/settings-segmented-control";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -37,6 +38,7 @@ import {
 import { useSkillsWaitingCounts } from "@/hooks/skill-store/use-skills-waiting-counts";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import {
   skillsPickKey,
   skillsPickName,
@@ -112,13 +114,7 @@ export function SkillsPicker(props: {
           variant="outline"
           className="max-w-full min-w-0 self-start"
         >
-          <PickIcon pick={props.pick} />
-          <span className="truncate">{skillsPickName(props.pick)}</span>
-          {props.pick.kind === "environment" ? null : (
-            <span className="truncate font-normal text-muted-foreground">
-              {props.pick.environment.name}
-            </span>
-          )}
+          <PickedPlace pick={props.pick} />
           <ChevronDown
             aria-hidden
             data-icon="inline-end"
@@ -331,17 +327,120 @@ function PlaceRow(props: {
       onClick={props.onPick}
       className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
     >
-      <PickIcon pick={row} />
-      <span className="min-w-0 flex-1 truncate">{skillsPickName(row)}</span>
-      {row.kind === "environment" ? (
-        <WaitingCount count={props.waiting} />
+      {row.kind === "bot" ? (
+        <BotMascot chatId={row.chatId} appearance={row.appearance} />
       ) : (
-        <span className="max-w-[40%] min-w-0 truncate text-ui-xs text-muted-foreground">
-          {row.environment.name}
-        </span>
+        <PickIcon pick={row} />
+      )}
+      {row.kind === "bot" && row.taskName !== null ? (
+        <BotPlaceLine
+          name={row.name}
+          taskName={row.taskName}
+          environmentName={row.environment.name}
+        />
+      ) : (
+        <>
+          <span className="min-w-0 flex-1 truncate">{skillsPickName(row)}</span>
+          {row.kind === "environment" ? (
+            <WaitingCount count={props.waiting} />
+          ) : (
+            <span className="max-w-[40%] min-w-0 truncate text-ui-xs text-muted-foreground">
+              {row.environment.name}
+            </span>
+          )}
+        </>
       )}
       {props.picked ? <Check aria-hidden className="size-4 shrink-0" /> : null}
     </button>
+  );
+}
+
+/**
+ * What the button says of the current pick. A bot is drawn as its row draws
+ * it, with its task where that is known, so two bots of one name stay told
+ * apart once one is picked.
+ */
+function PickedPlace(props: { readonly pick: SkillsPick }): ReactNode {
+  const { pick } = props;
+  if (pick.kind === "bot")
+    return (
+      <>
+        <BotMascot chatId={pick.chatId} appearance={pick.appearance} />
+        {pick.taskName === null ? (
+          <>
+            <span className="truncate">{pick.name}</span>
+            <PickEnvironment name={pick.environment.name} />
+          </>
+        ) : (
+          <span className="flex min-w-0">
+            <BotPlaceLine
+              name={pick.name}
+              taskName={pick.taskName}
+              environmentName={pick.environment.name}
+            />
+          </span>
+        )}
+      </>
+    );
+  return (
+    <>
+      <PickIcon pick={pick} />
+      <span className="truncate">{skillsPickName(pick)}</span>
+      {pick.kind === "environment" ? null : (
+        <PickEnvironment name={pick.environment.name} />
+      )}
+    </>
+  );
+}
+
+function PickEnvironment(props: { readonly name: string }): ReactNode {
+  return (
+    <span className="truncate font-normal text-muted-foreground">
+      {props.name}
+    </span>
+  );
+}
+
+/**
+ * A bot's name, then "<task> · <environment>" at the right, so two bots of one
+ * name in different tasks are told apart. The environment is the same for
+ * every bot of a team, so it gives way first, down to a 2rem sliver. The
+ * task's name is cut next, down to a sliver that keeps its ellipsis and its
+ * tooltip to hover, and the bot's name last.
+ */
+function BotPlaceLine(props: {
+  readonly name: string;
+  readonly taskName: string;
+  readonly environmentName: string;
+}): ReactNode {
+  const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
+    props.taskName,
+  );
+  return (
+    <span className="flex min-w-0 flex-1 items-center">
+      {/* Takes any room left over, so the task sits against its environment. */}
+      <span className="grid min-w-0 grow grid-cols-[minmax(0,max-content)_minmax(2rem,1fr)] items-center">
+        <span className="truncate pe-2.5">{props.name}</span>
+        <TooltipWrapper
+          label={isTruncated ? props.taskName : null}
+          side="top"
+          sideOffset={undefined}
+          align="end"
+        >
+          <span
+            ref={ref}
+            className="truncate text-right text-ui-xs font-normal text-muted-foreground"
+          >
+            {props.taskName}
+          </span>
+        </TooltipWrapper>
+      </span>
+      {/* Shrinks so much faster than the name and task that it reaches its
+          sliver before they lose a fraction of a pixel to an ellipsis. */}
+      <span className="min-w-8 shrink-1000000 truncate text-ui-xs font-normal text-muted-foreground">
+        &nbsp;·&nbsp;{props.environmentName}
+      </span>
+    </span>
   );
 }
 

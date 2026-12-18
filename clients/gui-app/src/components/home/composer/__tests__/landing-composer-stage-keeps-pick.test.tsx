@@ -2671,7 +2671,7 @@ describe("a staged Send Again uses the press deadline", () => {
     host.placementClient = account.client;
     recordNegotiatedHostManifest(account.hostId, {
       "epic.create": { major: 1, minor: 2 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
     });
 
     const ownerResult = Promise.withResolvers<HostOwnershipResult>();
@@ -2967,7 +2967,7 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
     });
     recordNegotiatedHostManifest(account.hostId, {
       "epic.create": { major: 1, minor: 2 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
     });
 
     // A desktop Send is confirmed under main's preference admission for the

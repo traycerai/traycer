@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { savedBotAppearanceSchema } from "./skills-pick";
 
 /**
  * The skill store's answers to a person, as the Skills settings page reads
@@ -9,14 +10,16 @@ import { z } from "zod";
 
 /**
  * The agent whose tool call made something: the task and chat it works in,
- * whether it is a bot or a bot's worker, the block in that chat where the call
- * sits, and the names of the agent, the bot above it and the task, each null
- * when this person cannot open it.
+ * whether it is a bot (or a bot's thread) or a bot's worker, the bot above it
+ * (a thread's or a worker's; null for a bot itself), the block in that chat
+ * where the call sits, and the names of the agent, the bot above it and the
+ * task, each null when this person cannot open it.
  */
 const savedByAgentSchema = z.object({
   taskId: z.string(),
   chatId: z.string(),
   kind: z.enum(["bot", "worker", "agent"]),
+  botChatId: z.string().nullable(),
   blockId: z.string(),
   name: z.string().nullable().default(null),
   botName: z.string().nullable().default(null),
@@ -24,10 +27,20 @@ const savedByAgentSchema = z.object({
 });
 export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
 
-/** Who asked for or made something. `bot.name` is null for a bot this person cannot open. */
+/**
+ * Who asked for or made something. `bot` is the bot that did, or the bot
+ * above the agent that did: its chat, null from a server from before it was
+ * sent, and its name and saved look, null for a bot this person cannot open.
+ */
 const authorSchema = z.object({
   person: z.string().nullable(),
-  bot: z.object({ name: z.string().nullable() }).nullable(),
+  bot: z
+    .object({
+      chatId: z.string().nullable().default(null),
+      name: z.string().nullable(),
+      appearance: savedBotAppearanceSchema,
+    })
+    .nullable(),
   /** Traycer's own text; `person` and `bot` are then null. A server that predates built-ins leaves it out. */
   traycer: z.boolean().default(false),
   /**
@@ -41,8 +54,8 @@ export type Author = z.infer<typeof authorSchema>;
 
 /**
  * One place a skill applies. `name` is null for a task or bot this person
- * cannot open. A bot names the task it is in; a server from before that
- * leaves it out, which reads as null.
+ * cannot open, as is a bot's saved look. A bot names the task it is in; a
+ * server from before that leaves it out, which reads as null.
  */
 const placeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("all_users") }),
@@ -58,6 +71,7 @@ const placeSchema = z.discriminatedUnion("kind", [
     chatId: z.string(),
     taskId: z.string().nullable().default(null),
     name: z.string().nullable(),
+    appearance: savedBotAppearanceSchema,
   }),
 ]);
 export type SkillPlace = z.infer<typeof placeSchema>;

@@ -31,6 +31,7 @@
  * regenerating `released-method-names.ts`).
  */
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/client-identity";
 import { buildManifestFromRegistry } from "@traycer/protocol/framework/rpc-manifest";
 
 const version = process.argv[2];
@@ -52,5 +53,5 @@ const manifestLines = Object.keys(manifest)
   .join("\n");
 
 process.stdout.write(
-  `  {\n    version: ${JSON.stringify(version)},\n    manifest: {\n${manifestLines}\n    },\n  },\n`,
+  `  {\n    version: ${JSON.stringify(version)},\n    clientEpoch: ${String(CURRENT_CLIENT_COMPATIBILITY_EPOCH)},\n    manifest: {\n${manifestLines}\n    },\n  },\n`,
 );

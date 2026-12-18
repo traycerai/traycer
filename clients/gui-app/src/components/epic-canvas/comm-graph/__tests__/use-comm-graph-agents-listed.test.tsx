@@ -69,7 +69,7 @@ const VIEWER = "viewer-1";
 const TEAMMATE = "teammate-1";
 const ENVIRONMENT_OWNER = "env_team-sandbox-1";
 const BATCH = "epic.getChatRunSettingsBatch";
-const SERVED_VERSION = { major: 1, minor: 0 };
+const SERVED_VERSION = { major: 2, minor: 2 };
 const OPUS = "claude-opus-4-5";
 const HAIKU = "claude-haiku-4-5";
 const CODEX_MODEL = "gpt-5-codex";
@@ -714,7 +714,7 @@ describe("useCommGraphAgents model read", () => {
     });
     recordNegotiatedHostManifest(HOST_A, {
       [BATCH]: SERVED_VERSION,
-      "epic.updateChatRunSettings": { major: 1, minor: 2 },
+      "epic.updateChatRunSettings": { major: 1, minor: 3 },
     });
     installBinding();
     await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);

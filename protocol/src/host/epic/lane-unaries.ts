@@ -74,8 +74,7 @@ export type GetWorkspaceContextRequest = z.infer<
  * `earlyMeta` frame on `epic.subscribe@1.0`-`@1.3`, so growing it grows four
  * released lines at once. Keeping it as one named field means the day this read
  * needs a field the monolith never carried, `@1.1` adds a SIBLING key here and
- * leaves the shared shape alone - the `chatRunSettingsSchemaV10` discipline,
- * applied before rather than after the incident.
+ * leaves the shared shape alone.
  */
 export const getWorkspaceContextResponseSchema = lazySchema(() =>
   z.object({

@@ -66,7 +66,6 @@ export interface HistoryTaskControlsProps {
   readonly search: HistorySearchState;
   readonly onSearchChange: (patch: HistorySearchPatch) => void;
   readonly facets: HistoryFacets | undefined;
-  readonly chatHostFilterSupported: boolean;
   readonly refresh: PanelRefreshControls;
 }
 
@@ -105,7 +104,6 @@ export function HistoryTaskControls(
               search={props.search}
               onSearchChange={props.onSearchChange}
               facets={props.facets}
-              chatHostFilterSupported={props.chatHostFilterSupported}
             />
           </div>
           <div className="flex shrink-0 items-center gap-1">

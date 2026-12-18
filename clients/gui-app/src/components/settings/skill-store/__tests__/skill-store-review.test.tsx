@@ -242,6 +242,156 @@ describe("the review of a change", () => {
     ).toBeTruthy();
   });
 
+  describe("where the change would apply, in the header", () => {
+    /** The header beside the skill's name, where the byline and the reach chip stand. */
+    function headerOf(review: HTMLElement): HTMLElement {
+      const header = within(review).getByRole("heading", {
+        name: "notes",
+      }).parentElement;
+      if (header === null) throw new Error("the title stands in a header");
+      return header;
+    }
+
+    it.each([
+      {
+        title: "one bot",
+        places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
+        chip: "Only Scribe",
+      },
+      {
+        title: "the whole environment",
+        places: [{ kind: "environment" }],
+        chip: "All of Acme",
+      },
+    ] satisfies readonly {
+      readonly title: string;
+      readonly places: readonly Place[];
+      readonly chip: string;
+    }[])(
+      "shows a change for $title as $chip beside who asked",
+      async ({ places, chip }) => {
+        const shell = shellWaiting(
+          [waitingChange({ version: "w1", name: "notes", places })],
+          {},
+        );
+        mountSkillsPage(shell, "team", "admin");
+        const user = userEvent.setup();
+
+        const review = await openReview(user);
+
+        const header = headerOf(review);
+        expect(within(header).getByText(/^Change from Scribe/)).toBeTruthy();
+        expect(within(header).getByText(chip)).toBeTruthy();
+      },
+    );
+
+    it("shows no chip for a change that names no place", async () => {
+      const shell = shellWaiting(
+        [waitingChange({ version: "w1", name: "notes", places: [] })],
+        {},
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      const header = headerOf(review);
+      expect(within(header).getByText(/^Change from Scribe/)).toBeTruthy();
+      expect(
+        within(header).queryByText(/^(Only |All of |Everywhere)/),
+      ).toBeNull();
+    });
+
+    describe("of a request that takes a copy in use away", () => {
+      const SCRIBE: Place = {
+        kind: "bot",
+        chatId: "chat-scribe",
+        name: "Scribe",
+      };
+
+      /** The skill in use at Scribe alone, with a request filed for the whole environment. */
+      function inUseForScribe(
+        request: WaitingChange,
+        fields: Partial<ListedSkill>,
+      ): SkillStoreShell {
+        return shellWaiting([request], {
+          inUse: {
+            version: "v1",
+            name: "notes",
+            description: null,
+            places: [SCRIBE],
+            changedAt: TEN_MINUTES_AGO,
+          },
+          ...fields,
+        });
+      }
+
+      it.each([
+        {
+          title: "puts a built-in's own copy back to Traycer's text",
+          proposed: "Traycer's text.\n",
+          chip: "Only Scribe",
+        },
+        {
+          title: "changes a built-in's own copy to a text of its own",
+          proposed: "A text of our own.\n",
+          chip: "All of Acme",
+        },
+      ])(
+        "shows $chip for a request for the environment that $title",
+        async ({ proposed, chip }) => {
+          const shell = inUseForScribe(
+            waitingChange({
+              version: "w1",
+              name: "notes",
+              places: [{ kind: "environment" }],
+            }),
+            { builtIn: { name: "notes", settled: "traycer-v1" } },
+          );
+          shell.addVersion(
+            "traycer-v1",
+            { "SKILL.md": "Traycer's text.\n" },
+            { name: "notes" },
+          );
+          shell.addVersion("w1", { "SKILL.md": proposed }, { name: "notes" });
+          mountSkillsPage(shell, "team", "admin");
+          const user = userEvent.setup();
+
+          const review = await openReview(user);
+
+          const header = headerOf(review);
+          expect(await within(header).findByText(chip)).toBeTruthy();
+          expect(
+            within(header).queryAllByText(/^(Only |All of |Everywhere)/),
+          ).toHaveLength(1);
+        },
+      );
+
+      it("shows where the copy it removes applies for a request that deletes the skill", async () => {
+        const shell = inUseForScribe(
+          waitingChange({
+            version: "w1",
+            name: "notes",
+            gone: true,
+            places: [{ kind: "environment" }],
+          }),
+          {},
+        );
+        mountSkillsPage(shell, "team", "admin");
+        const user = userEvent.setup();
+
+        const review = await openReview(user);
+
+        const header = headerOf(review);
+        expect(await within(header).findByText("Only Scribe")).toBeTruthy();
+        expect(within(header).queryByText("All of Acme")).toBeNull();
+        expect(
+          await within(review).findByText("Removes this skill."),
+        ).toBeTruthy();
+      });
+    });
+  });
+
   it("offers the same view without a decision to anyone who does not review it, with the rename line and not the decision notes", async () => {
     const shell = shellWaiting(
       [waitingChange({ version: "w1", name: "renamed" })],

@@ -715,6 +715,9 @@ export interface EpicSessionController {
    * the window has one entry per epic.
    */
   readEpicHostId(epicId: string): string | null;
+  openStatusTransport(
+    hostId: string,
+  ): AttributableDurableStreamTransport | null;
   installEnvironment(
     environment: EpicSessionControllerEnvironment | null,
   ): void;
@@ -4038,6 +4041,7 @@ function createEpicSessionController(): EpicSessionController {
     },
     retry,
     openOnOriginalHost,
+    openStatusTransport: (hostId) => environment?.openTransport(hostId) ?? null,
     readEpicHostId: (epicId) => {
       const entry = entries.get(epicId);
       if (entry === undefined) return null;

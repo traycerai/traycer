@@ -1,7 +1,16 @@
 import "../../../../../__tests__/test-browser-apis";
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  NO_MARK,
+  OWN_LOOK,
+  THREAD_MARK,
+  WORKER_MARK,
+  markCounts,
+  mascotMarkup,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import {
   DOCS_BOT,
   EVERYWHERE,
@@ -18,11 +27,17 @@ import {
 } from "./skill-list-world";
 import {
   SkillStoreShell,
+  byAgent,
+  byBot,
+  byBotChat,
+  byPerson,
+  deletedSkill,
   findListRow,
   listedSkill,
   minutesAgo,
   mountSkillsPageForPick,
   shippedSkillsHandlers,
+  spriteIn,
   tooltipOf,
   unmountSkillsPage,
   waitingChange,
@@ -275,10 +290,186 @@ describe("a row's author cell", () => {
     expect(await tooltipOf(within(shipped).getByText("Traycer"))).toBe(
       "Shipped with the app.",
     );
-    // An agent's name carries the bot mark; a deleted account's has none.
-    expect(worker.querySelector(".lucide-bot")).not.toBeNull();
+    // A worker's name carries the mark the app gives a worker, and an agent in a
+    // chat nobody can open the bot mark; a deleted account's has neither.
+    expect(markCounts(worker)).toEqual(WORKER_MARK);
+    expect(worker.querySelector(".lucide-bot")).toBeNull();
+    expect(markCounts(closedChat)).toEqual(NO_MARK);
     expect(closedChat.querySelector(".lucide-bot")).not.toBeNull();
+    expect(markCounts(erasedAccount)).toEqual(NO_MARK);
     expect(erasedAccount.querySelector(".lucide-bot")).toBeNull();
+  });
+
+  it("draws a bot's sprite in its saved look beside its name and age, in place of the bot mark, and a bot with no saved look as its id alone draws it", async () => {
+    mountSkillsPageForPick(
+      shellWith([
+        changedBy(
+          "by-styled-bot",
+          byBotChat("chat-styled", "Styled bot", OWN_LOOK),
+          8,
+        ),
+        changedBy(
+          "by-plain-bot",
+          byBotChat("chat-plain", "Plain bot", null),
+          3,
+        ),
+      ]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+
+    const styled = await findListRow("by-styled-bot");
+    const plain = await findListRow("by-plain-bot");
+
+    expect(within(styled).getByText("Styled bot")).toBeTruthy();
+    expect(within(styled).getByText(/8h$/)).toBeTruthy();
+    expect(spriteIn(styled, "chat-styled")).toBe(
+      mascotMarkup("chat-styled", OWN_LOOK, 12),
+    );
+    expect(spriteIn(styled, "chat-styled")).not.toBe(
+      mascotMarkup("chat-styled", null, 12),
+    );
+    expect(spriteIn(plain, "chat-plain")).toBe(
+      mascotMarkup("chat-plain", null, 12),
+    );
+    expect(styled.querySelector(".lucide-bot")).toBeNull();
+  });
+
+  it("draws what the app draws for an agent that is not a bot: a worker's mark, a thread's mark", async () => {
+    mountSkillsPageForPick(
+      shellWith([
+        changedBy("by-worker-mark", byAgent({ kind: "worker" }), 8),
+        changedBy(
+          "by-thread",
+          byAgent({ kind: "bot", botChatId: "chat-release" }),
+          3,
+        ),
+      ]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+
+    const worker = await findListRow("by-worker-mark");
+    const thread = await findListRow("by-thread");
+
+    expect(markCounts(worker)).toEqual(WORKER_MARK);
+    expect(markCounts(thread)).toEqual(THREAD_MARK);
+    expect(worker.querySelector(".lucide-bot")).toBeNull();
+    expect(thread.querySelector(".lucide-bot")).toBeNull();
+  });
+
+  it("draws no sprite for a person, and keeps the bot mark for a bot with no chat to draw: from an older server, or one this person cannot open", async () => {
+    mountSkillsPageForPick(
+      shellWith([
+        changedBy("by-person", byPerson("Dana"), 8),
+        changedBy("by-old-server-bot", byBot("Scribe"), 5),
+        changedBy("by-closed-bot", byBotChat("chat-closed", null, null), 3),
+      ]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+
+    const person = await findListRow("by-person");
+    const oldServer = await findListRow("by-old-server-bot");
+    const closed = await findListRow("by-closed-bot");
+
+    expect(within(person).getByText("Dana")).toBeTruthy();
+    expect(markCounts(person)).toEqual(NO_MARK);
+    expect(person.querySelector(".lucide-bot")).toBeNull();
+    expect(within(oldServer).getByText("Scribe")).toBeTruthy();
+    expect(markCounts(oldServer)).toEqual(NO_MARK);
+    expect(oldServer.querySelector(".lucide-bot")).not.toBeNull();
+    expect(within(closed).getByText("A bot")).toBeTruthy();
+    expect(markCounts(closed)).toEqual(NO_MARK);
+    expect(closed.querySelector(".lucide-bot")).not.toBeNull();
+  });
+
+  it("keeps the bot mark, with no sprite, on the Needs approval line and the Deleted byline", async () => {
+    const bot = byBotChat("chat-release", "Release bot", OWN_LOOK);
+    const shell = shellWith([
+      listedSkill({
+        skillId: "notes",
+        waiting: [waitingChange({ version: "w1", name: "notes", by: bot })],
+      }),
+    ]);
+    shell.deleted = [
+      deletedSkill({
+        skillId: "old-notes",
+        deleted: { version: "old-gone", by: bot, at: minutesAgo(60) },
+        restore: "old-v1",
+      }),
+    ];
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    expect(within(strip).getByText("Release bot")).toBeTruthy();
+    expect(strip.querySelector(".lucide-bot")).not.toBeNull();
+    expect(markCounts(strip)).toEqual(NO_MARK);
+
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    const deleted = await screen.findByLabelText("Deleted skills");
+    expect(within(deleted).getByText("Release bot")).toBeTruthy();
+    expect(deleted.querySelector(".lucide-bot")).not.toBeNull();
+    expect(markCounts(deleted)).toEqual(NO_MARK);
+  });
+});
+
+describe("a bot's sub-heading", () => {
+  it("draws the bot's sprite beside its name, in its saved look, and a task's heading draws none", async () => {
+    mountSkillsPageForPick(
+      shellWith([
+        skillOn(TEAM_OWNER, "styled-skill", [
+          { ...RELEASE_BOT, appearance: OWN_LOOK },
+        ]),
+        skillOn(TEAM_OWNER, "plain-skill", [DOCS_BOT]),
+        skillOn(TEAM_OWNER, "task-skill", [RELEASE_TASK]),
+      ]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+
+    const styled = await screen.findByRole("button", {
+      name: "Bot · Release bot",
+    });
+    const plain = screen.getByRole("button", { name: "Bot · Docs bot" });
+    const task = screen.getByRole("button", { name: "Task · Release 2.1" });
+
+    expect(spriteIn(styled, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, 14),
+    );
+    expect(spriteIn(styled, "chat-release")).not.toBe(
+      mascotMarkup("chat-release", null, 14),
+    );
+    expect(spriteIn(plain, "chat-docs")).toBe(
+      mascotMarkup("chat-docs", null, 14),
+    );
+    expect(within(task).queryByTestId(/^bot-mascot-/)).toBeNull();
+  });
+
+  it("draws no sprite for a bot the person cannot open, whose heading names it A bot", async () => {
+    mountSkillsPageForPick(
+      shellWith([
+        skillOn(TEAM_OWNER, "private-bot-skill", [
+          { kind: "bot", taskId: "task-x", chatId: "chat-x", name: null },
+        ]),
+      ]),
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+
+    expect(await screen.findByText("Bot · A bot")).toBeTruthy();
+    expect(screen.queryByTestId("bot-mascot-chat-x")).toBeNull();
   });
 });
 

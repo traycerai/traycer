@@ -587,7 +587,7 @@ describe("home Send across an account change", () => {
     const { send } = mountLandingWithLifecycleBridge(host);
     recordNegotiatedHostManifest(host.hostId, {
       "epic.create": { major: 1, minor: 2 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
     });
     send(editorHandleForPrompt(PROMPT));
     await createStarted.promise;
@@ -677,12 +677,12 @@ describe("home Send across an account change", () => {
     host.signIn("user-a");
     recordNegotiatedHostManifest(host.hostId, {
       "epic.create": { major: 1, minor: 2 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
     });
     const { send } = mountLandingWithLifecycleBridge(host);
     recordNegotiatedHostManifest(host.hostId, {
       "epic.create": { major: 1, minor: 2 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
     });
     send(editorHandleForPrompt(PROMPT));
     await pollStarted.promise;
