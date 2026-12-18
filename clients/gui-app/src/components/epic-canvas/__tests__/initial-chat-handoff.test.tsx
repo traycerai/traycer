@@ -995,12 +995,13 @@ describe("initial chat handoff route coordinator", () => {
       onHistoryUnavailable: () => undefined,
       thread: {
         botChatId: "bot-1",
-        open: (chatId) => {
+        open: (chatId, name) => {
           openAskedThread({
             taskId: EPIC_ID,
             chatId,
             hostId: HOST_ID,
             ownerUserId: USER_ID,
+            name,
           });
         },
         // Only a bare `/btw` opens its thread once it is made.

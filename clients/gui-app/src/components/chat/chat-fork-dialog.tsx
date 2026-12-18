@@ -78,7 +78,10 @@ import { useHostClient } from "@/lib/host";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
-import { chatForkSource } from "@/lib/chats/chat-fork-source";
+import {
+  chatForkSource,
+  forkModeTitlePrefix,
+} from "@/lib/chats/chat-fork-source";
 import {
   forkDestinationOf,
   openForkedThread,
@@ -1781,12 +1784,6 @@ function canSubmitFork(input: {
 /** The fork dialog's staging surface: one per tab, as the dialog is. */
 function chatForkSurfaceKey(epicId: string, tabId: string): string {
   return `chat-fork:${epicId}:${tabId}`;
-}
-
-function forkModeTitlePrefix(mode: ChatForkMode): string {
-  if (mode === "cross-question") return "Cross Question";
-  if (mode === "ab-worktree") return "A/B Fork";
-  return "Fork";
 }
 
 // Includes the selected host: the picker's harness/model choices are resolved
