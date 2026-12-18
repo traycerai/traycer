@@ -288,6 +288,7 @@ function installChatStreams(): void {
         sent.push(frame);
       },
       sameTurnSteeringProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -390,6 +391,11 @@ export function openStreamInTurn(
           ownerUserId: access.ownerUserId,
           canAct: access.canAct,
         },
+        chatRole: { kind: "bot" },
+        accessVerdict: access.canAct
+          ? { kind: "allowed" }
+          : { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: turn === "streaming" ? "running" : "idle",
         activeTurn: null,

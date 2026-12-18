@@ -8,7 +8,8 @@ import {
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierDocumentsRows } from "@/components/courier/courier-documents-rows";
 import { courierDocumentChange } from "./courier-document-test-support";
-import { isLinesOnly } from "@/components/courier/courier-lines";
+import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
+import { courierSkillChangeOf } from "@/components/courier/courier-skills";
 import {
   courierRowsAdjacent,
   joinCourierLinesAcrossRows,
@@ -21,8 +22,10 @@ import type {
   ArtifactOperationSegment,
   ChatMessage,
   MessageSegment,
+  SubagentSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 
 const BASE = new Date(2026, 11, 16, 10).getTime();
 
@@ -524,5 +527,64 @@ describe("Focused document line projection", () => {
     expect(
       documentsAt(updatedRow.model, 0).documents.map((item) => item.artifactId),
     ).toEqual(["first", "new"]);
+  });
+});
+
+describe("Focused skill change line projection", () => {
+  function skillChange(skillId: string): ToolCallSkillChange {
+    return {
+      operation: "update",
+      environmentId: "env-1",
+      skillId,
+      version: `${skillId}-v2`,
+      name: skillId,
+      waiting: false,
+    };
+  }
+
+  function skillCard(id: string, change: ToolCallSkillChange): ToolSegment {
+    return { ...hiddenRead(id), skillChange: change };
+  }
+
+  it("projects a skill card, top-level or lifted from a subagent, as a marked copy and leaves the source card unmarked", () => {
+    const top = skillCard("skill-top", skillChange("notes"));
+    const nested = skillCard("skill-nested", skillChange("drafts"));
+    const card: SubagentSegment = {
+      id: "card",
+      kind: "subagent",
+      toolImageResults: [],
+      name: "helper",
+      agentType: null,
+      task: "work",
+      progressUpdates: [],
+      result: null,
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      startedAt: null,
+      durationMs: null,
+      spawnToolCallId: null,
+      parentId: null,
+      workflowMeta: null,
+      children: [nested],
+    };
+    const result = project([turn(1, [top, card])]).at(0);
+    if (result === undefined || result.role !== "assistant") {
+      throw new Error("expected projected assistant turn");
+    }
+
+    expect(result.segments.map((segment) => segment.id)).toEqual([
+      "skill-top",
+      "skill-nested",
+    ]);
+    expect(
+      result.segments.map((segment) => courierSkillChangeOf(segment)),
+    ).toEqual([top.skillChange, nested.skillChange]);
+    expect(result.segments.every((segment) => isCourierLine(segment))).toBe(
+      true,
+    );
+    expect(courierSkillChangeOf(top)).toBeNull();
+    expect(courierSkillChangeOf(nested)).toBeNull();
+    expect(isCourierLine(top)).toBe(false);
   });
 });

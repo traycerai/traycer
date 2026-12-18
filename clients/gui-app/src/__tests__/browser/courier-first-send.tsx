@@ -270,6 +270,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: running ? "running" : "idle",
       turnInProgress: running,
@@ -325,6 +328,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -342,7 +346,10 @@ const SESSION = openStoreForTest({
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
-const BOT_KIND = { chatKind: "bot" } as const;
+const BOT_KIND = {
+  chatKind: "bot",
+  oldHistory: { version: 1, state: "new" },
+} as const;
 
 function applyBotRecord(): void {
   const record = {
@@ -364,6 +371,7 @@ function applyBotRecord(): void {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
   SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
 }

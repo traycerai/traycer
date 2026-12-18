@@ -62,6 +62,7 @@ export function revealChatInTaskPanel(
     const starterUserId = recordedStarter(
       state.chatRecordStarters,
       chat.userId,
+      chat.hostId,
       chat.id,
     );
     if (

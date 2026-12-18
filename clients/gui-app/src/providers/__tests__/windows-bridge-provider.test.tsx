@@ -840,6 +840,73 @@ describe("<WindowsBridgeProvider />", () => {
     expect(getTabSplitCompatibility().supported).toBe(false);
   });
 
+  it("keeps desktop tab persistence enabled when a newer snapshot arrives while the capability probe awaits acknowledgement", async () => {
+    const fake = createDesktopWindowsBridge();
+    const capabilities = {
+      schemaVersion: 2,
+      features: ["tab-strip-layout-v2", "active-route-v1"],
+    } as const;
+    const probeAck =
+      createDeferred<DesktopPerWindowStateUpdateAcknowledgement>();
+    const updates: DesktopPerWindowStatePatch[] = [];
+    const update = vi.fn((patch: DesktopPerWindowStatePatch) => {
+      updates.push(patch);
+      if (updates.length === 1) return probeAck.promise;
+      return Promise.resolve({ capabilities, revision: 7 });
+    });
+    const racedBridge = {
+      ...fake.bridge,
+      perWindowState: {
+        ...fake.bridge.perWindowState,
+        get: () =>
+          Promise.resolve({ ...emptyPerWindowSnapshot(), revision: 5 }),
+        capabilities: () => Promise.resolve(capabilities),
+        update,
+      },
+    } satisfies DesktopWindowsBridge;
+
+    render(
+      <RunnerHostProvider runnerHost={createRunnerHostWithWindows(racedBridge)}>
+        <WindowsBridgeProvider>
+          <HydrationProbe />
+        </WindowsBridgeProvider>
+      </RunnerHostProvider>,
+    );
+
+    await waitFor(() => {
+      expect(update).toHaveBeenCalledOnce();
+    });
+
+    // Main pushes a newer snapshot (e.g. landing-restore after account bind)
+    // while the empty probe is still waiting on the write batch for revision 5.
+    fake.emitPerWindowSnapshot({
+      ...emptyPerWindowSnapshot(),
+      revision: 6,
+      epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+      activeTabId: "tab-a",
+      activeRoute: "/epics/epic-a/tab-a",
+    });
+
+    await act(async () => {
+      probeAck.resolve({ capabilities, revision: 5 });
+      await probeAck.promise;
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("hydration-state").textContent).toBe(
+        "hydrated",
+      );
+    });
+    expect(getTabSplitCompatibility().supported).toBe(true);
+
+    await act(async () => {
+      updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+      await flushDesktopTabsPersistence();
+    });
+    expect(updates).toHaveLength(2);
+    expect(updates[1]).toMatchObject({ activeRoute: "/epics/epic-a/tab-a" });
+  });
+
   it("still marks hydration complete when the per-window snapshot fetch rejects", async () => {
     const fake = createDesktopWindowsBridge();
     const failingBridge = {

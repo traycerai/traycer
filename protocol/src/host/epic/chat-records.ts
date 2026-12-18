@@ -18,7 +18,12 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 import { chatDescriptionSchema } from "@traycer/protocol/host/epic/chat-description";
-import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
+import {
+  chatHistoryFactSchema,
+  chatKindSchema,
+  chatOldHistorySchema,
+  chatRevisionedHistoryFactSchema,
+} from "@traycer/protocol/host/bot/schemas";
 
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
@@ -565,41 +570,18 @@ export type ListChatRecordsResponseV17 = z.infer<
   typeof listChatRecordsResponseV17Schema
 >;
 
-export { chatKindSchema };
-export type { ChatKind } from "@traycer/protocol/host/bot/schemas";
-
-/**
- * Where a conversation from before bots in tasks ends, as the chat's own host
- * recorded it, so the app can fold that part away once the person writes
- * again.
- *
- * - `never`: a chat made since bots in tasks that the host labelled later (one
- *   made on a file the host was still holding): it never folds.
- * - `unfolded`: an old chat the host labelled a bot, with nothing sent since;
- *   the whole conversation is the old one.
- * - `folded`: the person's first new message was accepted. `messageId` names
- *   its row, and `at` is the host's row clock at that accept: every row created
- *   before it belongs to the old conversation, a turn still running then
- *   included. While no row named `messageId` exists (still queued, or rewound
- *   away), `at` alone is the cut.
- *
- * It returns to `unfolded` only when that message is withdrawn before it ran.
- * The host stores the same value, so `version` moves with any change of
- * meaning; a value a reader cannot parse reads as absent.
- */
-export const chatOldHistorySchema = lazySchema(() =>
-  z.discriminatedUnion("state", [
-    z.object({ version: z.literal(1), state: z.literal("never") }),
-    z.object({ version: z.literal(1), state: z.literal("unfolded") }),
-    z.object({
-      version: z.literal(1),
-      state: z.literal("folded"),
-      messageId: z.string().min(1),
-      at: z.number().int().nonnegative(),
-    }),
-  ]),
-);
-export type ChatOldHistory = z.infer<typeof chatOldHistorySchema>;
+export {
+  chatHistoryFactSchema,
+  chatKindSchema,
+  chatOldHistorySchema,
+  chatRevisionedHistoryFactSchema,
+};
+export type {
+  ChatHistoryFact,
+  ChatKind,
+  ChatOldHistory,
+  ChatRevisionedHistoryFact,
+} from "@traycer/protocol/host/bot/schemas";
 
 /**
  * What a chat says about itself as a bot, on both row forks from
@@ -810,11 +792,67 @@ export const chatRecordSummaryV112Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryV112 = z.infer<typeof chatRecordSummaryV112Schema>;
 
+/**
+ * A chat's TRANSFER WATERMARK: the server's `owner_epoch` for the chat row,
+ * which the server creates at 0 and moves up by one on every authority move
+ * (a transfer or a claim), the same move that rewrites the row's owner host.
+ *
+ * A chat's identity is `(taskId, ownerUserId, originHostId, chatId)`, and a
+ * move rewrites `originHostId`, so it ends one identity and starts another.
+ * Every row and every removal states the watermark it was written at, and a
+ * client ignores a row or removal whose watermark is strictly below the one it
+ * already applied for that identity: a removal of `A`'s copy written when the
+ * chat moved `A -> B` cannot take down the copy the move `B -> A` installed
+ * after it. Equal watermarks are ordered by the revision and removal rules as
+ * before, so a deletion of an unmoved chat still applies.
+ *
+ * An own row states the epoch its copy was adopted at, and 0 for a chat its
+ * host created and never adopted: the server created that row at 0, so every
+ * source states the same number. A foreign row states the cloud row's.
+ */
+export const chatRecordOwnerEpochSchema = lazySchema(() =>
+  z.number().int().nonnegative(),
+);
+
+/**
+ * The watermark a row or a removal states: an owner epoch
+ * ({@link chatRecordOwnerEpochSchema}), or `"unstated"` for a replica a host
+ * stored before it kept the cloud row's epoch. `"unstated"` is ordered below
+ * every epoch: any stated row or removal of the identity replaces or removes
+ * it, an unstated row is absorbed by any stated removal, and an unstated
+ * removal never removes a stated row. The host's next list of the task states
+ * the epoch.
+ */
+export const chatRecordWatermarkSchema = lazySchema(() =>
+  z.union([chatRecordOwnerEpochSchema, z.literal("unstated")]),
+);
+export type ChatRecordWatermark = z.infer<typeof chatRecordWatermarkSchema>;
+
+/**
+ * The `@1.13` row: the `@1.12` row plus the transfer watermark.
+ *
+ * `ownerEpoch` is `null` ONLY on a row upgraded from a host below `@1.13`,
+ * which states none: the pre-T7 host's answer. A `@1.13` host always states a
+ * {@link chatRecordWatermarkSchema} watermark. A client records no row whose
+ * watermark is `null` and reads the host as an older Traycer; this arm goes
+ * when the compatibility epoch next moves.
+ */
+export const chatRecordSummaryV113Schema = lazySchema(() =>
+  chatRecordSummaryV111Schema
+    .extend({
+      external: externalThreadOriginSchema.nullable().optional(),
+      ownerEpoch: chatRecordWatermarkSchema.nullable(),
+    })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryV113 = z.infer<typeof chatRecordSummaryV113Schema>;
+
 /** A list row held by a client that may be connected to an older host. */
 export type CompatibleChatRecordSummary = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryV113, "ownerEpoch"> &
   Partial<
     Pick<
-      ChatRecordSummaryV112,
+      ChatRecordSummaryV113,
       | "publicId"
       | "appearance"
       | "threadOf"
@@ -846,6 +884,27 @@ export const listChatRecordsResponseV112Schema = lazySchema(() =>
 );
 export type ListChatRecordsResponseV112 = z.infer<
   typeof listChatRecordsResponseV112Schema
+>;
+
+/** The `@1.8` response with `@1.13` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV113Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV113Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV113 = z.infer<
+  typeof listChatRecordsResponseV113Schema
 >;
 
 /**
@@ -940,6 +999,19 @@ export const chatRecordSummaryStreamV111Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV111 = z.infer<
   typeof chatRecordSummaryStreamV111Schema
+>;
+
+/** The `@1.11` stream row plus the transfer watermark. */
+export const chatRecordSummaryStreamV112Schema = lazySchema(() =>
+  chatRecordSummaryStreamV110Schema
+    .extend({
+      external: externalThreadOriginSchema.nullable().optional(),
+      ownerEpoch: chatRecordWatermarkSchema,
+    })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryStreamV112 = z.infer<
+  typeof chatRecordSummaryStreamV112Schema
 >;
 
 /**
@@ -1090,12 +1162,14 @@ export type GetChatRunSettingsBatchResponseV22 = z.infer<
  *
  * ## Ordering and staleness
  *
- * `revision` is per-chat monotonic and the only ordering fact: apply an
- * `upsert` when its revision strictly exceeds the one held for that chat, drop
- * it otherwise. `remove` carries no revision because it needs none - removal is
- * TERMINAL AND ABSORBING, the one lifecycle rule in this design, so it applies
- * unconditionally and idempotently and no later `upsert` resurrects the row on
- * this client.
+ * `revision` is per-chat monotonic: apply an `upsert` when its revision
+ * strictly exceeds the one held for that chat, drop it otherwise. Below
+ * `@1.12`, `remove` carries no revision and is TERMINAL AND ABSORBING for the
+ * chat id. From `@1.12` both frames name a whole chat identity and carry its
+ * transfer watermark ({@link chatRecordWatermarkSchema}), which orders before
+ * the revision does: a frame below the watermark already applied for that
+ * identity is ignored, a removal absorbs every row at or below its own, and a
+ * row above it starts the identity again.
  *
  * ## Optional, with a degrade story
  *
@@ -1136,6 +1210,19 @@ export const chatRecordRemovalReasonSchema = lazySchema(() =>
 );
 export type ChatRecordRemovalReason = z.infer<
   typeof chatRecordRemovalReasonSchema
+>;
+
+/**
+ * The `@1.12` reasons: the two above plus `moved` - the chat's authority moved
+ * to another host, which ended this identity (its `originHostId`) and started
+ * the one the new host serves. Nothing about the chat ended: an open tab bound
+ * to the old host keeps its own end state, and the chat lists the new identity.
+ */
+export const chatRecordRemovalReasonV112Schema = lazySchema(() =>
+  z.enum(["deleted", "revoked", "moved"]),
+);
+export type ChatRecordRemovalReasonV112 = z.infer<
+  typeof chatRecordRemovalReasonV112Schema
 >;
 
 /**
@@ -1423,5 +1510,52 @@ export const hostChatRecordsSubscribeV111 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 11 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV111,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// `host.chatRecords.subscribe@1.12`: every frame addresses a whole chat
+// identity. The row states its transfer watermark, and a `remove` names the
+// owner, the origin host and the watermark of the identity it ends, with the
+// `moved` reason added - an older `remove` named the chat id alone, which a
+// client could only apply to every chat with that id.
+export const hostChatRecordsSubscribeServerFrameSchemaV112 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV112Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        ownerUserId: z.string().min(1),
+        originHostId: z.string().min(1),
+        ownerEpoch: chatRecordWatermarkSchema,
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonV112Schema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV112 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV112
+>;
+
+export const hostChatRecordsSubscribeV112 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV112,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });

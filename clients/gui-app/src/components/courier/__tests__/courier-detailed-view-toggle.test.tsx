@@ -85,7 +85,7 @@ afterEach(() => {
 function mountToggle(headerChat: string | null): void {
   mountToggleFor({
     headerChat,
-    oldHistory: undefined,
+    oldHistory: { version: 1, state: "new" },
     hasMessages: true,
     loaded: true,
     hidden: false,
@@ -105,8 +105,10 @@ function mountToggleFor(options: {
     chatProjection(id, {
       hostId: HOST,
       chatKind: "bot",
-      createdAt: 1,
-      oldHistory: id === BOT ? oldHistory : undefined,
+      oldHistory:
+        id === BOT
+          ? (oldHistory ?? { version: 1, state: "new" })
+          : { version: 1, state: "new" },
     }),
   );
   warmEpic(EPIC_ID, chats);
@@ -163,7 +165,11 @@ describe("the Detailed view eye", () => {
     vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
     setCourierDetailedView(BOT, true);
     const chats = [
-      chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+      chatProjection(BOT, {
+        hostId: HOST,
+        chatKind: "bot",
+        oldHistory: { version: 1, state: "new" },
+      }),
     ];
     warmEpic(EPIC_ID, chats);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -220,7 +226,11 @@ describe("the Detailed view eye", () => {
     layout.setArrangement({ ...layout.arrangement, minimapSide: "left" });
     setCourierDetailedView(BOT, true);
     const chats = [
-      chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+      chatProjection(BOT, {
+        hostId: HOST,
+        chatKind: "bot",
+        oldHistory: { version: 1, state: "new" },
+      }),
     ];
     warmEpic(EPIC_ID, chats);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -285,7 +295,11 @@ describe("the Detailed view eye", () => {
     vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
     setCourierDetailedView(BOT, false);
     const chats = [
-      chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+      chatProjection(BOT, {
+        hostId: HOST,
+        chatKind: "bot",
+        oldHistory: { version: 1, state: "new" },
+      }),
     ];
     warmEpic(EPIC_ID, chats);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);

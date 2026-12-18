@@ -32,10 +32,10 @@ function identityKey(chat: CloudChatSummary): string {
  * answer to the viewer's own authorization. The viewer's rows keep their
  * order and the arm's follow; the list sorts by its own clock.
  */
-export function uniteTaskChats(
-  viewer: readonly CloudChatSummary[],
-  arm: readonly CloudChatSummary[],
-): readonly CloudChatSummary[] {
+export function uniteTaskChats<T extends CloudChatSummary>(
+  viewer: readonly T[],
+  arm: readonly T[],
+): readonly T[] {
   if (arm.length === 0) return viewer;
   const seen = new Set(viewer.map(identityKey));
   const added = arm.filter((chat) => {

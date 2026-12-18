@@ -74,6 +74,10 @@ export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
 export const READ_SKILL_FAILED = "Couldn't read this skill.";
 
+/** The tooltip on each control of an opened skill that a waiting change turns off: Applies to, Remove, Reset to Traycer's and Restore this version. */
+export const UNAVAILABLE_WHILE_WAITING =
+  "Unavailable while a change waits for approval.";
+
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
 
 export function resetTitle(name: string): string {

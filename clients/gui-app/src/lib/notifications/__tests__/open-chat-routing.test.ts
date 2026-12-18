@@ -7,7 +7,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
@@ -816,7 +816,7 @@ describe("open-chat notification routing, a closed tile with no record in the se
   });
 });
 
-const CONVERTED_CHAT_RECORD: ChatRecordSummaryV17 = {
+const CONVERTED_CHAT_RECORD: CompatibleChatRecordSummary = {
   chatId: "chat-1",
   ownerUserId: "user-test",
   originHostId: "host-1",
@@ -834,6 +834,7 @@ const CONVERTED_CHAT_RECORD: ChatRecordSummaryV17 = {
   docResident: false,
   evicted: false,
   pendingMove: false,
+  ownerEpoch: 0,
 };
 
 function terminalRow(

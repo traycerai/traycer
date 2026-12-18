@@ -522,6 +522,46 @@ describe("initial chat handoff route coordinator", () => {
     queryClient.clear();
   });
 
+  it("advances pending → waitingChat when the exact chat projects over an open host transport while cloudSyncStatus is disconnected", async () => {
+    registerPendingHandoff();
+    const queryClient = renderWithProviders(
+      <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
+        <EpicSessionGate fallback={null}>
+          <CoordinatorOnly epicId={EPIC_ID} tabId={EPIC_ID} />
+        </EpicSessionGate>
+      </TestEpicSessionTab>,
+    );
+    const lanes = openedLanes();
+
+    act(() => {
+      openConnection(lanes);
+      lanes.statusCallbacks().onSnapshot(
+        {
+          ...laneStatusSnapshot({
+            authorityEpoch: "epoch-1",
+            permissionRole: "owner",
+            deletion: LIVE_TASK,
+            chatMigrationGeneration: null,
+          }),
+          cloudSyncStatus: "disconnected",
+        },
+        true,
+      );
+      deliverRecordsLead(lanes);
+      listChat(CHAT_ID, { chatKind: "bot" });
+    });
+
+    await waitFor(() => {
+      expect(handoffStatus()).toBe("waitingChat");
+    });
+    const state = __getOpenEpicRegistryForTests()
+      .peek(EPIC_ID)
+      ?.store.getState();
+    expect(state?.hostTransportStatus).toBe("open");
+    expect(state?.connectionStatus).toBe("connecting");
+    queryClient.clear();
+  });
+
   it("latches the active-tile open once per handoffChatId across multiple projection transitions", async () => {
     registerPendingHandoff();
     const queryClient = renderWithProviders(
@@ -995,12 +1035,13 @@ describe("initial chat handoff route coordinator", () => {
       onHistoryUnavailable: () => undefined,
       thread: {
         botChatId: "bot-1",
-        open: (chatId) => {
+        open: (chatId, name) => {
           openAskedThread({
             taskId: EPIC_ID,
             chatId,
             hostId: HOST_ID,
             ownerUserId: USER_ID,
+            name,
           });
         },
         // Only a bare `/btw` opens its thread once it is made.

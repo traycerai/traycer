@@ -160,6 +160,8 @@ export type CreateChatMutationInput = CreateChatRequestV16 & {
   readonly cloneDispatchGuard?: CloneDispatchGuard;
   /** Local identity for a reopened modal. Stripped before dispatch. */
   readonly modalDraft?: ModalDraftIdentity;
+  /** True when the caller renders `E_CHAT_HISTORY_*` fork refusals inline. */
+  readonly inlineHistoryRefusal?: boolean;
 };
 
 interface CloneDispatchGuard {
@@ -319,8 +321,16 @@ function getChatMutationViewer(
  * from becoming a general "quiet fork errors" bucket that would swallow a
  * real failure for someone.
  */
-function isInlineForkRefusal(error: HostRpcError): boolean {
-  return error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED";
+function isInlineForkRefusal(
+  error: HostRpcError,
+  variables: CreateChatMutationInput,
+): boolean {
+  if (error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED") return true;
+  return (
+    variables.inlineHistoryRefusal === true &&
+    (error.code === "E_CHAT_HISTORY_PENDING" ||
+      error.code === "E_CHAT_HISTORY_UNAVAILABLE")
+  );
 }
 
 /**
@@ -470,6 +480,7 @@ function useCreateChatForClient<TVariables>(
         modalDraft: _draft,
         expectedViewerUserId: _viewer,
         cloneDispatchGuard: _cloneDispatchGuard,
+        inlineHistoryRefusal: _inlineHistory,
         ...request
       } = params;
       return request;
@@ -628,7 +639,7 @@ function useCreateChatForClient<TVariables>(
           error instanceof HostMethodVersionUnsatisfiedError
         )
           return;
-        if (isInlineForkRefusal(error)) return;
+        if (isInlineForkRefusal(error, variables)) return;
         const isThread = (variables.thread ?? null) !== null;
         if (
           isThread &&
@@ -734,6 +745,7 @@ function retainCreatedChatUntilProjected(
     title: request.title,
     ownerUserId,
     thread: request.thread ?? undefined,
+    fromFork: request.forkSource !== undefined && request.forkSource !== null,
     // The opening's settings supersede the create's on the host.
     harnessId:
       request.initialMessage?.settings.harnessId ?? request.settings?.harnessId,

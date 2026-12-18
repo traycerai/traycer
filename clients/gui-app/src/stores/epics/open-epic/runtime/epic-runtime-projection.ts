@@ -34,7 +34,6 @@ import type {
   EpicMigrationPhase,
   EpicPromotionState,
 } from "@traycer/protocol/host/epic/subscribe";
-import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -42,6 +41,7 @@ import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-s
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactRoomsSlice,
+  ChatRetractions,
   ChatsSlice,
   CommentThreadsSlice,
   EpicProjectedSlices,
@@ -105,9 +105,7 @@ export interface EpicMigrationSlice {
  * removal - every session, almost always - hands the same reference to every
  * subscriber and re-renders nobody.
  */
-export const EMPTY_CHAT_RETRACTIONS: Readonly<
-  Record<string, ChatRecordRemovalReason>
-> = Object.freeze({});
+export const EMPTY_CHAT_RETRACTIONS: ChatRetractions = Object.freeze({});
 
 export const IDLE_MIGRATION_SLICE: EpicMigrationSlice = {
   status: "idle",
@@ -192,7 +190,7 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    */
   readonly chatDeltaIncompleteSeq: number;
   /** Chats the record plane RETRACTED while this session was open, and why. */
-  readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
+  readonly chatRetractions: ChatRetractions;
   /**
    * Whether this session's chat table holds any creation open. A swap reads
    * the creations themselves from the worker only when this is true, so a swap

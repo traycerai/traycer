@@ -29,12 +29,15 @@
  *     that have a row shape the comparison cannot judge narrow it through
  *     {@link RecordTablePlane.supersedesOnSnapshot}.
  *  3. **Absorbing retractions.** Removal is terminal for the life of the
- *     session: a retracted id is filtered out of every later answer, poll
- *     included, and no later upsert resurrects it. The list read is a SNAPSHOT
- *     of the host's store and the host applies a removal before it emits one,
- *     so a response that still carries the row was necessarily issued before
- *     the retraction - letting it through would resurrect a row seconds after
- *     its tab said it was gone.
+ *     session at and below its watermark: a retracted identity's rows at or
+ *     below the removal's watermark are filtered out of every later answer,
+ *     poll included, and no later upsert resurrects them. The list read is a
+ *     SNAPSHOT of the host's store and the host applies a removal before it
+ *     emits one, so a response that still carries the row was necessarily
+ *     issued before the retraction - letting it through would resurrect a row
+ *     seconds after its tab said it was gone. A row ABOVE the watermark is a
+ *     later copy of the identity (a chat moved away and back) and starts it
+ *     again; a removal below a watermark already applied is ignored.
  *  4. **One recompute**, shared by the poll and the push so the two halves of
  *     one table cannot drift in how they publish it, with the change gate on
  *     it: an answer that says the same thing as the last one writes nothing, so
@@ -187,7 +190,7 @@
  * {@link RecordTable.applyRemoval}, which keeps the grammar where the protocol
  * put it.
  */
-import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordRemovalReasonV112 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import {
@@ -242,10 +245,21 @@ export interface RecordTablePublication<TSlice> {
    * change gate, because a removal that leaves the slice unchanged - a row this
    * session never held a record for, opened cross-host from the sidebar - still
    * has to reach the open tab that is rendering it.
+   *
+   * See {@link RecordTable.retractionsInForce}. Also published when a row
+   * write starts a retracted identity again or ends that later copy, since
+   * either moves what the map says.
    */
-  readonly retractions: Readonly<
-    Record<string, ChatRecordRemovalReason>
-  > | null;
+  readonly retractions: ReadonlyMap<string, ChatRecordRemovalReasonV112> | null;
+}
+
+/**
+ * One absorbed removal: why, and the watermark rank it absorbs at and below
+ * (see {@link RecordTablePlane.watermarkOf}).
+ */
+export interface RecordRetraction {
+  readonly reason: ChatRecordRemovalReasonV112;
+  readonly watermark: number;
 }
 
 /**
@@ -259,15 +273,17 @@ export interface RecordTablePublication<TSlice> {
  */
 export interface RecordTableRecencyRules<TRow> {
   /**
-   * The row-map key a patch names.
+   * Whether a patch names `row`.
    *
    * A patch is not a row - it is the recency pair plus the ids that locate the
    * row it belongs to - so {@link RecordTablePlane.rowKey} cannot address it.
    * The patch carries `ownerUserId` for exactly this reason: the map is
    * owner-scoped (see {@link ownerScopedRowKey}), and a patch keyed on the
-   * bare id would merge two different people's rows.
+   * bare id would merge two different people's rows. It lands only on the one
+   * retained row it names: one naming two (a chat held under two hosts while
+   * it moves) is dropped, and the next snapshot carries the recency.
    */
-  readonly rowKeyOfPatch: (patch: RecordListRecencyPatch) => string;
+  readonly patchNames: (row: TRow, patch: RecordListRecencyPatch) => boolean;
   /**
    * Where this plane's row keeps the monotonic revision of its CONTENT.
    *
@@ -297,11 +313,14 @@ export interface RecordTableRecencyRules<TRow> {
 }
 
 /**
- * Which supersession rule admitted a row: an answer's
- * ({@link RecordTablePlane.supersedesOnSnapshot}, a point read included) or a
- * delta's ({@link RecordTablePlane.supersedesOnUpsert}).
+ * Which rule admitted a row: an answer's
+ * ({@link RecordTablePlane.supersedesOnSnapshot}, a point read included), a
+ * delta's ({@link RecordTablePlane.supersedesOnUpsert}), or a watermark above
+ * the held row's, which replaces it whatever the plane's rules say: the
+ * candidate is a later copy of the identity, and nothing of the old one
+ * carries.
  */
-export type RecordAdmissionRule = "snapshot" | "upsert";
+export type RecordAdmissionRule = "snapshot" | "upsert" | "watermark";
 
 /**
  * Everything the shared algorithm cannot know about one plane's rows.
@@ -321,15 +340,20 @@ export interface RecordTablePlane<TRow, TSlice> {
    */
   readonly rowKey: (row: TRow) => string;
   /**
-   * The id a removal frame would name this row by.
-   *
-   * Removal addressing can be COARSER than a record identity - a frame that
-   * carries no owner retracts every retained row with that id in this epic -
-   * so this is the key the retraction map and the removal sweep use. Where the
-   * two coincide, a removal names exactly one row and the coarseness has
-   * nothing to hit.
+   * The id a removal names this row by: the key the retraction map and the
+   * removal sweep use. Every copy of one identity shares it, whatever its
+   * watermark, so a removal reaches the copies at and below its own.
    */
   readonly retractionIdOf: (row: TRow) => string;
+  /**
+   * The rank of the row's transfer watermark: higher is a later copy of the
+   * identity. Ordered BEFORE the plane's own supersession rules: a row below
+   * the held one's is ignored, a row above it replaces it, and equal ranks
+   * fall to the rules. A plane whose rows never move states one rank for all.
+   */
+  readonly watermarkOf: (row: TRow) => number;
+  /** The node id the row renders as, which {@link RecordTable.servesNodeToViewer} is asked by. */
+  readonly nodeIdOf: (row: TRow) => string;
   /** Whether the plane serves `row` to this viewer right now. */
   readonly isVisibleToUser: (
     row: TRow,
@@ -419,13 +443,6 @@ export interface RecordTableHooks<TRow> {
   readonly onRowServed: (row: TRow) => void;
   /** Every row an upsert DELTA is admitted for, after the revision guard. */
   readonly onUpsertAdmitted: (row: TRow) => void;
-  /**
-   * A removal, before its idempotence test, so a redelivered removal that is
-   * the first one to race a registration still retires it. Returns whether it
-   * changed any plane state, which the idempotence test folds in - otherwise a
-   * removal that retires a stand-in but touches no row would publish nothing.
-   */
-  readonly onRemoval: (retractionId: string) => boolean;
 }
 
 export interface RecordTable<TRow, TSlice> {
@@ -483,8 +500,14 @@ export interface RecordTable<TRow, TSlice> {
    * one would drop a stamp the dispatch comparison is already handling.
    */
   deltaIncompleteSeq(): number;
-  /** Whether a removal for `retractionId` has been absorbed this session. */
-  isRetracted(retractionId: string): boolean;
+  /**
+   * The absorbed removals by {@link RecordTablePlane.retractionIdOf}, without
+   * one whose identity a later copy has started again: what it retracted is
+   * no longer what a reader would be shown.
+   */
+  retractionsInForce(): ReadonlyMap<string, ChatRecordRemovalReasonV112>;
+  /** Whether an absorbed removal filters `row` out (rule 3). */
+  isAbsorbed(row: TRow): boolean;
   /** Whether this snapshot can observe the retained row across its ingest fence. */
   snapshotMayObserve(rowKey: string, issuedAtSeq: number | null): boolean;
   applySnapshot(
@@ -513,9 +536,20 @@ export interface RecordTable<TRow, TSlice> {
   applyPointRead(row: TRow): RecordTablePublication<TSlice> | null;
   /** Remove a retained identity without announcing an id-wide retraction. */
   removeRow(rowKey: string): RecordTablePublication<TSlice> | null;
+  /**
+   * Absorbs a removal of `retractionId` at `retraction.watermark`, unless a
+   * removal or a held row of that identity already stands above it, which
+   * leaves everything as it was. `onApplied` runs only for a removal that
+   * applies, before its idempotence test, so a redelivered removal that is
+   * the first one to race a registration still retires it. It answers whether
+   * it changed any plane state, which the idempotence test folds in -
+   * otherwise a removal that retires a stand-in but touches no row would
+   * publish nothing.
+   */
   applyRemoval(
     retractionId: string,
-    reason: ChatRecordRemovalReason,
+    retraction: RecordRetraction,
+    onApplied: () => boolean,
   ): RecordTablePublication<TSlice> | null;
   /**
    * Re-derive and publish without ingesting anything.
@@ -597,30 +631,76 @@ export function createRecordTable<TRow, TSlice>(
   }
 
   /**
-   * Ids the plane RETRACTED while this session was open, and why - ABSORBING
-   * for the life of the session. Keyed by the removal frame's id, which is what
+   * Identities the plane RETRACTED while this session was open, why, and at
+   * which watermark - ABSORBING for the life of the session at and below it.
+   * Keyed by the removal's id, which is what
    * {@link RecordTablePlane.retractionIdOf} names.
    */
-  const retractions = new Map<string, ChatRecordRemovalReason>();
+  const retractions = new Map<string, RecordRetraction>();
   let retractionRawBytes = 0;
   let retractionEstimatedHeapBytes = 0;
 
   function retractionEntrySize(
     id: string,
-    reason: ChatRecordRemovalReason,
+    retraction: RecordRetraction,
   ): RetainedValueSize {
     const key = retainedValueSize(id);
-    const value = retainedValueSize(reason);
+    const value = retainedValueSize(retraction);
     return {
       rawBytes: key.rawBytes + 1 + value.rawBytes,
-      // Both strings and the retained Map entry survive after the frame.
+      // The key, the entry object and the retained Map entry survive.
       estimatedHeapBytes:
         key.estimatedHeapBytes + value.estimatedHeapBytes + 64,
     };
   }
 
+  function isAbsorbed(row: TRow): boolean {
+    const retraction = retractions.get(plane.retractionIdOf(row));
+    return (
+      retraction !== undefined && plane.watermarkOf(row) <= retraction.watermark
+    );
+  }
+
+  /** See {@link RecordTable.retractionsInForce}. */
+  function retractionsInForce(): ReadonlyMap<
+    string,
+    ChatRecordRemovalReasonV112
+  > {
+    const restarted = new Set<string>();
+    for (const row of rows.values()) restarted.add(plane.retractionIdOf(row));
+    const published = new Map<string, ChatRecordRemovalReasonV112>();
+    for (const [id, retraction] of retractions) {
+      if (!restarted.has(id)) published.set(id, retraction.reason);
+    }
+    return published;
+  }
+
+  /**
+   * How a row the table may admit meets the one held under its key: by
+   * watermark first, then by the plane's rule. `null` when it is not
+   * admitted.
+   */
+  function admission(
+    candidate: TRow,
+    held: TRow | undefined,
+    rule: Exclude<RecordAdmissionRule, "watermark">,
+  ): RecordAdmissionRule | null {
+    if (held === undefined) return rule;
+    const candidateRank = plane.watermarkOf(candidate);
+    const heldRank = plane.watermarkOf(held);
+    if (candidateRank < heldRank) return null;
+    if (candidateRank > heldRank) return "watermark";
+    const supersedes =
+      rule === "snapshot"
+        ? plane.supersedesOnSnapshot(candidate, held)
+        : plane.supersedesOnUpsert(candidate, held);
+    return supersedes ? rule : null;
+  }
+
   /** Local ingest order per row, and the watermark the last answer left. */
   const rowSeq = new Map<string, number>();
+  /** A row write moved {@link retractionsInForce} since the last publication. */
+  let retractionsInForceMoved = false;
   let ingestSeq = 0;
   let snapshotFence = 0;
   let snapshotIncompleteSeq = 0;
@@ -646,6 +726,9 @@ export function createRecordTable<TRow, TSlice>(
    * its ingest order, and the patch revision this supersedes) cannot drift.
    */
   function setRow(key: string, row: TRow): void {
+    if (!rows.has(key) && retractions.has(plane.retractionIdOf(row))) {
+      retractionsInForceMoved = true;
+    }
     accountRow(key, row);
     rows.set(key, row);
     recencyRevision.delete(key);
@@ -655,6 +738,10 @@ export function createRecordTable<TRow, TSlice>(
 
   /** The counterpart: forget a row and everything keyed alongside it. */
   function dropRow(key: string): void {
+    const row = rows.get(key);
+    if (row !== undefined && retractions.has(plane.retractionIdOf(row))) {
+      retractionsInForceMoved = true;
+    }
     const previous = rowSizes.get(key);
     if (previous !== undefined) {
       rawBytes -= previous.rawBytes;
@@ -688,11 +775,13 @@ export function createRecordTable<TRow, TSlice>(
       visible.push(row);
     }
     const nextSlice = plane.buildSlice(visible, currentUserId);
-    if (!withRetractions && plane.slicesEq(slice, nextSlice)) return null;
+    const publishRetractions = withRetractions || retractionsInForceMoved;
+    retractionsInForceMoved = false;
+    if (!publishRetractions && plane.slicesEq(slice, nextSlice)) return null;
     slice = nextSlice;
     return {
       slice: nextSlice,
-      retractions: withRetractions ? Object.fromEntries(retractions) : null,
+      retractions: publishRetractions ? retractionsInForce() : null,
     };
   }
 
@@ -724,7 +813,8 @@ export function createRecordTable<TRow, TSlice>(
     ingestSeq: () => ingestSeq,
     snapshotIncompleteSeq: () => snapshotIncompleteSeq,
     deltaIncompleteSeq: () => deltaIncompleteSeq,
-    isRetracted: (retractionId) => retractions.has(retractionId),
+    retractionsInForce,
+    isAbsorbed,
     snapshotMayObserve: (rowKey, issuedAtSeq) =>
       (rowSeq.get(rowKey) ?? 0) <= (issuedAtSeq ?? snapshotFence),
 
@@ -737,7 +827,7 @@ export function createRecordTable<TRow, TSlice>(
     applySnapshot(served, issuedAtSeq) {
       const admitted = new Map<string, TRow>();
       for (const row of served) {
-        if (retractions.has(plane.retractionIdOf(row))) continue;
+        if (isAbsorbed(row)) continue;
         admitted.set(plane.rowKey(row), row);
       }
       // Whether the fence held a row back from this answer, on either half.
@@ -760,6 +850,7 @@ export function createRecordTable<TRow, TSlice>(
       for (const [key, row] of admitted) {
         hooks.onRowServed(row);
         const held = rows.get(key);
+        let rule: RecordAdmissionRule = "snapshot";
         if (held !== undefined) {
           // THE FENCE AGAIN, on the carried half - see rule 1. An answer cannot
           // know about a write that landed after it was issued, and that is
@@ -781,9 +872,11 @@ export function createRecordTable<TRow, TSlice>(
             fenceHeldBack = true;
             continue;
           }
-          if (!plane.supersedesOnSnapshot(row, held)) continue;
+          const admitted = admission(row, held, "snapshot");
+          if (admitted === null) continue;
+          rule = admitted;
         }
-        setRow(key, plane.landedRow(row, held, "snapshot"));
+        setRow(key, plane.landedRow(row, held, rule));
       }
       snapshotFence = ingestSeq;
       if (fenceHeldBack) snapshotIncompleteSeq += 1;
@@ -797,11 +890,23 @@ export function createRecordTable<TRow, TSlice>(
       if (recency === null) return null;
       let applied = false;
       for (const patch of patches) {
-        const key = recency.rowKeyOfPatch(patch);
+        const named: string[] = [];
+        for (const [key, row] of rows) {
+          if (recency.patchNames(row, patch)) named.push(key);
+        }
+        // Nothing to carry the recency on, or more than one row it could be
+        // about (see `patchNames`). When multiple retained copies match, mark
+        // the apply incomplete so the held list stamp is withheld and the next
+        // poll repairs recency with a full snapshot. Also the retraction
+        // filter: a retracted row is gone from the map, so an absorbed removal
+        // cannot be undone by a patch that was already in flight for it.
+        if (named.length === 0) continue;
+        if (named.length > 1) {
+          snapshotIncompleteSeq += 1;
+          continue;
+        }
+        const key = named[0];
         const held = rows.get(key);
-        // Nothing to carry the recency on. Also the retraction filter: a
-        // retracted row is gone from the map, so an absorbed removal cannot be
-        // undone by a patch that was already in flight for it.
         if (held === undefined) continue;
         // Rule 2, on the revision alone - see `revisionOf` - against the HIGHER
         // of the row's content revision and the last patch applied to it. Both,
@@ -832,18 +937,18 @@ export function createRecordTable<TRow, TSlice>(
     },
 
     applyUpsert(row, completeness) {
-      // Removal is TERMINAL AND ABSORBING - the one lifecycle rule in this
-      // design - so no later upsert resurrects the row here.
-      if (retractions.has(plane.retractionIdOf(row))) return null;
+      // Removal is TERMINAL AND ABSORBING at and below its watermark - the
+      // one lifecycle rule in this design - so no later upsert resurrects the
+      // row here.
+      if (isAbsorbed(row)) return null;
       const key = plane.rowKey(row);
       const held = rows.get(key);
-      if (held !== undefined && !plane.supersedesOnUpsert(row, held)) {
-        return null;
-      }
+      const rule = admission(row, held, "upsert");
+      if (rule === null) return null;
       // Past the fence the last snapshot left: an answer already in flight
       // cannot carry this row's new version, so its omission - or its stale
       // copy, via the revision test above - must not defeat it.
-      setRow(key, plane.landedRow(row, held, "upsert"));
+      setRow(key, plane.landedRow(row, held, rule));
       // AFTER admission, not before: a delta the supersession rules rejected
       // introduced nothing, so it left the representation exactly as complete
       // as it found it.
@@ -852,13 +957,12 @@ export function createRecordTable<TRow, TSlice>(
       return recompute(false);
     },
     applyPointRead(row) {
-      if (retractions.has(plane.retractionIdOf(row))) return null;
+      if (isAbsorbed(row)) return null;
       hooks.onRowServed(row);
       const key = plane.rowKey(row);
       const held = rows.get(key);
-      if (held === undefined || plane.supersedesOnSnapshot(row, held)) {
-        setRow(key, plane.landedRow(row, held, "snapshot"));
-      }
+      const rule = admission(row, held, "snapshot");
+      if (rule !== null) setRow(key, plane.landedRow(row, held, rule));
       return recompute(false);
     },
     removeRow(rowKey) {
@@ -867,33 +971,39 @@ export function createRecordTable<TRow, TSlice>(
       return recompute(false);
     },
 
-    applyRemoval(retractionId, reason) {
-      // Every retained row the frame's id names. Where that addressing is
-      // coarser than a record identity this is more than one row, which is the
-      // bounded-and-deliberate arm described on `retractionIdOf`.
+    applyRemoval(retractionId, retraction, onApplied) {
+      const previous = retractions.get(retractionId);
+      // Written before a removal already applied for the identity, or before
+      // the copy held now: it retracts nothing this table still shows.
+      if (previous !== undefined && retraction.watermark < previous.watermark) {
+        return null;
+      }
+      // Every retained row the removal's id names.
       const doomed: string[] = [];
       for (const [key, row] of rows) {
         if (plane.retractionIdOf(row) !== retractionId) continue;
+        if (plane.watermarkOf(row) > retraction.watermark) return null;
         doomed.push(key);
       }
-      const changedPlaneState = hooks.onRemoval(retractionId);
-      // Idempotent: a redelivered removal for the same reason is not a state
-      // change, and re-publishing on it would re-project the epic for nothing.
+      const changedPlaneState = onApplied();
+      // Idempotent: a redelivered removal is not a state change, and
+      // re-publishing on it would re-project the epic for nothing.
       if (
-        retractions.get(retractionId) === reason &&
+        previous !== undefined &&
+        previous.reason === retraction.reason &&
+        previous.watermark === retraction.watermark &&
         doomed.length === 0 &&
         !changedPlaneState
       ) {
         return null;
       }
-      const previousReason = retractions.get(retractionId);
-      if (previousReason !== undefined) {
-        const previous = retractionEntrySize(retractionId, previousReason);
-        retractionRawBytes -= previous.rawBytes;
-        retractionEstimatedHeapBytes -= previous.estimatedHeapBytes;
+      if (previous !== undefined) {
+        const size = retractionEntrySize(retractionId, previous);
+        retractionRawBytes -= size.rawBytes;
+        retractionEstimatedHeapBytes -= size.estimatedHeapBytes;
       }
-      const next = retractionEntrySize(retractionId, reason);
-      retractions.set(retractionId, reason);
+      const next = retractionEntrySize(retractionId, retraction);
+      retractions.set(retractionId, retraction);
       retractionRawBytes += next.rawBytes;
       retractionEstimatedHeapBytes += next.estimatedHeapBytes;
       for (const key of doomed) dropRow(key);
@@ -904,7 +1014,7 @@ export function createRecordTable<TRow, TSlice>(
 
     servesNodeToViewer(nodeId, currentUserId) {
       for (const row of rows.values()) {
-        if (plane.retractionIdOf(row) !== nodeId) continue;
+        if (plane.nodeIdOf(row) !== nodeId) continue;
         if (plane.isVisibleToUser(row, currentUserId)) return true;
       }
       return false;

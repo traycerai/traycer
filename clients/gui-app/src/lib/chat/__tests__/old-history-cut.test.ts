@@ -42,10 +42,16 @@ describe("oldHistoryCut", () => {
     ).toBeNull();
   });
 
-  it("is none for a chat that never folds", () => {
+  it.each([
+    ["new", { version: 1, state: "new" } as const],
+    [
+      "unavailable",
+      { version: 1, state: "unavailable", reason: "no-evidence" } as const,
+    ],
+  ])("is none when the recorded history is %s", (_label, oldHistory) => {
     expect(
       oldHistoryCut({
-        oldHistory: { version: 1, state: "never" },
+        oldHistory,
         messages: [row("a", 1)],
         window: null,
       }),

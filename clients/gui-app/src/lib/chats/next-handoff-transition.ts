@@ -20,7 +20,7 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
  *   pending → waitingProjection → waitingChat
  *      └── (driver may be terminated by markFailed at any of the above)
  *   waitingChat (here) → tile mounts → "send"
- *   waitingChat + delivery view names the message → "consume" (no send)
+ *   waitingChat + message in messages[] or delivery view names it → "consume" (no send)
  *   "send" → markSending → driver returns "noop" until the host acks
  *   "sending" + acceptedAction("send") → "consume"
  *   "sending" + message in messages[] → "consume"
@@ -108,7 +108,10 @@ export function nextHandoffTransition(
       return { kind: "noop" };
     }
     // Nothing was sent, so there is no action to acknowledge.
-    if (deliveryViewNamesHandoff(handoff, ctx)) {
+    if (
+      messageInTranscript(handoff, ctx) ||
+      deliveryViewNamesHandoff(handoff, ctx)
+    ) {
       return { kind: "consume", clientActionId: null };
     }
     if (!ctx.canAct) {
@@ -157,15 +160,25 @@ function sendingStep(
     }
   }
   if (
-    ctx.messages.some(
-      (message) =>
-        message.role === "user" && message.messageId === handoff.messageId,
-    ) ||
+    messageInTranscript(handoff, ctx) ||
     deliveryViewNamesHandoff(handoff, ctx)
   ) {
     return { kind: "consume", clientActionId: handoff.clientActionId };
   }
   return { kind: "noop" };
+}
+
+function messageInTranscript(
+  handoff: InitialChatHandoff,
+  ctx: HandoffTransitionContext,
+): boolean {
+  return (
+    handoff.messageId !== null &&
+    ctx.messages.some(
+      (message) =>
+        message.role === "user" && message.messageId === handoff.messageId,
+    )
+  );
 }
 
 function deliveryViewNamesHandoff(

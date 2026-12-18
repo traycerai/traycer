@@ -1,7 +1,9 @@
 import { createContext } from "react";
-import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
-import type { ChatPersonWriteAnswer } from "@/stores/chats/chat-session-store";
+import type {
+  ChatAccessRefusalCode,
+  ChatAccessUnavailableReason,
+  ChatAccessVerdict,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 
 /**
  * A chat on another computer that runs an older Traycer: the host its notice
@@ -12,100 +14,105 @@ export interface OlderComputerReason {
 }
 
 /**
- * Why the chat a tile shows takes no person's message: the task's chats are
- * being updated, nothing has said it is open yet, or it lives on an older
- * computer. `null` when it is not for one of those reasons. Given by the chat
- * tile beside `messageInput`, which says only whether the message box shows:
- * the reason picks what stands in its place. The `-elsewhere` forms are a
- * chat on a host other than the task's own, whose Try again asks the task's
- * own host, so it is not offered there.
+ * Why the chat a tile shows closes its message box in place of a viewer or
+ * writable composer (`null` when closed as an agent's chat, or when open).
+ * `"unchecked"` offers Try again (on the task's lane host) and Report;
+ * `"unchecked-elsewhere"` offers Report only.
  */
 export type ChatReadOnlyReason =
   | "unchecked"
   | "unchecked-elsewhere"
   | "updating"
-  | "unknown"
-  | "unknown-elsewhere"
+  | "set-aside"
+  | "conflict"
+  | "access-unconfirmed"
+  | "access-unavailable"
   | OlderComputerReason;
 
 export const ChatReadOnlyReasonContext =
   createContext<ChatReadOnlyReason | null>(null);
 
+export interface ClosedInputDecision {
+  readonly closed: boolean;
+  readonly agent: boolean;
+  readonly reason: ChatReadOnlyReason | null;
+}
+
+const OPEN_INPUT: ClosedInputDecision = {
+  closed: false,
+  agent: false,
+  reason: null,
+};
+
 /**
- * The reason a chat with `powers` takes no person's message in a tile, or
- * `null`. A chat nothing says is open, or one on an older computer, is closed
- * only for someone whose role may act on it, in a live view: a viewer keeps the
- * viewer's surface, and a published copy its own lock. A set-aside chat draws
- * no tile. A chat nothing says is open on a host other than the task's own is
- * `unknown-elsewhere`: the task's Try again asks the task's own host, so it is
- * not offered there, and opening the chat starts its own host's run.
+ * Maps the host's per-subscriber `ChatAccessVerdict` to whether the tile's
+ * message box is replaced by a closed-chat notice (`AgentChatNotice`), and the
+ * reason that notice renders. Viewer/pool/copy verdicts leave `closed: false`
+ * so `ViewerComposerSurface` (or resting-sandbox / evicted local park) owns the
+ * slot; `pending` leaves `closed: false` so a live composer stays mounted with
+ * Send disabled until the active connection's snapshot lands.
  */
-export function chatReadOnlyReason(
-  powers: ChatPowers,
+export function closedInputFromAccessVerdict(
+  verdict: ChatAccessVerdict,
   view: {
-    readonly live: boolean;
-    readonly mayAct: boolean;
     readonly hostId: string;
     readonly onLaneHost: boolean;
   },
-): ChatReadOnlyReason | null {
-  switch (powers) {
-    case "unchecked":
+): ClosedInputDecision {
+  switch (verdict.kind) {
+    case "allowed":
+    case "pending":
+    case "inapplicable":
+      return OPEN_INPUT;
+    case "refused":
+      return closedInputForRefusalCode(verdict.code, view.onLaneHost);
+    case "unavailable":
+      return closedInputForUnavailableReason(verdict.reason, view.hostId);
+  }
+}
+
+function closedInputForRefusalCode(
+  code: ChatAccessRefusalCode,
+  onLaneHost: boolean,
+): ClosedInputDecision {
+  switch (code) {
+    case "not-owner":
+    case "task-denied":
+    case "not-live-owner":
+    case "read-only-pool":
+      return OPEN_INPUT;
+    case "agent":
+      return { closed: true, agent: true, reason: null };
     case "updating":
-      return powers;
-    case "unknown":
-      if (!view.live || !view.mayAct) return null;
-      return view.onLaneHost ? "unknown" : "unknown-elsewhere";
-    case "older":
-      return view.live && view.mayAct ? { hostId: view.hostId } : null;
-    case "full":
+      return { closed: true, agent: false, reason: "updating" };
+    case "unchecked-unreachable":
+      return {
+        closed: true,
+        agent: false,
+        reason: onLaneHost ? "unchecked" : "unchecked-elsewhere",
+      };
+    case "unchecked-no-evidence":
+    case "unchecked-team":
+      return { closed: true, agent: false, reason: "unchecked-elsewhere" };
     case "set-aside":
-      return null;
+      return { closed: true, agent: false, reason: "set-aside" };
+    case "conflict":
+      return { closed: true, agent: false, reason: "conflict" };
   }
 }
 
-/**
- * {@link chatReadOnlyReason}, with what the chat's own host says of a person's
- * write on its stream (`null`: it has not said). That answer wins over the
- * task's view of the chat, short of a chat the task's host set aside. An
- * agent's chat is closed by the agent rule ({@link answersAsAgent}), not here;
- * a refusal this app cannot name is read as unknown, never as open.
- */
-export function chatReadOnlyReasonAnswered(
-  powers: ChatPowers,
-  answer: ChatPersonWriteAnswer | null,
-  view: {
-    readonly live: boolean;
-    readonly mayAct: boolean;
-    readonly hostId: string;
-    readonly onLaneHost: boolean;
-  },
-): ChatReadOnlyReason | null {
-  if (answer === null || powers === "set-aside")
-    return chatReadOnlyReason(powers, view);
-  const { refusal } = answer;
-  if (refusal === null) return null;
-  switch (refusal.code) {
-    case AGENT_CHAT_READ_ONLY_CODE:
-      return null;
-    case CHAT_BEING_UPDATED_CODE:
-      return "updating";
-    case CHAT_NOT_CHECKED_CODE:
-      return view.onLaneHost ? "unchecked" : "unchecked-elsewhere";
-    default:
-      return chatReadOnlyReason("unknown", view);
+function closedInputForUnavailableReason(
+  reason: ChatAccessUnavailableReason,
+  hostId: string,
+): ClosedInputDecision {
+  switch (reason) {
+    case "older-host":
+      return { closed: true, agent: false, reason: { hostId } };
+    case "task-role-unconfirmed":
+    case "host-plane-unknown":
+      return { closed: true, agent: false, reason: "access-unconfirmed" };
+    case "read-error":
+    case "missing-chat-facts":
+      return { closed: true, agent: false, reason: "access-unavailable" };
   }
 }
-
-/** Whether the chat's own host answers it as an agent's chat. */
-export function answersAsAgent(answer: ChatPersonWriteAnswer | null): boolean {
-  return (
-    answer !== null &&
-    (answer.chatKind === "agent" ||
-      answer.refusal?.code === AGENT_CHAT_READ_ONLY_CODE)
-  );
-}
-
-/** The refusal codes a chat's host gives a person's write, beside {@link CHAT_NOT_CHECKED_CODE}. */
-const AGENT_CHAT_READ_ONLY_CODE = "AGENT_CHAT_READ_ONLY";
-const CHAT_BEING_UPDATED_CODE = "CHAT_BEING_UPDATED";

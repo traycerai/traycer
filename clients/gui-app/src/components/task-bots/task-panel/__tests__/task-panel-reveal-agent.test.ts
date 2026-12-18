@@ -146,15 +146,15 @@ function warm(): void {
   ]);
   handleOf().store.setState({
     chatRecordStarters: {
-      [chatRecordKey(ME, "thread-1")]: ME,
-      [chatRecordKey(OTHER, "thread-not-started")]: OTHER,
-      [chatRecordKey(ME, "thread-started-by-other")]: OTHER,
-      [chatRecordKey(ME, "thread-blank")]: ME,
-      [chatRecordKey(ME, "thread-anchored")]: ME,
-      [chatRecordKey(ME, "thread-of-moving")]: ME,
-      [chatRecordKey(ME, "thread-self")]: ME,
-      [chatRecordKey(ME, "thread-loop-a")]: ME,
-      [chatRecordKey(ME, "thread-loop-b")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-1")]: ME,
+      [chatRecordKey(OTHER, "host-a", "thread-not-started")]: OTHER,
+      [chatRecordKey(ME, "host-a", "thread-started-by-other")]: OTHER,
+      [chatRecordKey(ME, "host-a", "thread-blank")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-anchored")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-of-moving")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-self")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-loop-a")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-loop-b")]: ME,
     },
   });
 }

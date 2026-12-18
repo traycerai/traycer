@@ -790,11 +790,16 @@ async function verifyDesktopTabsCompatibility(
     return { supported: false, acknowledgedRevision: null };
   }
   try {
+    // Capture the floor before awaiting the probe: main records the ack
+    // revision before waiting on its write batch, so a concurrent
+    // landing-restore snapshot can arrive with a higher revision while the
+    // probe is still in flight.
+    const floor = minimumRevision();
     const acknowledgement = await bridge.perWindowState.update({});
     const supported =
       acknowledgement !== undefined &&
       Number.isSafeInteger(acknowledgement.revision) &&
-      acknowledgement.revision >= minimumRevision() &&
+      acknowledgement.revision >= floor &&
       isDesktopTabsCapabilitySupported(acknowledgement.capabilities);
     return {
       supported,

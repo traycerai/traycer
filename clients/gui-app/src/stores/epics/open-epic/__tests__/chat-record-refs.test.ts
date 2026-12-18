@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ChatRecordWatermark } from "@traycer/protocol/host/epic/chat-records";
 import {
+  HOST_ID,
   signedInViewerId,
   streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
@@ -14,6 +16,7 @@ import {
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
   chatRecordRefsFromSnapshot,
+  type ChatRecordRefRemovalInput,
   type ChatRecordRefRow,
   type ChatRecordRefs,
 } from "../chat-record-refs";
@@ -23,11 +26,12 @@ function row(
   chatId: string,
   ownerUserId: string,
   publicId: string | null,
-): ChatRecordRefRow {
+): ChatRecordRefRow & { readonly ownerEpoch: number } {
   return {
     chatId,
     ownerUserId,
     originHostId: "host-1",
+    ownerEpoch: 0,
     title: `title ${chatId}`,
     publicId,
     pendingMove: false,
@@ -35,7 +39,16 @@ function row(
   };
 }
 
-function pending(source: ChatRecordRefRow): ChatRecordRefRow {
+function removal(
+  chatId: string,
+  ownerUserId: string,
+  originHostId: string,
+  ownerEpoch: ChatRecordWatermark,
+): ChatRecordRefRemovalInput {
+  return { chatId, ownerUserId, originHostId, ownerEpoch };
+}
+
+function pending<TRow extends ChatRecordRefRow>(source: TRow): TRow {
   return { ...source, pendingMove: true };
 }
 
@@ -68,8 +81,8 @@ describe("chatRecordRefsFromSnapshot", () => {
     );
 
     expect(publicIdsOf(second)).toEqual({
-      [chatRecordKey("owner-1", "chat-a")]: "pub-a-new",
-      [chatRecordKey("owner-1", "chat-c")]: null,
+      [chatRecordKey("owner-1", "host-1", "chat-a")]: "pub-a-new",
+      [chatRecordKey("owner-1", "host-1", "chat-c")]: null,
     });
   });
 
@@ -85,8 +98,50 @@ describe("chatRecordRefsFromSnapshot", () => {
       "owner-2",
     ]);
     expect(publicIdsOf(refs)).toEqual({
-      [chatRecordKey("owner-1", "chat-a")]: "pub-1",
-      [chatRecordKey("owner-2", "chat-a")]: "pub-2",
+      [chatRecordKey("owner-1", "host-1", "chat-a")]: "pub-1",
+      [chatRecordKey("owner-2", "host-1", "chat-a")]: "pub-2",
+    });
+  });
+
+  it("keeps the same (ownerUserId, chatId) from two distinct origin hosts as two entries, and removing one keeps the other", () => {
+    const refs = snapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [
+        row("chat-a", "owner-1", "pub-1"),
+        { ...row("chat-a", "owner-1", "pub-2"), originHostId: "host-2" },
+      ],
+      0,
+    );
+
+    expect(publicIdsOf(refs)).toEqual({
+      [chatRecordKey("owner-1", "host-1", "chat-a")]: "pub-1",
+      [chatRecordKey("owner-1", "host-2", "chat-a")]: "pub-2",
+    });
+
+    const afterRemoval = applyChatRecordRefRemoval(
+      refs,
+      removal("chat-a", "owner-1", "host-1", 0),
+    );
+    expect(publicIdsOf(afterRemoval)).toEqual({
+      [chatRecordKey("owner-1", "host-2", "chat-a")]: "pub-2",
+    });
+  });
+
+  it("ignores snapshot rows whose ownerEpoch is null", () => {
+    const nullRow: ChatRecordRefRow = {
+      ...row("chat-a", "owner-1", "pub-null"),
+      ownerEpoch: null,
+    };
+
+    expect(snapshot(EMPTY_CHAT_RECORD_REFS, [nullRow], 0).byKey).toEqual({});
+
+    const filtered = snapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [nullRow, { ...row("chat-b", "owner-1", "pub-b"), ownerEpoch: 2 }],
+      0,
+    );
+    expect(publicIdsOf(filtered)).toEqual({
+      [chatRecordKey("owner-1", "host-1", "chat-b")]: "pub-b",
     });
   });
 
@@ -105,8 +160,8 @@ describe("chatRecordRefsFromSnapshot", () => {
     );
 
     expect(publicIdsOf(downgraded)).toEqual({
-      [chatRecordKey("owner-1", "chat-a")]: undefined,
-      [chatRecordKey("owner-1", "chat-b")]: undefined,
+      [chatRecordKey("owner-1", "host-1", "chat-a")]: undefined,
+      [chatRecordKey("owner-1", "host-1", "chat-b")]: undefined,
     });
   });
 
@@ -131,7 +186,8 @@ describe("chatRecordRefsFromSnapshot", () => {
     );
 
     expect(
-      updated.byKey[chatRecordKey("owner-1", "chat-a")].runSettingsSummary,
+      updated.byKey[chatRecordKey("owner-1", "host-1", "chat-a")]
+        .runSettingsSummary,
     ).toBe("future-harness-b");
   });
 
@@ -150,8 +206,8 @@ describe("chatRecordRefsFromSnapshot", () => {
         Object.entries(refs.byKey).map(([key, ref]) => [key, ref.pendingMove]),
       ),
     ).toEqual({
-      [chatRecordKey("owner-1", "chat-a")]: true,
-      [chatRecordKey("owner-1", "chat-b")]: false,
+      [chatRecordKey("owner-1", "host-1", "chat-a")]: true,
+      [chatRecordKey("owner-1", "host-1", "chat-b")]: false,
     });
   });
 
@@ -183,14 +239,14 @@ describe("chatRecordRefsFromSnapshot", () => {
       const older = snapshot(held, [row("chat-a", "owner-1", "pub-old")], 0);
 
       expect(publicIdsOf(absent)).toEqual({
-        [chatRecordKey("owner-1", "chat-a")]: "pub-delta",
+        [chatRecordKey("owner-1", "host-1", "chat-a")]: "pub-delta",
       });
       expect(publicIdsOf(older)).toEqual({
-        [chatRecordKey("owner-1", "chat-a")]: "pub-delta",
+        [chatRecordKey("owner-1", "host-1", "chat-a")]: "pub-delta",
       });
     });
 
-    it("keeps a newer removal, though the older snapshot still lists the chat under every owner", () => {
+    it("keeps a newer removal, though the older snapshot still lists that chat identity", () => {
       const listed = snapshot(
         EMPTY_CHAT_RECORD_REFS,
         [
@@ -200,7 +256,10 @@ describe("chatRecordRefsFromSnapshot", () => {
         ],
         0,
       );
-      const removed = applyChatRecordRefRemoval(listed, "chat-a");
+      const removed = applyChatRecordRefRemoval(
+        listed,
+        removal("chat-a", "owner-1", "host-1", 0),
+      );
 
       const refs = snapshot(
         removed,
@@ -213,7 +272,8 @@ describe("chatRecordRefsFromSnapshot", () => {
       );
 
       expect(Object.keys(refs.byKey)).toEqual([
-        chatRecordKey("owner-1", "chat-b"),
+        chatRecordKey("owner-2", "host-1", "chat-a"),
+        chatRecordKey("owner-1", "host-1", "chat-b"),
       ]);
     });
 
@@ -223,7 +283,10 @@ describe("chatRecordRefsFromSnapshot", () => {
         row("chat-a", "owner-1", "pub-delta"),
         true,
       );
-      const removed = applyChatRecordRefRemoval(upserted, "chat-b");
+      const removed = applyChatRecordRefRemoval(
+        upserted,
+        removal("chat-b", "owner-1", "host-1", 0),
+      );
 
       const refs = snapshot(
         removed,
@@ -232,8 +295,8 @@ describe("chatRecordRefsFromSnapshot", () => {
       );
 
       expect(publicIdsOf(refs)).toEqual({
-        [chatRecordKey("owner-1", "chat-a")]: "pub-list",
-        [chatRecordKey("owner-1", "chat-b")]: null,
+        [chatRecordKey("owner-1", "host-1", "chat-a")]: "pub-list",
+        [chatRecordKey("owner-1", "host-1", "chat-b")]: null,
       });
       expect(refs.removedAt).toEqual({});
     });
@@ -263,7 +326,7 @@ describe("stream deltas", () => {
       true,
     );
 
-    const key = chatRecordKey("owner-1", "chat-a");
+    const key = chatRecordKey("owner-1", "host-1", "chat-a");
     expect(converting.byKey[key]?.pendingMove).toBe(true);
     expect(converted.byKey[key]?.pendingMove).toBe(false);
   });
@@ -276,30 +339,39 @@ describe("stream deltas", () => {
     );
 
     expect(publicIdsOf(refs)).toEqual({
-      [chatRecordKey("owner-1", "chat-a")]: undefined,
+      [chatRecordKey("owner-1", "host-1", "chat-a")]: undefined,
     });
   });
 
-  it("drops every owner's entry under a removed chat id and no other", () => {
+  it("drops only the removed identity and preserves other owners and origin hosts", () => {
     const listed = snapshot(
       EMPTY_CHAT_RECORD_REFS,
       [
         row("chat-a", "owner-1", "pub-1"),
         row("chat-a", "owner-2", "pub-2"),
+        { ...row("chat-a", "owner-1", "pub-h2"), originHostId: "host-2" },
         row("chat-b", "owner-1", "pub-b"),
       ],
       0,
     );
 
-    const refs = applyChatRecordRefRemoval(listed, "chat-a");
+    const refs = applyChatRecordRefRemoval(
+      listed,
+      removal("chat-a", "owner-1", "host-1", 0),
+    );
 
     expect(Object.keys(refs.byKey)).toEqual([
-      chatRecordKey("owner-1", "chat-b"),
+      chatRecordKey("owner-2", "host-1", "chat-a"),
+      chatRecordKey("owner-1", "host-2", "chat-a"),
+      chatRecordKey("owner-1", "host-1", "chat-b"),
     ]);
   });
 
   it("advances the counter on each write and leaves a removal's fence to the snapshot that consumes it", () => {
-    const removed = applyChatRecordRefRemoval(EMPTY_CHAT_RECORD_REFS, "chat-a");
+    const removed = applyChatRecordRefRemoval(
+      EMPTY_CHAT_RECORD_REFS,
+      removal("chat-a", "owner-1", "host-1", 0),
+    );
     const restored = applyChatRecordRefUpsert(
       removed,
       row("chat-a", "owner-1", "pub-a"),
@@ -308,7 +380,76 @@ describe("stream deltas", () => {
 
     expect(removed.seq).toBe(1);
     expect(restored.seq).toBe(2);
-    expect(restored.removedAt).toEqual({ "chat-a": 1 });
+    expect(restored.removedAt).toEqual({
+      [chatRecordKey("owner-1", "host-1", "chat-a")]: { seq: 1, watermark: 0 },
+    });
+  });
+
+  it("ignores a late older-watermark or unstated removal after A -> B -> A moves back at a higher ownerEpoch", () => {
+    const atEpoch0 = applyChatRecordRefUpsert(
+      EMPTY_CHAT_RECORD_REFS,
+      { ...row("chat-a", "owner-1", "pub-0"), ownerEpoch: 0 },
+      true,
+    );
+    const movedToB = applyChatRecordRefUpsert(
+      atEpoch0,
+      {
+        ...row("chat-a", "owner-1", "pub-1"),
+        originHostId: "host-2",
+        ownerEpoch: 1,
+      },
+      true,
+    );
+    const removedFromA = applyChatRecordRefRemoval(
+      movedToB,
+      removal("chat-a", "owner-1", "host-1", 1),
+    );
+    const movedBackToA = applyChatRecordRefUpsert(
+      removedFromA,
+      { ...row("chat-a", "owner-1", "pub-2"), ownerEpoch: 2 },
+      true,
+    );
+    const removedFromB = applyChatRecordRefRemoval(
+      movedBackToA,
+      removal("chat-a", "owner-1", "host-2", 2),
+    );
+
+    const afterLateZero = applyChatRecordRefRemoval(
+      removedFromB,
+      removal("chat-a", "owner-1", "host-1", 0),
+    );
+    const afterLateUnstated = applyChatRecordRefRemoval(
+      afterLateZero,
+      removal("chat-a", "owner-1", "host-1", "unstated"),
+    );
+
+    const host1Key = chatRecordKey("owner-1", "host-1", "chat-a");
+    expect(afterLateZero).toBe(removedFromB);
+    expect(afterLateUnstated).toBe(removedFromB);
+    expect(Object.keys(afterLateUnstated.byKey)).toEqual([host1Key]);
+    expect(afterLateUnstated.byKey[host1Key]).toMatchObject({
+      hostId: "host-1",
+      ownerEpoch: 2,
+      publicId: "pub-2",
+    });
+
+    const listedAtEpoch2 = snapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [{ ...row("chat-a", "owner-1", "pub-listed-2"), ownerEpoch: 2 }],
+      0,
+    );
+    expect(
+      applyChatRecordRefRemoval(
+        listedAtEpoch2,
+        removal("chat-a", "owner-1", "host-1", 0),
+      ),
+    ).toBe(listedAtEpoch2);
+    expect(
+      applyChatRecordRefRemoval(
+        listedAtEpoch2,
+        removal("chat-a", "owner-1", "host-1", "unstated"),
+      ),
+    ).toBe(listedAtEpoch2);
   });
 });
 
@@ -372,6 +513,9 @@ describe("the open-epic store's chat references", () => {
       kind: "remove",
       epicId: EPIC,
       chatId: "chat-b",
+      ownerUserId: "owner-1",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     store
@@ -384,13 +528,13 @@ describe("the open-epic store's chat references", () => {
       );
 
     expect(publicIdsOf(store.getState().chatRecordRefs)).toEqual({
-      [chatRecordKey("owner-1", "chat-a")]: "pub-a",
+      [chatRecordKey("owner-1", HOST_ID, "chat-a")]: "pub-a",
     });
   });
 
   it("takes pendingMove from the frame through the store, and lets the next frame end it", () => {
     const { store } = openStore();
-    const key = chatRecordKey("owner-1", "chat-a");
+    const key = chatRecordKey("owner-1", HOST_ID, "chat-a");
     const frame = (pendingMove: boolean): ChatRecordDelta => ({
       kind: "upsert",
       epicId: EPIC,
@@ -407,7 +551,7 @@ describe("the open-epic store's chat references", () => {
     expect(store.getState().chatRecordRefs.byKey[key]?.pendingMove).toBe(false);
   });
 
-  it("states null for an upsert whose frame carried a null public id, and none for a frame with no key", () => {
+  it("states null or a string public id for an upsert frame through the store", () => {
     const { store } = openStore();
 
     streamDelta(store, {
@@ -421,12 +565,15 @@ describe("the open-epic store's chat references", () => {
     streamDelta(store, {
       kind: "upsert",
       epicId: EPIC,
-      record: streamedChatRecord("chat-b", "owner-1", "title chat-b"),
+      record: {
+        ...streamedChatRecord("chat-b", "owner-1", "title chat-b"),
+        publicId: "pub-b",
+      },
     });
 
     expect(publicIdsOf(store.getState().chatRecordRefs)).toEqual({
-      [chatRecordKey("owner-1", "chat-a")]: null,
-      [chatRecordKey("owner-1", "chat-b")]: undefined,
+      [chatRecordKey("owner-1", HOST_ID, "chat-a")]: null,
+      [chatRecordKey("owner-1", HOST_ID, "chat-b")]: "pub-b",
     });
   });
 
@@ -439,6 +586,9 @@ describe("the open-epic store's chat references", () => {
       kind: "remove",
       epicId: EPIC,
       chatId: "chat-a",
+      ownerUserId: "owner-1",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     streamDelta(store, {
@@ -457,7 +607,7 @@ describe("the open-epic store's chat references", () => {
 
     const { chatRecordRefs, chats } = store.getState();
     expect(Object.keys(chatRecordRefs.byKey)).toEqual([
-      chatRecordKey("owner-2", "chat-a"),
+      chatRecordKey("owner-2", HOST_ID, "chat-a"),
     ]);
     expect(
       listedChatRows(chatRecordRefs.byKey, chats.byId, []).map(
@@ -472,6 +622,9 @@ describe("the open-epic store's chat references", () => {
       kind: "remove",
       epicId: EPIC,
       chatId: "chat-a",
+      ownerUserId: "owner-1",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     streamDelta(store, {
@@ -492,7 +645,7 @@ describe("the open-epic store's chat references", () => {
 
     const { chatRecordRefs } = store.getState();
     expect(publicIdsOf(chatRecordRefs)).toEqual({
-      [chatRecordKey("owner-1", "chat-a")]: "pub-1",
+      [chatRecordKey("owner-1", "host-1", "chat-a")]: "pub-1",
     });
     expect(chatRecordRefs.removedAt).toEqual({});
   });
@@ -548,7 +701,7 @@ describe("the open-epic store's chat references", () => {
           "viewer-b",
         );
       expect(Object.keys(store.getState().chatRecordRefs.byKey)).toEqual([
-        chatRecordKey("owner-1", "chat-b"),
+        chatRecordKey("owner-1", "host-1", "chat-b"),
       ]);
     });
 
@@ -561,7 +714,7 @@ describe("the open-epic store's chat references", () => {
 
       store.getState().applyChatRecordRefDelta(upsertOf("chat-b"), "viewer-b");
       expect(Object.keys(store.getState().chatRecordRefs.byKey)).toEqual([
-        chatRecordKey("owner-1", "chat-b"),
+        chatRecordKey("owner-1", HOST_ID, "chat-b"),
       ]);
     });
   });
@@ -585,4 +738,39 @@ describe("the open-epic store's chat references", () => {
       expect(store.getState().chatRecordRefs).toBe(before);
     },
   );
+
+  it("keeps a snapshot-origin higher-epoch reference when a later snapshot lists an older epoch, while reconciling equal and higher epochs", () => {
+    const key = chatRecordKey("owner-1", "host-1", "chat-a");
+    const epoch2 = snapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [{ ...row("chat-a", "owner-1", "pub-epoch-2"), ownerEpoch: 2 }],
+      null,
+    );
+    expect(epoch2.byKey[key]?.ownerEpoch).toBe(2);
+    expect(epoch2.byKey[key]?.publicId).toBe("pub-epoch-2");
+
+    const afterOlder = snapshot(
+      epoch2,
+      [{ ...row("chat-a", "owner-1", "pub-epoch-1"), ownerEpoch: 1 }],
+      null,
+    );
+    expect(afterOlder.byKey[key]?.ownerEpoch).toBe(2);
+    expect(afterOlder.byKey[key]?.publicId).toBe("pub-epoch-2");
+
+    const afterEqual = snapshot(
+      afterOlder,
+      [{ ...row("chat-a", "owner-1", "pub-epoch-2b"), ownerEpoch: 2 }],
+      null,
+    );
+    expect(afterEqual.byKey[key]?.ownerEpoch).toBe(2);
+    expect(afterEqual.byKey[key]?.publicId).toBe("pub-epoch-2b");
+
+    const afterHigher = snapshot(
+      afterEqual,
+      [{ ...row("chat-a", "owner-1", "pub-epoch-3"), ownerEpoch: 3 }],
+      null,
+    );
+    expect(afterHigher.byKey[key]?.ownerEpoch).toBe(3);
+    expect(afterHigher.byKey[key]?.publicId).toBe("pub-epoch-3");
+  });
 });

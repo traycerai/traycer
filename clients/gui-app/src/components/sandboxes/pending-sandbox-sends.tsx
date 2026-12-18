@@ -71,9 +71,10 @@ import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatSessionHandleForContainer } from "@/lib/registries/chat-session-registry";
-import type {
-  ChatSessionState,
-  ChatSessionStoreHandle,
+import {
+  effectiveChatAccessVerdict,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
@@ -267,9 +268,16 @@ import {
 } from "@/lib/reportable-error-toast";
 import {
   chatPowersNotice,
+  conflictChatNotice,
+  conflictReportContext,
+  unavailableAccessNotice,
+  unavailableAccessReportContext,
   uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_KIND_CONFLICT_CODE,
+  CHAT_NOT_CHECKED_CODE,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   hostRunsOlderTraycer,
@@ -3026,7 +3034,7 @@ function PendingMessageDispatchSession(props: {
       epoch: state.connectionEpoch,
       status: state.connectionStatus,
       loaded: state.snapshotLoaded,
-      canAct: state.access?.canAct === true,
+      canAct: effectiveChatAccessVerdict(state).kind === "allowed",
       accepted: state.acceptedActions,
       pending: state.pendingActions,
       messages: state.messages,
@@ -3190,6 +3198,20 @@ function sayChatRefusal(
  */
 function sayChatClosed(code: string, chatKind: ChatTitleKind): void {
   switch (code) {
+    case CHAT_KIND_CONFLICT_CODE:
+      reportableWarningToast(
+        conflictChatNotice(chatKind),
+        undefined,
+        conflictReportContext(chatKind),
+      );
+      return;
+    case "CHAT_ACCESS_UNAVAILABLE":
+      reportableWarningToast(
+        unavailableAccessNotice(chatKind),
+        undefined,
+        unavailableAccessReportContext(chatKind),
+      );
+      return;
     case CHAT_NOT_CHECKED_CODE:
       reportableWarningToast(
         chatPowersNotice("unchecked", chatKind),
@@ -3225,7 +3247,7 @@ function pendingMessageCanDispatch(input: {
   }
   if (
     !state.snapshotLoaded ||
-    state.access?.canAct !== true ||
+    effectiveChatAccessVerdict(state).kind !== "allowed" ||
     send.userId === null ||
     pending
   )
@@ -3539,6 +3561,8 @@ const CHAT_CLOSED_CODES: ReadonlySet<string> = new Set([
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   CHAT_NOT_CHECKED_CODE,
+  CHAT_KIND_CONFLICT_CODE,
+  "CHAT_ACCESS_UNAVAILABLE",
 ]);
 
 /** A refusal is definite; every other failed response may have accepted the create. */
@@ -3564,6 +3588,9 @@ function pendingDispatchRefusal(error: unknown): boolean {
     error instanceof HostRpcError &&
     (CHAT_CLOSED_CODES.has(error.code) ||
       error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED" ||
+      error.code === "E_CHAT_KIND_UNSTATED" ||
+      error.code === "E_CHAT_HISTORY_PENDING" ||
+      error.code === "E_CHAT_HISTORY_UNAVAILABLE" ||
       error.code === "removed-by-person")
   );
 }
@@ -3576,6 +3603,13 @@ function sayPendingDispatchRefusal(
   if (error instanceof OlderComputerError) toast.error(error.message);
   else if (error instanceof HostRpcError && CHAT_CLOSED_CODES.has(error.code))
     sayChatClosed(error.code, pendingSendChatKind(send));
+  else if (
+    error instanceof HostRpcError &&
+    (error.code === "E_CHAT_KIND_UNSTATED" ||
+      error.code === "E_CHAT_HISTORY_PENDING" ||
+      error.code === "E_CHAT_HISTORY_UNAVAILABLE")
+  )
+    toastFromHostError(error, "Couldn't fork the conversation.");
   else if (error instanceof HostRpcError && error.code === "removed-by-person")
     toastFromHostError(error, REMOVED_PROFILE_PIN_TEXT);
 }

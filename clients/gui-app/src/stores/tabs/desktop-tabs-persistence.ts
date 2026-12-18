@@ -998,9 +998,13 @@ function createDesktopTabsPersistenceController(
     }
     pending = null;
     const { sequence, projection, route, landingAdmission } = offer;
+    let rejectedByAdmission = false;
     const write = writeChain
       .catch(() => null)
       .then(async () => {
+        // Capture the floor before awaiting the write so a newer snapshot
+        // applied while main waits on its write batch does not look stale.
+        const floor = revisionFloor;
         const acknowledgement = await bridge.perWindowState.update({
           tabStripLayout: projection,
           activeRoute: route,
@@ -1008,33 +1012,41 @@ function createDesktopTabsPersistenceController(
             ? {}
             : { landingAdmissionId: landingAdmission }),
         });
+        if (acknowledgement?.landingRejected === true) {
+          rejectedByAdmission = true;
+        }
         if (!isAcknowledgement(acknowledgement)) {
           throw new Error(
             "Desktop did not acknowledge a durable tab projection",
           );
         }
         // Main can durably acknowledge an unchanged projection at the same revision.
-        if (acknowledgement.revision < revisionFloor) {
+        if (acknowledgement.revision < floor) {
           throw new Error(
             "Desktop acknowledged a stale tab projection revision",
           );
         }
-        revisionFloor = acknowledgement.revision;
+        revisionFloor = Math.max(revisionFloor, acknowledgement.revision);
         acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
         return acknowledgement;
       });
     writeChain = write;
     return write.catch((error: unknown) => {
-      if (
+      const admissionStillActive =
         landingAdmission ===
-        agreedDesktopLandingAdmission(appliedLandingAdmission)
-      ) {
+          agreedDesktopLandingAdmission(appliedLandingAdmission) &&
+        (landingAdmission === null ||
+          landingAdmission === appliedLandingAdmission);
+      if (!rejectedByAdmission && admissionStillActive) {
         failed = true;
         clearTimer();
         configureDesktopTabsAuthority(false);
       } else {
         acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
-        if (pending === null) schedule();
+        if (pending === null) {
+          if (rejectedByAdmission && admissionStillActive) declined = true;
+          else schedule();
+        }
       }
       throw error;
     });

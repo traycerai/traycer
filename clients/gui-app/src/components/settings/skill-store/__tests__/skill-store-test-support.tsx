@@ -110,6 +110,11 @@ export type WaitingChange = {
   readonly at: number;
   /** Where the change would apply here; a server from before it was sent leaves it out. */
   readonly places?: readonly Place[];
+  /** What taking it would change of the shared version; a server from before it was sent leaves it out. */
+  readonly changes?: {
+    readonly text: boolean;
+    readonly places: boolean;
+  };
 };
 
 export type ListedSkill = {
@@ -974,6 +979,42 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
   fireEvent.blur(trigger);
   expect(screen.queryByRole("tooltip")).toBeNull();
   return words;
+}
+
+/** The words a control that a waiting change turned off says for itself. */
+export const UNAVAILABLE_WHILE_WAITING =
+  "Unavailable while a change waits for approval.";
+
+/** The ⋯ menu of an opened skill, opened with its button. */
+export async function openMoreMenu(
+  user: UserEvent,
+  dialog: HTMLElement,
+): Promise<HTMLElement> {
+  await user.click(within(dialog).getByRole("button", { name: "More" }));
+  return screen.findByRole("menu");
+}
+
+/**
+ * An item of an open ⋯ menu as a waiting change draws it: still named as it
+ * was and still in the menu's path, off, and described by the reason. The
+ * reason is its `aria-description` and nothing else: no element of its own to
+ * name, as the control's name stays what it was. jsdom does not compute
+ * `aria-description`, so it is read off the attribute, at rest. Returns it.
+ */
+function expectItemOffForWaiting(menu: HTMLElement, name: string): HTMLElement {
+  const item = within(menu).getByRole("menuitem", { name });
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  expect(item.getAttribute("aria-description")).toBe(UNAVAILABLE_WHILE_WAITING);
+  expect(item.hasAttribute("aria-describedby")).toBe(false);
+  return item;
+}
+
+export function expectRemoveOffForWaiting(menu: HTMLElement): HTMLElement {
+  return expectItemOffForWaiting(menu, "Remove");
+}
+
+export function expectResetOffForWaiting(menu: HTMLElement): HTMLElement {
+  return expectItemOffForWaiting(menu, "Reset to Traycer's");
 }
 
 /**

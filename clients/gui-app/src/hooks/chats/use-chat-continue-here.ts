@@ -28,6 +28,9 @@ import {
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 
 const CONTINUE_METHOD = "chat.continueHere";
 
@@ -131,11 +134,12 @@ function invalidateTaskLists(queryClient: QueryClient, epicId: string): void {
  * authority there and the new host hydrates it from its published copy.
  *
  * The target is found from the chat's environment, not from the app-wide
- * host, which is never a team's. The tab stays bound to its host for life,
- * so a continue opens a NEW tab on the new host, which says it is catching up
- * until the chat is live there; this tab stays as it is. A refusal for
- * another environment, a target without the method, or a chat that never was
- * a team sandbox's falls back to `fallback`, the dead tile's Clone.
+ * host, which is never a team's. Each tile instance stays bound to its host
+ * for life, so a continue swaps the old tab in place for a fresh instance on
+ * the new host (or opens one if the old tab was already closed), which says it
+ * is catching up until the chat is live there. A refusal for another
+ * environment, a target without the method, or a chat that never was a team
+ * sandbox's falls back to `fallback`, the dead tile's Clone.
  */
 export function useChatContinueHere(args: {
   readonly epicId: string;
@@ -282,10 +286,60 @@ function liveMoveUnavailable(): void {
   toast("This chat can't move to that computer right now.");
 }
 
+/**
+ * Swaps every chat tile for `(chatId, sourceHostId)` in `epicId`'s task tabs
+ * for a fresh instance bound to `ownerHostId`, keeping its pane, index, and
+ * active state without mutating the old instance's bound host.
+ */
+function replaceMovedChatTabs(args: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly ownerHostId: string;
+  readonly name: string;
+}): boolean {
+  const { epicId, chatId, sourceHostId, ownerHostId, name } = args;
+  if (ownerHostId === sourceHostId) return false;
+  const state = useEpicCanvasStore.getState();
+  let replaced = false;
+  for (const tab of Object.values(state.tabsById)) {
+    if (tab === undefined || tab.epicId !== epicId) continue;
+    const canvas = state.canvasByTabId[tab.tabId];
+    if (canvas === undefined) continue;
+    for (const pane of collectPanes(canvas.root)) {
+      for (const instanceId of pane.tabInstanceIds) {
+        const tile = canvas.tilesByInstanceId[instanceId];
+        if (
+          tile?.type !== "chat" ||
+          tile.id !== chatId ||
+          tile.hostId !== sourceHostId
+        ) {
+          continue;
+        }
+        state.replacePublishedChatTileInTab(
+          tab.tabId,
+          pane.id,
+          instanceId,
+          makeOpenableNodeRef({
+            id: chatId,
+            instanceId: crypto.randomUUID(),
+            type: "chat",
+            name,
+            hostId: ownerHostId,
+          }),
+        );
+        replaced = true;
+      }
+    }
+  }
+  return replaced;
+}
+
 function useContinueMutation(
   args: {
     readonly epicId: string;
     readonly chatId: string;
+    readonly sourceHostId: string;
     readonly name: string;
     readonly fallback: (() => void) | null;
   },
@@ -296,7 +350,7 @@ function useContinueMutation(
   const targetClient = targetHostId === null ? null : namedClient;
   const { openTile } = useEpicTileNavigation();
   const queryClient = useQueryClient();
-  const { epicId, chatId, name, fallback } = args;
+  const { epicId, chatId, sourceHostId, name, fallback } = args;
   const noun = chatNoun(useChatTitleKind(chatId));
   const mutation = useHostMutation({
     client: targetClient,
@@ -333,6 +387,17 @@ function useContinueMutation(
         const ownerHostId = answer.ownerHostId;
         if (ownerHostId === null) return;
         invalidateTaskLists(queryClient, epicId);
+        if (
+          replaceMovedChatTabs({
+            epicId,
+            chatId,
+            sourceHostId,
+            ownerHostId,
+            name,
+          })
+        ) {
+          return;
+        }
         openTile(
           {
             node: {
@@ -346,8 +411,8 @@ function useContinueMutation(
             gesture: "explicit",
             modifiers: null,
             placement: null,
-            // Dedupe is per host: the dead tab on the old host never matches,
-            // and a second press focuses the tab the first one opened.
+            // Dedupe is per host so a second press focuses the destination tab
+            // when the source tab was already closed before the move answered.
             dedupe: true,
             source: "direct_ui",
           },
@@ -360,8 +425,14 @@ function useContinueMutation(
           return;
         }
         // The target refuses before the chat moves when its store cannot keep
-        // the chat's kind or thread: the chat stays where it was.
-        if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+        // the chat's kind or thread, or when the chat states no kind for a
+        // copy to carry: the chat stays where it was. The latter rides
+        // `RPC_ERROR` with a machine prefix that is never shown.
+        if (
+          error.code === "CHAT_STORE_FEATURE_UNAVAILABLE" ||
+          (error.code === "RPC_ERROR" &&
+            error.message.startsWith("KIND_UNSTATED:"))
+        ) {
           toast(`This ${noun} can't continue here yet.`);
           return;
         }

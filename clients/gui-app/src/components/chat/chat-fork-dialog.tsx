@@ -59,6 +59,8 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicCreateChatForHostClient } from "@/hooks/epic/use-epic-chat-mutations";
+import { chatHistoryUnavailableReportContext } from "@/components/courier/chat-history-fact";
+import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import {
   pressedSignInCurrent,
   isAttachEnvironmentUnsupported,
@@ -76,7 +78,10 @@ import { useHostClient } from "@/lib/host";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
-import { chatForkSource } from "@/lib/chats/chat-fork-source";
+import {
+  chatForkSource,
+  forkModeTitlePrefix,
+} from "@/lib/chats/chat-fork-source";
 import {
   forkDestinationOf,
   openForkedThread,
@@ -1183,6 +1188,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           worktreeIntent,
           initialMessage: null,
           forkSource: chatForkSource(target, sourceOwnerUserId),
+          inlineHistoryRefusal: true,
           ...(thread === null
             ? {}
             : {
@@ -1362,12 +1368,22 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // The mutation is also reset when the dialog moves to a new target below, so
   // a fresh session never opens holding a previous one's evidence.
   const failedForkSource = createChat.variables?.forkSource ?? null;
+  const matchesCurrentForkAttempt =
+    createChat.variables?.hostId === selectedHostId &&
+    failedForkSource?.sourceChatId === target?.sourceChatId &&
+    (failedForkSource?.boundary === "latest"
+      ? target?.assistantMessageId === null
+      : failedForkSource?.assistantMessageId === target?.assistantMessageId);
   const boundaryNotPublished =
     createChat.error?.code === "E_FORK_BOUNDARY_NOT_PUBLISHED" &&
     createChat.variables?.hostId === selectedHostId &&
     failedForkSource?.boundary === "assistantMessage" &&
     failedForkSource.sourceChatId === target?.sourceChatId &&
     failedForkSource.assistantMessageId === target.assistantMessageId;
+  const historyRefusal = forkHistoryRefusal(
+    matchesCurrentForkAttempt,
+    createChat.error?.code,
+  );
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -1491,6 +1507,8 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             }
             support={selectedHostSupport}
             boundaryNotPublished={boundaryNotPublished}
+            historyRefusal={historyRefusal}
+            chatKind={sourceChatKind}
             publicationNotice={publicationNotice}
           />
         </div>
@@ -1555,6 +1573,16 @@ function ChatForkOpenDescription(props: {
   );
 }
 
+function forkHistoryRefusal(
+  matchesCurrentAttempt: boolean,
+  code: string | undefined,
+): "pending" | "unavailable" | null {
+  if (!matchesCurrentAttempt) return null;
+  if (code === "E_CHAT_HISTORY_PENDING") return "pending";
+  if (code === "E_CHAT_HISTORY_UNAVAILABLE") return "unavailable";
+  return null;
+}
+
 /**
  * Publication, target refusals, and the cross-host explanations live below
  * the chooser. They are visible at rest. A cross-host fork can show several
@@ -1571,6 +1599,8 @@ function ChatForkTargetNotices(props: {
   readonly publicationNotice: string | null;
   readonly support: ChatForkTargetSupport;
   readonly boundaryNotPublished: boolean;
+  readonly historyRefusal: "pending" | "unavailable" | null;
+  readonly chatKind: ChatTitleKind;
 }) {
   const { support } = props;
   const explanations = chatForkCrossHostExplanations({
@@ -1581,6 +1611,7 @@ function ChatForkTargetNotices(props: {
   if (
     !props.isCrossHost &&
     !props.boundaryNotPublished &&
+    props.historyRefusal === null &&
     props.publicationNotice === null &&
     support.kind !== "refused"
   ) {
@@ -1605,6 +1636,31 @@ function ChatForkTargetNotices(props: {
           data-testid="chat-fork-boundary-not-published"
         >
           Still syncing this turn to the cloud — retry shortly.
+        </p>
+      ) : null}
+      {props.historyRefusal === "pending" ? (
+        <p
+          className="min-w-0 break-words text-ui-xs text-foreground/80"
+          data-testid="chat-fork-history-pending"
+        >
+          {
+            "This conversation's earlier history is still loading — try again in a moment."
+          }
+        </p>
+      ) : null}
+      {props.historyRefusal === "unavailable" ? (
+        <p
+          className="min-w-0 break-words text-ui-xs text-foreground/80"
+          data-testid="chat-fork-history-unavailable"
+        >
+          {
+            "This conversation's earlier history couldn't be verified, so it can't be forked or cloned. "
+          }
+          <ReportIssueAction
+            context={chatHistoryUnavailableReportContext(props.chatKind)}
+            presentation="link"
+            className={undefined}
+          />
         </p>
       ) : null}
       {support.kind === "refused" ? (
@@ -1728,12 +1784,6 @@ function canSubmitFork(input: {
 /** The fork dialog's staging surface: one per tab, as the dialog is. */
 function chatForkSurfaceKey(epicId: string, tabId: string): string {
   return `chat-fork:${epicId}:${tabId}`;
-}
-
-function forkModeTitlePrefix(mode: ChatForkMode): string {
-  if (mode === "cross-question") return "Cross Question";
-  if (mode === "ab-worktree") return "A/B Fork";
-  return "Fork";
 }
 
 // Includes the selected host: the picker's harness/model choices are resolved

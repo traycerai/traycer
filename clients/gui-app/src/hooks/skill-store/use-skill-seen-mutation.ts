@@ -19,20 +19,29 @@ export interface SkillSeenMove {
 }
 
 /**
+ * The control that moves the seen moment: the bell's line, its header's Mark
+ * all read or Clear, or the Activity tab. Each shows only its own moves as on
+ * their way.
+ */
+export type SkillSeenFrom =
+  | "bell-line"
+  | "bell-mark-all"
+  | "bell-clear"
+  | "activity";
+
+/**
  * Moves the person's seen moment, then reads again what is new after it, so
  * the bell's line and the Activity tab's dot go wherever this window shows
  * them, and on the person's other devices at their next read. A failed move
  * says so, and what was new stays new until the person looks again.
  */
-export function useSkillSeenMutation(): UseMutationResult<
-  void,
-  Error,
-  SkillSeenMove
-> {
+export function useSkillSeenMutation(
+  from: SkillSeenFrom,
+): UseMutationResult<void, Error, SkillSeenMove> {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: skillStoreMutationKeys.seen(),
+    mutationKey: skillStoreMutationKeys.seen(userId, from),
     mutationFn: async ({ environmentId, upTo }: SkillSeenMove) => {
       if (auth === null || userId === null) throw new Error();
       await writeSkillsSeen({ auth, environmentId, userId }, upTo);

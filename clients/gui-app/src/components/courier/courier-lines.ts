@@ -1,14 +1,19 @@
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
+import { courierSkillChangeOf } from "@/components/courier/courier-skills";
 
 /**
  * Whether a projected segment is one of the quiet centred lines the bot view
  * draws in place of what the bot did beside its messages: the chats it
- * messaged, or the documents it changed. A line belongs to no bubble: it has
- * no time, face or actions of its own.
+ * messaged, the documents it changed, or a skill it changed. A line belongs
+ * to no bubble: it has no time, face or actions of its own.
  */
 export function isCourierLine(item: object): boolean {
-  return courierExchangeOf(item) !== null || courierDocumentsOf(item) !== null;
+  return (
+    courierExchangeOf(item) !== null ||
+    courierDocumentsOf(item) !== null ||
+    courierSkillChangeOf(item) !== null
+  );
 }
 
 /**

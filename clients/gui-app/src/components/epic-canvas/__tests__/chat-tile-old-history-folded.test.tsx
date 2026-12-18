@@ -136,9 +136,15 @@ describe("find in an old chat drawn as a conversation", () => {
   });
 
   it("is off in a bot chat with no old conversation", async () => {
-    const registered = await openWithFind(undefined);
+    const registered = await openWithFind({ version: 1, state: "new" });
 
     expect(registered.adapters).toBe(0);
+  });
+
+  it("stays searchable while history is still pending", async () => {
+    const registered = await openWithFind(undefined);
+
+    expect(registered.adapters).toBeGreaterThan(0);
   });
 });
 

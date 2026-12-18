@@ -93,7 +93,7 @@ describe.each(SKINS)("/btw in the %s skin", (_skin, classic) => {
       });
       // The thread is also a fork of the chat it was asked in, working in the
       // folders that chat's composer shows.
-      expect(request.title).toBe("");
+      expect(request.title).toBe("BTW - why is @src/app.tsx");
       expect(request.forkSource).toMatchObject({
         boundary: "latest",
         sourceChatId: CHAT_ARTIFACT.id,
@@ -160,7 +160,11 @@ describe("/btw in a bot's or a thread's chat, one case each", () => {
     await composer.settled();
 
     expect(openForkedThread).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: EPIC_ID, chatId: "made-thread" }),
+      expect.objectContaining({
+        taskId: EPIC_ID,
+        chatId: "made-thread",
+        name: request.title,
+      }),
     );
   });
 
@@ -255,7 +259,7 @@ it("keeps send callbacks across timestamp updates and starts /btw with the lates
 
   expect(createChat).toHaveBeenCalledOnce();
   expect(createChat.mock.calls[0][0]).toMatchObject({
-    title: "",
+    title: "BTW - Renamed",
     thread: { botChatId: CHAT_ARTIFACT.id },
     forkSource: { sourceOwnerUserId: "owner-2" },
   });

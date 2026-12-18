@@ -118,21 +118,38 @@ export function isNewChange(change: ActivityChange, newAfter: number): boolean {
   return !change.mine && change.at > newAfter;
 }
 
+/** The bell's line for one environment, and its newest change's time. */
+export interface ChangedWithoutApproval {
+  readonly text: string;
+  readonly at: number;
+}
+
 /**
  * The bell's line for one environment, from the changes that count for the
  * person: one skill's newest such change by name, or how many skills, never
  * how many edits. Null when none counts.
  */
-export function changedWithoutApprovalLine(
+export function changedWithoutApproval(
   skills: readonly ActivitySkill[],
   environmentName: string,
-): string | null {
+): ChangedWithoutApproval | null {
   const told = skills.flatMap((skill) => {
     const change = skill.changes.find((entry) => entry.told);
     return change === undefined ? [] : [{ skill, change }];
   });
-  const only = told.at(0);
-  if (only === undefined) return null;
+  if (told.length === 0) return null;
+  const at = Math.max(...told.map((entry) => entry.change.at));
+  return { text: changedWithoutApprovalText(told, environmentName), at };
+}
+
+function changedWithoutApprovalText(
+  told: readonly {
+    readonly skill: ActivitySkill;
+    readonly change: ActivityChange;
+  }[],
+  environmentName: string,
+): string {
+  const [only] = told;
   if (told.length > 1)
     return `${String(told.length)} skills changed in ${environmentName}`;
   const who = authorName(only.change.by);

@@ -10,7 +10,7 @@ import {
   HostMethodVersionUnsatisfiedError,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { withoutMarkdownMarks } from "@/lib/composer/mentions/mention-names-in-text";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { displayTitle } from "@/lib/display-title";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
@@ -37,6 +37,13 @@ import { olderComputerCreateRefusal } from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
+import {
+  prefixedThreadTitle,
+  threadPreviewLine,
+  threadPreviewTitle,
+} from "./thread-title";
+
+export { prefixedThreadTitle, threadPreviewLine, threadPreviewTitle };
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -48,7 +55,6 @@ export interface BotThreadAnchor {
   readonly text: string;
 }
 
-const TITLE_MAX_CHARS = 48;
 const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
   "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.";
 
@@ -63,41 +69,17 @@ export function createsThreads(version: NegotiatedMethodVersion): boolean {
   );
 }
 
-/** The first non-empty line, without its heading, quote or list marker. */
-export function threadPreviewLine(text: string): string {
-  return (
-    text
-      .split(/\r\n?|\n/)
-      .map((candidate) =>
-        candidate
-          .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
-          .trim(),
-      )
-      .find((candidate) => withoutMarkdownMarks(candidate).trim().length > 0) ??
-    ""
-  );
-}
-
-const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-/** A preview line cut to a tab's width. */
-export function threadPreviewTitle(line: string): string {
-  const trimmed = line.trim();
-  if (trimmed.length <= TITLE_MAX_CHARS) return trimmed;
-  // Cut between graphemes, so an emoji or an accented letter is never split.
-  let cut = 0;
-  for (const { index, segment } of GRAPHEMES.segment(trimmed)) {
-    if (index + segment.length > TITLE_MAX_CHARS - 1) break;
-    cut = index + segment.length;
-  }
-  return `${trimmed.slice(0, cut).trimEnd()}…`;
-}
-
 /** What a thread forked from its bot or from a thread of that bot carries. */
 export interface ThreadFork {
   readonly forkSource: CreateChatForkSourceV11;
   /** The source thread's own workspace, or `null` for the bot's folders. */
   readonly worktreeIntent: WorktreeIntent | null;
+  /**
+   * Preamble prepended to the thread's title (e.g. `"Cross Question"` ->
+   * `"Cross Question - …"`), or `null` to leave the thread untitled until its
+   * first message names it on the host.
+   */
+  readonly titlePrefix: string | null;
 }
 
 function openDraft(
@@ -148,12 +130,19 @@ function openDraft(
       ) {
         return closeChatDraft(userId, draft.id);
       }
+      const initialTitle =
+        fork === null || fork.titlePrefix === null
+          ? ""
+          : prefixedThreadTitle(
+              fork.titlePrefix,
+              extractPlainTextFromComposerJSONContent(draft.content),
+            );
       const ref: ChatDraftTileRef = {
         type: "chat-draft",
         id: draft.id,
         instanceId: uuidv4(),
         hostId,
-        name: displayTitle("", thread ? "thread" : "bot"),
+        name: displayTitle(initialTitle, thread ? "thread" : "bot"),
       };
       if (thread) openInSidePane(epicId, ref);
       else openInBotsPaneOnLeft(epicId, ref);
@@ -348,6 +337,8 @@ export function openAskedThread(input: {
   readonly chatId: string;
   readonly hostId: string;
   readonly ownerUserId: string;
+  /** The title it was created with, `""` for untitled. */
+  readonly name: string;
 }): void {
   const handle = getOpenEpicRegistry().peek(input.taskId);
   if (handle === null) return;
@@ -357,7 +348,7 @@ export function openAskedThread(input: {
     taskChatTileRef({
       taskId: input.taskId,
       chatId: input.chatId,
-      name: NEW_THREAD_TITLE,
+      name: input.name.length === 0 ? NEW_THREAD_TITLE : input.name,
       ownerHostId: input.hostId,
       ownerUserId: input.ownerUserId,
       sessionHostId: handle.hostId,

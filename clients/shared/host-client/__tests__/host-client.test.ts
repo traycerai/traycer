@@ -453,7 +453,7 @@ describe("HostClient", () => {
     expect(events).toEqual([]);
   });
 
-  it("coalesces recovery bursts across wiring cooldowns while unannounced sweeps bypass the time gate", async () => {
+  it("coalesces staggered recovery reports while unannounced sweeps bypass the time gate", async () => {
     vi.useFakeTimers();
     try {
       const { client, invalidator, events } = buildHostClientWithMock();
@@ -489,12 +489,8 @@ describe("HostClient", () => {
     try {
       const { client, invalidator, events } = buildHostClientWithMock();
 
-      // The production shape the older cases miss: every wiring in this suite
-      // reports in the same synchronous tick, so a purely-microtask merge
-      // would satisfy them. A window runs a dozen or more stream clients and
-      // each one's recovery cooldown fires on its own timer, so the reports
-      // land in separate macrotasks - which is what the time-gated leading
-      // edge, not the microtask merge, is holding to one call.
+      // Each socket can report recovery in its own macrotask, after the
+      // previous report's microtask has already delivered a sweep.
       for (let i = 0; i < 5; i += 1) {
         client.notifyHostAvailabilityRecovered("mock-local", "reconnect");
         await vi.advanceTimersByTimeAsync(0);

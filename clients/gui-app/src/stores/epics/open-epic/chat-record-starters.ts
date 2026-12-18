@@ -6,6 +6,7 @@ import { chatRecordKey } from "./chat-record-head";
 
 export interface ChatRecordStarterRow {
   readonly ownerUserId: string;
+  readonly originHostId: string;
   readonly chatId: string;
   readonly starterUserId?: string | undefined;
 }
@@ -21,7 +22,7 @@ export function applyChatRecordStarterRows(
   for (const row of rows) {
     const starter = row.starterUserId;
     if (starter === undefined) continue;
-    const key = chatRecordKey(row.ownerUserId, row.chatId);
+    const key = chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
     const current = next ?? held;
     if (Object.hasOwn(current, key) && current[key] === starter) continue;
     next ??= { ...held };

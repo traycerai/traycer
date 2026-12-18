@@ -31,7 +31,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 // makes the next field added to this response fail HERE, at compile time, instead
 // of silently leaving the mock a shape no host can produce - which is exactly how
 // `docResident` slipped past this file.
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -108,13 +108,13 @@ interface Fixture {
   readonly listFailureCode: {
     value: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null;
   };
-  readonly records: ChatRecordSummaryV18[];
+  readonly records: ChatRecordSummaryV113[];
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+  overrides: Partial<ChatRecordSummaryV113>,
+): ChatRecordSummaryV113 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -138,6 +138,7 @@ function record(
     evicted: false,
     publicId: null,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -169,7 +170,7 @@ function newSession(): OpenedStoreForTest {
 function createFixture(
   initialListFailureCode: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null,
 ): Fixture {
-  const records: ChatRecordSummaryV18[] = [];
+  const records: ChatRecordSummaryV113[] = [];
   const listCalls = { value: 0 };
   const listFailureCode = { value: initialListFailureCode };
   const requestSeq = { value: 0 };

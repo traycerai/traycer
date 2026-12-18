@@ -1,7 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
   afterEach,
   beforeEach,
@@ -19,6 +19,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
+import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import type {
   EnvironmentDescriptor,
   EnvironmentListResponseV11,
@@ -28,8 +29,10 @@ import { NotificationsPopover } from "@/components/notifications/notifications-p
 import {
   mountTeamPage,
   poolSource,
+  type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   __resetHostNotificationsStoreForTests,
@@ -58,6 +61,7 @@ import {
   activitySkill,
   byBot,
   byPerson,
+  findNotice,
   minutesAgo,
   signInAsPerson,
   unmountSkillsPage,
@@ -171,21 +175,32 @@ function showChanges(
   };
 }
 
-/** The bell, its panel and the Skills page, as one window has them. */
+/**
+ * The bell, its panel and the Skills page, as one window has them. The app
+ * unmounts the center when it closes; the toggle does the same here.
+ */
 function BellSurface(): ReactNode {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
+  const [centerOpen, setCenterOpen] = useState(true);
   return (
     <>
       <BellReader />
-      <NotificationsPopover
-        variant="center"
-        onNavigate={() => undefined}
-        headingRef={headingRef}
-        shellRef={shellRef}
-        shellStyle={{}}
-        onFilterMenuOpenChange={() => undefined}
+      <button
+        type="button"
+        data-testid="toggle-center"
+        onClick={() => setCenterOpen((open) => !open)}
       />
+      {centerOpen ? (
+        <NotificationsPopover
+          variant="center"
+          onNavigate={() => undefined}
+          headingRef={headingRef}
+          shellRef={shellRef}
+          shellStyle={{}}
+          onFilterMenuOpenChange={() => undefined}
+        />
+      ) : null}
       <div data-settings-panel-pane="" data-testid="settings-pane">
         <SkillsSettingsPage />
       </div>
@@ -198,7 +213,7 @@ function BellSurface(): ReactNode {
 function mountBell(
   shell: SkillStoreShell,
   environments: readonly EnvironmentDescriptor[],
-): void {
+): TeamPageHarness {
   const harness = mountTeamPage(poolSource("admin"), {
     "environment.list": () => hostEnvironments(),
   });
@@ -226,6 +241,7 @@ function mountBell(
       </RunnerHostProvider>
     </harness.Wrapper>,
   );
+  return harness;
 }
 
 /** The bell's Needs attention section, where its skill rows sit among the notifications. */
@@ -235,11 +251,428 @@ function needsAttentionSection(): HTMLElement {
   return section;
 }
 
+/** The bell's Recent activity section, where its changed-without-approval lines sit among the notifications. */
+function recentActivitySection(): HTMLElement {
+  const section = screen.getByText("Recent activity").closest("section");
+  if (section === null) throw new Error("Recent activity has no section");
+  return section;
+}
+
+/** Where the person's seen moment for `environmentId` was moved to, in the order it was posted. */
+function seenUpTo(
+  shell: SkillStoreShell,
+  environmentId: string,
+): readonly unknown[] {
+  return shell
+    .callsTo("seen")
+    .filter((call) => environmentOf(call) === environmentId)
+    .map((call) => call.body.upTo);
+}
+
 function activityList(): HTMLElement {
   const list = document.querySelector('[aria-label="Activity"]');
   if (!(list instanceof HTMLElement)) throw new Error("Activity has no rows");
   return list;
 }
+
+/** One line in each of two environments, each counting a change of its own. */
+function shellWithLinesInBothEnvironments(): {
+  readonly shell: SkillStoreShell;
+  readonly at: (minutes: number) => number;
+} {
+  const shell = new SkillStoreShell();
+  const { readAt, at } = clock();
+  showChanges(
+    shell,
+    readAt,
+    new Map([
+      [
+        PERSONAL_ENVIRONMENT_ID,
+        [
+          activitySkill({
+            skillId: "notes",
+            changes: [activityChange({ at: at(3) })],
+          }),
+        ],
+      ],
+      [
+        ENVIRONMENT_ID,
+        [
+          activitySkill({
+            skillId: "checks",
+            changes: [activityChange({ at: at(2) })],
+          }),
+        ],
+      ],
+    ]),
+  );
+  return { shell, at };
+}
+
+function mountLinesInBothEnvironments(): {
+  readonly shell: SkillStoreShell;
+  readonly at: (minutes: number) => number;
+} {
+  const lines = shellWithLinesInBothEnvironments();
+  mountBell(lines.shell, [PERSONAL, TRAYCERAI]);
+  return lines;
+}
+
+/** One line, in the team's environment, counting a change of its own. */
+function shellWithOneLine(): {
+  readonly shell: SkillStoreShell;
+  readonly at: (minutes: number) => number;
+} {
+  const shell = new SkillStoreShell();
+  const { readAt, at } = clock();
+  showChanges(
+    shell,
+    readAt,
+    new Map([
+      [
+        ENVIRONMENT_ID,
+        [
+          activitySkill({
+            skillId: "migrations",
+            changes: [activityChange({ at: at(2) })],
+          }),
+        ],
+      ],
+    ]),
+  );
+  return { shell, at };
+}
+
+function callerEnvironmentOf(body: object): string {
+  if (!("caller" in body)) return "";
+  const { caller } = body;
+  if (typeof caller !== "object" || caller === null) return "";
+  if (!("environmentId" in caller)) return "";
+  return typeof caller.environmentId === "string" ? caller.environmentId : "";
+}
+
+/** How a held write of the seen moment ends: it lands, or it fails. */
+interface HeldSeenWrite {
+  readonly land: () => void;
+  readonly fail: () => void;
+}
+
+/**
+ * Holds the next write of an environment's seen moment until the test lets it
+ * land or fail, and records the environment of every write sent, so a press
+ * that sends none can be told from one whose write is held. The shell holds a
+ * route for every caller at once, and the lines of two environments are read
+ * independently. Installed before the page mounts, which binds the shell's
+ * answer; a write with nothing held for it answers at once.
+ */
+function holdSeenWrites(shell: SkillStoreShell): {
+  readonly sent: readonly string[];
+  readonly holdNext: (environmentId: string) => HeldSeenWrite;
+} {
+  const sent: string[] = [];
+  const held = new Map<string, PromiseWithResolvers<"land" | "fail">[]>();
+  const answer = shell.request;
+  shell.request = async (route, body): Promise<SkillsRequestResult> => {
+    if (route !== "seen") return answer(route, body);
+    const environmentId = callerEnvironmentOf(body);
+    sent.push(environmentId);
+    const gate = held.get(environmentId)?.shift();
+    if (gate !== undefined && (await gate.promise) === "fail")
+      return { kind: "no_response" };
+    return answer(route, body);
+  };
+  return {
+    sent,
+    holdNext: (environmentId) => {
+      const gate = Promise.withResolvers<"land" | "fail">();
+      held.set(environmentId, [...(held.get(environmentId) ?? []), gate]);
+      return {
+        land: () => gate.resolve("land"),
+        fail: () => gate.resolve("fail"),
+      };
+    },
+  };
+}
+
+/** The line that names `skillId`. */
+function lineOf(skillId: string): HTMLElement {
+  const text = screen.getByRole("button", {
+    name: `Integration head updated ${skillId}`,
+  });
+  const line = text.closest('[data-testid="skill-change-line"]');
+  if (!(line instanceof HTMLElement)) throw new Error(`No line for ${skillId}`);
+  return line;
+}
+
+const LINE_DOTS = "skill-change-line-mark-read-spinner";
+
+describe("while a changed-without-approval line's read is on its way", () => {
+  it("shows dots on its tick, which is disabled and ignores a further press, until the read lands", async () => {
+    const { shell, at } = shellWithOneLine();
+    const writes = holdSeenWrites(shell);
+    const landing = writes.holdNext(ENVIRONMENT_ID);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+    const tick = await screen.findByTestId("skill-change-line-mark-read");
+
+    await user.click(tick);
+
+    expect(within(tick).getByTestId(LINE_DOTS)).toBeTruthy();
+    expect(tick.getAttribute("aria-busy")).toBe("true");
+    expect(tick.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Mark as read" })).toBe(tick);
+    await user.click(tick);
+
+    landing.land();
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+    );
+    expect(writes.sent).toEqual([ENVIRONMENT_ID]);
+    expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+  });
+
+  it("takes the dots away when the read fails, says so, keeps the focus on the row, and lets the tick read the line again", async () => {
+    const { shell } = shellWithOneLine();
+    const writes = holdSeenWrites(shell);
+    const failing = writes.holdNext(ENVIRONMENT_ID);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+    const tick = await screen.findByTestId("skill-change-line-mark-read");
+    await user.click(tick);
+    expect(within(tick).getByTestId(LINE_DOTS)).toBeTruthy();
+
+    failing.fail();
+
+    await findNotice("Couldn't mark these changes as read.");
+    await waitFor(() =>
+      expect(within(tick).queryByTestId(LINE_DOTS)).toBeNull(),
+    );
+    expect(tick.getAttribute("aria-busy")).toBe("false");
+    expect(tick.hasAttribute("disabled")).toBe(false);
+    expect(document.activeElement).toBe(
+      screen.getByTestId("skill-change-line"),
+    );
+    await user.click(tick);
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+    );
+    expect(writes.sent).toEqual([ENVIRONMENT_ID, ENVIRONMENT_ID]);
+  });
+
+  it("shows dots on the line whose tick was pressed only, and ends each line's with its own write", async () => {
+    const { shell } = shellWithLinesInBothEnvironments();
+    const writes = holdSeenWrites(shell);
+    const personal = writes.holdNext(PERSONAL_ENVIRONMENT_ID);
+    const team = writes.holdNext(ENVIRONMENT_ID);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+    await screen.findAllByTestId("skill-change-line");
+
+    await user.click(
+      within(lineOf("notes")).getByTestId("skill-change-line-mark-read"),
+    );
+    expect(within(lineOf("notes")).queryByTestId(LINE_DOTS)).not.toBeNull();
+    expect(within(lineOf("checks")).queryByTestId(LINE_DOTS)).toBeNull();
+    await user.click(
+      within(lineOf("checks")).getByTestId("skill-change-line-mark-read"),
+    );
+
+    // The first read lands while the latest is still on its way.
+    personal.land();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", {
+          name: "Integration head updated notes",
+        }),
+      ).toBeNull(),
+    );
+    expect(within(lineOf("checks")).queryByTestId(LINE_DOTS)).not.toBeNull();
+    team.land();
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+    );
+  });
+
+  it.each([
+    {
+      header: "Mark all as read",
+      pending: "notifications-mark-all-read",
+      idle: "notifications-clear-all",
+      press: async (user: UserEvent): Promise<void> => {
+        await user.click(screen.getByTestId("notifications-mark-all-read"));
+      },
+    },
+    {
+      header: "Clear notifications",
+      pending: "notifications-clear-all",
+      idle: "notifications-mark-all-read",
+      press: async (user: UserEvent): Promise<void> => {
+        await user.click(screen.getByTestId("notifications-clear-all"));
+        await user.click(await screen.findByTestId("confirm-action"));
+      },
+    },
+  ])(
+    "shows $header as pending, and not the other header action, until every line's read has landed",
+    async ({ pending, idle, press }) => {
+      const { shell } = shellWithLinesInBothEnvironments();
+      const writes = holdSeenWrites(shell);
+      const personal = writes.holdNext(PERSONAL_ENVIRONMENT_ID);
+      const team = writes.holdNext(ENVIRONMENT_ID);
+      mountBell(shell, [PERSONAL, TRAYCERAI]);
+      const user = userEvent.setup();
+      await screen.findAllByTestId("skill-change-line");
+
+      await press(user);
+
+      const button = screen.getByTestId(pending);
+      expect(button.hasAttribute("disabled")).toBe(true);
+      expect(button.getAttribute("aria-busy")).toBe("true");
+      expect(within(button).getByTestId(`${pending}-spinner`)).toBeTruthy();
+      expect(screen.getByTestId(idle).getAttribute("aria-busy")).toBe("false");
+      expect(screen.queryByTestId(`${idle}-spinner`)).toBeNull();
+      // One line's read landing is not every line's.
+      personal.land();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", {
+            name: "Integration head updated notes",
+          }),
+        ).toBeNull(),
+      );
+      expect(button.getAttribute("aria-busy")).toBe("true");
+      team.land();
+      await waitFor(() =>
+        expect(button.getAttribute("aria-busy")).toBe("false"),
+      );
+      expect(within(button).queryByTestId(`${pending}-spinner`)).toBeNull();
+    },
+  );
+
+  it("still shows a line's tick and Mark all as pending after the center is closed and opened again, and clears both when their reads land", async () => {
+    const { shell } = shellWithLinesInBothEnvironments();
+    const writes = holdSeenWrites(shell);
+    const personal = writes.holdNext(PERSONAL_ENVIRONMENT_ID);
+    const team = writes.holdNext(ENVIRONMENT_ID);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+    await screen.findAllByTestId("skill-change-line");
+    await user.click(
+      within(lineOf("notes")).getByTestId("skill-change-line-mark-read"),
+    );
+    await user.click(screen.getByTestId("notifications-mark-all-read"));
+
+    await user.click(screen.getByTestId("toggle-center"));
+    expect(screen.queryByTestId("skill-change-line")).toBeNull();
+    await user.click(screen.getByTestId("toggle-center"));
+
+    await screen.findAllByTestId("skill-change-line");
+    expect(within(lineOf("notes")).queryByTestId(LINE_DOTS)).not.toBeNull();
+    expect(
+      within(screen.getByTestId("notifications-mark-all-read")).queryByTestId(
+        "notifications-mark-all-read-spinner",
+      ),
+    ).not.toBeNull();
+    personal.land();
+    team.land();
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId("notifications-mark-all-read")
+          .getAttribute("aria-busy"),
+      ).toBe("false"),
+    );
+  });
+
+  it("shows each header action as pending only for its own reads, when a second line arrives while the first is being read", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const changes = new Map<string, readonly unknown[]>([
+      [
+        ENVIRONMENT_ID,
+        [
+          activitySkill({
+            skillId: "checks",
+            changes: [activityChange({ at: at(2) })],
+          }),
+        ],
+      ],
+    ]);
+    showChanges(shell, readAt, changes);
+    const writes = holdSeenWrites(shell);
+    const teamRead = writes.holdNext(ENVIRONMENT_ID);
+    const personalRead = writes.holdNext(PERSONAL_ENVIRONMENT_ID);
+    const harness = mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+    await screen.findByTestId("skill-change-line");
+    await user.click(screen.getByTestId("notifications-mark-all-read"));
+    // Personal's change arrives while the team's line is being read: the
+    // reader's next round, which a write on a skill also starts at once.
+    changes.set(PERSONAL_ENVIRONMENT_ID, [
+      activitySkill({
+        skillId: "notes",
+        changes: [activityChange({ at: at(3) })],
+      }),
+    ]);
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.reviewRounds(SIGNED_IN_USER),
+      });
+    });
+    await screen.findByRole("button", {
+      name: "Integration head updated notes",
+    });
+
+    await user.click(screen.getByTestId("notifications-clear-all"));
+    await user.click(await screen.findByTestId("confirm-action"));
+
+    const markAll = screen.getByTestId("notifications-mark-all-read");
+    const clear = screen.getByTestId("notifications-clear-all");
+    expect(markAll.getAttribute("aria-busy")).toBe("true");
+    expect(clear.getAttribute("aria-busy")).toBe("true");
+    // Clear's read lands first, and Mark all's has not.
+    personalRead.land();
+    await waitFor(() => expect(clear.getAttribute("aria-busy")).toBe("false"));
+    expect(markAll.getAttribute("aria-busy")).toBe("true");
+    teamRead.land();
+    await waitFor(() =>
+      expect(markAll.getAttribute("aria-busy")).toBe("false"),
+    );
+    expect(writes.sent).toEqual([ENVIRONMENT_ID, PERSONAL_ENVIRONMENT_ID]);
+  });
+
+  it("disables Mark all as read and Clear while every line is already being read and no notification waits", async () => {
+    const { shell } = shellWithLinesInBothEnvironments();
+    const writes = holdSeenWrites(shell);
+    const personal = writes.holdNext(PERSONAL_ENVIRONMENT_ID);
+    const team = writes.holdNext(ENVIRONMENT_ID);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+    await screen.findAllByTestId("skill-change-line");
+    await user.click(
+      within(lineOf("notes")).getByTestId("skill-change-line-mark-read"),
+    );
+    await user.click(
+      within(lineOf("checks")).getByTestId("skill-change-line-mark-read"),
+    );
+
+    for (const action of [
+      "notifications-mark-all-read",
+      "notifications-clear-all",
+    ]) {
+      const button = screen.getByTestId(action);
+      expect(button.hasAttribute("disabled")).toBe(true);
+      expect(button.getAttribute("aria-busy")).toBe("false");
+    }
+    personal.land();
+    team.land();
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+    );
+  });
+});
 
 describe("the bell's Changed without approval line", () => {
   it("names one skill, counts the line once, opens Activity, and then the line is gone", async () => {
@@ -267,9 +700,11 @@ describe("the bell's Changed without approval line", () => {
     const line = await screen.findByRole("button", {
       name: "Integration head updated migrations",
     });
-    const group = screen.getByTestId("changed-without-approval-group");
-    expect(within(group).getByText("Changed without approval")).toBeTruthy();
-    expect(within(group).getAllByTestId("skill-change-line")).toEqual([line]);
+    expect(
+      within(recentActivitySection()).getAllByRole("button", {
+        name: "Integration head updated migrations",
+      }),
+    ).toEqual([line]);
     expect(
       screen.getByRole("button", {
         name: "Notifications, 1 changed without approval, status unavailable",
@@ -300,14 +735,11 @@ describe("the bell's Changed without approval line", () => {
       }),
     ).toBe(true);
     // With nothing else in the feed, the panel says the person is caught up.
-    // The group is hidden once it has no line.
     expect(
       within(await screen.findByTestId("notifications-empty")).getByText(
         "You're all caught up",
       ),
     ).toBeTruthy();
-    expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
-    expect(screen.queryByText("Changed without approval")).toBeNull();
     // Still on the page, and named without the notice.
     expect(
       screen.getByRole("button", {
@@ -375,6 +807,83 @@ describe("the bell's Changed without approval line", () => {
         name: "Notifications, 1 changed without approval, status unavailable",
       }),
     ).toBeTruthy();
+  });
+
+  it("reads a line with its tick up to its newest counted change, keeps the focus the tick held on the row while it reads, and hands it to the heading once it is read", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    showChanges(
+      shell,
+      readAt,
+      new Map([
+        [
+          ENVIRONMENT_ID,
+          [
+            activitySkill({
+              skillId: "migrations",
+              changes: [activityChange({ at: at(7) })],
+            }),
+            activitySkill({
+              skillId: "checks",
+              changes: [activityChange({ at: at(2) })],
+            }),
+          ],
+        ],
+      ]),
+    );
+    const writes = holdSeenWrites(shell);
+    const landing = writes.holdNext(ENVIRONMENT_ID);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+    const tick = await screen.findByTestId("skill-change-line-mark-read");
+    tick.focus();
+
+    await user.keyboard("{Enter}");
+
+    // The tick is disabled while its read runs, so the row holds the focus.
+    expect(document.activeElement).toBe(
+      screen.getByTestId("skill-change-line"),
+    );
+    landing.land();
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+    );
+    // The newest change the line counts, not the moment it was read.
+    expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "Notifications" }),
+      ),
+    );
+  });
+
+  it("reads every line with Mark all read, which acts with only lines unread", async () => {
+    const { shell, at } = mountLinesInBothEnvironments();
+    const user = userEvent.setup();
+    await screen.findAllByTestId("skill-change-line");
+    const markAll = screen.getByTestId("notifications-mark-all-read");
+    expect(markAll.hasAttribute("disabled")).toBe(false);
+
+    await user.click(markAll);
+
+    await waitFor(() => {
+      expect(seenUpTo(shell, PERSONAL_ENVIRONMENT_ID)).toEqual([at(3)]);
+      expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+    });
+  });
+
+  it("reads every line with Clear once it is confirmed", async () => {
+    const { shell, at } = mountLinesInBothEnvironments();
+    const user = userEvent.setup();
+    await screen.findAllByTestId("skill-change-line");
+
+    await user.click(screen.getByTestId("notifications-clear-all"));
+    await user.click(await screen.findByTestId("confirm-action"));
+
+    await waitFor(() => {
+      expect(seenUpTo(shell, PERSONAL_ENVIRONMENT_ID)).toEqual([at(3)]);
+      expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+    });
   });
 
   it("names a creation, a removal, a restore, and where a skill applies, one line each", async () => {
@@ -472,7 +981,7 @@ describe("the bell's Changed without approval line", () => {
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
-  it("shows the waiting decision as a row among Needs attention's and hides Changed without approval", async () => {
+  it("shows the waiting decision as a row among Needs attention's and no changed-without-approval line", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.skillsIn.set(ENVIRONMENT_ID, [
@@ -503,8 +1012,6 @@ describe("the bell's Changed without approval line", () => {
     // The waiting skill is also on the Skills page, so the name is read from the bell's section.
     expect(within(needsAttentionSection()).getByText("pending")).toBeTruthy();
     expect(screen.queryByTestId("needs-you-group")).toBeNull();
-    expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
-    expect(screen.queryByText("Changed without approval")).toBeNull();
     expect(screen.queryByTestId("skill-change-line")).toBeNull();
   });
 

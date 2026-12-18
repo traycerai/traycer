@@ -116,6 +116,7 @@ function warmTask(): void {
       userId: "drawer-escape-owner",
       hostId: HOST_ID,
       chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
     }),
     chatProjection(WORKER_ID, {
       title: "Worker",

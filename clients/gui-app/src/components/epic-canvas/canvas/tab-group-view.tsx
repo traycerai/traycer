@@ -2451,8 +2451,24 @@ function poolCopySurfaceProps(
  */
 function useTabRetraction(
   activeTab: EpicCanvasTileRef,
+  epicId: string,
 ): ChatRecordRemovalReason | null {
-  return useEpicChatRetraction(activeTab.type === "chat" ? activeTab.id : null);
+  const isChat = activeTab.type === "chat";
+  const addressEntry = useTabAddressOpen(activeTab, epicId);
+  const admitted = useAdmittedChatOpenMember(
+    { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
+    isChat ? activeTab.instanceId : undefined,
+  );
+  const knownOwner =
+    openedChatOwnerUserId(activeTab) ??
+    addressEntry?.expected.ownerUserId ??
+    admitted?.expected.ownerUserId ??
+    null;
+  return useEpicChatRetraction(
+    isChat ? activeTab.id : null,
+    activeTab.hostId,
+    knownOwner,
+  );
 }
 
 function SubstitutedPublishedChatBanner(props: {
@@ -2514,7 +2530,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // machinery at epic-view altitude, not a chat tab - hence the canvas host,
   // not `useTabHostId()`.
   const activeHostIdForRecordGate = useCanvasHostId();
-  const tabRetraction = useTabRetraction(activeTab);
+  const tabRetraction = useTabRetraction(activeTab, epicId);
   const isRetractedAsRevoked = tabRetraction === "revoked";
   const revokedChatKind = useChatTitleKind(
     isRetractedAsRevoked ? activeTab.id : null,

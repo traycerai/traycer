@@ -26,8 +26,10 @@ import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schema
 import type {
   ChatKind,
   ChatOldHistory,
+  ChatRecordRemovalReason,
   ChatRecordSummary,
   ChatRecordSummaryV112,
+  ChatRecordWatermark,
   ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
 
@@ -240,7 +242,26 @@ export interface HeldChatRecordRow
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;
+  /**
+   * The transfer watermark of the copy this row describes. A row is never
+   * held without one: a list answer that states none is recorded nothing.
+   */
+  readonly ownerEpoch: ChatRecordWatermark;
 }
+
+/**
+ * The chats the record plane retracted while a session was open, by chat id,
+ * then by the host that served it, and then by owner, and why. A tab binds a
+ * chat on one host and matches its owner when known, so another owner's
+ * same-ID retraction on that host cannot reach it, while a chat removed from
+ * one host can live on on another.
+ */
+export type ChatRetractions = Readonly<
+  Record<
+    string,
+    Readonly<Record<string, Readonly<Record<string, ChatRecordRemovalReason>>>>
+  >
+>;
 
 /**
  * Comment threads as the records lane serves them, grouped by artifact.

@@ -51,7 +51,8 @@ interface NotificationFeedSeparatorItem {
 
 /**
  * A row that is not a notification, such as a skill change waiting for the
- * person's decision: the section that placed it draws it by its `feedId`.
+ * person's decision or skills that changed without approval: the section that
+ * placed it draws it by its `feedId`.
  */
 interface NotificationFeedOtherItem {
   readonly kind: "other";
@@ -132,39 +133,61 @@ export function feedItemIds(items: readonly NotificationFeedItem[]): string[] {
 }
 
 /**
- * Recent rows in the order given, with a separator wherever the calendar-day
- * group changes. A row whose timestamp is missing is still emitted, and does
- * not open or close a group.
+ * Recent's notification rows in the order given (newest first), with each of
+ * `others` sorted in by its time, and a separator wherever the calendar-day
+ * group changes. A notification whose timestamp is missing is still emitted,
+ * places nothing, and does not open or close a group.
  */
-export function recentFeedItems(
-  ids: readonly string[],
-  createdAtByFeedId: ReadonlyMap<string, number>,
-  now: number,
-  relocatedIds: ReadonlySet<string>,
-): readonly NotificationFeedItem[] {
+export function recentFeedItems(input: {
+  readonly ids: readonly string[];
+  readonly others: readonly TimedFeedRow[];
+  readonly createdAtByFeedId: ReadonlyMap<string, number>;
+  readonly now: number;
+  readonly relocatedIds: ReadonlySet<string>;
+}): readonly NotificationFeedItem[] {
+  const { ids, createdAtByFeedId, now, relocatedIds } = input;
+  const waiting = input.others.toSorted((a, b) => b.at - a.at);
   const items: NotificationFeedItem[] = [];
   let previousGroup: NotificationTemporalGroup | null = null;
-  for (const feedId of ids) {
-    const createdAt = createdAtByFeedId.get(feedId);
-    if (createdAt !== undefined) {
-      const group = temporalGroupForTimestamp(createdAt, now);
+  const place = (
+    item: NotificationFeedRowItem | NotificationFeedOtherItem,
+    at: number | undefined,
+  ): void => {
+    if (at !== undefined) {
+      const group = temporalGroupForTimestamp(at, now);
       if (group !== previousGroup) {
         items.push({
           kind: "separator",
-          key: `separator:${group}:${feedId}`,
+          key: `separator:${group}:${item.feedId}`,
           group,
         });
         previousGroup = group;
       }
     }
-    items.push({
-      kind: "row",
-      key: feedId,
-      feedId,
-      departing: false,
-      highlightRelocation: relocatedIds.has(feedId),
-    });
+    items.push(item);
+  };
+  for (const feedId of ids) {
+    const createdAt = createdAtByFeedId.get(feedId);
+    while (
+      createdAt !== undefined &&
+      waiting.length > 0 &&
+      waiting[0].at > createdAt
+    ) {
+      const other = waiting.shift();
+      if (other !== undefined) place(otherItem(other.feedId), other.at);
+    }
+    place(
+      {
+        kind: "row",
+        key: feedId,
+        feedId,
+        departing: false,
+        highlightRelocation: relocatedIds.has(feedId),
+      },
+      createdAt,
+    );
   }
+  for (const other of waiting) place(otherItem(other.feedId), other.at);
   return items;
 }
 

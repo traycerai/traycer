@@ -65,6 +65,23 @@ export function useCourierChatScopeValue(
   }, [chatId, facts, messageInput, sessionHostId, taskId, versions]);
 }
 
+/**
+ * The display name of the bot owning `chatId` (or the parent bot for a
+ * thread), or `null` while `chatId` is not loaded in `s`.
+ */
+export function courierBotNameOf(
+  s: OpenEpicState,
+  chatId: string,
+): string | null {
+  const chats = s.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return null;
+  const chat = chats[chatId];
+  const botChatId = chat.threadOf ?? chatId;
+  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
+  const botTitle = bot === null || bot.title.length === 0 ? null : bot.title;
+  return botTitle ?? BOT_NAME_FALLBACK;
+}
+
 function botFactsOf(
   s: OpenEpicState,
   chatId: string,
