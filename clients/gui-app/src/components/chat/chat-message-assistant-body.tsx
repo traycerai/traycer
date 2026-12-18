@@ -984,6 +984,7 @@ function CourierTextItem({
         react={<CourierSendReactPicker blockId={segment.id} />}
         edit={null}
         anchor={{ messageId: segment.id, at, text: segment.markdown }}
+        rowId={liftedFrom === null ? messageId : null}
         quoted={{ kind: "block", blockId: segment.id }}
         details={
           <CourierMessageDetailsButton

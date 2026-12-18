@@ -34,6 +34,7 @@ import {
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   CREATE_CHAT_ANNOTATION_REQUIREMENT,
+  CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
   CREATE_CHAT_THREAD_REQUIREMENT,
 } from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -118,10 +119,7 @@ export function useEpicSendChatDraft(userId: string) {
     method: "epic.createChat",
     sendPending: (sender, request, send, signal) =>
       sendWhenChatFileReady(sender, request, send, signal),
-    requiredHostMethodVersion: () => ({
-      method: "epic.createChat",
-      version: { major: 1, minor: 8 },
-    }),
+    requiredHostMethodVersion: () => CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
     mapVariables(request) {
       refuseChatOnOlderComputer(request.epicId, request.hostId);
       if (!current(request))

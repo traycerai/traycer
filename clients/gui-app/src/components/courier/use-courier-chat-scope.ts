@@ -1,12 +1,18 @@
-import { useMemo } from "react";
+import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 import { displayTitle } from "@/lib/display-title";
 import { useShallow } from "zustand/react/shallow";
+import { ChatSessionHandleContext } from "@/components/courier/chat-history-fact";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { classifiableChat, isSettledBot } from "@/lib/bots-in-tasks";
-import { createsThreads } from "@/lib/bots-in-tasks/start-thread";
+import {
+  createsThreads,
+  sendsThreadDrafts,
+} from "@/lib/bots-in-tasks/start-thread";
+import { effectiveChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 const BOT_NAME_FALLBACK = "Bot";
@@ -18,9 +24,16 @@ interface BotFacts {
   readonly botHostId: string | null;
   /**
    * The chat is itself a bot, and one whose reading rests on no parent the
-   * task has not shown yet: a thread, and an unsettled bot, start no thread.
+   * task has not shown yet: an unsettled bot starts no thread.
    */
   readonly settledBot: boolean;
+  /**
+   * The chat is a thread that can start another thread of its bot: the
+   * viewer's own live bot, with the thread, on the tab's computer
+   * (`sideConversationOf`). Whether the thread's own session takes the
+   * person's writes is read from the tile (`useWritableSession`).
+   */
+  readonly threadOfOwnBot: boolean;
 }
 
 /**
@@ -43,8 +56,11 @@ export function useCourierChatScopeValue(
     [facts],
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
+  const writableSession = useWritableSession(chatId);
   return useMemo(() => {
     if (facts === null) return null;
+    const version =
+      facts.botHostId === null ? null : (versions.get(facts.botHostId) ?? null);
     return {
       taskId,
       chatId,
@@ -52,17 +68,53 @@ export function useCourierChatScopeValue(
       botChatId: facts.botChatId,
       botName: facts.botName,
       botTitle: facts.botTitle,
-      // Only a bot's own conversation starts a thread (a thread's chat is no
-      // settled bot), and only while a person may write to the bot: its
-      // message box's answer, where its computer's own word wins. Its
-      // computer refuses one anyway.
+      // Only while a person may write here: its message box's answer, where
+      // its computer's own word wins. A bot's own conversation starts a
+      // thread from a bubble; its computer refuses one anyway. A thread of the
+      // viewer's own bot starts another thread of that bot only in its own
+      // live session the person may write in (a published copy's box, and a
+      // box some refusals leave open, are not), on a computer that takes the
+      // draft's first Send.
       canCreateThread:
-        facts.settledBot &&
         messageInput &&
         facts.botHostId !== null &&
-        createsThreads(versions.get(facts.botHostId) ?? null),
+        (facts.settledBot
+          ? createsThreads(version)
+          : facts.threadOfOwnBot &&
+            writableSession &&
+            sendsThreadDrafts(version)),
     };
-  }, [chatId, facts, messageInput, sessionHostId, taskId, versions]);
+  }, [
+    chatId,
+    facts,
+    messageInput,
+    sessionHostId,
+    taskId,
+    versions,
+    writableSession,
+  ]);
+}
+
+/**
+ * Whether the tile's own live session of `chatId` (`ChatSessionHandleContext`)
+ * says its host takes the person's writes: an `allowed` verdict. A published
+ * copy (`inapplicable`), a refusal that leaves the message box open
+ * (`task-denied`, `not-owner`) and a verdict not settled yet do not.
+ */
+function useWritableSession(chatId: string): boolean {
+  const handle = useContext(ChatSessionHandleContext);
+  const bound = handle !== null && handle.chatId === chatId ? handle : null;
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      bound === null ? () => undefined : bound.store.subscribe(onChange),
+    [bound],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () =>
+      bound !== null &&
+      effectiveChatAccessVerdict(bound.store.getState()).kind === "allowed",
+  );
 }
 
 /**
@@ -103,5 +155,25 @@ function botFactsOf(
     settledBot:
       chat.threadOf === undefined &&
       isSettledBot(classifiableChat(chat), taskChatCensus(s)),
+    threadOfOwnBot: threadOfOwnBot(chat, bot, sessionHostId),
   };
+}
+
+/** {@link BotFacts.threadOfOwnBot}, as `sideConversationOf` routes it. */
+function threadOfOwnBot(
+  chat: ChatProjection,
+  bot: ChatProjection | null,
+  sessionHostId: string | null,
+): boolean {
+  return (
+    chat.chatKind === "thread" &&
+    bot !== null &&
+    bot.chatKind === "bot" &&
+    bot.ownedByViewer &&
+    bot.userId === chat.userId &&
+    bot.archivedAt === null &&
+    sessionHostId !== null &&
+    bot.hostId === sessionHostId &&
+    chat.hostId === sessionHostId
+  );
 }
