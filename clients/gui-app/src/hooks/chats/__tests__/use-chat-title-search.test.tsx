@@ -57,6 +57,7 @@ function requestFor(
     sessionFence: 1,
     text: "alpha",
     listsEmptyText: false,
+    opening: 0,
     roles: ["bot"],
     scopes: ["exclude", "only"],
     limit: 2,
@@ -570,6 +571,46 @@ describe("useChatTitleSearch restarts and returns", () => {
     expect(ids(result.current)).toEqual(["live-0"]);
     expect(readyOf(result.current).more.kind).toBe("available");
     expect(recordedSearches(host)).toHaveLength(before);
+  });
+
+  it("drops the further pages of an earlier opening, and takes the first page from the cache", async () => {
+    host.pageSize = 1;
+    host.rows = bots(3, "live", false);
+    const { result, rerender } = mount(requestFor({ scopes: ["exclude"] }));
+    await settle();
+    const shown = readyOf(result.current);
+    if (shown.more.kind !== "available") throw new Error("no further page");
+    const more = shown.more;
+    act(() => {
+      more.load();
+    });
+    await advance(0);
+    expect(ids(result.current)).toEqual(["live-0", "live-1"]);
+    const before = recordedSearches(host).length;
+
+    rerender(requestFor({ scopes: ["exclude"], opening: 1 }));
+    await settle();
+
+    expect(ids(result.current)).toEqual(["live-0"]);
+    expect(readyOf(result.current).more.kind).toBe("available");
+    expect(recordedSearches(host)).toHaveLength(before);
+  });
+
+  it("asks again in a later opening though the host refused the viewer in the earlier one", async () => {
+    host.script = () => ({ kind: "throw", error: rpcFailure("FORBIDDEN") });
+    const { result, rerender } = mount(requestFor({ scopes: ["exclude"] }));
+    await settle();
+    await advance(10_000);
+    expect(result.current.kind).toBe("failed");
+    expect(recordedSearches(host)).toHaveLength(1);
+
+    host.script = () => null;
+    host.rows = bots(1, "live", false);
+    rerender(requestFor({ scopes: ["exclude"], opening: 1 }));
+    await settle();
+
+    expect(ids(result.current)).toEqual(["live-0"]);
+    expect(recordedSearches(host)).toHaveLength(2);
   });
 });
 

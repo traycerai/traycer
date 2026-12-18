@@ -56,6 +56,7 @@ async function mountSearch(): Promise<void> {
         sessionFence: FENCE,
         text: "alpha",
         listsEmptyText: false,
+        opening: 0,
         roles: null,
         scopes: ["exclude"],
         limit: 5,

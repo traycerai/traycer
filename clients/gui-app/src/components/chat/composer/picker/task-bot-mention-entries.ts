@@ -1,3 +1,5 @@
+import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+
 import {
   chatRow,
   taskPanelBotsAndThreads,
@@ -8,6 +10,12 @@ import {
   settledTaskChatRole,
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
+import {
+  chatSearchCensus,
+  chatSearchSlice,
+  heldChatIsRow,
+  type ChatSearchSlice,
+} from "@/lib/bots-in-tasks/chat-search-slice";
 import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import {
   taskChatCensus,
@@ -16,6 +24,7 @@ import {
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
+import { chatProjectionFromRecord } from "@/stores/epics/open-epic/projection-helpers";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** The open task's chats as the @-menu's Bots, Threads and Workers rows. */
@@ -130,8 +139,135 @@ export function taskChatMentionEntry(input: {
   if (!chatMentionableInBox(state, chatId, currentChatId)) return null;
   const chat = chatRow(state.chats.byId, chatId);
   if (chat === null) return null;
-  const census = taskChatCensus(state);
-  const kind = chatTitleKind(chat, census);
+  return namedChatMentionEntry({
+    state,
+    chat,
+    census: taskChatCensus(state),
+    epicId,
+    epicTitle,
+  });
+}
+
+/** Which of the @-menu's chat rows a title search is asked for. */
+export type ChatMentionSearchList = "root" | ChatSearchSlice;
+
+/** The open task's chats as the @-menu read them when it opened. */
+export interface HeldTaskChats {
+  readonly state: TaskChatCensusState;
+  readonly epicTitle: string;
+  readonly entries: TaskBotMentionEntries;
+}
+
+/**
+ * A title search's rows as the @-menu's chat rows under `list`, in the order
+ * the host answered them, read against the chats the menu opened with.
+ *
+ * A row the task holds is the row the held lists build for it, marked
+ * archived as the row is, when the held chat is the row's chat; a held chat
+ * of another owner or host under the same id is left out, since its mention
+ * would name the held one. Root offers every chat the box may mention, and a
+ * category only the chats it lists that the wire's role rules also place
+ * there.
+ *
+ * A chat the task does not hold is offered at root, and under Workers when
+ * the wire's role rules place it there, when it is the viewer's own and not
+ * still converting, named as a held chat is. A teammate's is left out until
+ * the task holds it.
+ *
+ * The box's own chat and its bot are never offered. Its bot is read from the
+ * held chats and the search's own rows together (see
+ * `possibleOwningBotIds`).
+ */
+export function chatTitleMentionHits(input: {
+  readonly held: HeldTaskChats;
+  readonly rows: ReadonlyArray<ChatRecordSummaryV112>;
+  readonly list: ChatMentionSearchList;
+  readonly viewerUserId: string;
+  readonly epicId: string;
+  readonly currentChatId: string | null;
+}): ReadonlyArray<EpicChatMentionEntry> {
+  const { held, rows, list, viewerUserId, currentChatId } = input;
+  const { state } = held;
+  const listed = new Map(
+    listedEntries(held.entries, list).map((entry) => [entry.chatId, entry]),
+  );
+  const census = chatSearchCensus(state, rows);
+  const read = rows.map((row) => ({
+    row,
+    chat: chatProjectionFromRecord(row, viewerUserId, viewerUserId),
+  }));
+  const boxBots =
+    currentChatId === null
+      ? NO_CHAT_IDS
+      : possibleOwningBotIds(
+          currentChatId,
+          [
+            state.chats.byId,
+            Object.fromEntries(read.map(({ chat }) => [chat.id, chat])),
+          ],
+          census,
+        );
+  return read.flatMap(({ row, chat }): EpicChatMentionEntry[] => {
+    if (
+      chat.id === currentChatId ||
+      boxBots.has(chat.id) ||
+      (list !== "root" && chatSearchSlice(classifiableChat(chat)) !== list)
+    ) {
+      return [];
+    }
+    const heldChat = chatRow(state.chats.byId, row.chatId);
+    if (heldChat !== null) {
+      const entry = listed.get(row.chatId);
+      const same = heldChatIsRow(
+        { ownerUserId: heldChat.userId, hostId: heldChat.hostId },
+        row,
+      );
+      if (entry === undefined || !same) return [];
+      return [{ ...entry, archived: chat.archivedAt !== null }];
+    }
+    if (list === "bots" || list === "threads") return [];
+    if (!chat.ownedByViewer || chat.pendingMove) return [];
+    return [
+      namedChatMentionEntry({
+        state,
+        chat,
+        census,
+        epicId: input.epicId,
+        epicTitle: held.epicTitle,
+      }),
+    ];
+  });
+}
+
+function listedEntries(
+  held: TaskBotMentionEntries,
+  list: ChatMentionSearchList,
+): ReadonlyArray<EpicChatMentionEntry> {
+  switch (list) {
+    case "root":
+      return [...held.bots, ...held.threads, ...held.unlisted];
+    case "bots":
+      return held.bots;
+    case "threads":
+      return held.threads;
+    case "workers":
+      return held.workers;
+  }
+}
+
+/**
+ * `chat` named as its category names it: a bot as Bots does, a thread whose
+ * bot the task holds as Threads does, any other chat as Workers does.
+ */
+function namedChatMentionEntry(input: {
+  readonly state: TaskChatCensusState;
+  readonly chat: ChatProjection;
+  readonly census: TaskChatCensus;
+  readonly epicId: string;
+  readonly epicTitle: string;
+}): EpicChatMentionEntry {
+  const { state, chat, epicId, epicTitle } = input;
+  const kind = chatTitleKind(chat, input.census);
   if (kind === "bot") {
     return chatMentionEntry(chat, {
       epicId,
@@ -202,6 +338,39 @@ export function owningBotId(
   }
   return null;
 }
+
+/**
+ * Every bot `chatId` can belong to by any reading of `sources`. A chat names
+ * its parent, and the box its chat, by id alone, and two sources can read one
+ * id as two chats, so each step of the walk follows every source's reading:
+ * leaving out each bot found never offers the box its own, whichever reading
+ * is the box's.
+ */
+function possibleOwningBotIds(
+  chatId: string,
+  sources: ReadonlyArray<Readonly<Record<string, ChatProjection>>>,
+  census: TaskChatCensus,
+): ReadonlySet<string> {
+  const bots = new Set<string>();
+  const seen = new Set<string>();
+  const pending = [chatId];
+  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const chats of sources) {
+      const chat = chatRow(chats, id);
+      if (chat === null) continue;
+      const threadOf = threadParentId(chat);
+      if (threadOf !== null) bots.add(threadOf);
+      else if (settledTaskChatRole(classifiableChat(chat), census) === "bot") {
+        bots.add(chat.id);
+      } else if (chat.parentId !== null) pending.push(chat.parentId);
+    }
+  }
+  return bots;
+}
+
+const NO_CHAT_IDS: ReadonlySet<string> = new Set();
 
 /**
  * A chat of the open task as an @-mention row: the chat mention the host

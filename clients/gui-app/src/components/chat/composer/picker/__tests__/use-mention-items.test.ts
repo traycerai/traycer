@@ -385,6 +385,7 @@ describe("mentionNoMatchDismissVerdict", () => {
     terminalFetching: false,
     terminalError: null,
     githubErrored: false,
+    chatSearchUnsettled: false,
     referenceQuery: false,
   };
 

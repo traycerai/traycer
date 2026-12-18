@@ -27,10 +27,7 @@ import { v4 as uuidv4 } from "uuid";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type {
-  ChatKind,
-  ChatRecordSummaryV112,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -75,6 +72,11 @@ import {
   type TaskChatCensus,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks/classify-task-chat";
+import {
+  chatSearchCensus,
+  chatSearchSlice,
+  heldChatIsRow,
+} from "@/lib/bots-in-tasks/chat-search-slice";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import {
@@ -1125,6 +1127,7 @@ function useOpenerChatTitleSearch(
     sessionFence: handle?.store.getState().ingestFenceIdentity ?? null,
     text: request.text,
     listsEmptyText: request.listsEmptyText,
+    opening: 0,
     roles: request.roles,
     scopes: request.scopes,
     limit: OPENER_CHAT_SEARCH_PAGE_ROWS,
@@ -1478,11 +1481,11 @@ function openerSearchHits(
         chat,
       );
   }
-  const census = searchCensus(inputs.projection, rows);
+  const census = chatSearchCensus(inputs.projection, rows);
   return rows.flatMap((row): OpenerSearchHit[] => {
     const projected = chatProjectionFromRecord(row, viewerUserId, viewerUserId);
     const facts = classifiableChat(projected);
-    const slice = wireSliceOf(facts);
+    const slice = chatSearchSlice(facts);
     const local = heldMatch(localById.get(row.chatId), row);
     const cloud = cloudByOwnerAndId.get(
       `${row.ownerUserId}\u0000${row.chatId}`,
@@ -1549,27 +1552,13 @@ function placedKind(
     : "legacy-chat";
 }
 
-/**
- * The page a row belongs on by the wire's role rules its own facts decide: a
- * stated kind, a stated thread, no parent. A row they leave to its parent is
- * a Workers row, whatever the parent turns out to be.
- */
-function wireSliceOf(chat: ClassifiableTaskChat): OpenerChatSlice {
-  if (chat.chatKind !== null) return sliceOfKind(chat.chatKind);
-  if (chat.threadOf !== null) return "threads";
-  return chat.parentId === null ? "bots" : "workers";
-}
-
 /** `local` when it is the same chat as `row`: same owner and host, where known. */
 function heldMatch(
   local: ClassifiedChat | undefined,
   row: ChatRecordSummaryV112,
 ): ClassifiedChat | undefined {
   if (local === undefined) return undefined;
-  const sameOwner =
-    local.ownerUserId === null || local.ownerUserId === row.ownerUserId;
-  const sameHost = local.hostId === null || local.hostId === row.originHostId;
-  return sameOwner && sameHost ? local : undefined;
+  return heldChatIsRow(local, row) ? local : undefined;
 }
 
 /**
@@ -1585,32 +1574,6 @@ function ownUnheldChat(
   return chat.ownedByViewer && !chat.pendingMove
     ? classifyLocalChat(held.inputs, held.badgeFor, chat, census)
     : null;
-}
-
-/**
- * The held census with the search's own rows added as chats the viewer is
- * shown, so a match under another match reads as its child. A parent that is
- * neither leaves the row unsettled, as it leaves a held one.
- */
-function searchCensus(
-  projection: OpenEpicState | null,
-  rows: ReadonlyArray<ChatRecordSummaryV112>,
-): TaskChatCensus {
-  const heldCensus = projection === null ? null : taskChatCensus(projection);
-  return {
-    chatIds: new Set([
-      ...(heldCensus?.chatIds ?? []),
-      ...rows.map((row) => row.chatId),
-    ]),
-    artifactIds: heldCensus === null ? null : heldCensus.artifactIds,
-    uncheckedChatIds: heldCensus?.uncheckedChatIds ?? new Set<string>(),
-  };
-}
-
-function sliceOfKind(kind: ChatKind): OpenerChatSlice {
-  if (kind === "bot") return "bots";
-  if (kind === "thread") return "threads";
-  return "workers";
 }
 
 /**

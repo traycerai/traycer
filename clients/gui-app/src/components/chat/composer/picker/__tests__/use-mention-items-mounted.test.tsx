@@ -1,9 +1,13 @@
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, useLayoutEffect, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { WorkspaceEntry } from "@/lib/composer/types";
-import type { MentionFlowStep } from "@/lib/composer/mentions";
+import type {
+  MentionFlowStep,
+  MentionStepChrome,
+} from "@/lib/composer/mentions";
 import type { UseEpicMentionEntriesParams } from "@/hooks/composer/use-epic-mention-entries";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
@@ -77,7 +81,7 @@ const stableMocks = vi.hoisted(() => {
     epicMentionRequests: [] as UseEpicMentionEntriesParams["requests"][],
     githubResult: {
       context: githubContext,
-      chrome: null,
+      chrome: null as MentionStepChrome | null,
       loading: false,
       checking: false,
       errored: false,
@@ -123,6 +127,7 @@ vi.mock("@/hooks/composer/use-epic-mention-entries", () => ({
 
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: (): boolean => hostSupportMock.supportsArtifactIndex,
+  useHostMethodSchemaVersion: (): null => null,
 }));
 
 vi.mock("../use-github-mention-sections", () => ({
@@ -190,7 +195,10 @@ function fileEntry(id: string, label: string, root: string): WorkspaceEntry {
 
 function setWorkspaceResult(
   data: ReadonlyArray<WorkspaceEntry>,
-  flags: { readonly isLoading: boolean; readonly isFetching: boolean },
+  flags: {
+    readonly isLoading: boolean;
+    readonly isFetching: boolean;
+  },
 ): void {
   workspaceMock.result = {
     data,
@@ -214,6 +222,71 @@ function openMention(
     query,
     commit: vi.fn(),
     dismiss: null,
+    focusEditor: null,
+    clientRect: null,
+  });
+}
+
+function openMentionDismissing(
+  store: ComposerPickerStore,
+  query: string,
+  dismiss: () => void,
+): void {
+  store.getState().openPicker({
+    sessionId: 1,
+    kind: "mention",
+    slashScope: null,
+    slashTrigger: null,
+    range: { from: 0, to: query.length + 1 },
+    query,
+    commit: vi.fn(),
+    dismiss,
+    focusEditor: null,
+    clientRect: null,
+  });
+}
+
+function renderMentionItemsWithSibling(
+  pickerStore: ComposerPickerStore,
+  sibling: { after: (() => void) | null },
+  currentEpicId: string | null,
+) {
+  const params: UseMentionItemsParams = {
+    pickerStore,
+    hostClient: null,
+    mentionRoots: ["/repo"],
+    currentEpicId,
+    currentChatId: null,
+  };
+  return renderHook(
+    () => {
+      useMentionItems(params);
+      // Runs in the commit that renders the earlier opening, before the
+      // hook's own passive effects.
+      useLayoutEffect(() => {
+        const run = sibling.after;
+        sibling.after = null;
+        run?.();
+      });
+    },
+    { wrapper: StrictWrapper },
+  );
+}
+
+function openMentionWith(
+  store: ComposerPickerStore,
+  query: string,
+  handles: { commit: () => void; dismiss: (() => void) | null },
+): void {
+  store.getState().openPicker({
+    sessionId: 1,
+    kind: "mention",
+    slashScope: null,
+    slashTrigger: null,
+    range: { from: 0, to: query.length + 1 },
+    query,
+    commit: handles.commit,
+    dismiss: handles.dismiss,
     focusEditor: null,
     clientRect: null,
   });
@@ -247,8 +320,16 @@ const FILE_STEP: MentionFlowStep = {
   workspacePath: null,
 };
 
+const queryClient = new QueryClient();
+
 function StrictWrapper(props: { readonly children: ReactNode }): ReactNode {
-  return <StrictMode>{props.children}</StrictMode>;
+  return (
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    </StrictMode>
+  );
 }
 
 function renderMentionItems(
@@ -297,6 +378,13 @@ function openEpicHandleHolding(
   chats: ReadonlyArray<ChatProjection>,
   artifacts: ReadonlyArray<ArtifactProjection>,
 ): OpenEpicStoreOnlyHandle {
+  return openEpicHandleWithState(chats, artifacts).handle;
+}
+
+function openEpicHandleWithState(
+  chats: ReadonlyArray<ChatProjection>,
+  artifacts: ReadonlyArray<ArtifactProjection>,
+) {
   const state = {
     chats: {
       byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
@@ -318,7 +406,10 @@ function openEpicHandleHolding(
     getState: () => state,
     subscribe: () => () => undefined,
   };
-  return { store: storeBase as OpenEpicStoreHandle["store"] };
+  const handle: OpenEpicStoreOnlyHandle = {
+    store: storeBase as OpenEpicStoreHandle["store"],
+  };
+  return { handle, state };
 }
 
 afterEach(() => {
@@ -328,6 +419,7 @@ afterEach(() => {
   stableMocks.authState.status = "signed-out";
   hostSupportMock.supportsArtifactIndex = false;
   epicHandleMock.handle = null;
+  stableMocks.githubResult.chrome = null;
   setWorkspaceResult([], { isLoading: false, isFetching: false });
 });
 
@@ -431,7 +523,10 @@ describe("useMentionItems mounted publication", () => {
     pickerStore.setState({ commit: commitSpy });
 
     act(() => {
-      setWorkspaceResult(firstRows, { isLoading: false, isFetching: true });
+      setWorkspaceResult(firstRows, {
+        isLoading: false,
+        isFetching: true,
+      });
       pickerStore.getState().updateRange({
         sessionId: 1,
         range: { from: 0, to: 6 },
@@ -585,6 +680,429 @@ describe("useMentionItems mounted publication", () => {
       "spec:epic-1:spec-1",
       "canvas:epic-1:canvas-1",
     ]);
+  });
+
+  describe("a menu opened again in the same editor", () => {
+    const HIT = fileEntry("file:zz", "zz.ts", "/repo");
+
+    it("does not close the later opening for a no-match verdict reached for the earlier one", async () => {
+      setWorkspaceResult([fileEntry("file:other", "other.ts", "/repo")], {
+        isLoading: true,
+        isFetching: true,
+      });
+      const pickerStore = createComposerPickerStore();
+      const first = vi.fn();
+      const second = vi.fn();
+      openMentionDismissing(pickerStore, "zz", first);
+      const sibling: { after: (() => void) | null } = { after: null };
+      const mounted = renderMentionItemsWithSibling(pickerStore, sibling, null);
+      expect(first).not.toHaveBeenCalled();
+
+      act(() => {
+        setWorkspaceResult([fileEntry("file:other", "other.ts", "/repo")], {
+          isLoading: false,
+          isFetching: false,
+        });
+        sibling.after = () => {
+          openMentionDismissing(pickerStore, "other", second);
+        };
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
+          "file:other",
+        ]);
+      });
+      expect(pickerStore.getState().open).toBe(true);
+      expect(second).not.toHaveBeenCalled();
+    });
+
+    it("publishes the same text's rows again for an opening made in one step with the close of the last", async () => {
+      setWorkspaceResult([HIT], { isLoading: false, isFetching: false });
+      const pickerStore = createComposerPickerStore();
+      openMention(pickerStore, 1, "zz");
+      const mounted = renderMentionItems(pickerStore, null);
+      await waitFor(() => {
+        expect(pickerStore.getState().itemsForQuery).toBe("zz");
+      });
+
+      act(() => {
+        pickerStore.getState().closeSession(1);
+        openMention(pickerStore, 1, "zz");
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
+          "file:zz",
+        ]);
+      });
+      expect(pickerStore.getState().itemsForQuery).toBe("zz");
+      mounted.unmount();
+    });
+
+    it("closes a later opening for the same text whose own verdict is settled no-match, though the earlier one's was passed over", async () => {
+      setWorkspaceResult([], { isLoading: true, isFetching: true });
+      const pickerStore = createComposerPickerStore();
+      openMentionDismissing(pickerStore, "zz", vi.fn());
+      const sibling: { after: (() => void) | null } = { after: null };
+      const mounted = renderMentionItemsWithSibling(pickerStore, sibling, null);
+      const second = vi.fn();
+
+      act(() => {
+        setWorkspaceResult([], { isLoading: false, isFetching: false });
+        sibling.after = () => {
+          openMentionDismissing(pickerStore, "zz", second);
+        };
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(second).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("publishes the step's chrome again for a later opening of the same text", async () => {
+      const chrome: MentionStepChrome = {
+        refresh: null,
+        freshness: null,
+        notice: null,
+        filter: null,
+        banner: null,
+        appendedStatus: { label: "Couldn’t reach GitHub.", busy: false },
+        emptyLabel: null,
+      };
+      stableMocks.githubResult.chrome = chrome;
+      setWorkspaceResult([HIT], { isLoading: false, isFetching: false });
+      const pickerStore = createComposerPickerStore();
+      openMention(pickerStore, 1, "zz");
+      renderMentionItems(pickerStore, null);
+      await waitFor(() => {
+        expect(pickerStore.getState().stepChrome).toBe(chrome);
+      });
+
+      act(() => {
+        pickerStore.getState().closeSession(1);
+        openMention(pickerStore, 1, "zz");
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().stepChrome).toBe(chrome);
+      });
+    });
+
+    it("closes an opening whose own verdict is settled no-match at once", async () => {
+      setWorkspaceResult([], { isLoading: true, isFetching: true });
+      const pickerStore = createComposerPickerStore();
+      openMentionDismissing(pickerStore, "zz", vi.fn());
+      const mounted = renderMentionItems(pickerStore, null);
+      const second = vi.fn();
+
+      act(() => {
+        setWorkspaceResult([], { isLoading: false, isFetching: false });
+        pickerStore.getState().closeSession(1);
+        openMentionDismissing(pickerStore, "zz", second);
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(second).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  describe("a later opening reached before an earlier one's effects have run", () => {
+    const BETA_MID = fileEntry("file:beta-mid", "beta-mid.ts", "/repo");
+    const BETA_NEW = fileEntry("file:beta-new", "beta-new.ts", "/repo");
+    const IDLE = { isLoading: false, isFetching: false } as const;
+
+    function chromeSaying(label: string): MentionStepChrome {
+      return {
+        refresh: null,
+        freshness: null,
+        notice: null,
+        filter: null,
+        banner: null,
+        appendedStatus: { label, busy: false },
+        emptyLabel: null,
+      };
+    }
+
+    function record(pickerStore: ComposerPickerStore) {
+      const seen: Array<{
+        readonly commit: unknown;
+        readonly chrome: MentionStepChrome | null;
+        readonly fetching: boolean;
+      }> = [];
+      pickerStore.subscribe((state) => {
+        seen.push({
+          commit: state.commit,
+          chrome: state.stepChrome,
+          fetching: state.fetching,
+        });
+      });
+      return seen;
+    }
+
+    it("offers an artifact the task gained between two openings made in one step", async () => {
+      stableMocks.authState.status = "signed-in";
+      const { handle, state } = openEpicHandleWithState([], []);
+      epicHandleMock.handle = handle;
+      setWorkspaceResult([], { isLoading: true, isFetching: true });
+      const pickerStore = createComposerPickerStore();
+      openMention(pickerStore, 1, "alpha");
+      const mounted = renderMentionItems(pickerStore, "epic-1");
+
+      act(() => {
+        state.artifacts = {
+          byId: { "alpha-spec": localArtifact("alpha-spec", "spec") },
+          allIds: ["alpha-spec"],
+        };
+        pickerStore.getState().closeSession(1);
+        openMention(pickerStore, 1, "alpha");
+        setWorkspaceResult([], IDLE);
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
+          "spec:epic-1:alpha-spec",
+        ]);
+      });
+      expect(pickerStore.getState().open).toBe(true);
+    });
+
+    it("takes none of the earlier opening's rows, and holds none of them over the later one's", async () => {
+      setWorkspaceResult([BETA_MID], IDLE);
+      const pickerStore = createComposerPickerStore();
+      openMentionWith(pickerStore, "beta", { commit: vi.fn(), dismiss: null });
+      const sibling: { after: (() => void) | null } = { after: null };
+      const mounted = renderMentionItemsWithSibling(pickerStore, sibling, null);
+      await waitFor(() => {
+        expect(pickerStore.getState().itemsForQuery).toBe("beta");
+      });
+      const later = vi.fn();
+
+      act(() => {
+        setWorkspaceResult(
+          [fileEntry("file:beta-old", "beta-old.ts", "/repo")],
+          IDLE,
+        );
+        sibling.after = () => {
+          setWorkspaceResult([BETA_NEW], {
+            isLoading: false,
+            isFetching: true,
+          });
+          openMentionWith(pickerStore, "beta", {
+            commit: later,
+            dismiss: null,
+          });
+        };
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
+          "file:beta-new",
+        ]);
+      });
+      expect(pickerStore.getState().commitActiveItem()).toBe(true);
+      expect(later).toHaveBeenCalledTimes(1);
+    });
+
+    it("takes none of the earlier opening's chrome", async () => {
+      const earlier = chromeSaying("earlier");
+      stableMocks.githubResult.chrome = chromeSaying("before");
+      setWorkspaceResult([BETA_MID], IDLE);
+      const pickerStore = createComposerPickerStore();
+      openMentionWith(pickerStore, "beta", { commit: vi.fn(), dismiss: null });
+      const sibling: { after: (() => void) | null } = { after: null };
+      const mounted = renderMentionItemsWithSibling(pickerStore, sibling, null);
+      await waitFor(() => {
+        expect(pickerStore.getState().itemsForQuery).toBe("beta");
+      });
+      const seen = record(pickerStore);
+      const later = vi.fn();
+      const laterChrome = chromeSaying("later");
+
+      act(() => {
+        stableMocks.githubResult.chrome = earlier;
+        sibling.after = () => {
+          stableMocks.githubResult.chrome = laterChrome;
+          openMentionWith(pickerStore, "beta", {
+            commit: later,
+            dismiss: null,
+          });
+        };
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().stepChrome).toBe(laterChrome);
+      });
+      expect(
+        seen.filter(
+          (entry) => entry.commit === later && entry.chrome === earlier,
+        ),
+      ).toEqual([]);
+    });
+
+    it("takes none of the earlier opening's fetching", async () => {
+      setWorkspaceResult([BETA_MID], IDLE);
+      const pickerStore = createComposerPickerStore();
+      openMentionWith(pickerStore, "beta", { commit: vi.fn(), dismiss: null });
+      const sibling: { after: (() => void) | null } = { after: null };
+      const mounted = renderMentionItemsWithSibling(pickerStore, sibling, null);
+      await waitFor(() => {
+        expect(pickerStore.getState().itemsForQuery).toBe("beta");
+      });
+      const seen = record(pickerStore);
+      const later = vi.fn();
+
+      act(() => {
+        setWorkspaceResult([BETA_MID], { isLoading: false, isFetching: true });
+        sibling.after = () => {
+          setWorkspaceResult([BETA_MID], IDLE);
+          openMentionWith(pickerStore, "beta", {
+            commit: later,
+            dismiss: null,
+          });
+        };
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().itemsForQuery).toBe("beta");
+      });
+      expect(
+        seen.filter((entry) => entry.commit === later && entry.fetching),
+      ).toEqual([]);
+    });
+
+    it("reports a refetch that is still pending over cached rows after a move from root to Files", async () => {
+      setWorkspaceResult([BETA_MID], { isLoading: false, isFetching: true });
+      const pickerStore = createComposerPickerStore();
+      openMention(pickerStore, 1, "beta");
+      renderMentionItems(pickerStore, null);
+      await waitFor(() => {
+        expect(pickerStore.getState().fetching).toBe(true);
+      });
+
+      act(() => {
+        pickerStore.getState().setStep(FILE_STEP);
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().itemsForStepId).toBe("files:root:");
+      });
+      expect(pickerStore.getState().fetching).toBe(true);
+    });
+
+    it("reports a refetch that is still pending over cached rows to a later opening of the same text", async () => {
+      setWorkspaceResult([BETA_MID], { isLoading: false, isFetching: true });
+      const pickerStore = createComposerPickerStore();
+      openMention(pickerStore, 1, "beta");
+      renderMentionItems(pickerStore, null);
+      await waitFor(() => {
+        expect(pickerStore.getState().fetching).toBe(true);
+      });
+
+      act(() => {
+        pickerStore.getState().closeSession(1);
+        openMention(pickerStore, 1, "beta");
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().fetching).toBe(true);
+      });
+    });
+
+    it("closes the menu for the text the person changed to, once that is a settled no-match too", async () => {
+      setWorkspaceResult([], { isLoading: true, isFetching: true });
+      const pickerStore = createComposerPickerStore();
+      const dismiss = vi.fn();
+      openMentionWith(pickerStore, "zz", { commit: vi.fn(), dismiss });
+      const sibling: { after: (() => void) | null } = { after: null };
+      const mounted = renderMentionItemsWithSibling(pickerStore, sibling, null);
+
+      act(() => {
+        setWorkspaceResult([], IDLE);
+        sibling.after = () => {
+          pickerStore.getState().updateRange({
+            sessionId: 1,
+            range: { from: 0, to: 4 },
+            query: "yyy",
+            slashScope: null,
+            clientRect: null,
+          });
+        };
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(dismiss).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("does not close the menu for a step the person has since entered", async () => {
+      setWorkspaceResult([], { isLoading: true, isFetching: true });
+      const pickerStore = createComposerPickerStore();
+      const dismiss = vi.fn();
+      openMentionWith(pickerStore, "zz", { commit: vi.fn(), dismiss });
+      const sibling: { after: (() => void) | null } = { after: null };
+      const mounted = renderMentionItemsWithSibling(pickerStore, sibling, null);
+
+      act(() => {
+        setWorkspaceResult([], IDLE);
+        sibling.after = () => {
+          pickerStore.getState().setStep(FILE_STEP);
+        };
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().itemsForStepId).toBe("files:root:");
+      });
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(pickerStore.getState().open).toBe(true);
+    });
+
+    it("does not close the menu for text the person has since changed", async () => {
+      setWorkspaceResult([fileEntry("file:other", "other.ts", "/repo")], {
+        isLoading: true,
+        isFetching: true,
+      });
+      const pickerStore = createComposerPickerStore();
+      const dismiss = vi.fn();
+      openMentionWith(pickerStore, "zz", { commit: vi.fn(), dismiss });
+      const sibling: { after: (() => void) | null } = { after: null };
+      const mounted = renderMentionItemsWithSibling(pickerStore, sibling, null);
+
+      act(() => {
+        setWorkspaceResult(
+          [fileEntry("file:other", "other.ts", "/repo")],
+          IDLE,
+        );
+        sibling.after = () => {
+          pickerStore.getState().updateRange({
+            sessionId: 1,
+            range: { from: 0, to: 6 },
+            query: "other",
+            slashScope: null,
+            clientRect: null,
+          });
+        };
+        mounted.rerender();
+      });
+
+      await waitFor(() => {
+        expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
+          "file:other",
+        ]);
+      });
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(pickerStore.getState().open).toBe(true);
+    });
   });
 
   describe("a task's bots and workers", () => {
