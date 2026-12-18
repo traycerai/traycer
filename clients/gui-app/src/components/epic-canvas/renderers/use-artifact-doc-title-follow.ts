@@ -12,22 +12,41 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
-import type {
-  ArtifactsSlice,
-  ArtifactProjection,
-} from "@/stores/epics/open-epic/types";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { drawnIndexArtifact } from "@/stores/epics/artifact-index/index-write-overlay";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+
+/** What the follow reads of the artifact. */
+interface FollowedArtifact {
+  readonly title: string;
+  readonly kind: string;
+  readonly createdManually: boolean;
+}
 
 /**
- * The artifact row, or `null` once it has been deleted. Both readers below go
- * through this so the enqueue-time follow check and the flush-time re-check
- * observe the record the same way.
+ * The artifact as this device draws it, or `null` once it is gone. Where the
+ * tile reads the task through the index lane, that is the row pin the tile
+ * holds, with this device's writes in flight drawn over it as the projection
+ * carries its overlay: a rename commits before the pin answers it, and the
+ * follow must not take its own committed title for somebody else's. Every
+ * reader below goes through this so the enqueue-time follow check and the
+ * flush-time re-check observe the record the same way.
  */
 function readArtifact(
-  artifacts: ArtifactsSlice,
+  state: OpenEpicState,
+  indexSession: ArtifactIndexSession | null,
   artifactId: string,
-): ArtifactProjection | null {
-  return Object.hasOwn(artifacts.byId, artifactId)
-    ? artifacts.byId[artifactId]
+): FollowedArtifact | null {
+  if (indexSession === null) {
+    return Object.hasOwn(state.artifacts.byId, artifactId)
+      ? state.artifacts.byId[artifactId]
+      : null;
+  }
+  const view = readArtifactPin(indexSession, artifactId, "row");
+  return view.state === "live"
+    ? drawnIndexArtifact(view.row.artifact, state.indexWrites)
     : null;
 }
 
@@ -169,14 +188,17 @@ export function useArtifactDocTitleFollow(params: {
     isServerReady,
     subscribeReadiness,
   } = params;
+  const indexSession = useArtifactIndexSession();
   const isServerReadyRef = useRef(isServerReady);
   const editableRef = useRef(editable);
   const serverReadyRef = useRef(serverReady);
+  const indexSessionRef = useRef(indexSession);
   useLayoutEffect(() => {
     isServerReadyRef.current = isServerReady;
     editableRef.current = editable;
     serverReadyRef.current = serverReady;
-  }, [isServerReady, editable, serverReady]);
+    indexSessionRef.current = indexSession;
+  }, [isServerReady, editable, serverReady, indexSession]);
   const resumeFollow = useRef<() => void>(() => undefined);
   const pauseFollow = useRef<() => void>(() => undefined);
   const artifactId = node.id;
@@ -252,7 +274,7 @@ export function useArtifactDocTitleFollow(params: {
       const state = handle.store.getState();
       if (state.writeSessionEnded) return;
       deferredHeading = false;
-      const artifact = readArtifact(state.artifacts, artifactId);
+      const artifact = readArtifact(state, indexSessionRef.current, artifactId);
       if (artifact === null || artifact.kind !== nodeType) return;
       const result = nextTitleFollow({
         nextDocTitle: leadingDocTitle(activeEditor),
@@ -290,7 +312,8 @@ export function useArtifactDocTitleFollow(params: {
       // this hook having already written the title locally, so keeping it as-is
       // would now discard EVERY rename rather than only superseded ones.
       const artifact = readArtifact(
-        handle.store.getState().artifacts,
+        handle.store.getState(),
+        indexSessionRef.current,
         artifactId,
       );
       if (
@@ -321,7 +344,8 @@ export function useArtifactDocTitleFollow(params: {
         return;
       }
       const artifact = readArtifact(
-        handle.store.getState().artifacts,
+        handle.store.getState(),
+        indexSessionRef.current,
         artifactId,
       );
       const result = nextTitleFollow({
@@ -421,7 +445,7 @@ export function useArtifactDocTitleFollow(params: {
   ]);
   useEffect(() => {
     const state = handle.store.getState();
-    const artifact = readArtifact(state.artifacts, artifactId);
+    const artifact = readArtifact(state, indexSessionRef.current, artifactId);
     if (
       state.accessLost ||
       state.epicDeleted !== null ||
