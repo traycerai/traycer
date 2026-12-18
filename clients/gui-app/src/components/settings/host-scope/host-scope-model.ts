@@ -351,8 +351,7 @@ function sandboxFactsOf(
   if (kind !== "sandbox") {
     return { kind, sandbox: null };
   }
-  const listed = item === null ? null : listedSandboxFacts(item);
-  const known = listed ?? entryFacts;
+  const known = knownSandboxFacts(entry, item);
   return {
     kind,
     sandbox: scopeSandboxRow(
@@ -438,6 +437,21 @@ function kindOfEntryFacts(
   facts: RemoteHostSandboxFacts | null,
 ): HostRegistryKind | null {
   return facts === null ? null : "sandbox";
+}
+
+/**
+ * The registry row's sandbox facts, else the directory entry's: what a host
+ * row's `registryState` reads; `null` with neither.
+ */
+export function knownSandboxFacts(
+  entry: HostDirectoryEntry | null,
+  item: HostListItem | null,
+): Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null {
+  const listed = item === null ? null : listedSandboxFacts(item);
+  if (listed !== null) return listed;
+  return entry !== null && isRemoteHostDirectoryEntry(entry)
+    ? entry.sandbox
+    : null;
 }
 
 /** The registry row's own sandbox facts, or `null` when it carried none. */
