@@ -43,6 +43,7 @@ import {
 } from "@/lib/skill-store/skills-pick";
 import { InfoTip } from "./info-tip";
 import { LoadFailed, Loading, PickIcon } from "./skills-picker";
+import { unavailableAria } from "./unavailable-aria";
 
 /** Each search goes to the server, so typing sends one once the person pauses. */
 const SEARCH_DEBOUNCE_MS = 200;
@@ -61,7 +62,8 @@ const NEXT_PAGE_MARGIN_PX = 36;
  * Traycer's own, so no line says they lose it. `trigger` names the button,
  * where a question asked after the panel closes returns the keyboard.
  * `unavailable`, in place of `disabled`, draws the button off and says why
- * in its tooltip: it stays focusable so the tooltip shows, and opens nothing.
+ * (`unavailableAria`): it stays focusable so the tooltip shows, and opens
+ * nothing.
  */
 export function AppliesToPopover({
   trigger,
@@ -104,7 +106,7 @@ export function AppliesToPopover({
               variant="outline"
               size={place === "header" ? "xs" : "sm"}
               disabled={props.unavailable === null && props.disabled}
-              aria-disabled={props.unavailable !== null || undefined}
+              {...unavailableAria(props.unavailable)}
               aria-labelledby={
                 place === "header"
                   ? undefined

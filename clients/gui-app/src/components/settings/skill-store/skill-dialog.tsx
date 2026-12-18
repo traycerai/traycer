@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { MoreHorizontal, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
@@ -67,6 +67,7 @@ import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
 import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
 import type { DeletedRow, SkillListsStatus } from "./skill-list-model";
+import { unavailableAria } from "./unavailable-aria";
 
 function focusPanelRatherThanAppliesTo(event: Event): void {
   declineListSearchAutoFocus(event);
@@ -208,12 +209,12 @@ function removeOnlyDropsChange(skill: SkillWithCopy): boolean {
   );
 }
 
-/** Traycer's version a customized built-in resets to, offered to its reviewer while it can be changed and nothing waits on it; null elsewhere. */
+/** Traycer's version a customized built-in resets to, offered to its reviewer while it can be changed; null elsewhere. */
 function resetVersion(
   skill: SkillWithCopy,
   changeable: ChangeableSkill | null,
 ): string | null {
-  return changeable !== null && skill.reviewer && skill.waiting.length === 0
+  return changeable !== null && skill.reviewer
     ? (skill.builtIn?.settled ?? null)
     : null;
 }
@@ -626,15 +627,8 @@ function SkillLock(props: {
 }
 
 /**
- * The ⋯ menu: Reset and Remove. Reset is not offered while a change waits.
- * Remove stays, drawn off and saying why, as the sidebar's row menus draw an
- * entry they explain (`sidebar-row-menu-items.tsx`): `aria-disabled` rather
- * than `disabled`, so it keeps its place in the keyboard's path and its
- * tooltip opens on focus as on hover; its reason inside it, named by
- * `aria-describedby`, for a screen reader whether or not the tooltip is open;
- * and a choice of it that keeps the menu open and does nothing. The ARIA is
- * spread only while it waits, since an `undefined` would undo the
- * `aria-disabled` Radix gives an item that is off for another reason.
+ * The ⋯ menu: Reset and Remove. While a change waits, each stays in it,
+ * drawn off and saying why (`SkillMenuItem`).
  */
 function SkillDialogMenu(props: {
   readonly canRemove: boolean;
@@ -643,7 +637,6 @@ function SkillDialogMenu(props: {
   readonly onReset: (() => void) | null;
   readonly onRemove: () => void;
 }): ReactNode {
-  const removeReasonId = useId();
   if (!props.canRemove && props.onReset === null) return null;
   return (
     <DropdownMenu>
@@ -654,48 +647,62 @@ function SkillDialogMenu(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {props.onReset === null ? null : (
-          <DropdownMenuItem disabled={props.disabled} onSelect={props.onReset}>
+          <SkillMenuItem
+            variant="default"
+            waiting={props.waiting}
+            disabled={props.disabled}
+            onSelect={props.onReset}
+          >
             {RESET_TO_TRAYCERS}
-          </DropdownMenuItem>
+          </SkillMenuItem>
         )}
         {props.canRemove ? (
-          <TooltipWrapper
-            label={props.waiting ? UNAVAILABLE_WHILE_WAITING : null}
-            side="left"
-            sideOffset={undefined}
-            align="center"
+          <SkillMenuItem
+            variant="destructive"
+            waiting={props.waiting}
+            disabled={props.disabled}
+            onSelect={props.onRemove}
           >
-            <DropdownMenuItem
-              variant="destructive"
-              disabled={!props.waiting && props.disabled}
-              {...(props.waiting
-                ? {
-                    "aria-disabled": true,
-                    "aria-describedby": removeReasonId,
-                  }
-                : {})}
-              onSelect={(event) => {
-                if (props.waiting) event.preventDefault();
-                else props.onRemove();
-              }}
-            >
-              Remove
-              {props.waiting ? (
-                // Out of the item's name, which stays "Remove"; still read
-                // as its description through `aria-describedby`.
-                <span
-                  id={removeReasonId}
-                  className="sr-only"
-                  aria-hidden="true"
-                >
-                  {UNAVAILABLE_WHILE_WAITING}
-                </span>
-              ) : null}
-            </DropdownMenuItem>
-          </TooltipWrapper>
+            Remove
+          </SkillMenuItem>
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/**
+ * An item of the ⋯ menu. While a change waits it is drawn off and says why
+ * (`unavailableAria`), and choosing it keeps the menu open and does nothing;
+ * otherwise `disabled` turns it off without a word.
+ */
+function SkillMenuItem(props: {
+  readonly variant: "default" | "destructive";
+  readonly waiting: boolean;
+  readonly disabled: boolean;
+  readonly onSelect: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
+  return (
+    <TooltipWrapper
+      label={reason}
+      side="left"
+      sideOffset={undefined}
+      align="center"
+    >
+      <DropdownMenuItem
+        variant={props.variant}
+        disabled={!props.waiting && props.disabled}
+        {...unavailableAria(reason)}
+        onSelect={(event) => {
+          if (props.waiting) event.preventDefault();
+          else props.onSelect();
+        }}
+      >
+        {props.children}
+      </DropdownMenuItem>
+    </TooltipWrapper>
   );
 }
 

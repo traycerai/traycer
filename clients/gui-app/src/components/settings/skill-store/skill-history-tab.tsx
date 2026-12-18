@@ -30,6 +30,7 @@ import type {
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
+import { unavailableAria } from "./unavailable-aria";
 
 const OPEN_IN_CHAT = "Open in chat";
 
@@ -364,8 +365,8 @@ function EntryComparison(props: {
 
 /**
  * History stays on the version restored from; the new one lands on top.
- * While a change waits it is drawn off and says why: focusable for its
- * tooltip, it restores nothing.
+ * While a change waits it is drawn off and says why (`unavailableAria`), and
+ * restores nothing.
  */
 function RestoreThisVersion(props: {
   readonly environmentId: string;
@@ -379,9 +380,10 @@ function RestoreThisVersion(props: {
     props.onRestored(request.version),
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
   return (
     <TooltipWrapper
-      label={props.waiting ? UNAVAILABLE_WHILE_WAITING : null}
+      label={reason}
       side="top"
       sideOffset={undefined}
       align="end"
@@ -391,7 +393,7 @@ function RestoreThisVersion(props: {
         variant="outline"
         size="sm"
         disabled={!props.waiting && (writing || !props.available)}
-        aria-disabled={props.waiting || undefined}
+        {...unavailableAria(reason)}
         className="aria-disabled:opacity-50"
         onClick={() => {
           if (props.available && !props.waiting)
