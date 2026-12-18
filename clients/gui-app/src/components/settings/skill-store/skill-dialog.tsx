@@ -324,16 +324,60 @@ type SkillDialogViewProps = {
   ) => void;
 };
 
+function SkillDialogLayer(props: {
+  readonly name: string;
+  readonly personal: boolean;
+  readonly pending: boolean;
+  readonly modePending: boolean;
+  readonly canChange: boolean;
+  readonly removeDescription: string;
+  readonly removal: { readonly base: string | null } | null;
+  readonly showRemoval: boolean;
+  readonly followSource: SkillSource | null;
+  readonly onCancelRemoval: () => void;
+  readonly onConfirmRemoval: (base: string | null) => void;
+  readonly onCancelFollow: () => void;
+  readonly onConfirmFollow: () => void;
+}): ReactNode {
+  return (
+    <>
+      <ConfirmDestructiveDialog
+        open={props.showRemoval}
+        onOpenChange={(open) => {
+          if (!open) props.onCancelRemoval();
+        }}
+        title={removeTitle(props.name)}
+        description={props.removeDescription}
+        cascadeSummary={null}
+        actionLabel="Remove"
+        isPending={props.pending}
+        blockedReason={props.canChange ? null : ""}
+        onConfirm={() => {
+          if (props.canChange && props.removal !== null)
+            props.onConfirmRemoval(props.removal.base);
+        }}
+      />
+      {props.followSource !== null ? (
+        <FollowAgainDialog
+          source={props.followSource}
+          personal={props.personal}
+          pending={props.modePending}
+          onCancel={props.onCancelFollow}
+          onConfirm={props.onConfirmFollow}
+        />
+      ) : null}
+    </>
+  );
+}
+
 export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   // The base the person saw when they chose Remove, which the removal quotes.
   const [removal, setRemoval] = useState<{
     readonly base: string | null;
   } | null>(null);
-  const showRemoval =
-    removal !== null &&
-    props.canAct &&
-    props.canRemove &&
-    props.waiting === undefined;
+  const canRemoveNow =
+    props.canAct && props.canRemove && props.waiting === undefined;
+  const showRemoval = removal !== null && canRemoveNow;
   if (removal !== null && !showRemoval) setRemoval(null);
   const [confirmFollow, setConfirmFollow] = useState(false);
   const canConfirmFollow =
@@ -391,34 +435,23 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
       opensOnHistory={props.opensOnHistory}
       onClose={props.onClose}
       layer={
-        <>
-          <ConfirmDestructiveDialog
-            open={showRemoval}
-            onOpenChange={(open) => {
-              if (!open) setRemoval(null);
-            }}
-            title={removeTitle(props.name)}
-            description={props.removeDescription}
-            cascadeSummary={null}
-            actionLabel="Remove"
-            isPending={props.pending}
-            blockedReason={props.canChange ? null : ""}
-            onConfirm={() => {
-              if (props.canChange && removal !== null) remove(removal.base);
-            }}
-          />
-          {followSource !== null ? (
-            <FollowAgainDialog
-              source={followSource}
-              personal={props.personal}
-              pending={props.modePending}
-              onCancel={() => setConfirmFollow(false)}
-              onConfirm={() => {
-                props.onSetMode("follows", () => setConfirmFollow(false));
-              }}
-            />
-          ) : null}
-        </>
+        <SkillDialogLayer
+          name={props.name}
+          personal={props.personal}
+          pending={props.pending}
+          modePending={props.modePending}
+          canChange={props.canChange}
+          removeDescription={props.removeDescription}
+          removal={removal}
+          showRemoval={showRemoval}
+          followSource={followSource}
+          onCancelRemoval={() => setRemoval(null)}
+          onConfirmRemoval={remove}
+          onCancelFollow={() => setConfirmFollow(false)}
+          onConfirmFollow={() => {
+            props.onSetMode("follows", () => setConfirmFollow(false));
+          }}
+        />
       }
     />
   );
