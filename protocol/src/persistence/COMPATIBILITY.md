@@ -204,11 +204,13 @@ every peer that passes the compatibility epoch speaks it. On
 `epic.resolveCloudChatHead`, a 1.2 peer sends none of these keys and the 1.2
 summary is unchanged.
 
-`epic.listCloudChats` 1.4 adds optional `firstMessageAt` to a cloud chat
-summary, copied from the cloud row as the owning host stated it on the chat's
-record row (`epic.listChatRecords` 1.14, `host.chatRecords.subscribe` 1.13):
-`null` when nothing was ever sent in the chat. A 1.3 peer's rows upgrade with
-the key absent, which a caller reads as written, never as unwritten.
+`epic.listCloudChats` 1.4 adds optional `firstMessageAt` and
+`anchorMessageId` to a cloud chat summary, copied from the cloud row as the
+owning host stated them on the chat's record row (`epic.listChatRecords` 1.14,
+`host.chatRecords.subscribe` 1.13). `firstMessageAt` is `null` when nothing was
+ever sent in the chat; `anchorMessageId` is `null` when the chat was not started
+from a message. A 1.3 peer's rows upgrade with both keys absent, which a caller
+reads as not known: written, and possibly anchored.
 
 ## Frozen epic-schema guard
 

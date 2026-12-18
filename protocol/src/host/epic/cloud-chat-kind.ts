@@ -48,15 +48,20 @@ export type ListCloudChatsResponseV13 = z.infer<
 >;
 
 /**
- * The `@1.4` cloud chat summary: the `@1.3` summary plus `firstMessageAt`, as
- * the owning host stated it on the chat's record row
- * (`chatRecordFirstMessageAtSchema`): `null` when nothing was ever sent in the
- * chat. Absent from a server or host that does not say, which a reader treats
- * as written.
+ * The `@1.4` cloud chat summary: the `@1.3` summary plus two facts the owning
+ * host stated on the chat's record row. An absent key is a server or host
+ * that does not say.
+ *
+ * - `firstMessageAt` (`chatRecordFirstMessageAtSchema`): `null` when nothing
+ *   was ever sent in the chat. Absent reads as written.
+ * - `anchorMessageId`: the message a thread was started from; `null` when the
+ *   chat was not started from a message. Absent reads as not known, never as
+ *   not anchored.
  */
 export const cloudChatSummaryV14Schema = lazySchema(() =>
   cloudChatSummaryV13Schema.extend({
     firstMessageAt: chatRecordFirstMessageAtSchema,
+    anchorMessageId: z.string().min(1).nullable().optional(),
   }),
 );
 export type CloudChatSummaryV14 = z.infer<typeof cloudChatSummaryV14Schema>;

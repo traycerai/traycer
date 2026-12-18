@@ -1436,8 +1436,8 @@ export const epicListCloudChatsV13 = defineRpcContract({
   responseSchema: listCloudChatsResponseV13Schema,
 });
 
-// `@1.4` adds `firstMessageAt` to each row, an optional key a `@1.3` peer's
-// schema strips. Request unchanged.
+// `@1.4` adds `firstMessageAt` and `anchorMessageId` to each row, optional
+// keys a `@1.3` peer's schema strips. Request unchanged.
 export const epicListCloudChatsV14 = defineRpcContract({
   method: "epic.listCloudChats",
   schemaVersion: { major: 1, minor: 4 } as const,
@@ -1446,9 +1446,9 @@ export const epicListCloudChatsV14 = defineRpcContract({
 });
 
 /**
- * A `@1.3` peer's rows do not say whether anything was sent in the chat, so
- * each upgrades with `firstMessageAt` ABSENT, never `null`: absent reads as
- * written.
+ * A `@1.3` peer's rows do not say whether anything was sent in the chat or
+ * what it was started from, so each upgrades with `firstMessageAt` and
+ * `anchorMessageId` ABSENT, never `null`: absent reads as not known.
  */
 export const epicListCloudChatsUpgradeV13ToV14 = defineUpgradePath<
   typeof epicListCloudChatsV13,

@@ -11029,8 +11029,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // All five degrade `unsupported` together, and the client hides the cloud-chat
   // surface rather than rendering a failure - a host that predates the surface
   // has nothing a user can do about except update it.,
-  // @1.4 adds `firstMessageAt` to each row, an optional key; a @1.3 peer's
-  // rows upgrade with it absent, which reads as written.
+  // @1.4 adds `firstMessageAt` and `anchorMessageId` to each row, optional
+  // keys; a @1.3 peer's rows upgrade with both absent, which reads as not
+  // known.
   "epic.listCloudChats": {
     1: {
       latestMinor: 4,
@@ -11042,7 +11043,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         4: {
           contract: epicListCloudChatsV14,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
-          // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.3 peer.
+          // No `responseGrowthProjectionGated`: zod strips both keys for a 1.3 peer.
         },
       },
       downgradePathsFromLatest: {},

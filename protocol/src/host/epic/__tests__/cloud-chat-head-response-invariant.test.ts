@@ -266,6 +266,33 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
     ).toBe(false);
   });
 
+  it("keeps anchorMessageId on 1.4 as an id or null, absent when unsaid, and 1.3 strips it", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+    const stated = {
+      chats: [
+        { ...THREAD_ROW, anchorMessageId: "message-1" },
+        { ...BOT_ROW, anchorMessageId: null },
+        SUMMARY,
+      ],
+    };
+
+    const current = line.versions[4].contract.responseSchema.parse(stated);
+    expect(current.chats.map((chat) => chat.anchorMessageId)).toEqual([
+      "message-1",
+      null,
+      undefined,
+    ]);
+    expect(current.chats[2]).not.toHaveProperty("anchorMessageId");
+    expect(
+      line.versions[3].contract.responseSchema.parse(stated).chats[0],
+    ).not.toHaveProperty("anchorMessageId");
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, anchorMessageId: "" }],
+      }).success,
+    ).toBe(false);
+  });
+
   it("refuses a kind the line does not know", () => {
     const line = hostRpcRegistry["epic.listCloudChats"][1];
 
