@@ -1,4 +1,5 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
@@ -35,6 +36,7 @@ import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-fa
 import { SandboxFailedRowActions } from "@/components/hosts/sandbox-failed-row-actions";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
@@ -192,6 +194,16 @@ function settingsRowActions(
   return { primary: actions.primary, menu: [...actions.menu, ...lifecycle] };
 }
 
+/** The host registry can see a pod wake before its row does. */
+function useRegistryAwake(hostId: string): boolean {
+  const entry = useHostDirectoryEntry(hostId);
+  return (
+    entry !== null &&
+    isRemoteHostDirectoryEntry(entry) &&
+    entry.sandbox?.state === "awake"
+  );
+}
+
 function SandboxLifecycleRowActions(
   props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
 ): ReactNode {
@@ -213,6 +225,7 @@ function SandboxLifecycleRowActions(
     summary,
     configuration,
   );
+  const registryAwake = useRegistryAwake(summary.hostId);
   const now = useSampledNow();
   const actions = settingsRowActions(props);
   const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
@@ -403,7 +416,7 @@ function SandboxLifecycleRowActions(
       <SandboxDestroyDialog
         sandbox={summary}
         name={name}
-        hostAwake={undefined}
+        hostAwake={registryAwake}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}

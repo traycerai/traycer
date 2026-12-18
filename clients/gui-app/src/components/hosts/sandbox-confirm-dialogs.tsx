@@ -369,8 +369,8 @@ export function SandboxDestroyDialog(
   props: SandboxNamedDialogProps & {
     /**
      * The host registry's state, which can see a pod wake before its summary
-     * does: a surface that offers Destroy from the registry passes it, and
-     * one that offers it from the summary alone passes `undefined`.
+     * does. Every surface that offers a pod's Destroy passes it; `undefined`
+     * only where no pod's Destroy is offered.
      */
     readonly hostAwake: boolean | undefined;
     /** Called once the sandbox is gone, for a surface the row leaves. */

@@ -25,8 +25,6 @@ import type {
   SandboxPod,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { sandboxMutationKeys } from "@/lib/query-keys";
 import type { SandboxRowPod } from "@/lib/sandboxes/sandbox-row-lines";
 import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
@@ -35,6 +33,7 @@ import {
   type SandboxCreateSubmit,
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   readStagedSandbox,
@@ -1767,29 +1766,6 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     );
   }
 
-  /** A pod's operation that another surface left failed in the shared cache. */
-  async function failed(
-    client: QueryClient,
-    key: "destroy" | "verb",
-    variables: string | undefined,
-  ): Promise<void> {
-    const mutation = client.getMutationCache().build(client, {
-      mutationKey:
-        key === "destroy"
-          ? sandboxMutationKeys.destroy("sbx-pod")
-          : sandboxMutationKeys.verb("sbx-pod"),
-      mutationFn: () =>
-        Promise.reject(
-          new SandboxOperationError(refusal(500, "provider_unavailable")),
-        ),
-      onMutate: () => ({ userId: "u1" }),
-      retry: false,
-    });
-    await act(async () => {
-      await mutation.execute(variables).catch(() => undefined);
-    });
-  }
-
   async function menuItems(name: string): Promise<readonly string[]> {
     await userEvent.click(
       screen.getByRole("button", { name: `More actions for ${name}` }),
@@ -1833,7 +1809,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
 
   it("shows no notice and no Retry for a Destroy that failed elsewhere while this row does not offer Destroy", async () => {
     const client = new QueryClient();
-    await failed(client, "destroy", undefined);
+    await leaveFailedSandboxOperation(client, "sbx-pod", "destroy", "u1");
     renderPod(client, pod("awake"), { name: LABEL, lifecycle: false });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
@@ -1841,7 +1817,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
 
   it("reopens the Destroy confirmation, naming the label, on Retry of a failed Destroy, and sends nothing", async () => {
     const client = new QueryClient();
-    await failed(client, "destroy", undefined);
+    await leaveFailedSandboxOperation(client, "sbx-pod", "destroy", "u1");
     renderPod(client, pod("awake"), { name: LABEL, lifecycle: true });
     await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
     expect(screen.getByRole("alertdialog").textContent).toBe(
@@ -1853,7 +1829,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
 
   it("reopens the Stop confirmation, naming the label, on Retry of a failed Stop, and sends nothing", async () => {
     const client = new QueryClient();
-    await failed(client, "verb", "stop");
+    await leaveFailedSandboxOperation(client, "sbx-pod", "stop", "u1");
     renderPod(client, pod("awake"), { name: LABEL, lifecycle: true });
     await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
     expect(screen.getByRole("alertdialog").textContent).toBe(

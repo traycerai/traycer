@@ -1,17 +1,37 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxCostsFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
-import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCardOffer } from "@/lib/sandboxes/sandbox-status-row";
+import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
-import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const fake = vi.hoisted(() => ({
   getSandboxCosts: vi.fn<() => Promise<SandboxCostsFetchResult>>(),
+  runSandboxVerb: vi.fn(),
+  destroySandbox: vi.fn(),
 }));
+/** An offer table that gives a pod Stop and Destroy, which today's does not. */
+const offer = vi.hoisted(() => ({
+  override: null as SandboxCardOffer | null,
+}));
+vi.mock("@/lib/sandboxes/sandbox-status-row", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/lib/sandboxes/sandbox-status-row")>();
+  return {
+    ...original,
+    sandboxCardOffer: (
+      summary: SandboxSummary,
+      frozenOffersAddCredits: boolean,
+    ): SandboxCardOffer =>
+      offer.override ??
+      original.sandboxCardOffer(summary, frozenOffersAddCredits),
+  };
+});
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({ auth: fake }),
@@ -61,6 +81,9 @@ const VIEWER = "viewer-1";
 
 beforeEach(() => {
   fake.getSandboxCosts.mockReset();
+  fake.runSandboxVerb.mockReset();
+  fake.destroySandbox.mockReset();
+  offer.override = null;
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: VIEWER, username: "Viewer" },
@@ -70,31 +93,6 @@ afterEach(() => {
   cleanup();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
-
-/** A failed operation another surface left in the shared mutation cache. */
-async function failed(
-  client: QueryClient,
-  sandboxId: string,
-  operation: "destroy" | "stop",
-): Promise<void> {
-  const mutation = client.getMutationCache().build(client, {
-    mutationKey:
-      operation === "destroy"
-        ? sandboxMutationKeys.destroy(sandboxId)
-        : sandboxMutationKeys.verb(sandboxId),
-    mutationFn: () =>
-      Promise.reject(
-        new SandboxOperationError(refusal(500, "provider_unavailable")),
-      ),
-    onMutate: () => ({ userId: VIEWER }),
-    retry: false,
-  });
-  await act(async () => {
-    await mutation
-      .execute(operation === "destroy" ? undefined : "stop")
-      .catch(() => undefined);
-  });
-}
 
 function renderRow(client: QueryClient, kind: "agent" | "automation"): void {
   render(
@@ -121,7 +119,7 @@ describe("<LiveSandboxStatusRow /> a failure from another surface", () => {
     "shows a pod's failed %s with no notice and no Retry",
     async (operation) => {
       const client = new QueryClient();
-      await failed(client, "sbx-live", operation);
+      await leaveFailedSandboxOperation(client, "sbx-live", operation, VIEWER);
       renderRow(client, "automation");
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
@@ -130,11 +128,32 @@ describe("<LiveSandboxStatusRow /> a failure from another surface", () => {
 
   it("still shows an ordinary sandbox's failed Destroy with its Retry", async () => {
     const client = new QueryClient();
-    await failed(client, "sbx-live", "destroy");
+    await leaveFailedSandboxOperation(client, "sbx-live", "destroy", VIEWER);
     renderRow(client, "agent");
     expect((await screen.findByRole("alert")).textContent).toContain(
       "Couldn't destroy build-box",
     );
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
   });
+});
+
+describe("<LiveSandboxStatusRow /> a pod's Retry where the row offers its action", () => {
+  it.each([
+    ["stop", "Stop build-box?"],
+    ["destroy", "Destroy build-box?"],
+  ] as const)(
+    "asks again in the %s confirmation and sends nothing",
+    async (operation, title) => {
+      offer.override = { open: true, rest: "stop", wake: null, destroy: true };
+      const client = new QueryClient();
+      await leaveFailedSandboxOperation(client, "sbx-live", operation, VIEWER);
+      renderRow(client, "automation");
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Retry" }),
+      );
+      expect((await screen.findByRole("dialog")).textContent).toContain(title);
+      expect(fake.runSandboxVerb).not.toHaveBeenCalled();
+      expect(fake.destroySandbox).not.toHaveBeenCalled();
+    },
+  );
 });

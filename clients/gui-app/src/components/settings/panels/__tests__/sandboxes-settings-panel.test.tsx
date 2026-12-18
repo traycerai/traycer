@@ -3937,6 +3937,53 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeTruthy();
     });
 
+    it("withholds lifecycle actions when a refetch failed after an earlier answer", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        { data: member("t-acme"), isPending: false, isError: true },
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+    });
+
+    it("withholds lifecycle actions when the viewer's read does not name this team", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        { data: member("t-other"), isPending: false, isError: false },
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+    });
+
+    it("warns of running shells in a released pod's Destroy while the host registry reports it awake", async () => {
+      const pod = podRow("pod-a", "Auto", { state: "released" });
+      // The host's own list, as an awake host answers it.
+      mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+      mocks.entry = sandboxHostEntry(pod.hostId, {
+        id: "t-acme",
+        name: "acme",
+      });
+      mountTeam(
+        [pod],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Start",
+        "Destroy",
+      ]);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain(
+        "Destroying this pod ends any running shells.",
+      );
+      expect(dialog.textContent).not.toContain("Nothing is running on it.");
+    });
+
     it("withholds lifecycle actions when the membership read answered for another viewer", async () => {
       mountTeam(
         [podRow("pod-a", "Auto", {})],

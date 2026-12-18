@@ -31,7 +31,7 @@ import {
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
+import { StopElsewhere } from "@/hooks/sandboxes/__tests__/stop-elsewhere";
 import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const mocks = vi.hoisted(() => ({
@@ -739,16 +739,6 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     kind: "automation",
     environmentId: ENV,
   } as const;
-
-  /** Another surface's Stop of the same pod, through the shared cache. */
-  function StopElsewhere(props: { readonly sandboxId: string }): ReactNode {
-    const verb = useSandboxVerb(props.sandboxId);
-    return (
-      <button type="button" onClick={() => verb.mutate("stop")}>
-        Stop elsewhere
-      </button>
-    );
-  }
 
   function renderHeader(
     sandbox: HostScopeSandbox,
