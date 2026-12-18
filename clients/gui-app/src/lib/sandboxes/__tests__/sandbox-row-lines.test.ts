@@ -1156,6 +1156,39 @@ describe("a stopped row's clock, by who stopped it", () => {
     );
   });
 
+  it.each([
+    {
+      name: "the provider lost it",
+      summary: {
+        operation: operation({
+          fromState: "suspended",
+          cause: "failure",
+          outcomeCause: "failure",
+          outcomeDetail: "provider-lost",
+          actor: null,
+        }),
+      },
+    },
+    {
+      name: "the reconciler found the provider had lost it",
+      summary: {
+        operation: operation({
+          fromState: "suspended",
+          cause: "reconcile",
+          outcomeCause: "reconcile",
+          outcomeDetail: "provider-lost",
+          actor: null,
+        }),
+      },
+    },
+    {
+      name: "a provider-loss failure code with no operation on the row",
+      summary: { operation: null, failureCode: "provider-lost" },
+    },
+  ])("says Stopped unexpectedly when $name", ({ summary }) => {
+    expect(leadOf(summary)).toBe("Stopped unexpectedly");
+  });
+
   it("leads a stopped row whose start was refused for image verification with that sentence", () => {
     const line = sandboxClockLine({
       summary: sandboxSummaryFixture({

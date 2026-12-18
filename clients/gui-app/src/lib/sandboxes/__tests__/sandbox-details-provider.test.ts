@@ -985,6 +985,105 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
     ).toEqual([NODE_DELETED_HISTORY_VERB]);
   });
 
+  describe("a stop nobody asked for reads Stopped unexpectedly, with its own span and cost", () => {
+    const suspended = entryOperation({
+      at: at(12, 40),
+      untilAt: at(12, 54),
+      millicredits: 5,
+    });
+    const resumed = entryOperation({
+      fromState: "suspended",
+      state: "awake",
+      cause: "wake",
+      outcomeCause: "wake",
+      at: at(12, 40),
+      untilAt: at(12, 54),
+      millicredits: 5,
+    });
+    const stopped = (overrides: Partial<SandboxHistoryEntry>) =>
+      entryOperation({
+        state: "stopped",
+        outcomeCause: "failure",
+        outcomeDetail: "provider-lost",
+        actor: null,
+        at: at(12, 54),
+        untilAt: at(12, 58),
+        millicredits: 5,
+        ...overrides,
+      });
+
+    it.each([
+      {
+        name: "the provider lost a suspended sandbox",
+        history: [
+          suspended,
+          stopped({ fromState: "suspended", cause: "failure" }),
+        ],
+        before: {
+          label: "Suspended",
+          value: "by you until Oct 25 at 12:54 · under $0.01",
+        },
+      },
+      {
+        name: "the provider lost it during a Resume",
+        history: [
+          suspended,
+          stopped({ fromState: "suspended", cause: "verb" }),
+        ],
+        before: {
+          label: "Suspended",
+          value: "by you until Oct 25 at 12:54 · under $0.01",
+        },
+      },
+      {
+        name: "the provider lost it during a Suspend",
+        history: [resumed, stopped({ fromState: "awake", cause: "verb" })],
+        before: {
+          label: "Resumed",
+          value: "by you · awake until Oct 25 at 12:54 · under $0.01",
+        },
+      },
+      {
+        name: "the reconciler found the provider had lost it",
+        history: [
+          suspended,
+          stopped({
+            fromState: "suspended",
+            cause: "reconcile",
+            outcomeCause: "reconcile",
+          }),
+        ],
+        before: {
+          label: "Suspended",
+          value: "by you until Oct 25 at 12:54 · under $0.01",
+        },
+      },
+      {
+        name: "guard: its node was deleted",
+        history: [
+          suspended,
+          stopped({
+            fromState: "suspended",
+            cause: "failure",
+            outcomeDetail: "node-deleted",
+          }),
+        ],
+        before: {
+          label: "Suspended",
+          value: "by you until Oct 25 at 12:54 · under $0.01",
+        },
+      },
+    ])("$name", ({ history, before }) => {
+      expect(events(history, { state: "stopped" })).toEqual([
+        before,
+        {
+          label: NODE_DELETED_HISTORY_VERB,
+          value: "until Oct 25 at 12:58 · under $0.01",
+        },
+      ]);
+    });
+  });
+
   it("places Kept at the time it was kept, among the operations", () => {
     expect(
       events(

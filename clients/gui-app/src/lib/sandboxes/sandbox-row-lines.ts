@@ -40,7 +40,7 @@ import {
   sandboxAfterFailedWake,
   sandboxSizeLabel,
   NODE_DELETED_HISTORY_VERB,
-  SANDBOX_NODE_DELETED_CODE,
+  sandboxStoppedUnexpectedly,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
 
@@ -877,8 +877,9 @@ export function sandboxWakeCancelled(summary: SandboxSummary): boolean {
 
 /**
  * Who or what stopped the row: `Stopped by you`, `Stopped unexpectedly` for
- * a stop its node's deletion caused, `Stopped after a failed wake` for a wake
- * rolled back to stopped, else `Stopped`.
+ * a stop nobody asked for (its node deleted, or its provider lost it),
+ * `Stopped after a failed wake` for a wake rolled back to stopped, else
+ * `Stopped`.
  */
 function stoppedLead(
   summary: SandboxSummary,
@@ -888,9 +889,9 @@ function stoppedLead(
   const operation = summary.operation;
   // The card keys on the failure code, so the row agrees without an operation.
   if (
-    summary.failureCode === SANDBOX_NODE_DELETED_CODE ||
+    sandboxStoppedUnexpectedly(summary.failureCode) ||
     (operation?.state === "stopped" &&
-      operation.outcomeDetail === SANDBOX_NODE_DELETED_CODE)
+      sandboxStoppedUnexpectedly(operation.outcomeDetail))
   )
     return NODE_DELETED_HISTORY_VERB;
   if (

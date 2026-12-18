@@ -42,10 +42,10 @@ import {
   KEPT_UNTIL_YOU_DESTROY_IT,
   NODE_DELETED_HISTORY_VERB,
   SANDBOX_LIST_FAILED,
-  SANDBOX_NODE_DELETED_CODE,
   WAITING_FOR_CAPACITY,
   formatSandboxCost,
   sandboxAfterFailedWake,
+  sandboxStoppedUnexpectedly,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -348,12 +348,12 @@ function unmovedVerb(entry: SandboxOperation): string | null {
 }
 
 /**
- * What a stop did: `Stopped unexpectedly` for one its node's deletion caused,
- * `Stopped after a failed wake` for a wake rolled back to stopped, else
- * `Stopped`.
+ * What a stop did: `Stopped unexpectedly` for one nobody asked for (its node
+ * deleted, or its provider lost it), `Stopped after a failed wake` for a wake
+ * rolled back to stopped, else `Stopped`.
  */
 function stoppedVerb(entry: SandboxOperation): string {
-  if (entry.outcomeDetail === SANDBOX_NODE_DELETED_CODE)
+  if (sandboxStoppedUnexpectedly(entry.outcomeDetail))
     return NODE_DELETED_HISTORY_VERB;
   return entry.outcomeCause === "failure"
     ? sandboxAfterFailedWake("Stopped")

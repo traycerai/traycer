@@ -311,6 +311,43 @@ describe("<SandboxDetailsDrawerHost />", () => {
         ]);
       },
     );
+
+    it.each([
+      { name: "the provider lost it", detail: "provider-lost" },
+      { name: "guard: its node was deleted", detail: "node-deleted" },
+    ])(
+      "says Stopped unexpectedly, with its own span and cost, when $name",
+      async ({ detail }) => {
+        expect(
+          await ledgerLines(`sbx-stopped-${detail}`, [
+            entry([12, 33], [12, 40], {
+              fromState: "creating",
+              millicredits: 20,
+            }),
+            entry([12, 40], [12, 54], { state: "suspended", millicredits: 5 }),
+            entry([12, 54], [12, 58], {
+              fromState: "suspended",
+              state: "stopped",
+              cause: "failure",
+              outcomeCause: "failure",
+              outcomeDetail: detail,
+              actor: null,
+              millicredits: 5,
+            }),
+            entry([12, 58], null, {
+              fromState: "stopped",
+              cause: "wake",
+              outcomeCause: "wake",
+            }),
+          ]),
+        ).toEqual([
+          `${date(12, 33)} · Created by you · awake until ${date(12, 40)} · $0.02`,
+          `${date(12, 40)} · Suspended by you until ${date(12, 54)} · under $0.01`,
+          `${date(12, 54)} · Stopped unexpectedly until ${date(12, 58)} · under $0.01`,
+          `${date(12, 58)} · Started by you · awake from then`,
+        ]);
+      },
+    );
   });
 
   it("names a pressed Suspend, never idle, before and after the ledger answers", async () => {
