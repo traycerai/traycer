@@ -51,6 +51,7 @@ import {
   type LaneListing,
 } from "@/components/chat/__tests__/agent-record-lane-listing";
 import { AGENT_ARTIFACT_RECORD_WAIT_MS } from "@/components/chat/agent-artifact-record-hold";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   type EpicRouteFocusIntent,
   useEpicRouteSynchronization,
@@ -639,6 +640,86 @@ async function mountLatchedRequestA(): Promise<{
   expect(holds[0].released).toBe(true);
   expect(openTiles()).toEqual([]);
   return { task, lane, holds, history };
+}
+
+/** The host's methods as `beforeEach` records them: the resolver is supported. */
+function restoreResolver(): void {
+  act(() => {
+    recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+  });
+}
+
+/**
+ * The cold landing's request A (records present, the refused chat the newest
+ * settled bot, no saved layout) on a queued lane: its wait ran out and
+ * latched, its lookup was then disabled, and a real Back has returned to it.
+ * The renewed wait holds a pin the lane has not answered.
+ */
+interface LatchedColdRequest {
+  readonly task: LaneListing;
+  readonly lane: FakeEpicIndexLane;
+  readonly holds: TrackedHold[];
+  readonly session: ArtifactIndexSession;
+}
+
+async function latchedColdRequestBack(
+  disableLookup: boolean,
+): Promise<LatchedColdRequest> {
+  historyState.enabled = true;
+  const history = createMemoryHistory({ initialEntries: [REQUEST_A_HREF] });
+  onTestFinished(observeNestedFocusTraversals(history));
+  const lane = laneOf([], "queued");
+  const task = openTask({ readsThroughLane: true, lane, arm: "lanes" }, true);
+  listSettledBots(task, [CHAT_ID]);
+  const holds = trackHolds(task);
+  const session = task.session();
+  if (session === null) throw new Error("no index session is open");
+  answerNow();
+  view = render(routeOn(task, INTENT));
+  await waitFor(() => {
+    expect(holds).toHaveLength(1);
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+  });
+  await waitFor(() => {
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+  if (disableLookup) {
+    // The lookup can no longer be asked.
+    act(() => {
+      resetNegotiatedManifests();
+    });
+  }
+  act(() => {
+    history.push(
+      `${REQUEST_A_HREF}&focusPaneId=pane-moved&focusTileInstanceId=inst-moved`,
+    );
+  });
+  act(() => {
+    view?.rerender(
+      routeOn(task, {
+        ...INTENT,
+        focusPaneId: "pane-moved",
+        focusTileInstanceId: "inst-moved",
+      }),
+    );
+  });
+  act(() => {
+    history.back();
+  });
+  act(() => {
+    view?.rerender(routeOn(task, INTENT));
+  });
+  await waitFor(() => {
+    expect(holds).toHaveLength(2);
+  });
+  return { task, lane, holds, session };
+}
+
+/** {@link latchedColdRequestBack} with the lookup disabled before the Back. */
+function backToLatchedColdRequest(): Promise<LatchedColdRequest> {
+  return latchedColdRequestBack(true);
 }
 
 beforeEach(() => {
@@ -1510,8 +1591,8 @@ describe("a route that names an agent by its public id, on a task read through t
         });
         held();
 
-        // The peer's handshake states no resolver. The refusal that states
-        // may say its reason once; the landing stays held either way.
+        // The peer's handshake states no resolver. Under the latch only the
+        // latched refusal is published and said: this one is neither.
         act(() => {
           recordNegotiatedHostMethods(HOST_ID, ["epic.listCloudChats"]);
         });
@@ -1521,8 +1602,7 @@ describe("a route that names an agent by its public id, on a task read through t
         await act(async () => {
           await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
         });
-        expect(openTiles()).toEqual([]);
-        expect(botsPaneChatIds() ?? []).toEqual([]);
+        held();
 
         act(() => {
           useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
@@ -1539,6 +1619,45 @@ describe("a route that names an agent by its public id, on a task read through t
         expect(openTiles().map((tile) => tile.id)).toEqual([OTHER_CHAT_ID]);
       },
     );
+
+    it("says the latched refusal once, though the lookup is disabled and then comes back with no return to the request, and opens and seeds nothing", async () => {
+      const task = openTask(
+        { readsThroughLane: true, lane: laneOf([], "queued"), arm: "lanes" },
+        true,
+      );
+      listSettledBots(task, [CHAT_ID]);
+      const holds = trackHolds(task);
+      answerNow();
+      view = render(routeOn(task, INTENT));
+      await waitFor(() => {
+        expect(holds).toHaveLength(1);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+      });
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+      const quiet = async (): Promise<void> => {
+        act(() => {
+          view?.rerender(routeOn(task, INTENT));
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+        });
+        expect(toastError).toHaveBeenCalledTimes(1);
+        expect(botsPaneChatIds() ?? []).toEqual([]);
+        expect(openTiles()).toEqual([]);
+      };
+
+      act(() => {
+        resetNegotiatedManifests();
+      });
+      await quiet();
+      restoreResolver();
+      await quiet();
+      expect(holds).toHaveLength(1);
+    });
 
     it("seeds the bots pane with the newest settled bot on an ordinary visit that names no agent", async () => {
       const task = openTask(
@@ -1866,70 +1985,37 @@ describe("a route that names an agent by its public id, on a task read through t
       expect(vi.mocked(installChatOpenExpectation)).toHaveBeenCalled();
     });
 
-    it("keeps the landing held through a real Back to the refused request while its lookup cannot be asked and the renewed pin is pending, and after the renewed wait runs out", async () => {
-      historyState.enabled = true;
-      const history = createMemoryHistory({ initialEntries: [REQUEST_A_HREF] });
-      onTestFinished(observeNestedFocusTraversals(history));
-      const task = openTask(
-        {
-          readsThroughLane: true,
-          lane: laneOf([], "queued"),
-          arm: "lanes",
-        },
-        true,
-      );
-      listSettledBots(task, [CHAT_ID]);
-      const holds = trackHolds(task);
-      const session = task.session();
-      if (session === null) throw new Error("no index session is open");
-      answerNow();
-      view = render(routeOn(task, INTENT));
-      await waitFor(() => {
-        expect(holds).toHaveLength(1);
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
-      });
-      await waitFor(() => {
+    it("keeps the landing held through a real Back to the refused request while its lookup cannot be asked, whether the renewed pin is pending, answered or pending again, and after the renewed wait runs out", async () => {
+      const { task, lane, holds, session } = await backToLatchedColdRequest();
+      const held = (): void => {
+        expect(botsPaneChatIds() ?? []).toEqual([]);
+        expect(openTiles()).toEqual([]);
         expect(toastError).toHaveBeenCalledTimes(1);
+      };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
       });
-      // The lookup can no longer be asked: the hook publishes `NOT_ASKING`
-      // under the latch.
-      act(() => {
-        resetNegotiatedManifests();
-      });
+      expect(holds[1].released).toBe(false);
+      held();
 
+      // The queued answer arrives while the lookup still cannot be asked.
       act(() => {
-        history.push(
-          `${REQUEST_A_HREF}&focusPaneId=pane-moved&focusTileInstanceId=inst-moved`,
-        );
-      });
-      act(() => {
-        view?.rerender(
-          routeOn(task, {
-            ...INTENT,
-            focusPaneId: "pane-moved",
-            focusTileInstanceId: "inst-moved",
-          }),
-        );
-      });
-      act(() => {
-        history.back();
-      });
-      act(() => {
-        view?.rerender(routeOn(task, INTENT));
-      });
-      await waitFor(() => {
-        expect(holds).toHaveLength(2);
+        lane.flush();
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
       });
+      held();
 
-      expect(holds[1].released).toBe(false);
-      expect(botsPaneChatIds() ?? []).toEqual([]);
-      expect(openTiles()).toEqual([]);
-      expect(toastError).toHaveBeenCalledTimes(1);
+      // The answer stops counting: the pin reads pending again.
+      act(() => {
+        lane.setIndexConfirmed(false);
+      });
+      await untilRecordIs(task.handle, CHAT_ID, "pending");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+      held();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
@@ -1941,9 +2027,107 @@ describe("a route that names an agent by its public id, on a task read through t
       await waitFor(() => {
         expect(task.isPinned(session, CHAT_ID)).toBe(false);
       });
+      held();
+      expect(holds).toHaveLength(2);
+    });
+
+    it("decides the renewed request once, and opens it with no bot seeded first and no second notice, when the lookup comes back and the answer counts again", async () => {
+      const { task, lane, holds } = await backToLatchedColdRequest();
+      act(() => {
+        lane.flush();
+      });
+      act(() => {
+        lane.setIndexConfirmed(false);
+      });
+      await untilRecordIs(task.handle, CHAT_ID, "pending");
+
+      // The lookup comes back while the answer still does not count.
+      restoreResolver();
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
       expect(botsPaneChatIds() ?? []).toEqual([]);
       expect(openTiles()).toEqual([]);
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(holds[1].released).toBe(false);
+
+      // The stale negative is asked again once confirmation returns; the
+      // re-pin reaches the queued lane on the session's next flush.
+      const before = pinFramesFor(lane);
+      act(() => {
+        lane.setIndexConfirmed(true);
+      });
+      await waitFor(() => {
+        expect(pinFramesFor(lane) - before).toBe(1);
+      });
+      act(() => {
+        lane.flush();
+      });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(toastError).toHaveBeenCalledTimes(1);
       expect(holds).toHaveLength(2);
+    });
+
+    it("keeps the latch when the lookup becomes unaskable in the render that sees the pin answered, and decides the renewed request once when it comes back", async () => {
+      const { task, lane, holds } = await latchedColdRequestBack(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(openTiles()).toEqual([]);
+      expect(toastError).toHaveBeenCalledTimes(1);
+
+      // The verdict moves from asking to not asking in the same render in
+      // which the record is answered.
+      act(() => {
+        resetNegotiatedManifests();
+        lane.flush();
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(openTiles()).toEqual([]);
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(holds[1].released).toBe(false);
+
+      restoreResolver();
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(holds).toHaveLength(2);
+    });
+
+    it("says nothing more when the lookup comes back during a renewal whose pin is still queued", async () => {
+      const { task, holds } = await backToLatchedColdRequest();
+
+      restoreResolver();
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(openTiles()).toEqual([]);
+      expect(holds[1].released).toBe(false);
     });
   });
 

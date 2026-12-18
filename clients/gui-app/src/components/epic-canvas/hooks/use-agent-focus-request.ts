@@ -70,6 +70,7 @@ import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-t
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   agentArtifactRecordBudget,
+  agentOpenTaskServed,
   holdAgentArtifactRecord,
   type AgentArtifactRecordBudget,
 } from "@/components/chat/agent-artifact-record-hold";
@@ -195,8 +196,9 @@ const appliedRequests = new Set<string>();
 /**
  * The match each request's wait for its task's index lane latched: `pending`
  * once its one budget ran out with the record unanswered, `collides` once the
- * lane answered a live artifact at the chat id. It stands until a wait the
- * person renews by returning to the request answers the record.
+ * lane answered a live artifact at the chat id. It stands until the request,
+ * renewed by the person's return, decides on its lookup as it can be asked
+ * now and on an answered record ({@link publishesUnderLatch}).
  */
 const latchedMatches = new Map<string, "pending" | "collides">();
 /** Latched requests the person returned to, whose wait asks again under the latch. */
@@ -245,10 +247,11 @@ export function markAgentFocusRequestApplied(
 
 /**
  * The person came back to the request: it decides again, its wait with a new
- * budget. A match its wait latched stands, the landing held, until that wait
- * answers the record: the answer releases it, and a refusal said on it may be
- * said again. A wait that runs out or meets a live artifact latches again.
- * Called once per return.
+ * budget. A match its wait latched stands, the landing held, until the
+ * request decides on its current lookup and an answered record
+ * ({@link publishesUnderLatch}): the latch then goes, and a refusal said on it
+ * may be said again. A wait that runs out or meets a live artifact latches
+ * again. Called once per return.
  */
 export function returnToAgentFocusRequest(
   request: AgentFocusRequestKey | null,
@@ -262,8 +265,30 @@ export function returnToAgentFocusRequest(
 }
 
 /**
+ * Whether the request publishes `standing`, given its latch. Under a latch
+ * only the refusal on the latched match is published and said: what the
+ * lookup does meanwhile (no longer asked, unsupported, failed) is neither
+ * said again nor left for the landing to read once the latch goes. A wait a
+ * return renewed publishes once `renewalDecided` holds, and the latch goes in
+ * the same step, so the route never reads an older standing in between.
+ */
+function publishesUnderLatch(
+  key: string,
+  standing: Verdict,
+  renewalDecided: () => boolean,
+): boolean {
+  if (!latchedMatches.has(key)) return true;
+  if (!renewedLatches.has(key)) {
+    return standing.kind === "refused" && standing.holdsLanding === true;
+  }
+  if (!renewalDecided()) return false;
+  endRecordWait(key, null);
+  return true;
+}
+
+/**
  * Ends a request's wait on its match: latched `pending` or `collides`, or
- * `null` once a wait renewed under its latch has the record answered.
+ * `null` once a wait renewed under its latch is decided.
  */
 function endRecordWait(
   key: string,
@@ -314,10 +339,9 @@ function useAgentFocusRequest(input: {
 
 /**
  * A request whose wait latched its match refuses and holds the landing until
- * a wait the person renews by returning answers the record, or the request
- * changes, whatever it publishes meanwhile: a lookup that can no longer be
- * asked, is unsupported or fails must not let the landing open the chat it
- * refused.
+ * the latch goes ({@link publishesUnderLatch}) or the request changes: a
+ * lookup that can no longer be asked, is unsupported or fails must not let
+ * the landing open the chat it refused.
  */
 function routeStandingOf(key: string | null): AgentFocusRequest {
   if (key === null) return NONE;
@@ -626,10 +650,9 @@ function decideFocusVerdict(input: {
 }
 
 /**
- * A refusal on the request's latched wait is published holding the landing.
- * The route reads the latch itself while it stands; this keeps the landing
- * held after a renewed wait releases the latch, until the request publishes
- * what it decides on the answer.
+ * Marks a refusal decided on the request's latched match as holding the
+ * landing: under the latch it is the one standing the request publishes and
+ * says ({@link publishesUnderLatch}).
  */
 function withLatchedLanding(verdict: Verdict, latched: boolean): Verdict {
   return latched && verdict.kind === "refused"
@@ -895,12 +918,14 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
  * its match: `pending` when its budget runs out with the record pending, or
  * `collides` when the lane answers a live artifact at the chat id. From a
  * latch on nothing is held again, until the person returns to the request:
- * the wait then holds again under the latch, which the answered record
- * releases and a wait that runs out or meets a live artifact keeps. One
+ * the wait then holds again under the latch while the request decides on the
+ * record as it is now ({@link publishesUnderLatch}), and a wait that runs out
+ * or meets a live artifact latches again. One
  * budget per ask of the request (each visit to `key`, and each return to
  * it), counted from its first hold and carried, with whether the record was
  * pending, across a handle replacement. An answer that cannot open for this
- * request holds nothing. Returns the latched match, `null` while none is.
+ * request holds nothing. Returns the latched match, `null` while none is or
+ * a return renews the wait.
  */
 function useAnsweredRecordWait(input: {
   readonly handle: OpenEpicStoreHandle;
@@ -959,21 +984,12 @@ function useAnsweredRecordWait(input: {
         else if (end === "collided") endRecordWait(key, "collides");
       },
     });
-    void hold.settled.then(() => {
-      if (
-        !ended.signal.aborted &&
-        hold.ended() === null &&
-        renewedLatches.has(key)
-      ) {
-        endRecordWait(key, null);
-      }
-    });
     return () => {
       ended.abort();
       hold.release();
     };
   }, [chatId, handle, key, returns]);
-  return latched;
+  return renewing ? null : latched;
 }
 
 /** Whether `agent` is an agent of task `epicId` under the public id the request names. */
@@ -1044,8 +1060,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     appliedRequests.has(key),
   );
   // From the moment this request's wait latched its match, the match stays
-  // latched, whatever answer arrives later, until a wait the person renews by
-  // returning answers the record: `pending` is not checked, and `collides`
+  // latched, whatever answer arrives later, until the person returns to the
+  // request and it decides again: `pending` is not checked, and `collides`
   // refuses.
   const listedLatched =
     useAnsweredRecordWait({
@@ -1059,10 +1075,11 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const listedIn = useCallback(
     (task: OpenEpicStoreHandle): ListedAgentMatch => {
       if (agent === null || sessionHostId === null) return "absent";
-      return (
-        latchedMatches.get(key) ??
-        listedAgentMatchIn(task, agent, sessionHostId)
-      );
+      // A return's renewed wait decides on the record as it is now.
+      const latched = renewedLatches.has(key)
+        ? undefined
+        : latchedMatches.get(key);
+      return latched ?? listedAgentMatchIn(task, agent, sessionHostId);
     },
     [agent, sessionHostId, key],
   );
@@ -1220,7 +1237,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed: currentListed,
-        listedLatched: latchedMatches.has(key),
+        listedLatched: latchedMatches.has(key) && !renewedLatches.has(key),
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null
@@ -1238,6 +1255,25 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     });
   });
 
+  // A return's renewed wait is decided once the lookup, as it can be asked
+  // now, answers the agent and the record of its chat id, read on a handle
+  // that still serves the task, is answered: a pending record is not, and a
+  // live artifact latches again.
+  const renewalDecided = useEffectEvent((): boolean => {
+    if (agent === null || sessionHostId === null) return false;
+    if (!agentOpenTaskServed(handle)) return false;
+    const listedNow = listedAgentMatchIn(handle, agent, sessionHostId);
+    return (
+      readSupport() === true &&
+      answer.isEnabled &&
+      canSpendAgentFocusAnswer(viewerUserId) &&
+      answer.error === null &&
+      answersFocusRequest(agent, epicId, publicId) &&
+      listedNow !== "pending" &&
+      listedNow !== "collides"
+    );
+  });
+
   // Publishing carries the expectation and files none: the route installs it
   // in the step that places the tile. A refusal is said and published only
   // while it still stands on the facts as they are now; a fact that moved
@@ -1247,6 +1283,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     const standing =
       isRefusal(verdict) || verdict.kind === "open" ? revalidate() : verdict;
     if (isRefusal(verdict) && !isRefusal(standing)) return;
+    if (!publishesUnderLatch(key, standing, renewalDecided)) return;
     if (standing.kind === "fault") {
       saidRefusals.delete(key);
       toastFromHostError(
