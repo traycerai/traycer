@@ -6,7 +6,13 @@ import {
   openShippedSkill,
   shellWith,
 } from "./skill-store-built-in-test-support";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -216,23 +222,33 @@ describe("a change that waits on an opened skill", () => {
   });
 });
 
+/** A customized built-in with a change waiting on it: its ⋯ menu holds Reset and Remove. */
+function waitingChangedCopy(): ListedSkill {
+  return changedSkill({
+    waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
+  });
+}
+
+async function openMenuOnWaitingCopy(user: UserEvent): Promise<{
+  readonly shell: SkillStoreShell;
+  readonly harness: TeamPageHarness;
+  readonly menu: HTMLElement;
+}> {
+  const shell = shellWith(waitingChangedCopy());
+  const harness = mountBuiltInPage(shell, true, "admin");
+  const dialog = await openShippedSkill(user, "traycer-changed");
+  return { shell, harness, menu: await openMoreMenu(user, dialog) };
+}
+
+/** The words of the tooltip an item has open: what its `aria-describedby` names, null while it has none. */
+function openTooltipOf(item: HTMLElement): string | null {
+  const tooltipId = item.getAttribute("aria-describedby");
+  return tooltipId === null
+    ? null
+    : (document.getElementById(tooltipId)?.textContent ?? null);
+}
+
 describe("Reset in the ⋯ menu of a customized built-in, with a change waiting on it", () => {
-  const waitingChangedCopy = (): ListedSkill =>
-    changedSkill({
-      waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
-    });
-
-  async function openMenuOnWaitingCopy(user: UserEvent): Promise<{
-    readonly shell: SkillStoreShell;
-    readonly harness: TeamPageHarness;
-    readonly menu: HTMLElement;
-  }> {
-    const shell = shellWith(waitingChangedCopy());
-    const harness = mountBuiltInPage(shell, true, "admin");
-    const dialog = await openShippedSkill(user, "traycer-changed");
-    return { shell, harness, menu: await openMoreMenu(user, dialog) };
-  }
-
   it("shows its tooltip when it is focused by arrow key, and a click, Enter or Space sends nothing and leaves the menu open", async () => {
     const user = userEvent.setup();
     const { shell, menu } = await openMenuOnWaitingCopy(user);
@@ -279,6 +295,163 @@ describe("Reset in the ⋯ menu of a customized built-in, with a change waiting 
         reason: "Reset to Traycer's",
       },
     ]);
+  });
+});
+
+describe("the pointer over an item of the ⋯ menu", () => {
+  const MENU_ITEMS = [
+    { item: "Reset to Traycer's" },
+    { item: "Remove" },
+  ] as const;
+
+  it.each(MENU_ITEMS)(
+    "leaves $item unfocused and unlit under a mouse while a change waits, and shows its tooltip",
+    async ({ item: name }) => {
+      const user = userEvent.setup();
+      const { menu } = await openMenuOnWaitingCopy(user);
+      const item = within(menu).getByRole("menuitem", { name });
+
+      await user.hover(item);
+
+      expect(openTooltipOf(item)).toBe(UNAVAILABLE_WHILE_WAITING);
+      expect(document.activeElement).not.toBe(item);
+      expect(item.hasAttribute("data-highlighted")).toBe(false);
+    },
+  );
+
+  it("closes the tooltip on a press, keeps it closed under moves on the item, opens it again when the pointer leaves and comes back, and shows only the next item's when it moves on", async () => {
+    const user = userEvent.setup();
+    const { menu } = await openMenuOnWaitingCopy(user);
+    const reset = expectResetOffForWaiting(menu);
+    const remove = expectRemoveOffForWaiting(menu);
+    await user.hover(reset);
+    expect(openTooltipOf(reset)).toBe(UNAVAILABLE_WHILE_WAITING);
+
+    await user.click(reset);
+    expect(openTooltipOf(reset)).toBeNull();
+    fireEvent.pointerMove(reset, { pointerType: "mouse", clientX: 7 });
+    expect(openTooltipOf(reset)).toBeNull();
+
+    await user.hover(menu);
+    await user.hover(reset);
+    expect(openTooltipOf(reset)).toBe(UNAVAILABLE_WHILE_WAITING);
+    await user.hover(remove);
+    expect(openTooltipOf(reset)).toBeNull();
+    expect(openTooltipOf(remove)).toBe(UNAVAILABLE_WHILE_WAITING);
+    for (const item of [reset, remove]) {
+      expect(document.activeElement).not.toBe(item);
+      expect(item.hasAttribute("data-highlighted")).toBe(false);
+    }
+  });
+
+  it("is not focused by a mouse press on a waiting item, and choosing it still sends nothing and leaves the menu open", async () => {
+    const user = userEvent.setup();
+    const { shell, menu } = await openMenuOnWaitingCopy(user);
+    const remove = expectRemoveOffForWaiting(menu);
+
+    await user.click(remove);
+
+    expect(document.activeElement).not.toBe(remove);
+    expect(remove.hasAttribute("data-highlighted")).toBe(false);
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("shows only Remove's tooltip when the mouse moves to it while Reset's is open from the keyboard", async () => {
+    const user = userEvent.setup();
+    const { menu } = await openMenuOnWaitingCopy(user);
+    const reset = expectResetOffForWaiting(menu);
+    const remove = expectRemoveOffForWaiting(menu);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(reset);
+    expect(openTooltipOf(reset)).toBe(UNAVAILABLE_WHILE_WAITING);
+
+    await user.hover(remove);
+
+    expect(openTooltipOf(remove)).toBe(UNAVAILABLE_WHILE_WAITING);
+    expect(openTooltipOf(reset)).toBeNull();
+  });
+
+  it("closes the tooltip of an item the mouse leaves when the item is not focused", async () => {
+    const user = userEvent.setup();
+    const { menu } = await openMenuOnWaitingCopy(user);
+    const remove = expectRemoveOffForWaiting(menu);
+    await user.hover(remove);
+    expect(openTooltipOf(remove)).toBe(UNAVAILABLE_WHILE_WAITING);
+
+    await user.hover(menu);
+
+    expect(openTooltipOf(remove)).toBeNull();
+  });
+
+  it("opens no tooltip on a touch move", async () => {
+    const user = userEvent.setup();
+    const { menu } = await openMenuOnWaitingCopy(user);
+    const remove = expectRemoveOffForWaiting(menu);
+
+    fireEvent.pointerMove(remove, { pointerType: "touch", clientX: 7 });
+
+    expect(openTooltipOf(remove)).toBeNull();
+    expect(document.activeElement).not.toBe(remove);
+  });
+
+  it("opens the tooltip again on a mouse move once the wait has ended and started again under the same pointer", async () => {
+    const user = userEvent.setup();
+    const { shell, harness, menu } = await openMenuOnWaitingCopy(user);
+    const removeInMenu = (): HTMLElement =>
+      within(menu).getByRole("menuitem", { name: "Remove" });
+    await user.hover(removeInMenu());
+    expect(openTooltipOf(removeInMenu())).toBe(UNAVAILABLE_WHILE_WAITING);
+
+    await serverMovesOnTo(shell, harness, changedSkill(undefined));
+    await waitFor(() => {
+      expect(removeInMenu().hasAttribute("aria-disabled")).toBe(false);
+    });
+    await serverMovesOnTo(shell, harness, waitingChangedCopy());
+    await waitFor(() => {
+      expect(removeInMenu().getAttribute("aria-disabled")).toBe("true");
+    });
+    expect(openTooltipOf(removeInMenu())).toBeNull();
+    await user.hover(removeInMenu());
+
+    expect(openTooltipOf(removeInMenu())).toBe(UNAVAILABLE_WHILE_WAITING);
+  });
+
+  it("does not bring a tooltip back when the menu is opened again after a press outside closed it with the tooltip open", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith(waitingChangedCopy());
+    mountBuiltInPage(shell, true, "admin");
+    const dialog = await openShippedSkill(user, "traycer-changed");
+    const menu = await openMoreMenu(user, dialog);
+    await user.hover(expectRemoveOffForWaiting(menu));
+    expect(
+      openTooltipOf(within(menu).getByRole("menuitem", { name: "Remove" })),
+    ).toBe(UNAVAILABLE_WHILE_WAITING);
+
+    fireEvent.pointerDown(document.body, { pointerType: "mouse" });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    const reopened = await openMoreMenu(user, dialog);
+
+    for (const name of ["Reset to Traycer's", "Remove"]) {
+      expect(
+        openTooltipOf(within(reopened).getByRole("menuitem", { name })),
+      ).toBeNull();
+    }
+  });
+
+  it("focuses and lights Remove under a mouse as before when no change waits", async () => {
+    const user = userEvent.setup();
+    const shell = shellOf(notes("v2", {}));
+    mountBuiltInPage(shell, true, "admin");
+    const menu = await openMoreMenu(user, await openNotes(user));
+    const remove = within(menu).getByRole("menuitem", { name: "Remove" });
+
+    await user.hover(remove);
+
+    expect(document.activeElement).toBe(remove);
+    expect(remove.hasAttribute("data-highlighted")).toBe(true);
   });
 });
 
