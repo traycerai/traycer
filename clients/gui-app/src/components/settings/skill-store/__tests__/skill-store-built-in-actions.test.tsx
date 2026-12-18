@@ -3,6 +3,7 @@ import {
   SHIPPED,
   changedSkill,
   confirmRemoval,
+  confirmReset,
   shellWith,
   deletedBuiltIn,
   setAdoptedCopy,
@@ -22,6 +23,7 @@ import {
   ENVIRONMENT_ID,
   answered,
   findNotice,
+  historyVersion,
   listedSkill,
   lockOf,
   lockState,
@@ -955,6 +957,7 @@ describe("built-ins on the Skills tab", () => {
     await user.click(
       await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
     );
+    await confirmReset(user, "traycer-changed");
 
     await findNotice("Reset to Traycer's");
     expect(shell.writes()).toEqual([
@@ -1055,6 +1058,7 @@ describe("built-ins on the Skills tab", () => {
       await user.click(
         await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
       );
+      await confirmReset(user, "traycer-changed");
 
       await findNotice("Reset to Traycer's");
       expect(shell.writes()).toEqual([
@@ -1401,6 +1405,36 @@ describe("built-ins on the Skills tab", () => {
   });
 });
 
+describe("Reset on a built-in its owner changed", () => {
+  it("asks once, with its words, and sends nothing when the person cancels", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const dialog = await openShippedSkill(user, "traycer-changed");
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
+    );
+
+    const question = await screen.findByRole("dialog", {
+      name: "Reset traycer-changed?",
+    });
+    expect(
+      within(question).getByText(
+        "Agents use Traycer's own again. The earlier version stays in History.",
+      ),
+    ).toBeTruthy();
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Reset traycer-changed?" }),
+      ).toBeNull(),
+    );
+    expect(shell.writes()).toEqual([]);
+  });
+});
+
 describe("Remove on a built-in its owner changed", () => {
   const CHANGED = "traycer-changed";
 
@@ -1481,5 +1515,141 @@ describe("Remove on a built-in its owner changed", () => {
     expect(
       await screen.findByRole("menuitem", { name: "Remove" }),
     ).toBeTruthy();
+  });
+});
+
+describe("Restore this version in History of Traycer's own row", () => {
+  const NAME = "traycer-changed";
+  const COPY = "copy-following";
+  const SCRIBE: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+
+  /** The owner's copy follows the app, and its History holds a change made for Scribe alone. */
+  function followingWithChangeForScribe() {
+    const shell = shellWith();
+    shell.skills = [
+      listedSkill({
+        skillId: COPY,
+        builtIn: {
+          name: NAME,
+          settled: "traycer-v1",
+          places: [{ kind: "environment" }],
+        },
+        shared: "traycer-v1",
+        inUse: null,
+      }),
+    ];
+    shell.histories.set(COPY, [
+      historyVersion({
+        version: "scribe-v1",
+        reason: "Changed for Scribe",
+        at: minutesAgo(180),
+      }),
+      historyVersion({
+        version: "traycer-v1",
+        reason: "Reset to Traycer's version",
+        at: minutesAgo(60),
+      }),
+    ]);
+    shell.addVersion(
+      "scribe-v1",
+      { "SKILL.md": "Scribe's text.\n" },
+      { name: NAME, places: [SCRIBE] },
+    );
+    shell.addVersion(
+      "traycer-v1",
+      { "SKILL.md": "Traycer's text.\n" },
+      { name: NAME },
+    );
+    shell.addVersion(
+      "restored-v2",
+      { "SKILL.md": "Scribe's text.\n" },
+      { name: NAME, places: [SCRIBE] },
+    );
+    return shell;
+  }
+
+  it("turns the open detail to the copy it changed, on History at the restored entry, with the copy applying to Scribe alone", async () => {
+    const shell = followingWithChangeForScribe();
+    shell.onWrite = () => {
+      shell.skills = [
+        changedSkill({
+          skillId: COPY,
+          shared: "restored-v2",
+          builtIn: {
+            name: NAME,
+            settled: "traycer-v1",
+            places: [SCRIBE],
+          },
+          inUse: {
+            version: "restored-v2",
+            name: NAME,
+            description: "Changed copy description.",
+            places: [SCRIBE],
+            changedAt: minutesAgo(0),
+          },
+        }),
+      ];
+      shell.histories.set(COPY, [
+        ...(shell.histories.get(COPY) ?? []),
+        historyVersion({
+          version: "restored-v2",
+          reason: "Restored",
+          at: minutesAgo(0),
+        }),
+      ]);
+      return answered({
+        outcome: "live",
+        skillId: COPY,
+        version: "restored-v2",
+      });
+    };
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const traycers = await openShippedSkill(user, NAME);
+    expect(within(traycers).queryByText("Customized")).toBeNull();
+    await user.click(within(traycers).getByRole("tab", { name: "History" }));
+    await user.click(
+      await within(traycers).findByRole("button", {
+        name: /Changed for Scribe/,
+      }),
+    );
+
+    await user.click(
+      await within(traycers).findByRole("button", {
+        name: "Restore this version",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(shell.writes().at(-1)).toMatchObject({
+        kind: "restore",
+        skillId: COPY,
+        base: "traycer-v1",
+        version: "scribe-v1",
+        reason: "Restored",
+      });
+    });
+    // The dialog is asked again each time: the copy's replaces Traycer's own.
+    const openDialog = () => screen.getByRole("dialog", { name: NAME });
+    await waitFor(() => {
+      expect(within(openDialog()).getByText("Customized")).toBeTruthy();
+    });
+    expect(
+      within(openDialog()).getByRole("button", {
+        name: /^Applies to\s*Only Scribe$/,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(openDialog())
+        .getByRole("tab", { name: "History" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    await waitFor(() => {
+      expect(
+        within(openDialog())
+          .getByRole("button", { name: /Changed for Scribe/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+    });
   });
 });

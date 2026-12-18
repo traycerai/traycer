@@ -21,6 +21,12 @@ export type OpenOverList =
       readonly fallbackReview?: ReviewSelection;
       /** The version a chat's card asked History to open at. */
       readonly historyAt?: string;
+      /**
+       * The owner's copy a restore from this built-in's History made a change
+       * of its own: the detail turns to it, on History at `historyAt`, once
+       * the list holds it so ({@link resolveChangedSelection}).
+       */
+      readonly restoredCopy?: string;
     }
   | {
       readonly kind: "built-in-waiting";
@@ -263,8 +269,16 @@ export function resolveChangedSelection(
 ): OpenOverList | null {
   if (open?.kind !== "built-in" || list === null || list === undefined)
     return null;
+  const restored = list.skills.find(
+    (entry) => entry.skillId === open.restoredCopy && entry.inUse !== null,
+  );
+  if (restored !== undefined)
+    return open.historyAt === undefined
+      ? { kind: "skill", skillId: restored.skillId }
+      : { kind: "history", skillId: restored.skillId, version: open.historyAt };
   // A changed copy on some tasks or bots leaves Traycer's own for the rest,
-  // so the detail stays on it; only a copy that stands in everywhere takes over.
+  // so the detail stays on it unless the person restored that change here;
+  // only a copy that stands in everywhere takes over by itself.
   const skill = list.skills.find(
     (entry) =>
       entry.builtIn?.name === open.name &&
