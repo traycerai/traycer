@@ -58,15 +58,15 @@ export interface LaneSeam {
   readonly adoptions: unknown[];
   /** Every attempt main's last check refused, in order. */
   readonly refused: { readonly commandId: string; readonly attempt: number }[];
-  /** Holds main's evidence back from the worker until released. */
   /**
-   * Holds the worker's reply to each `command/enqueue` from now on: main has
-   * reserved the write's field, but the worker has not named the command, so
-   * nothing is stamped over the pin yet.
+   * Holds each `command/enqueue` request from now on before it reaches the
+   * worker: main has reserved the write's field, but the worker has not
+   * named the command, so nothing is stamped over the pin yet.
    */
   holdEnqueue(): void;
-  /** Lets the enqueues held through, in order, and stops holding. */
+  /** Forwards the enqueue requests held, in order, and stops holding. */
   releaseEnqueue(): void;
+  /** Holds main's evidence back from the worker until released. */
   holdEvidence(): void;
   releaseEvidence(): void;
   /** Main's evidence held back is lost on its way, as a worker that advanced drops it. */

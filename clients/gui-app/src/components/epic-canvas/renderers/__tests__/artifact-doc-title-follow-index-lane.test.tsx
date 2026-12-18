@@ -1645,4 +1645,74 @@ describe("a reopened tile whose title already matches its heading", () => {
       }
     },
   );
+
+  it("judges out a heading typed while the run's own rename settles when the row shows a peer's title, though the title is restored and the rename refused", async () => {
+    const { seam, editor } = await openAlpha(true, true);
+    try {
+      seam.holdEnqueue();
+      await typeHeading(editor, "Bravo");
+      await vi.waitFor(() =>
+        expect(
+          seam.handle.store.getState().occupiedWriteFields[
+            writeFieldKey("rename", "t")
+          ],
+        ).toBe(true),
+      );
+      act(() => {
+        seam.records.lane.upsert([specEntry("Foo", true, "spec")]);
+        seam.records.settle();
+      });
+
+      await typeHeading(editor, "Bravo two");
+      act(() => {
+        seam.records.lane.upsert([specEntry("Alpha", true, "spec")]);
+        seam.records.settle();
+      });
+      seam.releaseEnqueue();
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
+      const first = seam.requests[0];
+      first.answer({
+        ok: false,
+        failure: {
+          kind: "rejected",
+          resolution: {
+            kind: "rejected",
+            code: "RPC_ERROR",
+            reason: "host refused",
+            retryable: false,
+          },
+        },
+      });
+      await vi.waitFor(() =>
+        expect(seam.commandOf(first.commandId).state).toBe("rejected"),
+      );
+      await seam.worker.settle();
+      await seam.worker.settle();
+
+      expect(seam.requests).toHaveLength(1);
+    } finally {
+      seam.releaseEnqueue();
+    }
+  });
+
+  it("takes a fresh edit made just after a carried, unjudged heading whose title the row has since taken", async () => {
+    const { seam, editor, mount, readiness } = await openAlpha(true, false);
+    act(() => {
+      seam.records.lane.remove([markerOf("t")]);
+      seam.records.settle();
+    });
+    await typeHeading(editor, "Alpha two");
+
+    handOff(seam, mount, seam.records.session);
+    act(() => {
+      seam.records.lane.upsert([specEntry("Alpha two", true, "spec")]);
+      seam.records.settle();
+    });
+    await typeHeading(editor, "Alpha three");
+    setReady(readiness, true);
+
+    await sentCount(seam, 1);
+    expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha three"));
+  });
 });
