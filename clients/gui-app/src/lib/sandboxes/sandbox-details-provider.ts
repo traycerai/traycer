@@ -290,16 +290,34 @@ const OUTCOME_GUEST_IN_USE = "busy";
 const OUTCOME_MOVE_UNARMED = "move-unarmed";
 
 /**
+ * States an operation stands in while it is still moving. It has no outcome
+ * yet (a Suspend can still be refused, a create can still fail), so it is no
+ * line until it lands.
+ */
+const MOVING_STATES: ReadonlySet<string> = new Set([
+  "creating",
+  "suspending",
+  "stopping",
+  "resuming",
+  "starting",
+  "destroying",
+]);
+
+/**
  * A request refused or rolled back to the state it left: a Suspend or Stop
  * that found the guest in use, a move that stopped before it began, a Resume
  * that failed back to suspended, a Start that failed back to stopped. The row
- * never moved, so the request holds no span of its own. A cancelled wake is
- * not one: its line keeps its own span.
+ * never moved, so the request holds no span of its own. What an earlier verb
+ * names (a failed start, a create, a freeze, a cancelled wake) is never one:
+ * its line keeps its own span and detail.
  */
 function returnedUnmoved(entry: SandboxOperation): boolean {
   const detail = entry.outcomeDetail ?? "";
   return (
     entry.state === entry.fromState &&
+    entry.state !== "failed" &&
+    entry.fromState !== "creating" &&
+    entry.cause !== "freeze" &&
     detail !== SANDBOX_CAPACITY_WAIT_CANCELLED &&
     (entry.outcomeCause === "failure" ||
       detail === OUTCOME_GUEST_IN_USE ||
@@ -308,16 +326,23 @@ function returnedUnmoved(entry: SandboxOperation): boolean {
   );
 }
 
+/** The rests a wake can fail back to, by the word History names them with. */
+const FAILED_WAKE_RESTS: Partial<Record<SandboxOperation["state"], string>> = {
+  suspended: "Suspended",
+  stopped: "Stopped",
+  released: "Released",
+};
+
 /**
- * What a request that returned unmoved says: a wake that failed back to
- * suspended or stopped says so, since the person pressed it and it did not
- * work. The others did nothing to say.
+ * What a request that returned unmoved says: a wake that failed back to its
+ * rest says so, since the person pressed it and it did not work. The others
+ * did nothing to say.
  */
 function unmovedVerb(entry: SandboxOperation): string | null {
-  if (entry.outcomeCause !== "failure") return null;
-  if (entry.state === "suspended") return sandboxAfterFailedWake("Suspended");
-  if (entry.state === "stopped") return sandboxAfterFailedWake("Stopped");
-  return null;
+  const rest = FAILED_WAKE_RESTS[entry.state];
+  return entry.outcomeCause === "failure" && rest !== undefined
+    ? sandboxAfterFailedWake(rest)
+    : null;
 }
 
 /**
@@ -430,9 +455,11 @@ interface HistoryLine {
 
 /**
  * The operations that are lines, oldest first. A request that returned
- * unmoved hands its span and its charges to the last line that holds one, so
- * the awake time around a refused Suspend reads as one span costing what both
- * cost, and the Suspended time around a failed Resume stays one span.
+ * unmoved, and the current one while it is still moving, hands its span and
+ * its charges to the last line that holds one: the awake time around a
+ * refused Suspend reads as one span costing what both cost, the Suspended
+ * time around a failed Resume stays one span, and a pending Suspend leaves
+ * the awake line running on.
  */
 function historyLines(
   history: readonly SandboxHistoryEntry[],
@@ -440,8 +467,11 @@ function historyLines(
   const lines: HistoryLine[] = [];
   let spanHolder: HistoryLine | undefined;
   for (const entry of history) {
-    const label = operationVerb(entry);
-    const unmoved = returnedUnmoved(entry);
+    // The cost read can lag a Cancel too: a wake still moving there has no
+    // outcome yet either.
+    const moving = entry.untilAt === null && MOVING_STATES.has(entry.state);
+    const label = moving ? null : operationVerb(entry);
+    const unmoved = moving || returnedUnmoved(entry);
     if (unmoved && spanHolder !== undefined) {
       spanHolder.entry = {
         ...spanHolder.entry,
@@ -461,13 +491,15 @@ function historyLines(
  * A resting row's rest when no operations were read: the row's current
  * operation, read as the operations read it once they arrive. The summary's
  * `restingSince` is set by every rest, the person's Suspend as well as the
- * idle rule's, so it names no cause. Out of credits has its own line.
+ * idle rule's, so it names no cause. Out of credits has its own line, and an
+ * operation still moving has no outcome yet.
  */
 function restEvent(input: SandboxDetailsInput): SandboxDetailsEvent | null {
   const rest = input.summary.operation;
   if (
     rest === null ||
     !RESTING_STATES.has(rest.state) ||
+    MOVING_STATES.has(rest.state) ||
     rest.cause === "freeze"
   )
     return null;
@@ -485,13 +517,9 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
   const { summary, cost, viewerUserId } = input;
   // Prefer recorded operations. Older ledgers describe the timeline as segments.
   if (cost !== null && cost.history.length > 0) {
-    // The cost read can lag Cancel. A wake in progress has no outcome yet.
-    const events = historyLines(
-      cost.history.filter(
-        ({ state, untilAt }) =>
-          untilAt !== null || (state !== "starting" && state !== "resuming"),
-      ),
-    ).map(({ entry, label }) => historyEntryEvent(entry, label, input));
+    const events = historyLines(cost.history).map(({ entry, label }) =>
+      historyEntryEvent(entry, label, input),
+    );
     if (summary.keptBy !== null) {
       events.push({
         at: summary.keptAt,
@@ -506,9 +534,11 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
   if (summary.kind === "automation") created = `by ${AUTOMATIONS_STARTER}`;
   else if (summary.burst) created = "by an agent";
   else if (creator !== null) created = `by ${creator}`;
-  const events: SandboxDetailsEvent[] = [
-    { at: summary.createdAt, label: "Created", value: created },
-  ];
+  // A create still moving has no outcome yet: it can still fail.
+  const events: SandboxDetailsEvent[] =
+    summary.state === "creating"
+      ? []
+      : [{ at: summary.createdAt, label: "Created", value: created }];
   for (const segment of cost?.segments ?? []) {
     events.push({
       at: segment.fromAt,

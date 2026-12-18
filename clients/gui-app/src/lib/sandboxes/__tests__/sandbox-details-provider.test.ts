@@ -1036,7 +1036,9 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         };
       }
 
-      const pendingLines = { timeline: [priorLine], exported: [priorLine] };
+      // While the wake is still moving, the rest line runs on.
+      const restingOn = { label: prior, value: "by you · resting from then" };
+      const pendingLines = { timeline: [restingOn], exported: [restingOn] };
       expect(readers(wake, { state: pending })).toEqual(pendingLines);
       // The list can return the cancellation before the cost query sees it.
       expect(readers(wake, cancelled)).toEqual(pendingLines);
@@ -1216,24 +1218,6 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         line: "Resumed",
         value: "by you · awake until Oct 25 at 12:58 · $0.01",
       },
-      {
-        name: "a Start that failed back to released",
-        before: () =>
-          entryOperation({
-            state: "released",
-            at: at(12, 40),
-            untilAt: at(12, 54),
-            millicredits: 5,
-          }),
-        unmoved: {
-          fromState: "released",
-          state: "released",
-          cause: "wake",
-          outcomeCause: "failure",
-        },
-        line: "Released",
-        value: "by you until Oct 25 at 12:58 · $0.01",
-      },
     ] as const)("folds $name into the line before it", (row) => {
       const result = readers([
         row.before(),
@@ -1259,6 +1243,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         word: "Stopped",
         detail: "start:firecracker-node-slot-unavailable",
       },
+      { rest: "released", word: "Released", detail: null },
     ] as const)(
       "a wake that failed back to $rest",
       ({ rest, word, detail }) => {
@@ -1353,7 +1338,14 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       ).toEqual(["Out of credits"]);
     });
 
-    it("guard: a failed start of a failed row keeps its Failed to start line", () => {
+    it("keeps a failed start of a failed row as its own line, saying who started it", () => {
+      const lines = [
+        {
+          label:
+            "Failed to start · The sandbox service couldn't start it. · SBX-0412",
+          value: "by you",
+        },
+      ];
       expect(
         readers([
           entryOperation({
@@ -1361,13 +1353,79 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
             state: "failed",
             outcomeCause: "failure",
             outcomeDetail: "create:kube-create-service-account",
-            actor: null,
             untilAt: null,
           }),
-        ]).timeline.map((line) => line.label),
-      ).toEqual([
-        "Failed to start · The sandbox service couldn't start it. · SBX-0412",
-      ]);
+        ]),
+      ).toEqual({ timeline: lines, exported: lines });
+    });
+
+    it.each([
+      {
+        name: "a Suspend",
+        before: () => resumed({ untilAt: at(12, 54), millicredits: 4 }),
+        moving: "suspending",
+        line: { label: "Resumed", value: "by you · awake from then" },
+      },
+      {
+        name: "a Stop",
+        before: () => resumed({ untilAt: at(12, 54), millicredits: 4 }),
+        moving: "stopping",
+        line: { label: "Resumed", value: "by you · awake from then" },
+      },
+      {
+        name: "a Resume",
+        before: () =>
+          entryOperation({
+            at: at(12, 40),
+            untilAt: at(12, 54),
+            millicredits: 4,
+          }),
+        moving: "resuming",
+        line: { label: "Suspended", value: "by you · resting from then" },
+      },
+      {
+        name: "a Start",
+        before: () =>
+          entryOperation({
+            state: "stopped",
+            at: at(12, 40),
+            untilAt: at(12, 54),
+            millicredits: 4,
+          }),
+        moving: "starting",
+        line: { label: "Stopped", value: "by you · resting from then" },
+      },
+      {
+        name: "a Destroy",
+        before: () => resumed({ untilAt: at(12, 54), millicredits: 4 }),
+        moving: "destroying",
+        line: { label: "Resumed", value: "by you · awake from then" },
+      },
+    ] as const)(
+      "draws no line for $name still moving, and the line before runs on with its time and charge",
+      ({ before, moving, line }) => {
+        const previous = before();
+        expect(
+          readers([
+            previous,
+            entryOperation({
+              fromState: previous.state,
+              state: moving,
+              at: at(12, 54),
+              untilAt: null,
+              millicredits: 2,
+            }),
+          ]),
+        ).toEqual({ timeline: [line], exported: [line] });
+      },
+    );
+
+    it("draws nothing for a create still moving: it can still fail", () => {
+      expect(
+        readers([
+          created({ fromState: "creating", state: "creating", untilAt: null }),
+        ]),
+      ).toEqual({ timeline: [], exported: [] });
     });
   });
 
@@ -1414,6 +1472,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
     it.each([
       { rest: "suspended", word: "Suspended" },
       { rest: "stopped", word: "Stopped" },
+      { rest: "released", word: "Released" },
     ] as const)(
       "says a wake that failed back to $rest failed, with no actor or charge",
       ({ rest, word }) => {
@@ -1514,6 +1573,38 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
           null,
         ).map((event) => event.label),
       ).toEqual(["Created"]);
+    });
+
+    it.each(["suspending", "stopping"] as const)(
+      "draws no rest line for a row still %s",
+      (moving) => {
+        expect(
+          fallback(
+            {
+              state: moving,
+              restingSince: null,
+              operation: { ...pressedSuspend, state: moving },
+            },
+            null,
+          ).map((event) => event.label),
+        ).toEqual(["Created"]);
+      },
+    );
+
+    it("draws no Created line for a row still creating", () => {
+      expect(
+        fallback(
+          {
+            state: "creating",
+            operation: {
+              ...pressedSuspend,
+              fromState: "creating",
+              state: "creating",
+            },
+          },
+          null,
+        ),
+      ).toEqual([]);
     });
   });
 

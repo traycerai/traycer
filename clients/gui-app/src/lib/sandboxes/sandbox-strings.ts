@@ -36,7 +36,7 @@ export const WAITING_FOR_CAPACITY = "Waiting for capacity";
 
 /**
  * A rest a wake fell back to because it failed: `Stopped after a failed
- * wake`, `Suspended after a failed wake`.
+ * wake`, `Suspended after a failed wake`, `Released after a failed wake`.
  */
 export function sandboxAfterFailedWake(rest: string): string {
   return `${rest} after a failed wake`;

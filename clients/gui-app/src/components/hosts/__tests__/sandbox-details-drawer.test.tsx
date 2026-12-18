@@ -278,6 +278,8 @@ describe("<SandboxDetailsDrawerHost />", () => {
     it.each([
       { rest: "suspended", word: "Suspended", woke: "Resumed" },
       { rest: "stopped", word: "Stopped", woke: "Started" },
+      // History names any wake from released, as from suspended, "Resumed".
+      { rest: "released", word: "Released", woke: "Resumed" },
     ] as const)(
       "says $word after a failed wake for a wake that failed back to $rest, with no actor or charge, and one $word span",
       async ({ rest, word, woke }) => {
