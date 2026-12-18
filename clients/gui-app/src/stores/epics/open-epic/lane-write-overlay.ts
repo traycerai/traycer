@@ -30,9 +30,9 @@
  *   the earliest write past the echo with that target, and the writes after
  *   it anchor on that value, so the pin still showing it once they land
  *   unanswered is stale, not a peer's. Only the pin moving advances the
- *   echo: off it, or before the first echo off the chain's baseline. An
- *   intermediate value first shown once every write has landed stays a
- *   peer's;
+ *   echo: off it, or before the first echo off the pin's first answer for
+ *   the chain. An intermediate value first shown once every write has
+ *   landed stays a peer's;
  * - all answered, it is dropped at once 30 s after its last-stamped write
  *   lands, never while a write in it is unanswered.
  * A write made from a row at a peer's value for the chain's earlier writes on
@@ -177,19 +177,6 @@ function anchorOnEcho(write: LaneWrite, value: PendingMetadataValue): void {
   if (write.echoAnchor !== null && write.echoAnchor.value === value) return;
   write.echoAnchor = { value };
   write.anchors = [...write.confirmed, value];
-}
-
-/**
- * The value the chain's first drawn write was made on, what the pin showed
- * before the chain's first echo; `undefined` while no write is drawn.
- */
-function chainBaseline(
-  chain: readonly (readonly [string, LaneWrite])[],
-): PendingMetadataValue | undefined {
-  for (const [, write] of chain) {
-    if (write.mutation !== null) return write.mutation.baseline;
-  }
-  return undefined;
 }
 
 /**
@@ -434,6 +421,14 @@ export function createLaneWriteOverlay(
   const held = new Map<string, LaneWrite>();
   /** Chains whose settled value the pin has shown, by chain key. */
   const echoed = new Map<string, PinEcho>();
+  /** Each chain's first pin answer, by chain key: see `firstAnswer`. */
+  const answered = new Map<
+    string,
+    {
+      readonly value: PendingMetadataValue;
+      readonly identity: LaneArtifactIdentity;
+    }
+  >();
   const evidence = createLaneWriteEvidence({
     records,
     scheduler,
@@ -464,7 +459,9 @@ export function createLaneWriteOverlay(
     write.timer?.cancel();
     write.release();
     const key = chainKeyOf(write.intent, write.authorityEpoch);
-    if (chainOf(key).length === 0) echoed.delete(key);
+    if (chainOf(key).length > 0) return;
+    echoed.delete(key);
+    answered.delete(key);
   }
 
   function dropChain(key: string): void {
@@ -658,7 +655,7 @@ export function createLaneWriteOverlay(
    * Where the pin stands against the chain's echo, an echo of another
    * artifact under the id forgotten first: `"off"` where it moved off it to
    * a peer's value (`movedOffEcho`), `"moved"` where it shows another value
-   * than the echo, or before the first echo than the chain's baseline, and
+   * than the echo, or before the first echo than its first answer, and
    * `"still"` otherwise. Only a move is evidence of a new echo.
    */
   function pinMove(sighting: PinSighting): "off" | "moved" | "still" {
@@ -672,8 +669,25 @@ export function createLaneWriteOverlay(
     }
     const echo = echoed.get(key);
     if (echo !== undefined && movedOffEcho(echo, chain, value)) return "off";
-    const before = echo === undefined ? chainBaseline(chain) : echo.value;
-    return before === undefined || before === value ? "still" : "moved";
+    const before = echo === undefined ? firstAnswer(sighting) : echo.value;
+    return before === value ? "still" : "moved";
+  }
+
+  /**
+   * The value the chain's pin first answered for the artifact it names now,
+   * kept until the chain empties: what it showed before any echo, whatever
+   * the writes' baselines say. A write made here is judged first as it is
+   * stamped, before it can reach the pin; a carried one may already show on
+   * that answer, and is then never echoed from it.
+   */
+  function firstAnswer(sighting: PinSighting): PendingMetadataValue {
+    const { key, value, identity } = sighting;
+    const first = answered.get(key);
+    if (first !== undefined && sameLaneIdentity(first.identity, identity)) {
+      return first.value;
+    }
+    answered.set(key, { value, identity });
+    return value;
   }
 
   /**

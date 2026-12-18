@@ -421,3 +421,36 @@ describe("the pin's evidence of an echo", () => {
     });
   });
 });
+
+describe("a carried write against the pin's first answer", () => {
+  it("echoes nothing from a pin that never moved off the answer the carried write already shows: Two, then One again, committed with the pin at One", () => {
+    const identity = { kind: "spec", createdAt: 1 } as const;
+    const rig = openRig("One");
+    const two: LaneWriteIntent = {
+      ...renameTo("Two"),
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-before",
+        baseline: { identity, value: "Old" },
+        identity,
+        destinationChain: null,
+      },
+    };
+    expect(rig.overlay.adopt("c2", two, rig.authority(), ["One"])).toBe(true);
+    rig.overlay.followCommands([committed(two, "c2")]);
+    rig.settle();
+    stampRename(rig, "One", "c3");
+    commit(rig, "One", "c3");
+    stampRename(rig, "Three", "c4");
+
+    pinShows(rig, "Two", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(3);
+    expect(drawnOnPin(rig)).toBe("Three");
+
+    pinShows(rig, "One", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(3);
+    expect(drawnOnPin(rig)).toBe("Three");
+  });
+});
