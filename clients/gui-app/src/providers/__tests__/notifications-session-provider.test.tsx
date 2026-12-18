@@ -1367,9 +1367,7 @@ const NO_EPIC_IDS: ReadonlyArray<string> = [];
 
 /** What a headless host answers when asked, and what it was asked. */
 interface BotHostAnswers {
-  response: HostNotificationsIndicatorStateResponse;
-  /** When set, the next request answers with this instead, then clears it. */
-  held: Promise<HostNotificationsIndicatorStateResponse> | null;
+  readonly response: HostNotificationsIndicatorStateResponse;
   readonly requests: Array<unknown>;
 }
 
@@ -1410,9 +1408,7 @@ function createBotHostClient(
       handlers: {
         "host.notifications.indicatorState": (params) => {
           answers.requests.push(params);
-          const held = answers.held;
-          answers.held = null;
-          return held ?? answers.response;
+          return answers.response;
         },
       },
     }),
@@ -4443,7 +4439,6 @@ describe("<NotificationsSessionProvider />", () => {
       unreadFailure: false,
       unreadNonTerminalFailure: false,
       unreadTerminalFailure: false,
-      pendingFork: false,
       pendingApproval: false,
       pendingInterview: false,
       unreadDone: false,
@@ -5154,15 +5149,14 @@ describe("<NotificationsSessionProvider />", () => {
     expect(queryClient.getQueryState(unsaid)?.isInvalidated).toBe(false);
   });
 
-  it("shows a bot's new answer on a thread whose headless host had answered its whole origin with none", async () => {
+  it("shows a headless bot host's thread from the cloud rows, and never asks that host", async () => {
     const queryClient = new QueryClient();
     const streamClient = new MockWsStreamClient();
     hostState.id = mockLocalHostEntry.hostId;
     streamState.client = streamClient;
     streamState.cloudFeedSupport = "supported";
     const botHost: BotHostAnswers = {
-      response: wholeOriginAnswer(0),
-      held: null,
+      response: wholeOriginAnswer(5),
       requests: [],
     };
     hostState.clientsById.set(BOT_HOST_ID, createBotHostClient(botHost));
@@ -5203,193 +5197,23 @@ describe("<NotificationsSessionProvider />", () => {
         });
       });
     };
-    // The host's whole-origin "none" lands before this client's feed is live.
-    await waitFor(() => {
-      expect(screen.getByTestId("bot-thread-count").textContent).toBe("0");
-    });
-    const settleQuietWindow = async (): Promise<void> => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    try {
+      emitCloudSnapshot(1, [botVerdictRow("verdict-1", 2)]);
+      expect(screen.getByTestId("bot-thread-count").textContent).toBe("1");
+      emitCloudSnapshot(2, [
+        botVerdictRow("verdict-1", 2),
+        botVerdictRow("verdict-2", 3),
+      ]);
+      expect(screen.getByTestId("bot-thread-count").textContent).toBe("2");
       await act(async () => {
         await vi.advanceTimersByTimeAsync(
           COMPLETE_NOTIFICATION_INDICATORS_REASK_QUIET_MS,
         );
       });
-    };
-    vi.useFakeTimers({ shouldAdvanceTime: false });
-    try {
-      expect(botHost.requests).toHaveLength(1);
-      // A live feed served through another host owns the counts from here on:
-      // an empty snapshot names no row for the thread.
-      emitCloudSnapshot(1, []);
-      expect(screen.getByTestId("bot-thread-count").textContent).toBe("absent");
-      await settleQuietWindow();
-      expect(botHost.requests).toHaveLength(2);
-
-      // The cloud snapshot is what reaches this client, and nothing streams
-      // from the headless host, so each one re-asks it.
-      botHost.response = wholeOriginAnswer(1);
-      emitCloudSnapshot(2, [botVerdictRow("verdict-1", 2)]);
-      expect(screen.getByTestId("bot-thread-count").textContent).toBe("1");
-      await settleQuietWindow();
-      expect(botHost.requests).toHaveLength(3);
-
-      botHost.response = wholeOriginAnswer(2);
-      emitCloudSnapshot(3, [
-        botVerdictRow("verdict-1", 2),
-        botVerdictRow("verdict-2", 3),
-      ]);
+      expect(queryClient.isFetching()).toBe(0);
+      expect(botHost.requests).toEqual([]);
       expect(screen.getByTestId("bot-thread-count").textContent).toBe("2");
-      await settleQuietWindow();
-      expect(botHost.requests).toHaveLength(4);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("re-asks a host whose first indicator read was still in flight when a bot's verdict reached the cloud snapshot", async () => {
-    const queryClient = new QueryClient();
-    const streamClient = new MockWsStreamClient();
-    hostState.id = mockLocalHostEntry.hostId;
-    streamState.client = streamClient;
-    streamState.cloudFeedSupport = "supported";
-    let releaseFirstRead: (
-      answer: HostNotificationsIndicatorStateResponse,
-    ) => void = () => undefined;
-    const firstRead = new Promise<HostNotificationsIndicatorStateResponse>(
-      (resolve) => {
-        releaseFirstRead = resolve;
-      },
-    );
-    const botHost: BotHostAnswers = {
-      response: wholeOriginAnswer(1),
-      held: firstRead,
-      requests: [],
-    };
-    hostState.clientsById.set(BOT_HOST_ID, createBotHostClient(botHost));
-    render(
-      <QueryClientProvider client={queryClient}>
-        <NotificationsSessionProvider>
-          <BotThreadCountProbe />
-        </NotificationsSessionProvider>
-      </QueryClientProvider>,
-    );
-    act(() => {
-      resetAuth("signed-in", "alice@example.com", "alice@example.com");
-    });
-    await waitFor(() => {
-      expect(streamClient.subscribedMethods).toContain(
-        "host.notifications.cloudFeed.subscribe",
-      );
-    });
-    // The host's first read is open and has no answer yet: nothing is cached.
-    await waitFor(() => {
-      expect(botHost.requests).toHaveLength(1);
-    });
-
-    act(() => {
-      streamClient
-        .sessionFor("host.notifications.cloudFeed.subscribe")
-        .emitServerFrame({
-          kind: "snapshot",
-          hasBinaryPayload: false,
-          connectionState: "connected",
-          version: 1,
-          rows: [botVerdictRow("verdict-1", 2)],
-          summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
-        });
-    });
-    await waitFor(() => {
-      expect(botHost.requests).toHaveLength(2);
-    });
-
-    // The answer computed before the verdict arrives after the re-ask.
-    await act(async () => {
-      releaseFirstRead(wholeOriginAnswer(0));
-      await firstRead;
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId("bot-thread-count").textContent).toBe("1");
-    });
-  });
-
-  it("re-asks a host once for a burst of cloud snapshots that lands inside the quiet window", async () => {
-    const queryClient = new QueryClient();
-    const streamClient = new MockWsStreamClient();
-    hostState.id = mockLocalHostEntry.hostId;
-    streamState.client = streamClient;
-    streamState.cloudFeedSupport = "supported";
-    const botHost: BotHostAnswers = {
-      response: wholeOriginAnswer(0),
-      held: null,
-      requests: [],
-    };
-    hostState.clientsById.set(BOT_HOST_ID, createBotHostClient(botHost));
-    render(
-      <QueryClientProvider client={queryClient}>
-        <NotificationsSessionProvider>
-          <BotThreadCountProbe />
-        </NotificationsSessionProvider>
-      </QueryClientProvider>,
-    );
-    act(() => {
-      resetAuth("signed-in", "alice@example.com", "alice@example.com");
-    });
-    await waitFor(() => {
-      expect(streamClient.subscribedMethods).toContain(
-        "host.notifications.cloudFeed.subscribe",
-      );
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId("bot-thread-count").textContent).toBe("0");
-    });
-    expect(botHost.requests).toHaveLength(1);
-
-    const cloudSession = streamClient.sessionFor(
-      "host.notifications.cloudFeed.subscribe",
-    );
-    const verdicts = [
-      botVerdictRow("verdict-1", 2),
-      botVerdictRow("verdict-2", 3),
-      botVerdictRow("verdict-3", 4),
-    ];
-    // The host's own answer already counts all three verdicts; the cloud
-    // snapshots reach this client one after another, back to back.
-    botHost.response = wholeOriginAnswer(3);
-    vi.useFakeTimers({ shouldAdvanceTime: false });
-    try {
-      act(() => {
-        for (let count = 1; count <= verdicts.length; count += 1) {
-          const rows = verdicts.slice(0, count);
-          cloudSession.emitServerFrame({
-            kind: "snapshot",
-            hasBinaryPayload: false,
-            connectionState: "connected",
-            version: count,
-            rows,
-            summary: {
-              totalCount: rows.length,
-              unreadCount: rows.length,
-              attentionCount: 0,
-            },
-          });
-        }
-      });
-      expect(screen.getByTestId("bot-thread-count").textContent).toBe("3");
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(
-          COMPLETE_NOTIFICATION_INDICATORS_REASK_QUIET_MS - 1,
-        );
-      });
-      expect(botHost.requests).toHaveLength(1);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1);
-      });
-      expect(botHost.requests).toHaveLength(2);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(
-          10 * COMPLETE_NOTIFICATION_INDICATORS_REASK_QUIET_MS,
-        );
-      });
-      expect(botHost.requests).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }

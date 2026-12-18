@@ -142,6 +142,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () => {
         readonly hostId: string;
         readonly chatIds: ReadonlyArray<string>;
       }>;
+      readonly unaskedHostIds: ReadonlySet<string>;
     }) => {
       useSyncExternalStore(
         fleet.subscribe,
@@ -149,7 +150,8 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () => {
         () => fleet.state.version,
       );
       return input.scopes.map((scope) => {
-        if (scope.chatIds.length > 0) {
+        const asked = !input.unaskedHostIds.has(scope.hostId);
+        if (asked && scope.chatIds.length > 0) {
           fleet.state.asked.add(
             `${scope.hostId}|${[...scope.chatIds].sort().join(",")}`,
           );
@@ -160,6 +162,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () => {
           chatIds: scope.chatIds,
           dead: false,
           reachable: true,
+          asked,
           data: fleet.state.answers.get(scope.hostId) ?? empty,
           hasAnswer: !pending,
           isPending: pending,

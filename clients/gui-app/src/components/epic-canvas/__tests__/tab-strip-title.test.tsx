@@ -4,14 +4,17 @@ const fleetIndicators = vi.hoisted(() => ({
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: ({
     scopes,
+    unaskedHostIds,
   }: {
     scopes: ReadonlyArray<{ hostId: string; chatIds: ReadonlyArray<string> }>;
+    unaskedHostIds: ReadonlySet<string>;
   }) =>
     scopes.map((scope) => ({
       hostId: scope.hostId,
       chatIds: scope.chatIds,
       dead: false,
       reachable: true,
+      asked: !unaskedHostIds.has(scope.hostId),
       data: {
         epics: {},
         chats: Object.fromEntries(
