@@ -861,7 +861,11 @@ describe("imported skill mode transitions and history restore confirmations", ()
       { name: "deploy-flow" },
     );
     shell.onWrite = () =>
-      answered({ outcome: "live", skillId: "imp-reach-history", version: "v3" });
+      answered({
+        outcome: "live",
+        skillId: "imp-reach-history",
+        version: "v3",
+      });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
