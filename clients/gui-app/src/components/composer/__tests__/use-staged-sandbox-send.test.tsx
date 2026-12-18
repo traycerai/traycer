@@ -1566,6 +1566,32 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     ).toBeNull();
   });
 
+  it("offers Open terminal, not Open terminal instead, after a failure once the sandbox exists", () => {
+    stageCreated("booting", {
+      kind: "failed",
+      code: "PROVIDER_CREATE_FAILED",
+      step: "booting",
+    });
+    terminalOnly();
+    mount(vi.fn());
+
+    expect(buttonNames()).toContain("Open terminal");
+    expect(buttonNames()).not.toContain("Open terminal instead");
+  });
+
+  it("keeps Open terminal instead for the same failure on a start that carries a message", () => {
+    stageCreated("booting", {
+      kind: "failed",
+      code: "PROVIDER_CREATE_FAILED",
+      step: "booting",
+    });
+    useStagedSandboxStore.getState().report(SURFACE, { sendTaken: true });
+    mount(vi.fn());
+
+    expect(buttonNames()).toContain("Open terminal instead");
+    expect(buttonNames()).not.toContain("Open terminal");
+  });
+
   it("offers Cancel in the capacity wait", () => {
     stageExisting();
     terminalOnly();

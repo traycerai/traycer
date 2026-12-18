@@ -69,7 +69,7 @@ export const listSandboxWaitsCommand: CommandFn = async () => {
     data: { waits },
     human:
       waits.length === 0
-        ? "No sandbox is waiting for capacity."
+        ? "No sandbox is waiting for room."
         : waits
             .map(
               ({ sandboxId, operationId }) =>
@@ -117,7 +117,7 @@ export function cancelSandboxWakeCommand(
     if (result.kind === "ok") {
       return {
         data: { sandboxId, operationId, outcome: "cancelled" },
-        human: `Cancelled the capacity wait for ${sandboxId}.`,
+        human: `${sandboxId} is no longer waiting for room.`,
         exitCode: 0,
       };
     }
@@ -138,7 +138,7 @@ export function cancelSandboxWakeCommand(
             ? "Check `traycer sandbox waits`."
             : current.wakeOperationId !== operationId &&
                 sandboxCapacityWait(current) !== null
-              ? "A different wake is waiting for capacity."
+              ? "A different start or resume is waiting for room."
               : `The sandbox is ${current.state}.`;
         throw failure(
           CLI_ERROR_CODES.HOST_BUSY,

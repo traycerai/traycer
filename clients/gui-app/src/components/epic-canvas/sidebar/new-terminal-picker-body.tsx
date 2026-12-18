@@ -344,7 +344,7 @@ function TerminalPickerIntroduction(): ReactNode {
     <div className="border-b p-2.5">
       <p className="text-ui-sm font-semibold">Open a terminal</p>
       <p className="text-ui-xs text-muted-foreground">
-        The terminal lives on the machine you pick, for its lifetime.
+        The terminal lives on the computer you pick, for its lifetime.
       </p>
     </div>
   );

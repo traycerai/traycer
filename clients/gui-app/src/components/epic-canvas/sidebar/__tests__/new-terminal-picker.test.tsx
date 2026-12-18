@@ -1095,7 +1095,7 @@ describe("<NewTerminalPicker />", () => {
     expect(screen.getByText("Open a terminal")).toBeDefined();
     expect(
       screen.getByText(
-        "The terminal lives on the machine you pick, for its lifetime.",
+        "The terminal lives on the computer you pick, for its lifetime.",
       ),
     ).toBeDefined();
     expect(

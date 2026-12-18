@@ -1212,7 +1212,7 @@ describe("readyTaskSandbox", () => {
             );
 
             expect(error).not.toBeInstanceOf(CommandCancelled);
-            expect(error.message).toContain("cancel");
+            expect(error.message).toMatch(/the wait for room was cancelled\.$/);
             expect(error.message).not.toContain(MARKER);
             expect(verbMock).toHaveBeenCalledTimes(1);
             expect(

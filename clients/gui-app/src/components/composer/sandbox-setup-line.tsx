@@ -525,6 +525,7 @@ function SandboxRefusalLine(props: {
       {remedies}
       <SandboxFailureExitActions
         stage={props.stage}
+        terminalOnly={props.facts.terminalOnly}
         cancelLabel={
           props.facts.terminalOnly ? null : withdrawLabel(props.stage)
         }
@@ -592,10 +593,12 @@ function withdrawLabel(stage: StagedSandbox): string {
 
 /**
  * Shared exits never change a sandbox when the person withdraws the message.
- * `cancelLabel` `null` offers no withdrawal.
+ * `cancelLabel` `null` offers no withdrawal. A start that only opens a
+ * terminal opens it here, not instead of a message.
  */
 function SandboxFailureExitActions(props: {
   readonly stage: StagedSandbox;
+  readonly terminalOnly: boolean;
   readonly cancelLabel: string | null;
   readonly actions: SandboxSetupLineActions;
   readonly prefix: "sandbox-refusal" | "sandbox-setup";
@@ -606,7 +609,7 @@ function SandboxFailureExitActions(props: {
     <>
       {props.stage.failure?.kind === "credits" ? null : (
         <LineButton
-          label={OPEN_TERMINAL_INSTEAD}
+          label={props.terminalOnly ? OPEN_TERMINAL : OPEN_TERMINAL_INSTEAD}
           testId={`${props.prefix}-open-terminal`}
           onClick={actions.onOpenTerminal}
         />
@@ -966,6 +969,7 @@ function ProgressBranchButtons(props: {
         />
         <SandboxFailureExitActions
           stage={props.view.stage}
+          terminalOnly={props.view.terminalOnly}
           cancelLabel={
             props.view.terminalOnly ? CANCEL : withdrawLabel(props.view.stage)
           }
@@ -1098,6 +1102,7 @@ function FailedButtons(props: {
       />
       <SandboxFailureExitActions
         stage={props.stage}
+        terminalOnly={props.terminalOnly}
         cancelLabel={props.terminalOnly ? null : withdrawLabel(props.stage)}
         actions={actions}
         prefix="sandbox-setup"
