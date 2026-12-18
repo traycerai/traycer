@@ -279,10 +279,17 @@ export function isEpicSessionHandleDead(handle: OpenEpicStoreHandle): boolean {
  */
 const EPIC_SESSION_SCOPE = "epic";
 
-interface PoolReplacementWrite {
+export interface PoolReplacementWrite {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly dispatch: PoolReplacementWriteEvidence["dispatch"];
   readonly baseline: PoolReplacementWriteEvidence["baseline"];
+  /**
+   * See `PoolReplacementWriteEvidence.ended`. An ended write keeps its waiter
+   * here: only what its end tells the writes behind it moves.
+   */
+  readonly ended: PoolReplacementWriteEvidence["ended"];
+  /** See `PoolReplacementWriteEvidence.confirmed`. */
+  readonly confirmed: PoolReplacementWriteEvidence["confirmed"];
 }
 
 /**
@@ -310,16 +317,15 @@ function collectPoolReplacementWrites(
       .map((entry) => [entry.command.commandId, entry]),
   );
   const writes: PoolReplacementWrite[] = [];
-  for (const { commandId, dispatch, baseline } of evidence) {
-    const projected = commands.get(commandId);
-    const command = projected ?? preparing.get(commandId)?.command;
+  // Each write the fence listed, from its evidence: the person may have
+  // dismissed one that ended since.
+  for (const entry of evidence) {
+    const { commandId } = entry.command;
     preparing.delete(commandId);
-    if (
-      command !== undefined &&
-      (projected === undefined || projected.state === "pending")
-    ) {
-      writes.push({ command, dispatch, baseline });
-    }
+    writes.push({
+      ...entry,
+      command: commands.get(commandId) ?? entry.command,
+    });
   }
   for (const { command, activationPosted } of preparing.values()) {
     const projected = commands.get(command.commandId);
@@ -330,6 +336,8 @@ function collectPoolReplacementWrites(
       command,
       dispatch: activationPosted ? "sent-or-possibly-sent" : "not-sent",
       baseline: null,
+      ended: null,
+      confirmed: [],
     });
   }
   return writes;

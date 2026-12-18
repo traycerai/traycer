@@ -142,6 +142,19 @@ const COMMITTED: WriteCommandOutcome = {
   lane: null,
 };
 
+const HOST_REFUSED: WriteCommandOutcome = {
+  ok: false,
+  failure: {
+    kind: "rejected",
+    resolution: {
+      kind: "rejected",
+      code: "REFUSED",
+      reason: "The host refused it",
+      retryable: false,
+    },
+  },
+};
+
 describe("a lane write in the real runtime", () => {
   describe("admission", () => {
     it.each([
@@ -556,17 +569,45 @@ describe("a lane write in the real runtime", () => {
   });
 
   describe("adoption", () => {
-    async function openPool() {
-      const { rig } = await openLane(POOL_HOST_ID);
-      rig.handle.currentUser("worker-records-viewer", 1);
-      await rig.settle();
+    async function openPoolWithHeld() {
+      const lane = await openLane(POOL_HOST_ID);
+      lane.rig.handle.currentUser("worker-records-viewer", 1);
+      await lane.rig.settle();
       await vi.waitFor(() => {
-        expect(rig.view().poolTaskStatus).toBe("status-ready");
+        expect(lane.rig.view().poolTaskStatus).toBe("status-ready");
       });
+      return lane;
+    }
+
+    async function openPool() {
+      const { rig } = await openPoolWithHeld();
       return rig;
     }
 
-    function carried(intent: unknown) {
+    const PROJECTION_BASELINE = {
+      kind: "rename-artifact",
+      taskId: TASK_ID,
+      artifact: { id: "artifact", kind: "spec", createdAt: 1 },
+      title: "Artifact",
+    } as const;
+
+    interface CarriedRow {
+      readonly command: {
+        readonly commandId: string;
+        readonly issuedAtMs: number;
+        readonly attempts: number;
+        readonly expectedEntityVersion: null;
+        readonly intent: unknown;
+      };
+      readonly baseline: unknown;
+      readonly laneAuthority: string | null;
+    }
+
+    function carried(
+      intent: unknown,
+      baseline: unknown,
+      laneAuthority: string | null,
+    ): CarriedRow {
       return {
         command: {
           commandId: "carried",
@@ -575,52 +616,798 @@ describe("a lane write in the real runtime", () => {
           expectedEntityVersion: null,
           intent,
         },
-        baseline: {
-          kind: "rename-artifact",
-          taskId: TASK_ID,
-          artifact: { id: "artifact", kind: "spec", createdAt: 1 },
-          title: "Artifact",
-        },
+        baseline,
+        laneAuthority,
       };
     }
 
-    it("refuses a carried prefix holding a lane write, and still adopts the same write without one", async () => {
-      const refused = await openPool();
+    const LANE_PROOF = { kind: "lane", confirmedTargets: [] } as const;
+    const plainRename = {
+      kind: "rename-artifact",
+      artifactId: "artifact",
+      title: "New",
+    } as const;
+
+    async function prepare(
+      rig: RecordsWorker,
+      row: CarriedRow,
+    ): Promise<boolean> {
+      const reply = await rig.handle.port.call(
+        "command/adopt-replacement",
+        { phase: "prepare", commands: [row] },
+        [],
+      );
+      return reply.accepted;
+    }
+
+    it("accepts a carried prefix holding a complete lane write bound to the authority the session answers for, and keeps the write", async () => {
+      const rig = await openPool();
       try {
         await expect(
-          refused.handle.port.call(
-            "command/adopt-replacement",
-            {
-              phase: "prepare",
-              commands: [carried(renameIntent("artifact", "New", EPOCH))],
+          prepare(
+            rig,
+            carried(renameIntent("artifact", "New", OTHER), LANE_PROOF, EPOCH),
+          ),
+        ).resolves.toBe(true);
+
+        expect(commandOf(rig, "carried").state).toBe("pending");
+      } finally {
+        rig.handle.dispose();
+      }
+    });
+
+    it.each([
+      [
+        "a binding that is another authority than the session answers for",
+        OTHER,
+      ],
+      ["no binding", null],
+    ])(
+      "abandons a carried lane write bound to %s, once adopted",
+      async (_label, binding) => {
+        const rig = await openPool();
+        try {
+          await expect(
+            prepare(
+              rig,
+              carried(
+                renameIntent("artifact", "New", EPOCH),
+                LANE_PROOF,
+                binding,
+              ),
+            ),
+          ).resolves.toBe(true);
+
+          await vi.waitFor(() => {
+            expect(commandOf(rig, "carried").state).toBe("abandoned");
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      },
+    );
+
+    it("still adopts the same write without lane evidence, on its projection proof", async () => {
+      const rig = await openPool();
+      try {
+        await expect(
+          prepare(rig, carried(plainRename, PROJECTION_BASELINE, null)),
+        ).resolves.toBe(true);
+      } finally {
+        rig.handle.dispose();
+      }
+    });
+
+    it.each([
+      [
+        "a lane proof on a lane write with no enqueue baseline",
+        {
+          ...renameIntent("artifact", "New", EPOCH),
+          lane: {
+            ...renameIntent("artifact", "New", EPOCH).lane,
+            baseline: null,
+          },
+        },
+        LANE_PROOF,
+        EPOCH,
+      ],
+      [
+        "a lane proof with no confirmed targets",
+        renameIntent("artifact", "New", EPOCH),
+        { kind: "lane" },
+        EPOCH,
+      ],
+      [
+        "a lane proof whose confirmed targets are no array",
+        renameIntent("artifact", "New", EPOCH),
+        { kind: "lane", confirmedTargets: "New" },
+        EPOCH,
+      ],
+      [
+        "a lane proof whose confirmed targets hold an object",
+        renameIntent("artifact", "New", EPOCH),
+        { kind: "lane", confirmedTargets: ["One", {}] },
+        EPOCH,
+      ],
+      [
+        "a lane proof on a write that is no lane write",
+        plainRename,
+        LANE_PROOF,
+        EPOCH,
+      ],
+      [
+        "a projection proof on a lane write",
+        renameIntent("artifact", "New", EPOCH),
+        PROJECTION_BASELINE,
+        null,
+      ],
+      [
+        "a binding on a row that is no lane proof",
+        plainRename,
+        PROJECTION_BASELINE,
+        EPOCH,
+      ],
+    ])(
+      "refuses the prefix holding %s",
+      async (_label, intent, proof, binding) => {
+        const rig = await openPool();
+        try {
+          await expect(
+            prepare(rig, carried(intent, proof, binding)),
+          ).resolves.toBe(false);
+        } finally {
+          rig.handle.dispose();
+        }
+      },
+    );
+
+    describe("the activation's list of proven lane writes", () => {
+      const TITLE_BASELINE = {
+        kind: "update-epic-title",
+        taskId: TASK_ID,
+        title: "Title",
+      } as const;
+
+      /** A carried lane rename, a second rename of the same field that touches it, and an independent state-1 title edit, all prepared. */
+      async function preparedMixedPrefix() {
+        const { rig, held } = await openPoolWithHeld();
+        const lane = carried(
+          renameIntent("artifact", "One", OTHER),
+          LANE_PROOF,
+          EPOCH,
+        );
+        const dependent = {
+          ...carried(renameIntent("artifact", "Two", OTHER), LANE_PROOF, EPOCH),
+          command: {
+            ...carried(
+              renameIntent("artifact", "Two", OTHER),
+              LANE_PROOF,
+              EPOCH,
+            ).command,
+            commandId: "carried-dependent",
+          },
+        };
+        const title = {
+          command: {
+            commandId: "carried-title",
+            issuedAtMs: 2,
+            attempts: 0,
+            expectedEntityVersion: null,
+            intent: {
+              kind: "update-epic-title",
+              title: "Retitled",
+              updatedAt: 2,
             },
+          },
+          baseline: TITLE_BASELINE,
+          laneAuthority: null,
+        };
+        await expect(
+          rig.handle.port.call(
+            "command/adopt-replacement",
+            { phase: "prepare", commands: [lane, dependent, title] },
+            [],
+          ),
+        ).resolves.toEqual({ accepted: true });
+        return { rig, held };
+      }
+
+      interface Activation {
+        readonly phase: "activate";
+        readonly proven: readonly string[];
+      }
+      const activation = (proven: readonly string[]): Activation => ({
+        phase: "activate",
+        proven,
+      });
+
+      async function activate(rig: RecordsWorker, request: Activation) {
+        await rig.handle.port.call("command/adopt-replacement", request, []);
+        await rig.settle();
+      }
+
+      /** How many publications first showed the command ended `abandoned`. */
+      function abandonments(rig: RecordsWorker, commandId: string): number {
+        let before = false;
+        let count = 0;
+        for (const patch of rig.applied) {
+          const found = patch.writeCommands?.find(
+            (command) => command.commandId === commandId,
+          );
+          if (found === undefined) continue;
+          const now = found.state === "abandoned";
+          if (now && !before) count += 1;
+          before = now;
+        }
+        return count;
+      }
+
+      it("sends a carried lane write the activation names, then what is behind it as each is answered", async () => {
+        const { rig, held } = await preparedMixedPrefix();
+
+        await activate(rig, activation(["carried", "carried-dependent"]));
+
+        await vi.waitFor(() => {
+          expect(held.map(({ commandId }) => commandId)).toEqual(["carried"]);
+        });
+        held[0]?.answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(held.map(({ commandId }) => commandId)).toEqual([
+            "carried",
+            "carried-dependent",
+          ]);
+        });
+        held[1]?.answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(held.map(({ commandId }) => commandId)).toEqual([
+            "carried",
+            "carried-dependent",
+            "carried-title",
+          ]);
+        });
+        rig.handle.dispose();
+      });
+
+      /**
+       * Each activation that proves nothing: the lane write and its
+       * dependent are abandoned once, the state-1 write goes out once, and no
+       * lane request does.
+       */
+      it.each([
+        [
+          "an empty list",
+          (request: Activation) => {
+            Reflect.set(request, "proven", []);
+          },
+        ],
+        [
+          "an id outside the prefix",
+          (request: Activation) => {
+            Reflect.set(request, "proven", ["not-in-the-prefix"]);
+          },
+        ],
+        [
+          "the right ids beside one outside the prefix",
+          (request: Activation) => {
+            Reflect.set(request, "proven", [
+              "carried",
+              "carried-dependent",
+              "not-in-the-prefix",
+            ]);
+          },
+        ],
+        [
+          "a non-string id",
+          (request: Activation) => {
+            Reflect.set(request, "proven", [1]);
+          },
+        ],
+        [
+          "the right ids beside a non-string",
+          (request: Activation) => {
+            Reflect.set(request, "proven", ["carried", "carried-dependent", 7]);
+          },
+        ],
+        [
+          "a missing list",
+          (request: Activation) => {
+            Reflect.deleteProperty(request, "proven");
+          },
+        ],
+        [
+          "a list that is no array",
+          (request: Activation) => {
+            Reflect.set(request, "proven", "x");
+          },
+        ],
+        [
+          "another phase",
+          (request: Activation) => {
+            Reflect.set(request, "phase", "other");
+          },
+        ],
+      ])(
+        "abandons the lane write and its dependent once each, and sends the state-1 write once, for %s",
+        async (_label, damage) => {
+          const { rig, held } = await preparedMixedPrefix();
+          const request = activation(["carried", "carried-dependent"]);
+          damage(request);
+
+          await activate(rig, request);
+
+          await vi.waitFor(() => {
+            expect(held.map(({ commandId }) => commandId)).toEqual([
+              "carried-title",
+            ]);
+          });
+          expect(commandOf(rig, "carried").state).toBe("abandoned");
+          expect(commandOf(rig, "carried-dependent").state).toBe("abandoned");
+          expect(abandonments(rig, "carried")).toBe(1);
+          expect(abandonments(rig, "carried-dependent")).toBe(1);
+          rig.handle.dispose();
+        },
+      );
+
+      /** An activation that arrives with no usable request: nothing is proven. */
+      it.each([
+        ["no request", undefined],
+        ["null", null],
+        ["a number", 7],
+        ["a prepare naming no commands", { phase: "prepare" }],
+        ["a prepare naming no writes", { phase: "prepare", commands: [] }],
+      ])(
+        "takes the activation path with nothing proven for %s, and abandons the lane write and its dependent once each",
+        async (_label, request) => {
+          const { rig, held } = await preparedMixedPrefix();
+
+          const result = await rig.postRawCall(
+            "command/adopt-replacement",
+            request,
+          );
+          await rig.settle();
+
+          expect(result).toMatchObject({ outcome: "ok" });
+          await vi.waitFor(() => {
+            expect(held.map(({ commandId }) => commandId)).toEqual([
+              "carried-title",
+            ]);
+          });
+          expect(commandOf(rig, "carried").state).toBe("abandoned");
+          expect(commandOf(rig, "carried-dependent").state).toBe("abandoned");
+          expect(abandonments(rig, "carried")).toBe(1);
+          expect(abandonments(rig, "carried-dependent")).toBe(1);
+          rig.handle.dispose();
+        },
+      );
+
+      it("refuses a prepare that names no commands", async () => {
+        const rig = await openPool();
+        try {
+          await expect(
+            rig.postRawCall("command/adopt-replacement", { phase: "prepare" }),
+          ).resolves.toMatchObject({
+            outcome: "ok",
+            value: { accepted: false },
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+
+      const rowAs = (
+        commandId: string,
+        intent: unknown,
+        proof: unknown,
+        binding: string | null,
+      ): CarriedRow => ({
+        ...carried(intent, proof, binding),
+        command: { ...carried(intent, proof, binding).command, commandId },
+      });
+
+      async function prepareRows(rig: RecordsWorker, rows: CarriedRow[]) {
+        await expect(
+          rig.handle.port.call(
+            "command/adopt-replacement",
+            { phase: "prepare", commands: rows },
+            [],
+          ),
+        ).resolves.toEqual({ accepted: true });
+      }
+
+      /** The index of the first publication that showed the command abandoned. */
+      function abandonedAt(rig: RecordsWorker, commandId: string): number {
+        return rig.applied.findIndex(
+          (patch) =>
+            patch.writeCommands?.find(
+              (command) => command.commandId === commandId,
+            )?.state === "abandoned",
+        );
+      }
+
+      it("abandons the writes behind an expired one in one batch, so none of them is sent in between", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        const { rig, held } = await openPoolWithHeld();
+        try {
+          await prepareRows(
+            rig,
+            ["first", "second", "third"].map((commandId) =>
+              rowAs(
+                commandId,
+                renameIntent("artifact", commandId, OTHER),
+                LANE_PROOF,
+                EPOCH,
+              ),
+            ),
+          );
+          await activate(rig, activation(["first", "second", "third"]));
+          await vi.waitFor(() => {
+            expect(held.map(({ commandId }) => commandId)).toEqual(["first"]);
+          });
+          held[0]?.answer({
+            ok: false,
+            failure: { kind: "unknown-outcome", reason: "dropped" },
+          });
+          await vi.waitFor(() => {
+            expect(commandOf(rig, "first").delivery).toBe("unknown-outcome");
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          await vi.advanceTimersByTimeAsync(32_000);
+
+          await vi.waitFor(() => {
+            expect(commandOf(rig, "first")).toMatchObject({
+              state: "superseded",
+              resolution: { via: "unconfirmed-write-expiry" },
+            });
+          });
+          await vi.waitFor(() => {
+            expect(commandOf(rig, "third").state).toBe("abandoned");
+          });
+          expect(commandOf(rig, "second").state).toBe("abandoned");
+          expect(commandOf(rig, "third").attempts).toBe(0);
+          expect(held.map(({ commandId }) => commandId)).toEqual(["first"]);
+          expect(abandonedAt(rig, "second")).toBeGreaterThanOrEqual(0);
+          expect(abandonedAt(rig, "second")).toBe(abandonedAt(rig, "third"));
+        } finally {
+          vi.useRealTimers();
+          rig.handle.dispose();
+        }
+      });
+
+      it("abandons a write that touches only an abandoned one, not the write that ended", async () => {
+        const { rig, held } = await openPoolWithHeld();
+        try {
+          const move = (
+            commandId: string,
+            artifactId: string,
+            parent: string,
+          ) =>
+            rowAs(
+              commandId,
+              {
+                kind: "reparent-artifact",
+                artifactId,
+                parentId: parent,
+                lane: {
+                  pair: "state2Index1",
+                  authorityEpoch: OTHER,
+                  baseline: { identity: IDENTITY, value: null },
+                  identity: IDENTITY,
+                  destinationChain: [
+                    { artifactId: parent, identity: IDENTITY, parentId: null },
+                  ],
+                },
+              },
+              LANE_PROOF,
+              EPOCH,
+            );
+          // `second` moves under `p`, which `head` moves; `third` moves under `a`, which only `second` moves.
+          await prepareRows(rig, [
+            move("head", "p", "q"),
+            move("second", "a", "p"),
+            move("third", "b", "a"),
+          ]);
+          await activate(rig, activation(["head", "second", "third"]));
+          await vi.waitFor(() => {
+            expect(held.map(({ commandId }) => commandId)).toEqual(["head"]);
+          });
+
+          held[0]?.answer(HOST_REFUSED);
+
+          await vi.waitFor(() => {
+            expect(commandOf(rig, "third").state).toBe("abandoned");
+          });
+          expect(commandOf(rig, "second").state).toBe("abandoned");
+          expect(abandonedAt(rig, "second")).toBe(abandonedAt(rig, "third"));
+          expect(held.map(({ commandId }) => commandId)).toEqual(["head"]);
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+
+      it("abandons a carried write behind a delete of its ancestor that ended uncommitted, with no request of its own", async () => {
+        const { rig, held } = await openPoolWithHeld();
+        try {
+          const witness = {
+            kind: "delete-artifact",
+            taskId: TASK_ID,
+            artifact: { id: "parent", kind: "spec", createdAt: 1 },
+            parentId: null,
+            descendants: [
+              {
+                artifact: { id: "artifact", kind: "spec", createdAt: 1 },
+                parentId: "parent",
+              },
+            ],
+          } as const;
+          await prepareRows(rig, [
+            rowAs(
+              "delete-ancestor",
+              {
+                kind: "delete-artifact",
+                artifactId: "parent",
+                confirmedWitness: witness,
+              },
+              witness,
+              null,
+            ),
+            rowAs(
+              "behind-it",
+              renameIntent("artifact", "New", OTHER),
+              LANE_PROOF,
+              EPOCH,
+            ),
+          ]);
+          await activate(rig, activation(["behind-it"]));
+
+          await vi.waitFor(() => {
+            expect(commandOf(rig, "behind-it").state).toBe("abandoned");
+          });
+          expect(commandOf(rig, "delete-ancestor").state).not.toBe("committed");
+          expect(held).toEqual([]);
+          expect(abandonments(rig, "behind-it")).toBe(1);
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+
+      it("sends a carried write behind a delete that never went out and was abandoned, when its confirmed cascade names nothing of the write", async () => {
+        const { rig, held } = await openPoolWithHeld();
+        try {
+          const witness = {
+            kind: "delete-artifact",
+            taskId: TASK_ID,
+            artifact: { id: "parent", kind: "spec", createdAt: 1 },
+            parentId: null,
+            descendants: [],
+          } as const;
+          await prepareRows(rig, [
+            rowAs(
+              "delete-elsewhere",
+              {
+                kind: "delete-artifact",
+                artifactId: "parent",
+                confirmedWitness: witness,
+              },
+              witness,
+              null,
+            ),
+            rowAs(
+              "behind-it",
+              renameIntent("artifact", "New", OTHER),
+              LANE_PROOF,
+              EPOCH,
+            ),
+          ]);
+          await activate(rig, activation(["behind-it"]));
+
+          await vi.waitFor(() => {
+            expect(held.map(({ commandId }) => commandId)).toEqual([
+              "behind-it",
+            ]);
+          });
+          expect(commandOf(rig, "delete-elsewhere").state).toBe("abandoned");
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+    });
+
+    describe("what a fenced session exports for an unsent lane write behind a committed one of its field", () => {
+      /** The first rename of the artifact commits while an independent write is on the wire; then the session is fenced. */
+      async function fencedBehindACommittedRename(
+        first: unknown,
+        second: unknown,
+      ) {
+        const { rig, held } = await openPoolWithHeld();
+        await enqueue(rig, first);
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(1);
+        });
+        await enqueue(rig, renameIntent("independent", "x", EPOCH));
+        const behind = await enqueue(rig, second);
+        held[0]?.answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+        rig.status.emitFrame(
+          statusSnapshot(`${EPOCH}-replacement`, "state2Index1"),
+          null,
+        );
+        await rig.settle();
+        const entry = rig
+          .view()
+          .poolReplacementWriteEvidence?.find(
+            ({ command }) => command.commandId === behind,
+          );
+        return { rig, entry };
+      }
+
+      it("names the target the committed write set", async () => {
+        const { rig, entry } = await fencedBehindACommittedRename(
+          renameIntent("artifact", "One", EPOCH),
+          renameIntent("artifact", "Two", EPOCH),
+        );
+        try {
+          expect(entry).toMatchObject({
+            dispatch: "not-sent",
+            baseline: { kind: "lane", confirmedTargets: ["One"] },
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+
+      it("names no target when the write was made on another artifact under that id", async () => {
+        const replaced = renameIntent("artifact", "Two", EPOCH);
+        const { rig, entry } = await fencedBehindACommittedRename(
+          renameIntent("artifact", "One", EPOCH),
+          {
+            ...replaced,
+            lane: {
+              ...replaced.lane,
+              baseline: {
+                identity: { kind: "spec", createdAt: 2 },
+                value: "Artifact",
+              },
+              identity: { kind: "spec", createdAt: 2 },
+            },
+          },
+        );
+        try {
+          expect(entry).toMatchObject({
+            dispatch: "not-sent",
+            baseline: { kind: "lane", confirmedTargets: [] },
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+
+      it("names the target of a committed write whose own baseline was incomplete but whose identity is the same", async () => {
+        const first = renameIntent("artifact", "One", EPOCH);
+        const { rig, entry } = await fencedBehindACommittedRename(
+          { ...first, lane: { ...first.lane, baseline: null } },
+          renameIntent("artifact", "Two", EPOCH),
+        );
+        try {
+          expect(entry).toMatchObject({
+            dispatch: "not-sent",
+            baseline: { kind: "lane", confirmedTargets: ["One"] },
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+    });
+
+    describe("the confirmed values a long queue of one field passes on", () => {
+      it("hands the last write each earlier target once, however many writes committed ahead of it", async () => {
+        const { rig, held } = await openPoolWithHeld();
+        try {
+          const titles = Array.from(
+            { length: 18 },
+            (_, index) => `t${String(index)}`,
+          );
+          for (const title of titles) {
+            await enqueue(rig, renameIntent("artifact", title, EPOCH));
+          }
+          await enqueue(rig, renameIntent("independent", "x", EPOCH));
+          const last = await enqueue(
+            rig,
+            renameIntent("artifact", "last", EPOCH),
+          );
+          for (const [index] of titles.entries()) {
+            await vi.waitFor(() => {
+              expect(held).toHaveLength(index + 1);
+            });
+            held[index]?.answer(COMMITTED);
+          }
+          await vi.waitFor(() => {
+            expect(held).toHaveLength(titles.length + 1);
+          });
+          rig.status.emitFrame(
+            statusSnapshot(`${EPOCH}-replacement`, "state2Index1"),
+            null,
+          );
+          await rig.settle();
+
+          const entry = rig
+            .view()
+            .poolReplacementWriteEvidence?.find(
+              ({ command }) => command.commandId === last,
+            );
+
+          expect(entry).toMatchObject({
+            dispatch: "not-sent",
+            baseline: { kind: "lane", confirmedTargets: titles },
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+    });
+
+    describe("a row that cannot be bound at prepare", () => {
+      const laneRow = (
+        commandId: string,
+        artifactId: string,
+        title: string,
+        binding: string,
+      ) => ({
+        ...carried(renameIntent(artifactId, title, EPOCH), LANE_PROOF, binding),
+        command: {
+          ...carried(
+            renameIntent(artifactId, title, EPOCH),
+            LANE_PROOF,
+            binding,
+          ).command,
+          commandId,
+        },
+      });
+
+      it("is abandoned at prepare with each write behind it that touches it, and an independent write stays pending", async () => {
+        const rig = await openPool();
+        try {
+          await expect(
+            rig.handle.port.call(
+              "command/adopt-replacement",
+              {
+                phase: "prepare",
+                commands: [
+                  laneRow("unbound", "artifact", "One", OTHER),
+                  laneRow("touching", "artifact", "Two", EPOCH),
+                  laneRow("independent", "other-artifact", "Three", EPOCH),
+                ],
+              },
+              [],
+            ),
+          ).resolves.toEqual({ accepted: true });
+
+          expect(commandOf(rig, "unbound").state).toBe("abandoned");
+          expect(commandOf(rig, "touching").state).toBe("abandoned");
+          expect(commandOf(rig, "independent").state).toBe("pending");
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+    });
+
+    it("refuses a row with no laneAuthority member at all", async () => {
+      const rig = await openPool();
+      try {
+        const row = {
+          command: carried(plainRename, PROJECTION_BASELINE, null).command,
+          baseline: PROJECTION_BASELINE,
+        };
+        await expect(
+          rig.handle.port.call(
+            "command/adopt-replacement",
+            { phase: "prepare", commands: [row] },
             [],
           ),
         ).resolves.toEqual({ accepted: false });
       } finally {
-        refused.handle.dispose();
-      }
-
-      const adopted = await openPool();
-      try {
-        await expect(
-          adopted.handle.port.call(
-            "command/adopt-replacement",
-            {
-              phase: "prepare",
-              commands: [
-                carried({
-                  kind: "rename-artifact",
-                  artifactId: "artifact",
-                  title: "New",
-                }),
-              ],
-            },
-            [],
-          ),
-        ).resolves.toEqual({ accepted: true });
-      } finally {
-        adopted.handle.dispose();
+        rig.handle.dispose();
       }
     });
   });

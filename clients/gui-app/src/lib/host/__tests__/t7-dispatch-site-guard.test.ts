@@ -543,8 +543,8 @@ const methodCensus: readonly (readonly [
     "Private replacement preparation and activation",
     {},
     [
-      '"command/adopt-replacement",\n                { phase: "prepare", commands: prefix }',
-      '"command/adopt-replacement",\n                    { phase }',
+      '"command/adopt-replacement",\n                { phase: "prepare", commands: rows }',
+      '"command/adopt-replacement",\n                  cancelled\n                    ? { phase: "cancel" }\n                    : { phase: "activate", proven }',
     ],
   ],
   [

@@ -126,7 +126,8 @@ describe("the bridge vocabulary and its version", () => {
     // manifest. 28 sends the chat migration's Try again.
     // 29 carries separate state open candidates for the two wire majors.
     // 30 carries main's pin answers for lane writes to the worker's queue (`observe-lane-pins`).
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(30);
+    // 31 names, in the activation of a carried prefix, the lane writes whose proof was complete.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(31);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",

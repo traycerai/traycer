@@ -1,7 +1,9 @@
 /**
  * A pool replacement carries the writes the replaced session still owes. A
- * lane write has no adoption baseline, so it is not carried: its waiter is
- * refused, and a lost move is reported for the successor to show.
+ * lane write with no adoption proof is not carried: its waiter is refused, and
+ * a lost move is reported for the successor to show. One with complete
+ * enqueue evidence is carried, which `pool-lane-write-replacement.test.ts`
+ * covers through two real sessions.
  */
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -82,7 +84,9 @@ async function replace(laneIntent: EpicWriteCommandIntent) {
       const found = state.writeCommands.find(
         (command) => command.commandId === commandId,
       );
-      const proof = evidence.find((entry) => entry.commandId === commandId);
+      const proof = evidence.find(
+        (entry) => entry.command.commandId === commandId,
+      );
       if (found === undefined || proof === undefined) {
         throw new Error("Expected a carried write");
       }
@@ -90,6 +94,8 @@ async function replace(laneIntent: EpicWriteCommandIntent) {
         command: found,
         dispatch: proof.dispatch,
         baseline: proof.baseline,
+        ended: proof.ended,
+        confirmed: proof.confirmed,
       };
     };
     const lane = {
@@ -102,6 +108,8 @@ async function replace(laneIntent: EpicWriteCommandIntent) {
       },
       dispatch: "not-sent" as const,
       baseline: null,
+      ended: null,
+      confirmed: [],
     };
     const settlements = adoptPoolReplacementWrites({
       outgoing: source.handle,

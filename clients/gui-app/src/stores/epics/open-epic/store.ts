@@ -269,7 +269,10 @@ import {
   PoolReplacementAbandonedWriteError,
   type PoolReplacementReparentFailure,
 } from "@/lib/local-epic-write-outcome";
-import type { EpicWriteAdoptionCandidate } from "./runtime/epic-write-adoption-prefix";
+import type {
+  EpicWriteAdoptionCandidate,
+  EpicWriteAdoptionRow,
+} from "./runtime/epic-write-adoption-prefix";
 import {
   liveKindsDiffer,
   PENDING_ARTIFACT_RECORD,
@@ -1423,6 +1426,12 @@ export interface OpenEpicState {
   /** Snapshot-read the title for optimistic-rename rollback. */
   readArtifactTitle: (artifactId: string) => string | null;
 }
+
+/**
+ * The longest a replacement session holds back its carried writes, once
+ * prepared, for its own pins to answer for the lane writes among them.
+ */
+const CARRIED_PROOF_WAIT_MS = 30_000;
 
 interface PendingPoolReplacementAdoption {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
@@ -2989,6 +2998,76 @@ export function createOpenEpicStore(
     if (projected.artifactRecordMode !== undefined) {
       laneWrites.recordModeChanged();
     }
+  }
+
+  /**
+   * The authority a lane write carried here from a replaced pool session is
+   * bound to: the one this session's records mode and index lane both answer
+   * for now. `null` where they agree on none, which abandons such a write.
+   */
+  function carriedLaneAuthority(): string | null {
+    const mode = storeApi?.getState().artifactRecordMode ?? null;
+    return laneWrites !== null &&
+      mode?.pair === "state2Index1" &&
+      options.artifactRecords?.authorityEpoch() === mode.authorityEpoch
+      ? mode.authorityEpoch
+      : null;
+  }
+
+  /**
+   * Waits, once and for at most {@link CARRIED_PROOF_WAIT_MS}, until this
+   * session's pins have answered for every carried lane write in `commandIds`,
+   * proving or refuting its evidence, then calls `done` with the ones proven
+   * then. The worker abandons the rest as it activates, with what depends on
+   * them, and the writes that do not depend on them go on. The wait ends
+   * early, still calling `done` once, when this session stops owning the
+   * writes, is replaced, loses access or the task is deleted. No wait for a
+   * prefix with no carried lane write.
+   */
+  function awaitCarriedProof(
+    commandIds: readonly string[],
+    ownsSuccessor: () => boolean,
+    done: (proven: readonly string[]) => void,
+  ): void {
+    if (commandIds.length === 0) {
+      done([]);
+      return;
+    }
+    let finished = false;
+    const stops: (() => void)[] = [];
+    const timer = bodyScheduler.schedule(CARRIED_PROOF_WAIT_MS, settle);
+    function settle(): void {
+      if (finished) return;
+      finished = true;
+      timer.cancel();
+      for (const stop of stops.splice(0)) stop();
+      const proofs = laneWrites?.carriedProofs() ?? null;
+      done(commandIds.filter((id) => proofs?.get(id) === "proven"));
+    }
+    /** Whether the pins have proven or refuted each write. */
+    function answered(): boolean {
+      const proofs = laneWrites?.carriedProofs() ?? null;
+      return commandIds.every((id) => proofs?.get(id) !== "pending");
+    }
+    function check(): void {
+      const state = storeApi?.getState();
+      if (
+        disposed ||
+        state === undefined ||
+        !ownsSuccessor() ||
+        state.poolTaskStatus === "replace" ||
+        state.accessLost ||
+        state.epicDeleted !== null ||
+        answered()
+      ) {
+        settle();
+      }
+    }
+    const stopStore = storeApi?.subscribe(check);
+    if (stopStore !== undefined) stops.push(stopStore);
+    const stopRecords = options.artifactRecords?.subscribe(check);
+    if (stopRecords !== undefined) stops.push(stopRecords);
+    check();
   }
 
   /**
@@ -6500,12 +6579,45 @@ export function createOpenEpicStore(
               });
               throw new PoolReplacementAbandonedWriteError();
             }
+            // A carried lane write executes under the authority this
+            // session answers for, never the one it was made on.
+            const laneAuthority = carriedLaneAuthority();
+            const rows: EpicWriteAdoptionRow[] = prefix.map((candidate) => ({
+              ...candidate,
+              laneAuthority:
+                candidate.baseline.kind === "lane" ? laneAuthority : null,
+            }));
+            function activate(proven: readonly string[]): void {
+              const state = get();
+              if (!ownsSuccessor() || state.poolTaskStatus === "replace") {
+                return;
+              }
+              const cancelled = state.accessLost || state.epicDeleted !== null;
+              if (!cancelled) {
+                for (const entry of entries) entry.activationPosted = true;
+              }
+              void callOrNullOnTeardown(() =>
+                runtime.port.call(
+                  "command/adopt-replacement",
+                  cancelled
+                    ? { phase: "cancel" }
+                    : { phase: "activate", proven },
+                  NO_TRANSFER,
+                ),
+              ).catch((error: unknown) => {
+                appLogger.error(
+                  "[open-epic] replacement write activation failed",
+                  {},
+                  error,
+                );
+              });
+            }
             // Post the prefix before publishing the busy keys to subscribers,
             // so a gesture that follows the swap cannot enter the queue first.
             const preparing = callOrNullOnTeardown(() =>
               runtime.port.call(
                 "command/adopt-replacement",
-                { phase: "prepare", commands: prefix },
+                { phase: "prepare", commands: rows },
                 NO_TRANSFER,
               ),
             ).then((prepared) => {
@@ -6521,29 +6633,29 @@ export function createOpenEpicStore(
                 state.waitForWriteCommand(command.commandId),
               );
               if (canActivate && prepared?.accepted === true) {
-                const phase =
-                  state.accessLost || state.epicDeleted !== null
-                    ? "cancel"
-                    : "activate";
-                if (phase === "activate") {
-                  for (const entry of entries) entry.activationPosted = true;
-                }
-                void callOrNullOnTeardown(() =>
-                  runtime.port.call(
-                    "command/adopt-replacement",
-                    { phase },
-                    NO_TRANSFER,
-                  ),
-                ).catch((error: unknown) => {
-                  appLogger.error(
-                    "[open-epic] replacement write activation failed",
-                    {},
-                    error,
-                  );
-                });
+                awaitCarriedProof(
+                  laneAuthority === null ? [] : adoptCarried(laneAuthority),
+                  ownsSuccessor,
+                  activate,
+                );
               }
               return waiters;
             });
+            /** Draws and holds the carried lane writes; their command ids. */
+            function adoptCarried(authorityEpoch: string): string[] {
+              return prefix.flatMap(({ command, baseline }) =>
+                baseline.kind === "lane" &&
+                isLaneWriteIntent(command.intent) &&
+                laneWrites?.adopt(
+                  command.commandId,
+                  command.intent,
+                  authorityEpoch,
+                  baseline.confirmedTargets,
+                ) === true
+                  ? [command.commandId]
+                  : [],
+              );
+            }
             set({ occupiedWriteFields: occupiedWriteFields() });
             return new Map(
               entries.map(({ command }, index) => [

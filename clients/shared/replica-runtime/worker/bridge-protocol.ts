@@ -203,8 +203,12 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * `main/write-command`, and on its reply what main's pin showed of a lane
  * write's artifact. An older worker throws on the unknown command, which is
  * fatal for the runtime.
+ *
+ * Version 31 adds `proven` to the `command/adopt-replacement` activation: the
+ * carried lane writes main's pins proved as its wait ended. An older worker
+ * would send the rest.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 30;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 31;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1113,7 +1117,15 @@ export function isStreamProxyEvent(
  */
 export type RuntimeWriteAdoptionRequest =
   | { readonly phase: "prepare"; readonly commands: readonly unknown[] }
-  | { readonly phase: "activate" }
+  | {
+      readonly phase: "activate";
+      /**
+       * The ids of the prepared prefix's carried lane writes that main proved
+       * as its wait ended. The worker abandons every other carried lane write
+       * before it sends any.
+       */
+      readonly proven: readonly string[];
+    }
   | { readonly phase: "cancel" };
 
 export interface RuntimeWorkerCallMap {

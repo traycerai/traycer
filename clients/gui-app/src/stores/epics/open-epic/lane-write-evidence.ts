@@ -46,6 +46,15 @@
  *   host applies it to whatever artifact holds the id when it lands: one
  *   that replaced the write's artifact after this check is renamed, restated
  *   or moved on the host, not just drawn so.
+ * - **Carried writes.** A write carried unsent from a replaced pool session
+ *   keeps the evidence it was made on, in its intent, and executes under the
+ *   authority this session bound it to as it was adopted: its hold, marks
+ *   and reply sighting use that one. Each of its attempts goes out only once
+ *   this session's live pins prove that evidence again (`carriedProofs`): its
+ *   artifact, of the identity it was made on, with the field at a value its
+ *   chain anchors, and for a move each link of its path as it was. A listed
+ *   row proves nothing for it, and neither does an earlier carried write it
+ *   depends on that ended uncommitted.
  *
  * The server does not say who wrote a value. An answer equal to a write's
  * target, heard after the write went out, may be a peer's write of the same
@@ -66,6 +75,9 @@ import type {
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactRecordPort } from "./artifact-record";
 import {
+  carriedLaneAdmission,
+  laneWriteTarget,
+  laneWriteTouches,
   sameLaneIdentity,
   sightingShowsOwnArtifact,
   type EpicWriteCommandIntent,
@@ -100,17 +112,6 @@ function sameAnswer(a: PinAnswer, b: PinAnswer): boolean {
 }
 
 type LiveAnswer = Extract<PinAnswer, { state: "live" }>;
-
-function writeTarget(intent: LaneWriteIntent): string | number | null {
-  switch (intent.kind) {
-    case "rename-artifact":
-      return intent.title;
-    case "update-artifact-status":
-      return intent.status;
-    case "reparent-artifact":
-      return intent.parentId;
-  }
-}
 
 function answerField(
   intent: LaneWriteIntent,
@@ -168,6 +169,29 @@ interface EvidenceHold {
   /** Armed once the write is committed: its evidence then ends. */
   timer: RuntimeTimer | null;
   expired: boolean;
+  /**
+   * Carried unsent from a replaced pool session (`adopt`): `authorityEpoch`
+   * is the one this session bound it to, and each of its attempts is proven
+   * again on this session's live pins before it goes out.
+   */
+  readonly carried: boolean;
+}
+
+/**
+ * Whether a carried write's enqueue evidence holds on this session's live
+ * pins now: `pending` while a pin it needs has not answered yet.
+ */
+export type CarriedProof = "proven" | "refuted" | "pending";
+
+/** A write carried from a replaced pool session, as its intent was made. */
+interface CarriedWrite {
+  readonly commandId: string;
+  readonly intent: LaneWriteIntent;
+  readonly lane: LaneWriteAdmission;
+  /** The field's value its enqueue evidence holds. */
+  readonly baseline: string | number | null;
+  /** See `LaneAdoptionProof.confirmedTargets`. */
+  readonly confirmed: readonly (string | number | null)[];
 }
 
 /** The attempt of a write main last handed to the transport. */
@@ -211,6 +235,23 @@ interface LaneWriteEvidence {
     intent: LaneWriteIntent,
     baselineIdentity: LaneArtifactIdentity | null,
   ): LaneEvidenceStart | null;
+  /**
+   * Holds and hears the pins a write carried unsent from a replaced pool
+   * session names, under `authorityEpoch`, the authority this session bound
+   * it to. `confirmed` is its proof's `confirmedTargets`. `false` where its
+   * enqueue evidence is not complete, or the queue has already settled it.
+   */
+  adopt(
+    commandId: string,
+    intent: LaneWriteIntent,
+    authorityEpoch: string,
+    confirmed: readonly (string | number | null)[],
+  ): boolean;
+  /**
+   * By command, whether each carried write's evidence holds on this
+   * session's pins now. A write not carried here is not listed.
+   */
+  carriedProofs(): ReadonlyMap<string, CarriedProof>;
   /** Releases the pins of writes the queue has settled or no longer lists. */
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
@@ -268,6 +309,12 @@ export function createLaneWriteEvidence(
   });
   /** The pin each standing veto not yet shown holds, by artifact. */
   const vetoPins = new Map<string, () => void>();
+  /**
+   * The writes carried here, in queue order, kept while any of them may still
+   * go out, and how each that ended, ended.
+   */
+  let carried: readonly CarriedWrite[] = [];
+  const carriedEnds = new Map<string, "committed" | "failed">();
   let disposed = false;
 
   /**
@@ -485,6 +532,189 @@ export function createLaneWriteEvidence(
     );
   }
 
+  /**
+   * Each carried write's verdict, judged once in queue order, so each write
+   * reads its predecessors' verdicts rather than judging them again: up to
+   * and including `through`, or every one for `null`.
+   */
+  function carriedVerdicts(through: string | null): Map<string, CarriedProof> {
+    const verdicts = new Map<string, CarriedProof>();
+    for (const [index, write] of carried.entries()) {
+      verdicts.set(write.commandId, judgeCarried(index, verdicts));
+      if (write.commandId === through) break;
+    }
+    return verdicts;
+  }
+
+  /**
+   * Whether the carried write's enqueue evidence holds on this session's
+   * live pins now, under the authority it was bound to: its artifact's pin
+   * live, of the identity it was made on, with the field at a value its chain
+   * anchors; for a move, each link of its destination path live as it was;
+   * and no earlier carried write it depends on ended uncommitted, or is
+   * refuted before it went out, which the worker abandons it with. A listed
+   * row proves nothing here, and a pin with no answer yet leaves it pending.
+   * `earlier` holds the verdicts of the writes before it.
+   */
+  function judgeCarried(
+    index: number,
+    earlier: ReadonlyMap<string, CarriedProof>,
+  ): CarriedProof {
+    const write = carried[index];
+    const hold = holds.get(write.commandId);
+    if (
+      hold?.carried !== true ||
+      records.authorityEpoch() !== hold.authorityEpoch ||
+      dependsOnFailure(index, earlier)
+    ) {
+      return "refuted";
+    }
+    // Every known refutation counts before a missing answer can keep it
+    // pending.
+    const own = liveAnswerOf(write.intent.artifactId, write.lane.identity);
+    if (own === "refuted") return "refuted";
+    if (
+      own !== "pending" &&
+      !carriedAnchors(index).includes(answerField(write.intent, own))
+    ) {
+      return "refuted";
+    }
+    let pending = own === "pending";
+    for (const link of write.lane.destinationChain ?? []) {
+      const answer = liveAnswerOf(link.artifactId, link.identity);
+      if (answer === "refuted") return "refuted";
+      if (answer === "pending") pending = true;
+      else if (answer.parentId !== link.parentId) return "refuted";
+    }
+    return pending ? "pending" : "proven";
+  }
+
+  /**
+   * Whether a carried write before the one at `index` that it depends on
+   * ended uncommitted, or is refuted (`verdicts`) while it has not gone out.
+   * One that ended counts by its end alone, after the person dismisses it as
+   * well.
+   */
+  function dependsOnFailure(
+    index: number,
+    verdicts: ReadonlyMap<string, CarriedProof>,
+  ): boolean {
+    const write = carried[index];
+    return carried.slice(0, index).some((earlier) => {
+      if (!laneWriteTouches(earlier.intent, write.intent, write.lane, false)) {
+        return false;
+      }
+      const ended = carriedEnds.get(earlier.commandId);
+      return ended === undefined
+        ? awaitsSend(earlier.commandId) &&
+            verdicts.get(earlier.commandId) === "refuted"
+        : ended === "failed";
+    });
+  }
+
+  /** Whether the queue lists the command pending and not yet out, or not yet. */
+  function awaitsSend(commandId: string): boolean {
+    const listed = commandsById.get(commandId);
+    return (
+      listed === undefined ||
+      (listed.state === "pending" && listed.delivery === "queued")
+    );
+  }
+
+  /**
+   * The artifact's live pin answer, where it shows `identity`: `pending`
+   * while the pin has no answer, `refuted` for any other answer.
+   */
+  function liveAnswerOf(
+    artifactId: string,
+    identity: LaneArtifactIdentity | null,
+  ): LiveAnswer | "pending" | "refuted" {
+    const answer = answerOf(artifactId);
+    if (answer.state === "unanswered") return "pending";
+    return answer.state === "live" &&
+      identity !== null &&
+      sameLaneIdentity(answer.identity, identity)
+      ? answer
+      : "refuted";
+  }
+
+  /**
+   * The field values the carried write at `index` may find its artifact at:
+   * its own enqueue baseline, the targets earlier writes of the field had
+   * committed before it was carried here, and each earlier carried write's of
+   * the same field on the same artifact, with that write's target once it
+   * went out. An earlier write's committed targets came before the later one
+   * too.
+   */
+  function carriedAnchors(index: number): (string | number | null)[] {
+    const write = carried[index];
+    const anchors = [write.baseline, ...write.confirmed];
+    for (const earlier of carried.slice(0, index)) {
+      if (
+        earlier.intent.kind !== write.intent.kind ||
+        earlier.intent.artifactId !== write.intent.artifactId ||
+        earlier.lane.identity === null ||
+        write.lane.identity === null ||
+        !sameLaneIdentity(earlier.lane.identity, write.lane.identity)
+      ) {
+        continue;
+      }
+      anchors.push(earlier.baseline);
+      for (const value of earlier.confirmed) anchors.push(value);
+      const command = commandsById.get(earlier.commandId);
+      if (
+        carriedEnds.get(earlier.commandId) === "committed" ||
+        (command?.state === "pending" && command.delivery !== "queued")
+      ) {
+        anchors.push(laneWriteTarget(earlier.intent));
+      }
+    }
+    return anchors;
+  }
+
+  /**
+   * Notes how each carried write ended, and forgets them all once none can
+   * still go out. One the queue no longer lists before it committed ended
+   * uncommitted.
+   */
+  function noteCarriedEnds(): void {
+    for (const { commandId } of carried) {
+      if (carriedEnds.has(commandId)) continue;
+      const state = commandsById.get(commandId)?.state;
+      if (state === "pending") continue;
+      carriedEnds.set(
+        commandId,
+        state === "committed" ? "committed" : "failed",
+      );
+    }
+    if (carried.every(({ commandId }) => carriedEnds.has(commandId))) {
+      carried = [];
+      carriedEnds.clear();
+    }
+  }
+
+  /** Main's last check of a write made in this session. */
+  function passesLastCheck(
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+  ): boolean {
+    if (records.authorityEpoch() !== lane.authorityEpoch) return false;
+    if (records.read(intent.artifactId)?.state === "deleted") return false;
+    // Another artifact under the id, as any current row shows it, whether
+    // the write's artifact came from its baseline or an earlier write.
+    const row = rawRowOf(intent.artifactId);
+    if (
+      row !== null &&
+      lane.identity !== null &&
+      !sameLaneIdentity(identityOf(row), lane.identity)
+    ) {
+      return false;
+    }
+    return (
+      lane.destinationChain === null || lane.destinationChain.every(linkStands)
+    );
+  }
+
   function answerOf(artifactId: string): PinAnswer {
     const record = records.read(artifactId);
     if (record?.state === "deleted") return { state: "deleted" };
@@ -628,7 +858,7 @@ export function createLaneWriteEvidence(
     return (
       answer.state === "live" &&
       sameLaneIdentity(answer.identity, lane.identity) &&
-      answerField(intent, answer) === writeTarget(intent)
+      answerField(intent, answer) === laneWriteTarget(intent)
     );
   }
 
@@ -703,6 +933,7 @@ export function createLaneWriteEvidence(
         listed: false,
         timer: null,
         expired: false,
+        carried: false,
       };
       starting.add(hold);
       // Numbered now, so an attempt sent before the queue's answer arrives
@@ -728,31 +959,77 @@ export function createLaneWriteEvidence(
         },
       };
     },
+    adopt(commandId, intent, authorityEpoch, confirmed) {
+      const lane = carriedLaneAdmission(intent);
+      // The worker can settle a carried write as it prepares the prefix,
+      // before main hears that the prefix was taken.
+      const settled =
+        (commandsById.get(commandId)?.state ?? "pending") !== "pending";
+      if (
+        disposed ||
+        lane === null ||
+        lane.baseline === null ||
+        holds.has(commandId) ||
+        settled
+      ) {
+        return false;
+      }
+      const artifactIds = [
+        intent.artifactId,
+        ...(lane.destinationChain ?? []).map((link) => link.artifactId),
+      ];
+      // Held before the hold is known: holding can notify the records'
+      // listeners, which flush.
+      const releases = artifactIds.map((artifactId) =>
+        records.hold(artifactId),
+      );
+      holds.set(commandId, {
+        intent,
+        authorityEpoch,
+        identity: lane.identity,
+        artifactIds,
+        releases,
+        listed: false,
+        timer: null,
+        expired: false,
+        carried: true,
+      });
+      carried = [
+        ...carried,
+        {
+          commandId,
+          intent,
+          lane,
+          baseline: lane.baseline.value,
+          confirmed,
+        },
+      ];
+      // The queue forgot what it heard of these artifacts as it adopted the
+      // write, so their answers go again.
+      for (const artifactId of artifactIds) sent?.pins.delete(artifactId);
+      flush();
+      return true;
+    },
+    carriedProofs: () => carriedVerdicts(null),
     followCommands(commands) {
       commandsById = new Map(
         commands.map((command) => [command.commandId, command]),
       );
       noteCommittedMoves(commands);
+      noteCarriedEnds();
       flush();
     },
     dispatch(commandId, attempt, intent, lane) {
-      if (disposed || records.authorityEpoch() !== lane.authorityEpoch) {
-        return false;
-      }
-      if (records.read(intent.artifactId)?.state === "deleted") return false;
-      // Another artifact under the id, as any current row shows it, whether
-      // the write's artifact came from its baseline or an earlier write.
-      const row = rawRowOf(intent.artifactId);
+      const hold = holds.get(commandId);
+      // A carried write executes under the authority this session bound it
+      // to; its intent keeps the one it was made on.
+      const bound = hold?.carried === true ? hold.authorityEpoch : null;
       if (
-        row !== null &&
-        lane.identity !== null &&
-        !sameLaneIdentity(identityOf(row), lane.identity)
-      ) {
-        return false;
-      }
-      if (
-        lane.destinationChain !== null &&
-        !lane.destinationChain.every(linkStands)
+        disposed ||
+        (hold?.carried === true
+          ? bound === null ||
+            carriedVerdicts(commandId).get(commandId) !== "proven"
+          : !passesLastCheck(intent, lane))
       ) {
         return false;
       }
@@ -760,7 +1037,7 @@ export function createLaneWriteEvidence(
       marks.set(commandId, {
         mark: { commandId, attempt, observedThrough: heardThrough },
         intent,
-        lane,
+        lane: bound === null ? lane : { ...lane, authorityEpoch: bound },
         shown: false,
         ownAtReply: false,
       });
@@ -778,7 +1055,11 @@ export function createLaneWriteEvidence(
             ? answerOf(marked.intent.artifactId)
             : { state: "unanswered" },
       };
-      marked.ownAtReply = sightingShowsOwnArtifact(sighting, marked.lane);
+      marked.ownAtReply = sightingShowsOwnArtifact(
+        sighting,
+        marked.lane.authorityEpoch,
+        marked.lane.identity,
+      );
       return sighting;
     },
     flush,
