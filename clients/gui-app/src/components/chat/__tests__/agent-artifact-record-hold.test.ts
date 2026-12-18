@@ -341,6 +341,44 @@ describe("holdAgentArtifactRecord", () => {
     expect(later.onEnd).toHaveBeenCalledExactlyOnceWith("expired");
   });
 
+  it("marks the shared budget pending when a handle that had answered and confirmed its pin stops serving the task, so a successor first seen answered past the deadline ends expired", async () => {
+    const budget = agentArtifactRecordBudget();
+    const first = opened(laneInput(laneOf([], "sync")));
+    const earlier = holdWith(
+      first.handle,
+      new AbortController().signal,
+      budget,
+      true,
+    );
+    await earlier.hold.settled;
+    expect(earlier.hold.ended()).toBeNull();
+    expect(budget.pending, "the old handle's confirmed negative").toBe(false);
+
+    vi.setSystemTime(budget.deadline - 1);
+    const successor = replaceInRegistry(first, laneInput(laneOf([], "sync")));
+    listings.push(successor);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(earlier.hold.ended()).toBe("lost");
+    expect(earlier.onEnd).toHaveBeenCalledExactlyOnceWith("lost");
+    expect(budget.pending, "what the old handle answered proves nothing").toBe(
+      true,
+    );
+    successor.handle.holdArtifactRecord(CHAT_ID);
+    await untilRecordIs(successor.handle, CHAT_ID, "unknown");
+
+    vi.setSystemTime(budget.deadline + 1);
+    const later = holdWith(
+      successor.handle,
+      new AbortController().signal,
+      budget,
+      true,
+    );
+
+    expect(later.hold.ended()).toBe("expired");
+    expect(later.onEnd).toHaveBeenCalledExactlyOnceWith("expired");
+  });
+
   it("asks a negative answer that read pending for want of a confirmation once, not again for the same answer", async () => {
     const lane = laneOf([], "sync");
     lane.setIndexConfirmed(false);

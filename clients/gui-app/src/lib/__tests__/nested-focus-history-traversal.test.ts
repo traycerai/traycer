@@ -25,6 +25,10 @@ const REQUEST = `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=a1&focusedAt=2800`;
 /** A destination naming a tile, under the SAME request key. */
 const TILE_Y = `${REQUEST}&focusPaneId=pane-1&focusTileInstanceId=inst-y`;
 const TILE_Z = `${REQUEST}&focusPaneId=pane-1&focusTileInstanceId=inst-z`;
+/** An agent asked for by its public id, no tile named. */
+const AGENT_REQUEST = `/epics/${EPIC_ID}/${TAB_ID}?focusAgentPublicId=agt-1&focusedAt=2800`;
+/** A destination naming a tile, under the SAME agent request key. */
+const AGENT_TILE_Y = `${AGENT_REQUEST}&focusPaneId=pane-1&focusTileInstanceId=inst-y`;
 
 /**
  * Whether the tab's signals currently say the person has turned AWAY from a
@@ -100,5 +104,61 @@ describe("observeNestedFocusTraversals", () => {
     history.back();
 
     expect(claimsTheRequestWasLeft()).toBe(false);
+  });
+
+  // An agent request carries its public id and no artifact id. The return to
+  // its entry is the same question, and answering "nothing" for it would leave
+  // the request's refusal standing for the person who came back.
+  it("stamps a return when a traversal reaches an entry that names an agent by its public id and no tile", () => {
+    const history = createMemoryHistory({
+      initialEntries: [AGENT_REQUEST, AGENT_TILE_Y],
+    });
+    observeNestedFocusTraversals(history);
+
+    history.back();
+
+    expect(
+      lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID),
+    ).toBeGreaterThan(0);
+    expect(claimsTheRequestWasLeft()).toBe(false);
+  });
+
+  it("reads an entry that names both an agent and a tile as the person's choice of the tile, not a return", () => {
+    const history = createMemoryHistory({
+      initialEntries: [`/epics/${EPIC_ID}/${TAB_ID}`, AGENT_TILE_Y],
+    });
+    observeNestedFocusTraversals(history);
+
+    history.back();
+    history.forward();
+
+    expect(lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID)).toBe(0);
+    expect(claimsTheRequestWasLeft()).toBe(true);
+  });
+
+  it("stamps nothing for an entry whose public id is empty", () => {
+    const history = createMemoryHistory({
+      initialEntries: [
+        `/epics/${EPIC_ID}/${TAB_ID}?focusAgentPublicId=&focusedAt=2800`,
+        AGENT_TILE_Y,
+      ],
+    });
+    observeNestedFocusTraversals(history);
+
+    history.back();
+
+    expect(lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID)).toBe(0);
+    expect(lastExplicitNestedFocusIntentSeq(EPIC_ID, TAB_ID)).toBe(0);
+  });
+
+  it("stamps no return when a traversal toward an agent request's entry notifies without moving", () => {
+    const history = createMemoryHistory({ initialEntries: [AGENT_REQUEST] });
+    observeNestedFocusTraversals(history);
+
+    history.back();
+    history.forward();
+    history.go(0);
+
+    expect(lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID)).toBe(0);
   });
 });

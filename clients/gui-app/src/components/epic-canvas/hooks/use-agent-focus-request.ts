@@ -200,6 +200,8 @@ const appliedRequests = new Set<string>();
 const latchedMatches = new Map<string, "pending" | "collides">();
 /** The refusal notice each request last said, until it stands otherwise. */
 const saidRefusals = new Map<string, string>();
+/** How many times each request was returned to: each return asks afresh. */
+const requestReturns = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function keyOf(key: AgentFocusRequestKey): string {
@@ -224,17 +226,33 @@ function subscribe(listener: () => void): () => void {
 
 /**
  * A completed route request keeps its answer when the tile it just opened
- * has not mounted yet. Returning to the request releases it to decide again.
+ * has not mounted yet, and a retired one keeps it unplaced; either holds
+ * nothing for its wait. Returning to the request releases it to decide again
+ * ({@link returnToAgentFocusRequest}).
  */
-export function setAgentFocusRequestApplied(
+export function markAgentFocusRequestApplied(
   request: AgentFocusRequestKey | null,
-  applied: boolean,
 ): void {
   if (request === null) return;
   const key = keyOf(request);
-  if (appliedRequests.has(key) === applied) return;
-  if (applied) appliedRequests.add(key);
-  else appliedRequests.delete(key);
+  if (appliedRequests.has(key)) return;
+  appliedRequests.add(key);
+  for (const listener of listeners) listener();
+}
+
+/**
+ * The person came back to the request: it decides again, its wait with a new
+ * budget. A match its wait latched no longer stands, and a refusal it said
+ * on that latch may be said again. Called once per return.
+ */
+export function returnToAgentFocusRequest(
+  request: AgentFocusRequestKey | null,
+): void {
+  if (request === null) return;
+  const key = keyOf(request);
+  requestReturns.set(key, (requestReturns.get(key) ?? 0) + 1);
+  appliedRequests.delete(key);
+  if (latchedMatches.delete(key)) saidRefusals.delete(key);
   for (const listener of listeners) listener();
 }
 
@@ -491,10 +509,11 @@ interface FocusVerdictFacts {
   readonly lookupPeerIsPool: boolean;
   readonly listed: ListedAgentMatch;
   /**
-   * The request's one wait for its task's index lane to answer for the chat
-   * id ran out while the match was `pending`: it is not checked.
+   * The request's wait for its task's index lane latched `listed`: it ran out
+   * while the match was `pending`, which is not checked, or the lane answered
+   * a live artifact at the chat id.
    */
-  readonly listedWaitExpired: boolean;
+  readonly listedLatched: boolean;
   readonly answeredPlacement: AnsweredPlacement;
   readonly heldExpectation: ChatOpenExpectationEntry | null;
   readonly servingSettled: boolean;
@@ -563,20 +582,33 @@ function decideFocusVerdict(input: {
   if (!answersFocusRequest(agent, epicId, publicId)) {
     return { kind: "refused", notice: AGENT_TARGET_CHANGED_NOTICE };
   }
-  if (facts.listed === "pending" && !facts.listedWaitExpired) return ASKING;
-  return decideFocusOpen({
-    agent,
-    askedText: publicId,
-    epicId,
-    viewerUserId: input.viewerUserId,
-    listed: facts.listed,
-    ...answeredPlacementFacts(facts.answeredPlacement),
-    heldExpectation: facts.heldExpectation,
-    servingSettled: facts.servingSettled,
-    servingUnserved: facts.servingUnserved,
-    servingPeerIsPool: facts.servingPeerIsPool,
-    servingVersion: facts.servingVersion,
-  });
+  if (facts.listed === "pending" && !facts.listedLatched) return ASKING;
+  return withLatchedLanding(
+    decideFocusOpen({
+      agent,
+      askedText: publicId,
+      epicId,
+      viewerUserId: input.viewerUserId,
+      listed: facts.listed,
+      ...answeredPlacementFacts(facts.answeredPlacement),
+      heldExpectation: facts.heldExpectation,
+      servingSettled: facts.servingSettled,
+      servingUnserved: facts.servingUnserved,
+      servingPeerIsPool: facts.servingPeerIsPool,
+      servingVersion: facts.servingVersion,
+    }),
+    facts.listedLatched,
+  );
+}
+
+/**
+ * A refusal on the request's latched wait holds the landing for this visit:
+ * the landing's own fallback must not open the chat the request just refused.
+ */
+function withLatchedLanding(verdict: Verdict, latched: boolean): Verdict {
+  return latched && verdict.kind === "refused"
+    ? { ...verdict, holdsLanding: true }
+    : verdict;
 }
 
 /**
@@ -836,11 +868,12 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
  * has spent the request (`applied`), the request ends, or the wait latches
  * its match: `pending` when its budget runs out with the record pending, or
  * `collides` when the lane answers a live artifact at the chat id. From a
- * latch on nothing is held again and the match stays latched. One budget per
- * request (`key`), counted from its first hold and carried, with whether the
- * record was pending, across a handle replacement. A return to a request the
- * route spent is a new ask, with a new budget. An answer that cannot open for
- * this request holds nothing. Returns the latched match, `null` while none is.
+ * latch on nothing is held again and the match stays latched, until the
+ * person returns to the request. One budget per ask of the request (`key`,
+ * and each return to it), counted from its first hold and carried, with
+ * whether the record was pending, across a handle replacement. An answer that
+ * cannot open for this request holds nothing. Returns the latched match,
+ * `null` while none is.
  */
 function useAnsweredRecordWait(input: {
   readonly handle: OpenEpicStoreHandle;
@@ -855,8 +888,12 @@ function useAnsweredRecordWait(input: {
     subscribe,
     () => latchedMatches.get(key) ?? null,
   );
+  const returns = useSyncExternalStore(
+    subscribe,
+    () => requestReturns.get(key) ?? 0,
+  );
   const budget = useRef<{
-    readonly key: string;
+    readonly ask: string;
     readonly budget: AgentArtifactRecordBudget;
   } | null>(null);
   const chatId =
@@ -867,12 +904,10 @@ function useAnsweredRecordWait(input: {
       ? agent.identity.chatId
       : null;
   useEffect(() => {
-    if (applied) budget.current = null;
-  }, [applied]);
-  useEffect(() => {
     if (chatId === null) return undefined;
-    if (budget.current?.key !== key) {
-      budget.current = { key, budget: agentArtifactRecordBudget() };
+    const ask = `${key}\u0000${String(returns)}`;
+    if (budget.current?.ask !== ask) {
+      budget.current = { ask, budget: agentArtifactRecordBudget() };
     }
     const ended = new AbortController();
     // A replaced handle ends its hold `lost`: the next handle takes the rest
@@ -890,7 +925,7 @@ function useAnsweredRecordWait(input: {
       ended.abort();
       hold.release();
     };
-  }, [chatId, handle, key]);
+  }, [chatId, handle, key, returns]);
   return latched;
 }
 
@@ -962,9 +997,9 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     appliedRequests.has(key),
   );
   // From the moment this request's wait latched its match, the match stays
-  // latched, whatever answer arrives later: `pending` is not checked, and
-  // `collides` refuses.
-  const listedWaitExpired =
+  // latched, whatever answer arrives later, until the person returns to the
+  // request: `pending` is not checked, and `collides` refuses.
+  const listedLatched =
     useAnsweredRecordWait({
       handle,
       key,
@@ -972,7 +1007,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       publicId,
       agent,
       applied,
-    }) === "pending";
+    }) !== null;
   const listedIn = useCallback(
     (task: OpenEpicStoreHandle): ListedAgentMatch => {
       if (agent === null || sessionHostId === null) return "absent";
@@ -1054,7 +1089,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed,
-        listedWaitExpired,
+        listedLatched,
         answeredPlacement,
         heldExpectation,
         servingSettled,
@@ -1073,7 +1108,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       support,
       lookupPeerIsPool,
       listed,
-      listedWaitExpired,
+      listedLatched,
       answeredPlacement,
       heldExpectation,
       servingSettled,
@@ -1137,7 +1172,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed: currentListed,
-        listedWaitExpired: latchedMatches.get(key) === "pending",
+        listedLatched: latchedMatches.has(key),
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null
@@ -1202,6 +1237,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       appliedRequests.delete(key);
       latchedMatches.delete(key);
       saidRefusals.delete(key);
+      requestReturns.delete(key);
       publish(key, null);
     },
     [key],

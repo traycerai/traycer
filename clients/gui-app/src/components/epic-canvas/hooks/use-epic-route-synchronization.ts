@@ -33,7 +33,8 @@ import {
   agentFocusRefusalNoticeId,
   canSpendAgentFocusAnswer,
   latchedAgentFocusMatch,
-  setAgentFocusRequestApplied,
+  markAgentFocusRequestApplied,
+  returnToAgentFocusRequest,
   useRouteFocusRequest,
   type AgentFocusOpen,
   type AgentFocusTarget,
@@ -870,6 +871,15 @@ export function useEpicRouteSynchronization(
         : null,
     [epicId, tabId, focusArtifactId, focusAgentPublicId, focusedAt],
   );
+  // A public-id request the person moved away from is not placed once its
+  // answer opens: its wait releases its hold at once, even while a nested
+  // target keeps the landing from running. A return to the request restores
+  // it (`retired` is false again) and the landing releases it to decide anew.
+  useEffect(() => {
+    if (focusRequestRetired && agentAnswer !== null) {
+      markAgentFocusRequestApplied(agentRequest);
+    }
+  }, [focusRequestRetired, agentAnswer, agentRequest]);
   useEffect(() => {
     // Each public-id request spends its own key, even when two requests
     // resolve to the same artifact.
@@ -888,7 +898,20 @@ export function useEpicRouteSynchronization(
         offeredFirstOpenable,
       ),
     );
-    if (!snapshotLoaded || agentRequestHoldsLanding) return;
+    if (!snapshotLoaded) return;
+    // A retirement SPENT this key (below), which is what stops a late record
+    // reviving a request the person left. Coming back to the request's own
+    // entry is them asking for it again, so the spend is released - once per
+    // return, tracked by the stamp itself, because `restored` stays true for as
+    // long as that return is the latest signal and clearing on every run would
+    // reopen the artifact endlessly. Ahead of the landing's holds, so a
+    // public-id request whose refusal holds the landing is asked again too.
+    if (focusRequestRestored && lastReturnSeq > honouredReturnSeq.current) {
+      honouredReturnSeq.current = lastReturnSeq;
+      if (lastAutoOpenKey.current === key) lastAutoOpenKey.current = null;
+      returnToAgentFocusRequest(agentRequest);
+    }
+    if (agentRequestHoldsLanding) return;
     if (
       shouldSuppressLegacyAutoOpen({
         agentRequestAsking,
@@ -904,17 +927,6 @@ export function useEpicRouteSynchronization(
     }
 
     const hasExplicitFocus = requestedArtifactId !== undefined;
-    // A retirement SPENT this key (below), which is what stops a late record
-    // reviving a request the person left. Coming back to the request's own
-    // entry is them asking for it again, so the spend is released - once per
-    // return, tracked by the stamp itself, because `restored` stays true for as
-    // long as that return is the latest signal and clearing on every run would
-    // reopen the artifact endlessly.
-    if (focusRequestRestored && lastReturnSeq > honouredReturnSeq.current) {
-      honouredReturnSeq.current = lastReturnSeq;
-      if (lastAutoOpenKey.current === key) lastAutoOpenKey.current = null;
-      setAgentFocusRequestApplied(agentRequest, false);
-    }
     const gate = gateLegacyAutoOpen({
       hasExplicitFocus,
       canvasHoldsTiles,
@@ -986,11 +998,9 @@ export function useEpicRouteSynchronization(
     });
     // The person acted while this request was waiting, so it is theirs to lose
     // rather than ours to honour over whatever they moved to. Spend the key so
-    // a later arrival of the same record cannot revive it, and the public-id
-    // request with it, which releases its wait's hold.
+    // a later arrival of the same record cannot revive it.
     if (hasExplicitFocus && focusRequestRetired) {
       lastAutoOpenKey.current = key;
-      setAgentFocusRequestApplied(agentRequest, true);
       return;
     }
     // The index lane has not answered what the landing needs: the key stays
@@ -1088,7 +1098,7 @@ export function useEpicRouteSynchronization(
       refusalNoticeId: agentFocusRefusalNoticeId(agentRequest),
       spend: (applied) => {
         lastAutoOpenKey.current = key;
-        if (applied) setAgentFocusRequestApplied(agentRequest, true);
+        if (applied) markAgentFocusRequestApplied(agentRequest);
       },
       open: (authorizedIntent) =>
         // Route landing uses the same gesture mapping as a link click, but

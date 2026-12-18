@@ -8,7 +8,19 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  createMemoryHistory,
+  type UseNavigateResult,
+} from "@tanstack/react-router";
 import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   entryOf,
@@ -52,14 +64,22 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import {
+  navigateNestedFocus,
+  type NestedFocusNavigationRouter,
+} from "@/lib/epic-nested-focus-navigation";
+import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
+import {
   markExplicitNestedFocusIntent,
   markReturnedToNestedFocusRequest,
   resetNestedFocusNavigationIntentsForTests,
 } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import {
+  makeOpenableNodeRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 
 /**
  * The route's focus sync on a task read through the index lane: the request
@@ -135,8 +155,11 @@ vi.mock("@/lib/chats/chat-open-expectations", async (importOriginal) => {
   };
 });
 
+// Only nullness matters to `nestedFocusEnabled`: a case turns nested history on.
+const historyState = vi.hoisted(() => ({ enabled: false }));
+
 vi.mock("@/lib/persistent-history", () => ({
-  getHistoryController: () => null,
+  getHistoryController: () => (historyState.enabled ? {} : null),
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
@@ -179,13 +202,30 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
 
 const NO_RECORDS = vi.hoisted((): ReadonlyArray<never> => []);
 
+interface LandingRecord {
+  readonly id: string;
+  readonly type: "chat";
+  readonly name: string;
+  readonly parentId: null;
+  readonly hostId: string;
+}
+
+/** Whether the task's snapshot has loaded: the route places nothing until it has. */
+const snapshotState = vi.hoisted(() => ({ loaded: true }));
+
+/** The task's artifact and chat records a landing chooses among: none unless a case lists some. */
+const recordsState = vi.hoisted(() => ({
+  records: [] as ReadonlyArray<LandingRecord>,
+}));
+
 vi.mock("@/lib/epic-selectors", () => ({
   epicNodeRecency: () => ({}),
-  useEpicArtifactRecords: (): ReadonlyArray<never> => NO_RECORDS,
+  useEpicArtifactRecords: (): ReadonlyArray<LandingRecord> =>
+    recordsState.records,
   useEpicChatRecordListAuthoritative: () => true,
   useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
-  useEpicSnapshotLoaded: () => true,
+  useEpicSnapshotLoaded: () => snapshotState.loaded,
 }));
 
 const LIVE_ENTRY = entryOf(CHAT_ID, { kind: "spec" });
@@ -433,6 +473,114 @@ function swapInto(previous: LaneListing, next: LaneListing): void {
   mounted.rerender(routeOn(next, INTENT));
 }
 
+/** The route of an ordinary visit to the task: no request, no wait. */
+function PlainRoute(props: { readonly intent: EpicRouteFocusIntent }): null {
+  useEpicRouteSynchronization(props.intent);
+  return null;
+}
+
+function plainRouteOn(
+  task: LaneListing,
+  intent: EpicRouteFocusIntent,
+): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext value={task.handle}>
+        <PlainRoute intent={intent} />
+      </EpicSessionContext>
+    </QueryClientProvider>
+  );
+}
+
+const ROUTE_PATH = `/epics/${EPIC_ID}/${TAB_ID}`;
+const REQUEST_SEARCH = { focusAgentPublicId: PUBLIC_ID, focusedAt: 1 };
+const OTHER_CHAT_ID = "chat-other";
+
+interface NavigateCallOptions {
+  readonly search?:
+    | ((prev: Record<string, unknown>) => Record<string, unknown>)
+    | Record<string, unknown>;
+}
+
+/**
+ * The person selects the other chat's tile: opened through the real canvas
+ * store and committed through the real nested-focus boundary, which stamps
+ * their gesture and writes the route. Nested history is on.
+ */
+function selectAnotherTile(): {
+  readonly paneId: string;
+  readonly tileInstanceId: string;
+} {
+  const navigate = vi.fn();
+  navigate.mockImplementation((_options: NavigateCallOptions) =>
+    Promise.resolve(),
+  );
+  const router: NestedFocusNavigationRouter = {
+    history: createMemoryHistory({
+      initialEntries: [`${ROUTE_PATH}?focusAgentPublicId=${PUBLIC_ID}`],
+    }),
+    navigate: navigate as UseNavigateResult<string>,
+    getLocation: () => ({ pathname: ROUTE_PATH, search: REQUEST_SEARCH }),
+  };
+  const target = navigateNestedFocus(
+    router,
+    { epicId: EPIC_ID, tabId: TAB_ID },
+    () =>
+      useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
+        TAB_ID,
+        makeOpenableNodeRef({
+          id: OTHER_CHAT_ID,
+          instanceId: "inst-other",
+          type: "chat",
+          name: "Other",
+          hostId: HOST_ID,
+        }),
+      ),
+    "user",
+  );
+  if (target === null || target.tileInstanceId === undefined) {
+    throw new Error("no tile was selected");
+  }
+  return { paneId: target.paneId, tileInstanceId: target.tileInstanceId };
+}
+
+/** The chats the bots pane holds, `null` while the canvas has none. */
+function botsPaneChatIds(): ReadonlyArray<string> | null {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+  if (canvas === undefined) return null;
+  const pane = findPaneByRole(canvas.root, "bots");
+  if (pane === null) return null;
+  return pane.tabInstanceIds.map(
+    (instanceId) => canvas.tilesByInstanceId[instanceId]?.id ?? instanceId,
+  );
+}
+
+function landingRecordOf(id: string): LandingRecord {
+  return { id, type: "chat", name: id, parentId: null, hostId: HOST_ID };
+}
+
+/** The task lists `ids` as settled bots, the last the newest, with their chat records. */
+function listSettledBots(task: LaneListing, ids: ReadonlyArray<string>): void {
+  task.handle.store.setState({
+    chats: {
+      allIds: [...ids],
+      byId: Object.fromEntries(
+        ids.map((id, index) => [
+          id,
+          {
+            ...chatProjection(id, id),
+            chatKind: "bot" as const,
+            userId: OWNER_KEY,
+            hostId: HOST_ID,
+            updatedAt: index + 1,
+          },
+        ]),
+      ),
+    },
+  });
+  recordsState.records = ids.map(landingRecordOf);
+}
+
 /** Whether the request had answered, once the fake clock has run `ms`. */
 async function stillAskingAfter(ms: number): Promise<boolean> {
   let answered = false;
@@ -448,6 +596,9 @@ async function stillAskingAfter(ms: number): Promise<boolean> {
 beforeEach(() => {
   routeAnswered = Promise.withResolvers<void>();
   whenAnswered.run = null;
+  historyState.enabled = false;
+  snapshotState.loaded = true;
+  recordsState.records = NO_RECORDS;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Route");
   hostMocks.navigate.mockClear();
@@ -893,6 +1044,42 @@ describe("a route that names an agent by its public id, on a task read through t
     expect(nextHolds.some((hold) => !hold.released)).toBe(false);
   });
 
+  it("refuses when the handle is replaced just before the deadline, though the old one had answered and confirmed its pin while the request still waited to place, and its successor first sees an answer after it", async () => {
+    // The route does not place before the snapshot has loaded, so the answered request keeps its hold.
+    snapshotState.loaded = false;
+    const { task: first, holds } = mountTracked({
+      readsThroughLane: true,
+      lane: laneOf([], "sync"),
+      arm: "lanes",
+    });
+    await waitFor(() => {
+      expect(holds).toHaveLength(1);
+    });
+    await untilRecordIs(first.handle, CHAT_ID, "unknown");
+    expect(openTiles()).toEqual([]);
+    expect(holds[0].released).toBe(false);
+    const startedAt = Date.now();
+    const next = openTask(
+      { readsThroughLane: true, lane: laneOf([], "sync"), arm: "lanes" },
+      false,
+    );
+    next.handle.holdArtifactRecord(CHAT_ID);
+    await untilRecordIs(next.handle, CHAT_ID, "unknown");
+    const nextHolds = trackHolds(next);
+
+    act(() => {
+      vi.setSystemTime(startedAt + AGENT_ARTIFACT_RECORD_WAIT_MS - 1_000);
+      swapInto(first, next);
+      vi.setSystemTime(startedAt + AGENT_ARTIFACT_RECORD_WAIT_MS + 1_000);
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(openTiles()).toEqual([]);
+    expect(nextHolds.some((hold) => !hold.released)).toBe(false);
+  });
+
   it("opens inside the budget on a deleted answer that arrived under no confirmation, through one re-pin once the index is confirmed", async () => {
     const lane = laneOf([], "sync");
     lane.setIndexConfirmed(false);
@@ -1147,6 +1334,234 @@ describe("a route that names an agent by its public id, on a task read through t
         }
       },
     );
+  });
+
+  describe("a request the person moved away from, with nested history on", () => {
+    it("releases the hold and the pin when the person selects another tile through the router and its nested target keeps the landing from running, so the answer that then arrives opens nothing", async () => {
+      historyState.enabled = true;
+      const lane = laneOf([], "queued");
+      const { task, holds } = mountTracked({
+        readsThroughLane: true,
+        lane,
+        arm: "lanes",
+      });
+      const session = task.session();
+      if (session === null) throw new Error("no index session is open");
+      await waitFor(() => {
+        expect(holds).toHaveLength(1);
+      });
+
+      const chosen = selectAnotherTile();
+      act(() => {
+        view?.rerender(
+          routeOn(task, {
+            ...INTENT,
+            focusPaneId: chosen.paneId,
+            focusTileInstanceId: chosen.tileInstanceId,
+          }),
+        );
+      });
+      act(() => {
+        lane.flush();
+      });
+
+      await waitFor(() => {
+        expect(holds[0].released).toBe(true);
+      });
+      await waitFor(() => {
+        expect(task.isPinned(session, CHAT_ID)).toBe(false);
+      });
+      expect(openTiles().some((tile) => tile.id === CHAT_ID)).toBe(false);
+      expect(holds).toHaveLength(1);
+      expect(toastError).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a refusal the request's wait latched, on a task with no saved layout whose newest settled bot is the refused chat", () => {
+    it.each([
+      {
+        name: "a live artifact at the chat id",
+        lane: (): FakeEpicIndexLane => laneOf([LIVE_ENTRY], "sync"),
+        waitRunsOut: false,
+      },
+      {
+        name: "a wait that ran out",
+        lane: (): FakeEpicIndexLane => laneOf([], "queued"),
+        waitRunsOut: true,
+      },
+    ])(
+      "holds the landing for $name: no tile, no bot seeded, one notice, no pin held, through a rerender and late chat records, and the person's own tile choice still opens",
+      async ({ lane, waitRunsOut }) => {
+        const task = openTask(
+          { readsThroughLane: true, lane: lane(), arm: "lanes" },
+          true,
+        );
+        listSettledBots(task, [CHAT_ID]);
+        const holds = trackHolds(task);
+        const session = task.session();
+        if (session === null) throw new Error("no index session is open");
+        answerNow();
+        view = render(routeOn(task, INTENT));
+        if (waitRunsOut) {
+          await waitFor(() => {
+            expect(holds).toHaveLength(1);
+          });
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+          });
+        } else {
+          await act(async () => {
+            await routeAnswered.promise;
+          });
+        }
+        await waitFor(() => {
+          expect(toastError).toHaveBeenCalledTimes(1);
+        });
+        await waitFor(() => {
+          expect(task.isPinned(session, CHAT_ID)).toBe(false);
+        });
+        const held = (): void => {
+          expect(openTiles()).toEqual([]);
+          expect(botsPaneChatIds() ?? []).toEqual([]);
+          expect(toastError).toHaveBeenCalledTimes(1);
+          expect(holds.some((hold) => !hold.released)).toBe(false);
+        };
+        held();
+
+        act(() => {
+          view?.rerender(routeOn(task, INTENT));
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+        });
+        held();
+
+        act(() => {
+          listSettledBots(task, [CHAT_ID, OTHER_CHAT_ID]);
+          view?.rerender(routeOn(task, INTENT));
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+        });
+        held();
+
+        act(() => {
+          useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
+            TAB_ID,
+            makeOpenableNodeRef({
+              id: OTHER_CHAT_ID,
+              instanceId: "inst-other",
+              type: "chat",
+              name: "Other",
+              hostId: HOST_ID,
+            }),
+          );
+        });
+        expect(openTiles().map((tile) => tile.id)).toEqual([OTHER_CHAT_ID]);
+      },
+    );
+
+    it("seeds the bots pane with the newest settled bot on an ordinary visit that names no agent", async () => {
+      const task = openTask(
+        { readsThroughLane: true, lane: laneOf([], "sync"), arm: "lanes" },
+        true,
+      );
+      listSettledBots(task, [CHAT_ID]);
+
+      view = render(
+        plainRouteOn(task, { ...INTENT, focusAgentPublicId: undefined }),
+      );
+
+      await waitFor(() => {
+        expect(botsPaneChatIds()).toEqual([CHAT_ID]);
+      });
+    });
+  });
+
+  describe("a return to a request whose wait latched a refusal", () => {
+    it("decides the request again once, with a fresh budget, when a history traversal comes back to its entry although the refusal held the landing, and a rerender, a handle swap and a history notification without movement decide it no more", async () => {
+      historyState.enabled = true;
+      const requestHref = `${ROUTE_PATH}?focusAgentPublicId=${PUBLIC_ID}&focusedAt=1`;
+      const history = createMemoryHistory({ initialEntries: [requestHref] });
+      onTestFinished(observeNestedFocusTraversals(history));
+      const lane = laneOf([], "queued");
+      const { task, holds } = mountTracked({
+        readsThroughLane: true,
+        lane,
+        arm: "lanes",
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(1);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+      });
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+      expect(holds[0].released).toBe(true);
+      expect(openTiles()).toEqual([]);
+
+      act(() => {
+        history.push(
+          `${requestHref}&focusPaneId=pane-moved&focusTileInstanceId=inst-moved`,
+        );
+      });
+      act(() => {
+        view?.rerender(
+          routeOn(task, {
+            ...INTENT,
+            focusPaneId: "pane-moved",
+            focusTileInstanceId: "inst-moved",
+          }),
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS * 2);
+      });
+      expect(holds).toHaveLength(1);
+
+      act(() => {
+        history.back();
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(2);
+      });
+      act(() => {
+        lane.flush();
+      });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(toastError).toHaveBeenCalledTimes(1);
+
+      const next = openTask(
+        { readsThroughLane: true, lane: laneOf([], "sync"), arm: "lanes" },
+        false,
+      );
+      const nextHolds = trackHolds(next);
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      act(() => {
+        history.back();
+      });
+      act(() => {
+        swapInto(task, next);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS * 2);
+      });
+
+      expect(holds).toHaveLength(2);
+      expect(nextHolds).toEqual([]);
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("the route re-reads the record the request decided on", () => {

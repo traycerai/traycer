@@ -58,10 +58,12 @@ function readFocusDestination(href: string): EpicTabFocusDestination | null {
   if (epicTab === null) return null;
   const decision = ((): TraversedFocusDecision => {
     if (parseNestedFocusTargetFromHref(href) !== null) return "chose-tile";
-    const requested = hrefSearchParams(href).get("focusArtifactId");
-    return requested === null || requested.length === 0
-      ? "nothing"
-      : "returned-to-request";
+    // A request names an artifact by its id, or an agent by its public id.
+    const params = hrefSearchParams(href);
+    const requested = ["focusArtifactId", "focusAgentPublicId"].some(
+      (name) => (params.get(name) ?? "").length > 0,
+    );
+    return requested ? "returned-to-request" : "nothing";
   })();
   return { epicId: epicTab.epicId, tabId: epicTab.tabId, decision };
 }

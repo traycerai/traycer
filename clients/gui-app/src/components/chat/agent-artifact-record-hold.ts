@@ -23,9 +23,9 @@ export interface AgentArtifactRecordBudget {
   /** When the wait runs out, in `Date.now()` time. */
   readonly deadline: number;
   /**
-   * Whether the record read `pending` at the last check of the latest hold:
-   * an answer a later hold first sees past the deadline may have come after
-   * it.
+   * Whether the record read `pending` at the last check of the latest hold,
+   * or that hold's handle stopped serving the task: an answer a later hold
+   * first sees past the deadline may have come after it.
    */
   pending: boolean;
 }
@@ -89,8 +89,9 @@ export interface AgentArtifactRecordWait {
  * timer runs: a record pending at a check past it, or pending at the check
  * before (on this hold or the budget's previous one) and first answered past
  * it, ends the hold `expired`. That comes ahead of `handle` no longer serving
- * the task, which ends it `lost`, and ahead of a live answer, which ends it
- * `collided` where `endsOnLive`. Any end releases the pin and calls `onEnd`
+ * the task, which ends it `lost` and leaves the budget pending for the next
+ * handle, and ahead of a live answer, which ends it `collided` where
+ * `endsOnLive`. Any end releases the pin and calls `onEnd`
  * once, possibly before this returns. A negative answer that reads `pending`
  * only for want of a current confirmation is asked again once
  * (`refreshArtifactRecord`). A handle that reads its projection answers at
@@ -146,9 +147,15 @@ export function holdAgentArtifactRecord(
       end("expired");
       return;
     }
+    if (!agentOpenTaskServed(handle)) {
+      // What this handle answered says nothing of the one that serves the
+      // task next: its record is unknown until it answers.
+      budget.pending = true;
+      end("lost");
+      return;
+    }
     budget.pending = pending;
-    if (!agentOpenTaskServed(handle)) end("lost");
-    else if (endsOnLive && record?.state === "live") end("collided");
+    if (endsOnLive && record?.state === "live") end("collided");
     else if (pending) handle.refreshArtifactRecord(chatId);
     else resolveSettled();
   };
