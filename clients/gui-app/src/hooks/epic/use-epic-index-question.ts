@@ -121,9 +121,29 @@ function answerStaleTime(query: {
  * any request while it is not `unavailable`, and for a `loading` answer its
  * one recovery ask.
  */
-function mayAskAgain(entry: object, data: unknown): boolean {
+interface EpicIndexQuestionEntry {
+  readonly state: { readonly data: unknown };
+}
+
+export function epicIndexQuestionMayAsk(
+  entry: EpicIndexQuestionEntry,
+): boolean {
+  const { data } = entry.state;
   if (!isUnavailableAnswer(data)) return true;
   return isLoadingAnswer(data) && !RECOVERY_SENT.has(entry);
+}
+
+/** Mounted and on-demand reads spend the same recovery for this cache entry. */
+export function claimEpicIndexQuestionAsk(
+  entry: EpicIndexQuestionEntry,
+  interactive: boolean,
+): boolean {
+  const unavailable = isUnavailableAnswer(entry.state.data);
+  if (!epicIndexQuestionMayAsk(entry) || (interactive && unavailable)) {
+    return false;
+  }
+  if (unavailable) RECOVERY_SENT.add(entry);
+  return true;
 }
 
 function refused(): HostRequestControlFlowError {
@@ -274,12 +294,7 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     preflight: () => {
       const entry = queryClient.getQueryCache().get(entryHash);
       if (entry === undefined || !admits(entry)) throw refused();
-      if (
-        !mayAskAgain(entry, entry.state.data) ||
-        (interactive && isUnavailableAnswer(entry.state.data))
-      )
-        throw refused();
-      if (isUnavailableAnswer(entry.state.data)) RECOVERY_SENT.add(entry);
+      if (!claimEpicIndexQuestionAsk(entry, interactive)) throw refused();
     },
     dispatchIsCurrent,
   });
@@ -293,7 +308,8 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     if (!isEnabled || fetchStatus !== "idle" || !isLoadingAnswer(data)) return;
     const entry = queryClient.getQueryCache().get(entryHash);
     if (entry === undefined || !admits(entry)) return;
-    if (!mayAskAgain(entry, data)) return;
+    if (!isLoadingAnswer(entry.state.data) || !epicIndexQuestionMayAsk(entry))
+      return;
     void refetch({ cancelRefetch: false });
   }, [
     admits,

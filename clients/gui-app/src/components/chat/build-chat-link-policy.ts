@@ -1,3 +1,5 @@
+import { v4 as uuidv4 } from "uuid";
+import { displayTitle } from "@/lib/display-title";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { QueryClient } from "@tanstack/react-query";
 import type { UseNavigateResult } from "@tanstack/react-router";
@@ -5,6 +7,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
+  artifactLinkPathRootAgnostic,
   deriveArtifactPathLayoutRootAgnostic,
   EPIC_ARTIFACT_INDEX_FILENAME,
 } from "@traycer/protocol/common/artifact-path";
@@ -17,6 +20,10 @@ import {
 import { isAbsolutePath, joinPath } from "@/lib/path/cross-platform-path";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
+import {
+  resolveIndexArtifactPath,
+  type IndexArtifactPathSource,
+} from "@/lib/host/resolve-index-artifact-path";
 import { projectedArtifactForLinkPath } from "@/lib/artifacts/projected-artifact-for-link";
 import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists";
 import {
@@ -90,10 +97,8 @@ export interface ChatLinkPolicyDeps {
    */
   readonly workspaceClient: HostClient<HostRpcRegistry> | null;
   /**
-   * The chat's computer, which resolves artifact paths and holds the
-   * workspace, is known to be unreachable. An artifact link then resolves
-   * against the open task's projection, and a workspace file link opens its
-   * file tile, which says where the file is, without probing.
+   * The chat's computer is unreachable. Workspace previews keep that
+   * computer's address, and the open task can still have its own serving peer.
    */
   readonly computerOutOfReach: boolean;
   readonly navigate: UseNavigateResult<string>;
@@ -175,7 +180,16 @@ export type ChatLinkHandler = (
  * keyed reveal channel right before opening, so the tile scrolls to and
  * highlights the line; artifact links ignore it.
  */
-export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
+type ChatLinkHandlerDeps = Omit<ChatLinkPolicyDeps, "client"> & {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly indexPathSource?: IndexArtifactPathSource | null;
+};
+
+export function buildChatLinkPolicy(
+  deps: ChatLinkHandlerDeps,
+): ChatLinkHandler {
+  const legacyDeps =
+    deps.client === null ? null : { ...deps, client: deps.client };
   return (link, lifecycle) => {
     if (link.isDirectory && artifactEpicIdFromLinkPath(link.path) === null)
       return false;
@@ -193,10 +207,26 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     // the artifact tile. Root-prefix-agnostic so cross-machine links
     // (collaborators, second device, foreign home prefix) still match.
     const artifactEpicId = artifactEpicIdFromLinkPath(link.path);
+    const source = deps.indexPathSource;
+    if (
+      source !== undefined &&
+      source !== null &&
+      artifactEpicId === source.session.epicId
+    ) {
+      void openIndexedChatArtifact(deps, lifecycle, link, {
+        source,
+        clickToken,
+      });
+      return true;
+    }
+    if (legacyDeps === null) {
+      lifecycle.onAsyncFailure();
+      return true;
+    }
     if (artifactEpicId !== null && deps.activeHostId !== null) {
       // The RPC is async; the handler is sync. Kick off the resolve and claim
       // the click (`true`), opening once it settles.
-      void resolveAndOpenArtifactLink(deps, lifecycle, link, {
+      void resolveAndOpenArtifactLink(legacyDeps, lifecycle, link, {
         artifactEpicId,
         resolveHostId: deps.activeHostId,
         clickToken,
@@ -205,7 +235,7 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     }
 
     if (deps.computerOutOfReach) {
-      if (!openWorkspaceFileUnprobed(deps, lifecycle, link)) {
+      if (!openWorkspaceFileUnprobed(legacyDeps, lifecycle, link)) {
         lifecycle.onAsyncFailure();
       }
       return true;
@@ -217,13 +247,13 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     // An absolute path keeps the existing synchronous longest-prefix-match
     // resolution (deterministic, no probing needed).
     if (!isAbsolutePath(link.path)) {
-      void resolveAndOpenRelativeWorkspaceFile(deps, lifecycle, link, {
+      void resolveAndOpenRelativeWorkspaceFile(legacyDeps, lifecycle, link, {
         clickToken,
       });
       return true;
     }
 
-    void resolveAndOpenAbsoluteWorkspaceFile(deps, lifecycle, link, {
+    void resolveAndOpenAbsoluteWorkspaceFile(legacyDeps, lifecycle, link, {
       clickToken,
     });
     return true;
@@ -313,6 +343,53 @@ export function openResolvedArtifact(
       },
     }),
     undefined,
+  );
+}
+
+async function openIndexedChatArtifact(
+  deps: Pick<ChatLinkPolicyDeps, "queryClient" | "openTile" | "tabId">,
+  lifecycle: ChatLinkLifecycle,
+  link: MarkdownFileLink,
+  target: {
+    readonly source: IndexArtifactPathSource;
+    readonly clickToken: number;
+  },
+): Promise<void> {
+  const { source, clickToken } = target;
+  const logicalPath = artifactLinkPathRootAgnostic(
+    link.path,
+    source.session.epicId,
+  );
+  if (logicalPath === null) {
+    lifecycle.onAsyncFailure();
+    return;
+  }
+  const result = await resolveIndexArtifactPath(
+    deps.queryClient,
+    source,
+    logicalPath.segments.join("/"),
+  );
+  if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
+  if (result.kind === "superseded") return;
+  if (result.kind !== "answer") {
+    lifecycle.onAsyncFailure();
+    return;
+  }
+  if (!result.isCurrent()) return;
+  if (result.path.result !== "artifact") {
+    lifecycle.onAsyncFailure();
+    return;
+  }
+  const { artifactId, artifactKind, title } = result.path;
+  deps.openTile(
+    chatLinkOpenIntent(deps.tabId, {
+      id: artifactId,
+      instanceId: uuidv4(),
+      type: artifactKind,
+      name: displayTitle(title, artifactKind),
+      hostId: result.hostId,
+    }),
+    "user",
   );
 }
 

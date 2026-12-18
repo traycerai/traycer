@@ -7,10 +7,8 @@ import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 
 /**
- * The artifact the open task's projection holds at an artifact link's folder
- * chain (`epics/<epicId>/artifacts/<chain>/index.md`, or the folder itself),
- * the tree the sidebar draws: `null` when none does. The answer
- * `epic.resolveArtifactByPath` gives, for when no computer can be asked.
+ * Match an artifact link against the legacy task's retained projection.
+ * A null result means there was no matching record in that projection.
  */
 export function projectedArtifactForLinkPath(
   artifacts: ArtifactsSlice,
