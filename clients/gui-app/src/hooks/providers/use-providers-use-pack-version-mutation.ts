@@ -117,14 +117,18 @@ export function useProvidersUsePackVersionForClient(
       mutationKey: providersMutationKeys.usePackVersion(),
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null, panel }),
       onSuccess: (response, _variables, context) => {
-        if (context.hostId !== null) {
-          void queryClient.invalidateQueries({
-            queryKey: hostQueryKeys.methodScope(
-              context.hostId,
-              "providers.list",
-            ),
-          });
-        }
+        // Returned, so the save stays pending until the list is read again:
+        // the panel sends both halves of the pack's policy from that list, and
+        // its next save must not carry the value this one replaced.
+        const listRead =
+          context.hostId === null
+            ? Promise.resolve()
+            : queryClient.invalidateQueries({
+                queryKey: hostQueryKeys.methodScope(
+                  context.hostId,
+                  "providers.list",
+                ),
+              });
         if (response.result.ok) {
           // Report the pin the HOST ended up with, not the one we asked for.
           // The schema echoes `pinnedVersion` precisely so a caller that raced
@@ -142,7 +146,7 @@ export function useProvidersUsePackVersionForClient(
               ? "Pin cleared — new sessions follow automatic version selection"
               : `New sessions will use ${pinned}`,
           );
-          return;
+          return listRead;
         }
         // A typed refusal is a SUCCESSFUL response, so `onError` never sees it.
         // The panel draws it inline - on the row, or in the header for a
@@ -154,6 +158,7 @@ export function useProvidersUsePackVersionForClient(
         if (!versionManagerPanelIsMounted(context.panel)) {
           toast.error(packVersionUseRefusalMessage(response.result));
         }
+        return listRead;
       },
       onError: (error, variables) => {
         // One RPC, two user actions: `version: null` is "use latest

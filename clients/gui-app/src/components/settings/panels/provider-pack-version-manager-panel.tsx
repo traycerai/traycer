@@ -324,16 +324,6 @@ function ProviderPackVersionManagerPanelInner(
     null,
   );
   const [pendingVersion, setPendingVersion] = useState<string | null>(null);
-  const [effectivePinnedVersion, commitPin] = useCommittedPolicyValue(
-    hostId,
-    packId,
-    managedVersions.pinnedVersion,
-  );
-  const [effectiveAutoDownload, commitAutoDownload] = useCommittedPolicyValue(
-    hostId,
-    packId,
-    managedVersions.autoDownload,
-  );
   // The version whose Delete is ARMED — its icon has been clicked once and is
   // now showing a labelled "Delete?" awaiting the second click.
   //
@@ -406,30 +396,16 @@ function ProviderPackVersionManagerPanelInner(
     (next: boolean) => {
       if (!canEdit) return;
       clearNotice();
-      setPolicy.mutate(
-        {
-          packId,
+      setPolicy.mutate({
+        packId,
+        autoDownload: next,
+        policy: {
+          pinnedVersion: managedVersions.pinnedVersion,
           autoDownload: next,
-          policy: {
-            pinnedVersion: effectivePinnedVersion,
-            autoDownload: next,
-          },
         },
-        {
-          onSuccess: (response) => {
-            commitAutoDownload(response.autoDownload);
-          },
-        },
-      );
+      });
     },
-    [
-      canEdit,
-      clearNotice,
-      effectivePinnedVersion,
-      commitAutoDownload,
-      packId,
-      setPolicy,
-    ],
+    [canEdit, clearNotice, managedVersions.pinnedVersion, packId, setPolicy],
   );
 
   // No `pendingVersion`: a check is about the PACK, and `check.isPending` is
@@ -542,7 +518,7 @@ function ProviderPackVersionManagerPanelInner(
           version,
           policy: {
             pinnedVersion: version,
-            autoDownload: effectiveAutoDownload,
+            autoDownload: managedVersions.autoDownload,
           },
         },
         {
@@ -550,11 +526,8 @@ function ProviderPackVersionManagerPanelInner(
           // Refusal only. The success confirmation is owned by the hook, so it
           // still reaches the user when this popover closes mid-flight.
           onSuccess: (response) => {
-            if (response.result.ok) {
-              commitPin(response.result.pinnedVersion);
+            if (response.result.ok || !versionManagerPanelIsMounted(panelToken))
               return;
-            }
-            if (!versionManagerPanelIsMounted(panelToken)) return;
             setRowNotice({
               panel: panelToken,
               version,
@@ -568,8 +541,7 @@ function ProviderPackVersionManagerPanelInner(
     [
       canEdit,
       clearNotice,
-      effectiveAutoDownload,
-      commitPin,
+      managedVersions.autoDownload,
       packId,
       panelToken,
       useVersion,
@@ -586,18 +558,15 @@ function ProviderPackVersionManagerPanelInner(
         version: null,
         policy: {
           pinnedVersion: null,
-          autoDownload: effectiveAutoDownload,
+          autoDownload: managedVersions.autoDownload,
         },
       },
       {
         onSettled: () => setPendingVersion(null),
         // Refusal only; the hook owns the success confirmation.
         onSuccess: (response) => {
-          if (response.result.ok) {
-            commitPin(response.result.pinnedVersion);
+          if (response.result.ok || !versionManagerPanelIsMounted(panelToken))
             return;
-          }
-          if (!versionManagerPanelIsMounted(panelToken)) return;
           // The PIN banner. Not a row notice: those render inside `VersionRow`
           // keyed by version, and the pinned version has no row exactly when a
           // user is most likely to be clearing the pin (a pin on a build the
@@ -616,8 +585,7 @@ function ProviderPackVersionManagerPanelInner(
   }, [
     canEdit,
     clearNotice,
-    effectiveAutoDownload,
-    commitPin,
+    managedVersions.autoDownload,
     packId,
     panelToken,
     useVersion,
@@ -720,7 +688,7 @@ function ProviderPackVersionManagerPanelInner(
     >
       <VersionManagerBanners
         sharedLine={sharedLine}
-        pinnedVersion={effectivePinnedVersion}
+        pinnedVersion={managedVersions.pinnedVersion}
         pinNotice={pinNoticeWithin(pinNotice, panelToken)}
         clearPinPending={
           pendingVersion === CLEAR_PIN_PENDING_KEY && useVersion.isPending
@@ -794,7 +762,7 @@ function ProviderPackVersionManagerPanelInner(
       </ul>
 
       <VersionManagerFooter
-        autoDownload={effectiveAutoDownload}
+        autoDownload={managedVersions.autoDownload}
         policyPending={setPolicy.isPending}
         policyDisabled={actionsDisabled}
         canCheckForUpdates={canCheckForUpdates}
@@ -806,54 +774,6 @@ function ProviderPackVersionManagerPanelInner(
       />
     </section>
   );
-}
-
-interface CommittedPolicyValue<T> {
-  readonly hostId: string | null;
-  readonly packId: string;
-  readonly value: T;
-  /** What the host's list showed when the save answered; null until read. */
-  readonly base: { readonly value: T } | null;
-}
-
-/**
- * Echoes the last committed half of `pack_policy` until `managedVersions`
- * catches up after refetch, so back-to-back pin + auto-download saves in one
- * open popover cannot clobber the first save with stale props.
- *
- * The base is the list value when the save ANSWERED, not when it was pressed:
- * an earlier save's refetch may land in between, and the save hooks restart
- * any list read in flight before this record is made, so the next value that
- * differs from the base is the host's own. The record is dropped then: kept
- * past it, a later return to the base (another editor's change) would show
- * the stale value again and send it in the next save's `policy`.
- */
-function useCommittedPolicyValue<T>(
-  hostId: string | null,
-  packId: string,
-  current: T,
-): readonly [T, (value: T) => void] {
-  const [committed, setCommitted] = useState<CommittedPolicyValue<T> | null>(
-    null,
-  );
-  const commit = useCallback(
-    (value: T) => setCommitted({ hostId, packId, value, base: null }),
-    [hostId, packId],
-  );
-  if (committed === null) return [current, commit];
-  if (committed.hostId !== hostId || committed.packId !== packId) {
-    setCommitted(null);
-    return [current, commit];
-  }
-  if (committed.base === null) {
-    setCommitted({ ...committed, base: { value: current } });
-    return [committed.value, commit];
-  }
-  if (committed.base.value !== current) {
-    setCommitted(null);
-    return [current, commit];
-  }
-  return [committed.value, commit];
 }
 
 function versionManagerAvailabilityView(

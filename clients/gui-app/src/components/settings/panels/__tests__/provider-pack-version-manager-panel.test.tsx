@@ -127,10 +127,6 @@ type SetPackPolicyVariables = {
   readonly autoDownload: boolean;
 };
 
-type SetPolicyMutateOptions = {
-  readonly onSuccess: (response: { readonly autoDownload: boolean }) => void;
-};
-
 // Derived from the protocol rather than restated. The local unions this
 // replaces would have kept compiling after an enum or field change on the wire
 // while silently no longer describing it - which is the one thing a mock of a
@@ -184,13 +180,7 @@ const mocks = vi.hoisted(() => {
       vi.fn<
         (variables: UsePackVersionVariables, options: UseMutateOptions) => void
       >(),
-    setPolicyMutate:
-      vi.fn<
-        (
-          variables: SetPackPolicyVariables,
-          options: SetPolicyMutateOptions,
-        ) => void
-      >(),
+    setPolicyMutate: vi.fn<(variables: SetPackPolicyVariables) => void>(),
     checkMutate:
       vi.fn<
         (
@@ -1169,88 +1159,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       packId: "opencode",
       autoDownload: true,
       policy: { pinnedVersion: null, autoDownload: true },
-    });
-  });
-
-  it("shows a saved auto-download value until the host reports it, then follows the host", async () => {
-    const user = userEvent.setup();
-    mocks.setPolicyMutate.mockImplementation((variables, options) => {
-      options.onSuccess({ autoDownload: variables.autoDownload });
-    });
-    const rows = [
-      version({ version: "1.5.0", installState: { status: "installed" } }),
-    ];
-    const panel = (autoDownload: boolean): ReactElement => (
-      <ProviderPackVersionManagerPanel
-        refusedVersions={[]}
-        runningMacos={null}
-        hostId="host-1"
-        packId="opencode"
-        packDisplayName="opencode CLI"
-        managedVersions={managed(rows, { autoDownload })}
-      />
-    );
-    const view = render(panel(true));
-    const toggle = (): HTMLElement =>
-      screen.getByRole("switch", { name: "Auto-download updates" });
-
-    await user.click(toggle());
-    // Saved, and the host's list still carries the old value.
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-
-    view.rerender(panel(false));
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-
-    // Someone else turns it back on: the earlier save must not show again,
-    // nor ride along in the next save's policy.
-    view.rerender(panel(true));
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
-    await user.click(
-      screen.getByRole("button", { name: rowActionName("Use", "1.5.0") }),
-    );
-    expect(mocks.useMutate.mock.calls[0]?.[0]).toEqual({
-      packId: "opencode",
-      version: "1.5.0",
-      policy: { pinnedVersion: "1.5.0", autoDownload: true },
-    });
-  });
-
-  it("keeps a pin saved after an earlier save's list answer landed", async () => {
-    const user = userEvent.setup();
-    const rows = [
-      version({ version: "1.6.0", installState: { status: "installed" } }),
-      version({ version: "1.5.0", installState: { status: "installed" } }),
-    ];
-    const panel = (pinnedVersion: string | null): ReactElement => (
-      <ProviderPackVersionManagerPanel
-        refusedVersions={[]}
-        runningMacos={null}
-        hostId="host-1"
-        packId="opencode"
-        packDisplayName="opencode CLI"
-        managedVersions={managed(rows, { pinnedVersion })}
-      />
-    );
-    const view = render(panel(null));
-
-    await user.click(
-      screen.getByRole("button", { name: rowActionName("Use", "1.6.0") }),
-    );
-    // The earlier save's list answer lands while this save is in flight.
-    view.rerender(panel("1.5.0"));
-    const options = mocks.useMutate.mock.calls[0]?.[1];
-    act(() => {
-      options.onSuccess?.({ result: { ok: true, pinnedVersion: "1.6.0" } });
-      options.onSettled?.();
-    });
-
-    await user.click(
-      screen.getByRole("switch", { name: "Auto-download updates" }),
-    );
-    expect(mocks.setPolicyMutate.mock.calls[0]?.[0]).toEqual({
-      packId: "opencode",
-      autoDownload: false,
-      policy: { pinnedVersion: "1.6.0", autoDownload: false },
     });
   });
 
