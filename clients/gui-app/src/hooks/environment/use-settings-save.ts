@@ -295,8 +295,7 @@ async function followPress(
             ? error
             : new HostRpcError({
                 code: "RPC_ERROR",
-                message:
-                  "Couldn't read this environment's settings. Nothing was saved.",
+                message: "Couldn't read these settings. Nothing was saved.",
                 requestId: "",
                 method: save.method,
                 fatalDetails: null,
