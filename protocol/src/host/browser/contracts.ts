@@ -4584,8 +4584,10 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
       .object({
         // A press on the touch menu or selection bar, or the phone's Back
         // dismissing the selection (`clearSelection`: the page collapses it as
-        // a tap elsewhere would). Only `paste` carries `text`, read from the
-        // viewer's own clipboard.
+        // a tap elsewhere would). `openLink` activates the element the menu
+        // was raised for, as a tap on it would, wherever the page has moved
+        // it since. Only `paste` carries `text`, read from the viewer's own
+        // clipboard.
         kind: z.literal("touchMenuAction"),
         ...textFrameFields,
         ...browserScreencastControlIdentitySchema,
@@ -4600,6 +4602,7 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
           "openImageInNewTab",
           "copyImageAddress",
           "clearSelection",
+          "openLink",
         ]),
         text: z.string().nullable(),
       })
