@@ -55,6 +55,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -311,7 +312,10 @@ async function renderOverviewSnapshot(options: {
             label: options.hostId,
             kind: "remote",
             websocketUrl: "wss://relay.traycer.ai/rpc/abc123",
-            version: "1.5.0",
+            // The scope row's own version: at or above what this app reads,
+            // or the Worktrees and Diagnostics tabs draw the update notice
+            // for it, which the local computer's row never gets.
+            version: MINIMUM_HOST_VERSION,
             transportDialability: "dialable",
           },
     }),
