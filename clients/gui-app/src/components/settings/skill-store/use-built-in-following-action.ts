@@ -59,20 +59,20 @@ function changeWrite(
     : appliesToWrite(target, change.appliesTo, change.places, environment);
 }
 
+type TargetMode = "uncopied" | "adopt-or-fallback" | "adopt-required";
+
 async function targetFor(
   caller: SkillWriteCaller,
   reviewer: boolean,
   read: () => Promise<EnvironmentBuiltInSkillsReadResponse | undefined>,
-  /** Set for a change chosen while the built-in had no copy: a copy made since makes it stale. */
-  uncopiedName: string | null,
-  fallbackToExisting: boolean,
+  mode: TargetMode,
 ): Promise<Target | "fallback" | null> {
   const files = await read();
   if (files?.outcome !== "read") {
-    if (fallbackToExisting) return "fallback";
+    if (mode === "adopt-or-fallback") return "fallback";
     throw new Error();
   }
-  if (uncopiedName !== null) {
+  if (mode === "uncopied") {
     const fresh = await readSkillStore(caller, "list", {}, skillListSchema);
     if (
       fresh.skills.some(
@@ -165,20 +165,15 @@ export function useBuiltInFollowingAction(input: {
             );
           }
           if (change.base !== null) return null;
-          return targetFor(
-            caller,
-            input.reviewer,
-            input.read,
-            input.name,
-            false,
-          ).then((target) =>
-            target === null || target === "fallback"
-              ? null
-              : changeWrite(
-                  change,
-                  { skillId: target.skillId, base: target.version },
-                  environmentName,
-                ),
+          return targetFor(caller, input.reviewer, input.read, "uncopied").then(
+            (target) =>
+              target === null || target === "fallback"
+                ? null
+                : changeWrite(
+                    change,
+                    { skillId: target.skillId, base: target.version },
+                    environmentName,
+                  ),
           );
         }
         if (
@@ -190,8 +185,7 @@ export function useBuiltInFollowingAction(input: {
           caller,
           input.reviewer,
           input.read,
-          null,
-          skill !== null,
+          skill !== null ? "adopt-or-fallback" : "adopt-required",
         ).then((target) => {
           if (target === "fallback" && skill !== null)
             return setModeWrite(skill.skillId, action.mode, "Traycer");
