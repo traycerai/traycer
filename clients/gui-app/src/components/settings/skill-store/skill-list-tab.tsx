@@ -367,17 +367,8 @@ function Rows(props: {
  * round a long author squeezed the name to nothing. Who changed it keeps
  * 4.5rem, as on the wide row, for its mark and age.
  */
-function SkillListEntry(props: {
-  readonly row: ListRow;
-  readonly onOpen: () => void;
-}): ReactNode {
+function SkillRowMarks(props: { readonly row: ListRow }): ReactNode {
   const { row } = props;
-  const justAdded = useJustAddedSkillStore(
-    (state) => row.skill !== null && state.skillIds.has(row.skill.skillId),
-  );
-  const sourceUpdate = row.waiting
-    .map(sourceUpdatePublisher)
-    .find((publisher): publisher is string => publisher !== null);
   const builtInCustomized = customizedMark("Traycer");
   const sourceMark =
     row.source === null
@@ -390,6 +381,52 @@ function SkillListEntry(props: {
         );
   const sourceCustomized =
     row.source === null ? null : customizedMark(row.source.label);
+  return (
+    <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
+      {row.notInUse === null ? null : (
+        <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
+      )}
+      {row.builtIn === null ? null : (
+        <>
+          <TextChip text="Built-in" tooltip="Shipped with the app." />
+          {row.builtIn.customized ? (
+            <TextChip
+              text={builtInCustomized.label}
+              tooltip={builtInCustomized.tooltip}
+            />
+          ) : null}
+        </>
+      )}
+      {sourceMark === null ? null : (
+        <>
+          <TextChip text={sourceMark.label} tooltip={sourceMark.tooltip} />
+          {row.source?.customized === true && sourceCustomized !== null ? (
+            <TextChip
+              text={sourceCustomized.label}
+              tooltip={sourceCustomized.tooltip}
+            />
+          ) : null}
+        </>
+      )}
+      {/* A built-in says only where it reaches less or more than all of its environment. */}
+      {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
+        <SkillPlaceChip places={row.places} owner={row.owner} />
+      )}
+    </span>
+  );
+}
+
+function SkillListEntry(props: {
+  readonly row: ListRow;
+  readonly onOpen: () => void;
+}): ReactNode {
+  const { row } = props;
+  const justAdded = useJustAddedSkillStore(
+    (state) => row.skill !== null && state.skillIds.has(row.skill.skillId),
+  );
+  const sourceUpdate = row.waiting
+    .map(sourceUpdatePublisher)
+    .find((publisher): publisher is string => publisher !== null);
   return (
     <button
       type="button"
@@ -429,37 +466,7 @@ function SkillListEntry(props: {
       <span className="col-span-2 col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
         {row.descriptionLine}
       </span>
-      <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
-        {row.notInUse === null ? null : (
-          <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
-        )}
-        {row.builtIn === null ? null : (
-          <>
-            <TextChip text="Built-in" tooltip="Shipped with the app." />
-            {row.builtIn.customized ? (
-              <TextChip
-                text={builtInCustomized.label}
-                tooltip={builtInCustomized.tooltip}
-              />
-            ) : null}
-          </>
-        )}
-        {sourceMark === null ? null : (
-          <>
-            <TextChip text={sourceMark.label} tooltip={sourceMark.tooltip} />
-            {row.source?.customized === true && sourceCustomized !== null ? (
-              <TextChip
-                text={sourceCustomized.label}
-                tooltip={sourceCustomized.tooltip}
-              />
-            ) : null}
-          </>
-        )}
-        {/* A built-in says only where it reaches less or more than all of its environment. */}
-        {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
-          <SkillPlaceChip places={row.places} owner={row.owner} />
-        )}
-      </span>
+      <SkillRowMarks row={row} />
       <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
         {row.lastChange === null ? (
           <TooltipWrapper

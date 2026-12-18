@@ -110,6 +110,18 @@ type RestoreTarget = {
  * "Restore this version" beside a version the skill can go back to; null
  * where it cannot.
  */
+function shouldWarnFollowsToFrozen(
+  skillMode: SkillMode,
+  entry: HistoryEntry,
+  markerVersion: string | null,
+): boolean {
+  if (skillMode !== "follows") return false;
+  return (
+    entry.customized ||
+    (markerVersion !== null && entry.version !== markerVersion)
+  );
+}
+
 export function SkillHistory(props: {
   readonly environmentId: string;
   readonly skillId: string;
@@ -206,12 +218,11 @@ export function SkillHistory(props: {
             skillId={props.skillId}
             owner={props.owner}
             builtInCopy={props.markerVersion !== null}
-            warnsFollowsToFrozen={
-              props.skillMode === "follows" &&
-              (chosen.customized ||
-                (props.markerVersion !== null &&
-                  chosen.version !== props.markerVersion))
-            }
+            warnsFollowsToFrozen={shouldWarnFollowsToFrozen(
+              props.skillMode,
+              chosen,
+              props.markerVersion,
+            )}
             entry={chosen}
             restore={chosen.version === currentVersion ? null : props.restore}
           />

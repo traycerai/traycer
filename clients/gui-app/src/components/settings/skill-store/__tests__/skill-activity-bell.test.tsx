@@ -1307,8 +1307,9 @@ describe("the bell's row for several skills waiting in one environment", () => {
       expect(within(list).getByText("gamma")).toBeTruthy();
     });
     const teamList = screen.getByRole("region", { name: "Needs approval" });
-    // alpha waits twice, once for each version.
-    expect(within(teamList).getAllByText("alpha")).toHaveLength(2);
+    // alpha waits twice, collapsed into one row showing "2 changes".
+    expect(within(teamList).getAllByText("alpha")).toHaveLength(1);
+    expect(within(teamList).getByText("2 changes")).toBeTruthy();
     expect(within(teamList).queryByText("journal")).toBeNull();
   });
 });

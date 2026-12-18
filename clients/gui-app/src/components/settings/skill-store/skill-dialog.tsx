@@ -5,7 +5,6 @@ import {
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -423,50 +422,67 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
             }}
           />
           {props.followSourceLabel === null ? null : (
-            <Dialog
+            <FollowAgainDialog
               open={showFollowAgain}
-              onOpenChange={(open) => {
-                if (!open) setConfirmFollowAgain(false);
+              sourceLabel={props.followSourceLabel}
+              personal={props.personal}
+              pending={props.pending}
+              canChange={props.canChange}
+              onClose={() => setConfirmFollowAgain(false)}
+              onConfirm={() => {
+                setConfirmFollowAgain(false);
+                props.onSetMode("follows");
               }}
-            >
-              <DialogContent className="sm:max-w-md">
-                <DialogHeader>
-                  <DialogTitle>
-                    {followAgainTitle(props.followSourceLabel)}
-                  </DialogTitle>
-                  <DialogDescription>
-                    {followAgainDescription(
-                      props.followSourceLabel,
-                      props.personal,
-                    )}
-                  </DialogDescription>
-                </DialogHeader>
-                <DialogFooter>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={props.pending}
-                    onClick={() => setConfirmFollowAgain(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="button"
-                    disabled={props.pending || !props.canChange}
-                    onClick={() => {
-                      setConfirmFollowAgain(false);
-                      props.onSetMode("follows");
-                    }}
-                  >
-                    {followAgainActionLabel(props.followSourceLabel)}
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+            />
           )}
         </>
       }
     />
+  );
+}
+
+function FollowAgainDialog(props: {
+  readonly open: boolean;
+  readonly sourceLabel: string;
+  readonly personal: boolean;
+  readonly pending: boolean;
+  readonly canChange: boolean;
+  readonly onClose: () => void;
+  readonly onConfirm: () => void;
+}): ReactNode {
+  return (
+    <Dialog
+      open={props.open}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{followAgainTitle(props.sourceLabel)}</DialogTitle>
+          <DialogDescription>
+            {followAgainDescription(props.sourceLabel, props.personal)}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={props.pending}
+            onClick={props.onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={props.pending || !props.canChange}
+            onClick={props.onConfirm}
+          >
+            {followAgainActionLabel(props.sourceLabel)}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -833,6 +849,20 @@ function SkillMenuItem(
   );
 }
 
+function waitingLineMessage(
+  waitingList: readonly WaitingChange[],
+  first: WaitingChange,
+): string {
+  if (waitingList.length > 1) {
+    return `${waitingList.length} changes are waiting.`;
+  }
+  const publisher = sourceUpdatePublisher(first);
+  if (publisher !== null) {
+    return `${publisher} has an update.`;
+  }
+  return waitingLine(authorName(first.by), first.gone);
+}
+
 /** The change(s) waiting on the skill, as one line under its description. */
 function SkillWaitingLine(props: {
   readonly waitingList: readonly WaitingChange[];
@@ -841,13 +871,7 @@ function SkillWaitingLine(props: {
 }): ReactNode {
   const first = props.waitingList.at(0);
   if (first === undefined) return null;
-  const publisher = sourceUpdatePublisher(first);
-  const message =
-    props.waitingList.length > 1
-      ? `${props.waitingList.length} changes are waiting.`
-      : publisher !== null
-        ? `${publisher} has an update.`
-        : waitingLine(authorName(first.by), first.gone);
+  const message = waitingLineMessage(props.waitingList, first);
   return (
     <SkillDialogStrip
       action={

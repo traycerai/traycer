@@ -291,17 +291,21 @@ export function useSkillSetMode(
   );
 }
 
+function modeLabelForReason(
+  mode: SkillMode,
+  sourceLabel: string | null,
+): string {
+  if (mode === "follows") return `Follows ${sourceLabel ?? "source"}`;
+  if (mode === "frozen") return "Frozen";
+  return "Self-evolving";
+}
+
 export function setModeWrite(
   skillId: string,
   mode: SkillMode,
   sourceLabel: string | null,
 ): SkillWrite {
-  const label =
-    mode === "follows"
-      ? `Follows ${sourceLabel ?? "source"}`
-      : mode === "frozen"
-        ? "Frozen"
-        : "Self-evolving";
+  const label = modeLabelForReason(mode, sourceLabel);
   return {
     operation: {
       kind: "set_mode",

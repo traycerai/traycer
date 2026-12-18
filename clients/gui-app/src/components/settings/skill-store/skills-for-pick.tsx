@@ -303,6 +303,16 @@ export function SkillsForPick(props: {
             change={shown.change}
             steps={steps}
             onStep={openManually}
+            onSelectVersion={(version) => {
+              clearReview();
+              setOpen((current) =>
+                current !== null &&
+                (current.kind === "review" ||
+                  current.kind === "built-in-waiting-review")
+                  ? { ...current, version }
+                  : { kind: "review", skillId: shown.skill.skillId, version },
+              );
+            }}
             onDecided={() => onDecided(shown)}
             onClose={() => setOpen(null)}
           />

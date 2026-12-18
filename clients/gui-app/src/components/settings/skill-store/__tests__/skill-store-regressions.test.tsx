@@ -99,8 +99,9 @@ function notesHistory(): SkillStoreShell {
     operation.kind === "set_mode"
       ? answered({
           outcome: "mode_set",
-          skillId: String(operation.skillId ?? "other"),
-          mode: String(operation.mode ?? "frozen"),
+          skillId:
+            typeof operation.skillId === "string" ? operation.skillId : "other",
+          mode: typeof operation.mode === "string" ? operation.mode : "frozen",
           reset: false,
           held: [],
           released: [],

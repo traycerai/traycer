@@ -97,6 +97,7 @@ export function SkillChangeReviewDialog(props: {
   readonly change: WaitingChange;
   readonly steps: ReviewSteps | null;
   readonly onStep: (selection: OpenOverList) => void;
+  readonly onSelectVersion: (version: string) => void;
   /** The reviewer's Accept or Decline landed. */
   readonly onDecided: () => void;
   readonly onClose: () => void;
@@ -120,7 +121,6 @@ export function SkillChangeReviewDialog(props: {
     environmentId: props.environmentId,
     skill: props.skill,
     change: props.change,
-    onStep: props.onStep,
     onDecided: props.onDecided,
     onClose: props.onClose,
   };
@@ -237,6 +237,15 @@ export function SkillChangeReviewDialog(props: {
             </Button>
           </DialogClose>
         </div>
+        {/* Competing-change tabs stay mounted outside the keyed review body so
+            focus and tab state persist when switching between changes on the same skill. */}
+        {!isNewSkill(props.skill) && competing ? (
+          <CompetingChangeTabs
+            skill={props.skill}
+            activeVersion={props.change.version}
+            onSelect={props.onSelectVersion}
+          />
+        ) : null}
         {/* Each change is read and drawn afresh. The header stays, so a step
             leaves focus on the stepper. */}
         {isNewSkill(props.skill) ? (
@@ -317,12 +326,37 @@ function StepButton(props: {
   );
 }
 
+function reviewDiffHeadings(input: {
+  readonly publisher: string | null;
+  readonly showCompareToggle: boolean;
+  readonly sourceChanges: boolean;
+  readonly customized: boolean;
+  readonly competing: boolean;
+  readonly change: WaitingChange;
+}): { readonly before: string; readonly after: string } {
+  if (input.publisher !== null) {
+    if (input.showCompareToggle && input.sourceChanges) {
+      return { before: "Before", after: "Now" };
+    }
+    if (input.customized) {
+      return {
+        before: "Yours",
+        after: input.publisher === "Traycer" ? "Traycer's" : input.publisher,
+      };
+    }
+    return { before: "Now", after: input.publisher };
+  }
+  if (input.competing) {
+    return { before: "Yours", after: authorName(input.change.by) };
+  }
+  return REVIEW_DIFF_HEADINGS;
+}
+
 /** A change against the skill's shared copy: Now on the left, Proposed on the right. */
 function ChangeReview(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  readonly onStep: (selection: OpenOverList) => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -357,36 +391,16 @@ function ChangeReview(props: {
   }
   // A re-read that fails replaces the comparison drawn before it.
   const shown = drawnPair === pair && versions.kind === "read";
-  let headings = REVIEW_DIFF_HEADINGS;
-  if (isSource) {
-    if (showCompareToggle && sourceChanges) {
-      headings = { before: "Before", after: "Now" };
-    } else if (customized) {
-      headings = {
-        before: "Yours",
-        after: publisher === "Traycer" ? "Traycer's" : publisher,
-      };
-    } else {
-      headings = { before: "Now", after: publisher };
-    }
-  } else if (props.skill.waiting.length > 1) {
-    headings = { before: "Yours", after: authorName(props.change.by) };
-  }
+  const headings = reviewDiffHeadings({
+    publisher,
+    showCompareToggle,
+    sourceChanges,
+    customized,
+    competing: props.skill.waiting.length > 1,
+    change: props.change,
+  });
   return (
     <>
-      {props.skill.waiting.length > 1 ? (
-        <CompetingChangeTabs
-          skill={props.skill}
-          activeVersion={props.change.version}
-          onSelect={(version) =>
-            props.onStep({
-              kind: "review",
-              skillId: props.skill.skillId,
-              version,
-            })
-          }
-        />
-      ) : null}
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
         <ChangeSummary
           skill={props.skill}
@@ -641,7 +655,6 @@ function NewSkillReview(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  readonly onStep: (selection: OpenOverList) => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -787,6 +800,53 @@ function MemberFooter(): ReactNode {
  * are known only once the list has been read again after the write. While
  * any write on the skill is on its way, neither can be pressed.
  */
+interface ReviewerFooterModel {
+  readonly declineLabel: string;
+  readonly declineTooltip: string | null;
+  readonly acceptLabel: string;
+  readonly acceptTooltip: string | null;
+  readonly mergeTarget: {
+    readonly change: WaitingChange;
+    readonly publisher: string;
+  } | null;
+}
+
+function reviewerFooterModel(
+  skill: ListedSkill,
+  change: WaitingChange,
+): ReviewerFooterModel {
+  const publisher = sourceUpdatePublisher(change);
+  const customizedSourceUpdate =
+    publisher !== null && isListedSkillCustomized(skill);
+  if (customizedSourceUpdate) {
+    return {
+      declineLabel: "Keep yours",
+      declineTooltip: "Keeps yours.",
+      acceptLabel: publisher === "Traycer" ? "Take Traycer's" : "Take theirs",
+      acceptTooltip: `Replaces yours with ${publisher}'s.`,
+      mergeTarget: { change, publisher },
+    };
+  }
+  const competing = skill.waiting.length > 1;
+  const competingSource =
+    publisher === null && competing
+      ? skill.waiting.find((item) => isSourceUpdate(item))
+      : undefined;
+  return {
+    declineLabel: competing ? "Decline both" : "Decline",
+    declineTooltip: null,
+    acceptLabel: "Accept",
+    acceptTooltip: null,
+    mergeTarget:
+      competingSource === undefined
+        ? null
+        : {
+            change: competingSource,
+            publisher: sourceUpdatePublisher(competingSource) ?? "Traycer",
+          },
+  };
+}
+
 function ReviewerFooter(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
@@ -810,36 +870,11 @@ function ReviewerFooter(props: {
     });
   };
   const pending = settle.isPending ? settle.variables.choice : null;
-  const publisher = sourceUpdatePublisher(props.change);
-  const customized = isListedSkillCustomized(props.skill);
-  const customizedSourceUpdate = publisher !== null && customized;
-  const competingSource =
-    publisher === null && props.skill.waiting.length > 1
-      ? props.skill.waiting.find((item) => isSourceUpdate(item))
-      : undefined;
-  const mergeTarget =
-    customizedSourceUpdate
-      ? { change: props.change, publisher }
-      : competingSource !== undefined
-        ? {
-            change: competingSource,
-            publisher: sourceUpdatePublisher(competingSource) ?? "Traycer",
-          }
-        : null;
-  const declineLabel = customizedSourceUpdate
-    ? "Keep yours"
-    : props.skill.waiting.length > 1
-      ? "Decline both"
-      : "Decline";
-  const acceptLabel = customizedSourceUpdate
-    ? publisher === "Traycer"
-      ? "Take Traycer's"
-      : "Take theirs"
-    : "Accept";
+  const model = reviewerFooterModel(props.skill, props.change);
   return (
     <DialogFooter className="flex-row justify-end">
       <TooltipWrapper
-        label={customizedSourceUpdate ? "Keeps yours." : null}
+        label={model.declineTooltip}
         side="top"
         sideOffset={undefined}
         align="center"
@@ -851,26 +886,22 @@ function ReviewerFooter(props: {
           onClick={() => choose({ choice: "decline" })}
         >
           {pending === "decline" ? <MutedAgentSpinner /> : null}
-          {declineLabel}
+          {model.declineLabel}
         </Button>
       </TooltipWrapper>
-      {mergeTarget !== null ? (
+      {model.mergeTarget !== null ? (
         <MergeWithAgent
           request={mergeRequest(
             props.skill,
-            mergeTarget.change,
-            mergeTarget.publisher,
+            model.mergeTarget.change,
+            model.mergeTarget.publisher,
           )}
           disabled={unavailable}
           onClose={props.onClose}
         />
       ) : null}
       <TooltipWrapper
-        label={
-          customizedSourceUpdate
-            ? `Replaces yours with ${publisher}'s.`
-            : null
-        }
+        label={model.acceptTooltip}
         side="top"
         sideOffset={undefined}
         align="center"
@@ -887,7 +918,7 @@ function ReviewerFooter(props: {
           }
         >
           {pending === "accept" ? <MutedAgentSpinner /> : null}
-          {acceptLabel}
+          {model.acceptLabel}
         </Button>
       </TooltipWrapper>
     </DialogFooter>

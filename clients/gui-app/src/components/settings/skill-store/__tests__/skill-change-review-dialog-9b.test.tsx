@@ -436,7 +436,8 @@ describe("Traycer's update review", () => {
       expect(within(strip).getByText("new-ordinary")).toBeTruthy();
     });
     const retainedBuiltIn = await findListRow("traycer-review");
-    expect(within(retainedBuiltIn).getByLabelText("Frozen")).toBeTruthy();
+    // A built-in following Traycer carries no Frozen lock icon on its row.
+    expect(within(retainedBuiltIn).queryByLabelText("Frozen")).toBeNull();
     await user.click(retainedBuiltIn);
     const followingDetail = await screen.findByRole("dialog", {
       name: "traycer-review",

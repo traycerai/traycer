@@ -733,6 +733,25 @@ export class SkillStoreShell {
     route: Exclude<SkillsRoute, "places">,
     body: Record<string, unknown>,
   ): ShellAnswer {
+    if (route === "repository/scan") {
+      const input = typeof body.input === "string" ? body.input : "";
+      return this.onRepositoryScan(input);
+    }
+    if (route === "repository/import") return this.onRepositoryImport(body);
+    if (route === "repository/check") return this.onRepositoryCheck(body);
+    if (route === "write") return this.onWrite(recordOf(body.operation));
+    if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
+    if (route === "new-skills") {
+      this.newSkillsFrozen = body.frozen === true;
+      return answered({ frozen: this.newSkillsFrozen });
+    }
+    return this.personReadAnswer(route, body);
+  }
+
+  private personReadAnswer(
+    route: "list" | "deleted" | "history" | "version" | "files" | "activity",
+    body: Record<string, unknown>,
+  ): ShellAnswer {
     switch (route) {
       case "list":
         return answered({
@@ -767,8 +786,6 @@ export class SkillStoreShell {
           })),
         });
       }
-      case "write":
-        return this.onWrite(recordOf(body.operation));
       case "activity": {
         const since = recordOf(body.since);
         const hours = since.hours;
@@ -779,17 +796,6 @@ export class SkillStoreShell {
           }),
         );
       }
-      case "seen":
-        return answered({ seenUpTo: Number(body.upTo) });
-      case "new-skills":
-        this.newSkillsFrozen = body.frozen === true;
-        return answered({ frozen: this.newSkillsFrozen });
-      case "repository/scan":
-        return this.onRepositoryScan(String(body.input ?? ""));
-      case "repository/import":
-        return this.onRepositoryImport(body);
-      case "repository/check":
-        return this.onRepositoryCheck(body);
     }
   }
 }
