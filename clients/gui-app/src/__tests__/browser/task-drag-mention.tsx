@@ -35,7 +35,6 @@ import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body
 import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { TileLayoutNode, TilePane } from "@/stores/epics/canvas/tile-tree";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -815,11 +814,6 @@ function selectTab(chatId: string): void {
     };
   });
 }
-
-// A bot made before this device first ran opens in Detailed view; the person's
-// own choice of the conversation is what makes this one a conversation.
-setCourierDetailedView(BOT_ID, false);
-setCourierDetailedView(OTHER_BOT_ID, false);
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
