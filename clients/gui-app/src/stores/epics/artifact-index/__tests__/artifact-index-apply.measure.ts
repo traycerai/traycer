@@ -47,6 +47,7 @@ function ancestorChain(): EpicIndexAncestor[] {
       kind: "spec",
       title: "Plan",
       folderName: "plan",
+      relativePath: null,
     },
     { step: "folder", path: "design", name: "design" },
     { step: "folder", path: "design/screens", name: "screens" },
@@ -56,6 +57,7 @@ function ancestorChain(): EpicIndexAncestor[] {
       kind: "canvas",
       title: "Board",
       folderName: "board",
+      relativePath: "design/screens/board",
     },
     { step: "folder", path: "assets", name: "assets" },
     {
@@ -64,6 +66,7 @@ function ancestorChain(): EpicIndexAncestor[] {
       kind: "html",
       title: "Set",
       folderName: "set",
+      relativePath: "assets/set",
     },
   ];
 }
@@ -197,7 +200,7 @@ describe("artifact index apply", () => {
         kind: "file",
         title: `File ${index}`,
         parentId: "set",
-        relativePath: `assets/${id}.txt`,
+        relativePath: `${id}.txt`,
       }).artifact;
       return {
         artifactId: id,

@@ -12,6 +12,7 @@ import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
 } from "../artifact-index-session";
+import { indexPinOf } from "../artifact-index-store";
 
 const PINNED = "artifact-pinned";
 const NEVER_PINNED = "artifact-never-pinned";
@@ -110,5 +111,50 @@ describe("ArtifactIndexSession.reanswerPin", () => {
     rig.settle();
 
     expect(pinGradesFor(rig, PINNED)).toEqual(["row"]);
+  });
+});
+
+describe("a held pin's ancestor chain", () => {
+  function planAt(relativePath: string) {
+    const parent = entryOf("plan-two", { relativePath });
+    return {
+      ...parent,
+      artifact: { ...parent.artifact, folderName: "plan-2" },
+    };
+  }
+
+  function chainOfPin(rig: Rig, id: string): readonly object[] {
+    const answer = indexPinOf(rig.session.store.getState(), id)?.answer;
+    if (answer?.state !== "live") throw new Error("the pin is not live");
+    return answer.row.ancestors;
+  }
+
+  it("holds the new relativePath of an ancestor after only its leaf changed", () => {
+    const rig = openRig();
+    rig.lane.upsert([
+      planAt("docs/plan"),
+      entryOf("kid", { parentId: "plan-two" }),
+    ]);
+    rig.session.acquirePin("kid", "row");
+    rig.settle();
+    const folderSteps = chainOfPin(rig, "kid").slice(0, 1);
+    expect(folderSteps).toEqual([
+      { step: "folder", path: "docs", name: "docs" },
+    ]);
+
+    rig.lane.upsert([planAt("docs/plan-b")]);
+    rig.settle();
+
+    expect(chainOfPin(rig, "kid")).toEqual([
+      ...folderSteps,
+      {
+        step: "artifact",
+        id: "plan-two",
+        kind: "spec",
+        title: "plan-two",
+        folderName: "plan-2",
+        relativePath: "docs/plan-b",
+      },
+    ]);
   });
 });

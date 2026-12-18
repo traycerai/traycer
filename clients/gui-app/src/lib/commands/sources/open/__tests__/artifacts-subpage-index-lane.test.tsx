@@ -157,7 +157,11 @@ describe("the Artifacts page of a task read through the index lane", () => {
       kind: "answer",
       hits: [
         hitOf(
-          entryOf("ticket-zeta", { title: "Zeta", kind: "ticket" }).artifact,
+          entryOf("ticket-zeta", {
+            title: "Zeta",
+            kind: "ticket",
+            relativePath: "notes/deep/zeta",
+          }).artifact,
           [
             {
               step: "artifact",
@@ -165,6 +169,7 @@ describe("the Artifacts page of a task read through the index lane", () => {
               kind: parent.kind,
               title: parent.title,
               folderName: parent.id,
+              relativePath: null,
             },
             {
               step: "artifact",
@@ -172,7 +177,9 @@ describe("the Artifacts page of a task read through the index lane", () => {
               kind: untitled.kind,
               title: "",
               folderName: untitled.id,
+              relativePath: null,
             },
+            { step: "folder", path: "notes", name: "notes" },
             { step: "folder", path: "notes/deep", name: "deep" },
           ],
         ),
@@ -186,7 +193,7 @@ describe("the Artifacts page of a task read through the index lane", () => {
     await settle(0);
 
     expect(labels(view.result.current)).toEqual([
-      "Parent spec / Untitled spec / deep / Zeta",
+      "Parent spec / Untitled spec / notes / deep / Zeta",
       "Alpha",
     ]);
   });

@@ -272,6 +272,7 @@ class IndexView {
         kind: parent.artifact.kind,
         title: parent.artifact.title,
         folderName: parent.artifact.folderName,
+        relativePath: parent.artifact.relativePath,
       });
     }
     return chain;

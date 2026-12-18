@@ -8,6 +8,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  EpicIndexAncestor,
   EpicIndexLevelKey,
   EpicIndexLevelRow,
 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -219,6 +220,102 @@ describe("effective parent (epicIndexLevelKeySchema): a loop of live artifacts",
           )
         : [];
     expect(positions).toEqual(["root", "a", "b"]);
+  });
+});
+
+describe("a pin's ancestor artifact steps (epicIndexAncestorSchema)", () => {
+  function folderLayout(
+    entry: FakeIndexEntry,
+    folderName: string,
+  ): FakeIndexEntry {
+    return {
+      ...entry,
+      artifact: { ...entry.artifact, folderName, layout: "folder" },
+    };
+  }
+
+  function chainOf(r: Rig, artifactId: string): readonly EpicIndexAncestor[] {
+    const answer = r
+      .eventsOfKind("pin-answer")
+      .filter((event) => event.artifactId === artifactId)
+      .at(-1)?.answer;
+    if (answer?.state !== "live") throw new Error("the pin was not live");
+    return answer.row.ancestors;
+  }
+
+  function plan2(relativePath: string): FakeIndexEntry {
+    return folderLayout(entryOf("P2", { relativePath }), "plan-2");
+  }
+
+  it("carries each ancestor's own relativePath beside a folderName that differs from it", () => {
+    const r = rig([
+      folderLayout(entryOf("decoy", { relativePath: "docs/plan-2" }), "decoy"),
+      plan2("docs/plan"),
+      entryOf("C", { parentId: "P2" }),
+    ]);
+
+    r.adapter.pin([
+      { artifactId: "decoy", grade: "row" },
+      { artifactId: "C", grade: "row" },
+    ]);
+
+    const decoy = r
+      .eventsOfKind("pin-answer")
+      .find((event) => event.artifactId === "decoy")?.answer;
+    expect(
+      decoy?.state === "live" ? decoy.row.artifact.relativePath : null,
+    ).toBe("docs/plan-2");
+    expect(chainOf(r, "C")).toEqual([
+      { step: "folder", path: "docs", name: "docs" },
+      {
+        step: "artifact",
+        id: "P2",
+        kind: "spec",
+        title: "P2",
+        folderName: "plan-2",
+        relativePath: "docs/plan",
+      },
+    ]);
+  });
+
+  it("carries null for an ancestor that has no relativePath", () => {
+    const r = rig([entryOf("P", {}), entryOf("C", { parentId: "P" })]);
+
+    r.adapter.pin([{ artifactId: "C", grade: "row" }]);
+
+    expect(chainOf(r, "C")).toEqual([
+      {
+        step: "artifact",
+        id: "P",
+        kind: "spec",
+        title: "P",
+        folderName: "P",
+        relativePath: null,
+      },
+    ]);
+  });
+
+  it("answers a held pin again when only an ancestor's relativePath leaf changes", () => {
+    const r = rig([plan2("docs/plan"), entryOf("C", { parentId: "P2" })]);
+    r.adapter.pin([{ artifactId: "C", grade: "row" }]);
+    const before = chainOf(r, "C");
+    const answersBefore = r.eventsOfKind("pin-answer").length;
+
+    r.lane.upsert([plan2("docs/plan-b")]);
+
+    expect(r.eventsOfKind("pin-answer").length).toBeGreaterThan(answersBefore);
+    const after = chainOf(r, "C");
+    expect(after.filter((step) => step.step === "folder")).toEqual(
+      before.filter((step) => step.step === "folder"),
+    );
+    expect(after.at(-1)).toEqual({
+      step: "artifact",
+      id: "P2",
+      kind: "spec",
+      title: "P2",
+      folderName: "plan-2",
+      relativePath: "docs/plan-b",
+    });
   });
 });
 
