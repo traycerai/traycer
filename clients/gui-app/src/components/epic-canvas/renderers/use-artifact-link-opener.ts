@@ -573,12 +573,15 @@ function useArtifactTreeLinkOpener(args: {
         return;
       }
       const { folder } = source;
+      const indexPathSource = chatDeps.indexPathSource ?? null;
+      // An opener kept from a folder the artifact has left could never open
+      // its own click, so it must not retire a newer one either.
+      if (indexPathSource !== null && !source.isCurrent()) return;
       if (folder.kind === "pending") {
         supersedePending();
         toast("Folder links are still loading");
         return;
       }
-      const indexPathSource = chatDeps.indexPathSource ?? null;
       if (indexPathSource !== null) {
         void resolveAndOpenIndexedRelativeHref(
           { ...chatDeps, indexPathSource },

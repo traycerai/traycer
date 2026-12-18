@@ -1131,6 +1131,46 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       expect(openedNode()).toMatchObject({ id: "child-spec" });
     });
 
+    it("lets an opener kept from the folder the source has left do nothing, so a newer click still opens", async () => {
+      rig.lane.upsert([
+        folderEntry("parent"),
+        folderEntry("parent2"),
+        sourceUnder("parent"),
+      ]);
+      answerWith(artifactAt("child-spec"));
+      await mountView(FIRST_VIEW);
+      const kept = opener.open;
+      if (kept === null) throw new Error("the opener never rendered");
+
+      act(() => rig.lane.upsert([sourceUnder("parent2")]));
+      await sourceMovedTo(taskSession(), "parent2", SOURCE_ID);
+      const held = rig.questions.holdNext("resolvePaths");
+      click();
+      await requestsSeen(1);
+      const probesBefore = [...spies.probes.calls];
+
+      kept(LINK, CLICK);
+
+      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.probes.calls).toEqual(probesBefore);
+
+      held.release({
+        kind: "answer",
+        paths: [
+          {
+            path: "parent2/docs/self-folder/child",
+            resolved: artifactAt("child-spec"),
+          },
+        ],
+      });
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "child-spec" });
+      expect(rig.questions.allRequests()).toHaveLength(1);
+    });
+
     it("opens nothing from the held answer once another index session holds the source, and says folder links are loading while its pin is unanswered", async () => {
       const { held, view } = await clickAndHold();
       replacement.session = indexSessionOnLane(
