@@ -193,6 +193,7 @@ function writesOf(
       ]),
     ),
     pinnedRows,
+    confirmed: new Map(),
     childDeltas: new Map(),
   };
 }

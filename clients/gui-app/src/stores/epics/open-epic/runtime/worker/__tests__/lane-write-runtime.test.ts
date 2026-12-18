@@ -1169,6 +1169,47 @@ describe("a lane write in the real runtime", () => {
           rig.handle.dispose();
         }
       });
+
+      it("sends a carried write behind a delete that never went out and was abandoned, when its confirmed cascade names nothing of the write", async () => {
+        const { rig, held } = await openPoolWithHeld();
+        try {
+          const witness = {
+            kind: "delete-artifact",
+            taskId: TASK_ID,
+            artifact: { id: "parent", kind: "spec", createdAt: 1 },
+            parentId: null,
+            descendants: [],
+          } as const;
+          await prepareRows(rig, [
+            rowAs(
+              "delete-elsewhere",
+              {
+                kind: "delete-artifact",
+                artifactId: "parent",
+                confirmedWitness: witness,
+              },
+              witness,
+              null,
+            ),
+            rowAs(
+              "behind-it",
+              renameIntent("artifact", "New", OTHER),
+              LANE_PROOF,
+              EPOCH,
+            ),
+          ]);
+          await activate(rig, activation(["behind-it"]));
+
+          await vi.waitFor(() => {
+            expect(held.map(({ commandId }) => commandId)).toEqual([
+              "behind-it",
+            ]);
+          });
+          expect(commandOf(rig, "delete-elsewhere").state).toBe("abandoned");
+        } finally {
+          rig.handle.dispose();
+        }
+      });
     });
 
     describe("what a fenced session exports for an unsent lane write behind a committed one of its field", () => {

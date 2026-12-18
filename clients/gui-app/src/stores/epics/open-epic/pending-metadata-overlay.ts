@@ -249,10 +249,16 @@ export interface ResolvedPendingChain {
  * - NOT anchored, in either state → the host moved on its own: row wins AND
  *   the chain dies (see {@link ResolvedPendingChain.dead} for why death is
  *   terminal even mid-flight).
+ *
+ * `confirmed` holds values that writes committed before the chain began set
+ * on the field, which the chain's own baseline does not show (a write carried
+ * from a replaced session): each anchors the chain as its baseline does, in
+ * both states.
  */
 function resolvePendingChain(
   authoritative: PendingMetadataValue,
   chain: readonly PendingMetadataMutation[],
+  confirmed: readonly PendingMetadataValue[],
 ): ResolvedPendingChain {
   if (chain.length === 0) {
     return {
@@ -263,13 +269,14 @@ function resolvePendingChain(
     };
   }
   const baseline = chain[0].baseline;
+  const beforeChain =
+    authoritative === baseline || confirmed.includes(authoritative);
   const pending = chain.filter((mutation) => !mutation.landed);
   const landedTargets = chain
     .filter((mutation) => mutation.landed)
     .map(mutationTarget);
   if (pending.length > 0) {
-    const anchored =
-      authoritative === baseline || landedTargets.includes(authoritative);
+    const anchored = beforeChain || landedTargets.includes(authoritative);
     if (!anchored) {
       return {
         value: authoritative,
@@ -303,7 +310,7 @@ function resolvePendingChain(
       deadReason: "echo",
     };
   }
-  if (authoritative === baseline) {
+  if (beforeChain) {
     return {
       value: lastLanded,
       changed: true,
@@ -334,19 +341,34 @@ function chainFor(
   return chain;
 }
 
+/** Writes a reader draws, with what each one's chain anchors on. */
+export interface PendingFieldWrites {
+  readonly overlay: PendingMetadataOverlay;
+  /**
+   * By write, the values its field may show from writes committed before it
+   * that its baseline does not show. See {@link resolvePendingChain}.
+   */
+  readonly confirmed: ReadonlyMap<string, readonly PendingMetadataValue[]>;
+}
+
 /**
- * What one field of `nodeId` shows under `overlay`, judged against the value
+ * What one field of `nodeId` shows under `writes`, judged against the value
  * one source holds for it: the chain rule of {@link resolvePendingChain}. A
  * reader holding the field in several sources (a pin, a level row) judges
  * each on its own.
  */
 export function resolvePendingField(
-  overlay: PendingMetadataOverlay,
+  writes: PendingFieldWrites,
   kind: Exclude<PendingMetadataMutation["kind"], "epic-title">,
   nodeId: string,
   authoritative: PendingMetadataValue,
 ): ResolvedPendingChain {
-  return resolvePendingChain(authoritative, chainFor(overlay, kind, nodeId));
+  const chain = chainFor(writes.overlay, kind, nodeId);
+  return resolvePendingChain(
+    authoritative,
+    chain,
+    chain.flatMap((mutation) => writes.confirmed.get(mutation.requestId) ?? []),
+  );
 }
 
 /** Node ids carrying at least one RETAINED mutation of the given kind -
@@ -407,10 +429,12 @@ function applyPendingOverlayToSlice<Row extends OverlayPatchableRow>(
     const title = resolvePendingChain(
       row.title,
       chainFor(overlay, "rename", id),
+      [],
     );
     const parent = resolvePendingChain(
       row.parentId,
       chainFor(overlay, "reparent", id),
+      [],
     );
     if (!title.changed && !parent.changed) continue;
     byId ??= { ...slice.byId };
@@ -445,6 +469,7 @@ function applyPendingStatusOverrides(
     const status = resolvePendingChain(
       row.status,
       chainFor(overlay, "status", id),
+      [],
     );
     if (
       !status.changed ||
@@ -473,6 +498,7 @@ function pendingArtifactRemovals(
     const deletion = resolvePendingChain(
       present,
       chainFor(overlay, "delete", id),
+      [],
     );
     if (deletion.value === false) removed.add(id);
   }
@@ -532,6 +558,7 @@ export function applyPendingOverlayToEpicHeader(
   const resolved = resolvePendingChain(
     epic.title,
     chainFor(overlay, "epic-title", null),
+    [],
   );
   if (!resolved.changed || typeof resolved.value !== "string") return epic;
   return { ...epic, title: resolved.value };
@@ -656,7 +683,7 @@ export function collectDeadPendingMutationOutcomes(
       "union",
     );
     const resolved = authoritative.found
-      ? resolvePendingChain(authoritative.value, chain)
+      ? resolvePendingChain(authoritative.value, chain, [])
       : null;
     // A vanished node is dead the same way a caught-up one is: there is no
     // row left for the patch to apply to, and no RPC outcome still owed.

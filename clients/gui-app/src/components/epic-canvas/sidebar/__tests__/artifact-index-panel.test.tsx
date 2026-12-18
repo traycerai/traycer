@@ -439,6 +439,7 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
+            confirmed: new Map(),
             childDeltas: new Map(),
           },
         });
@@ -544,6 +545,7 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
+            confirmed: new Map(),
             childDeltas: new Map(),
           },
         });
@@ -648,6 +650,7 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
+            confirmed: new Map(),
             childDeltas: new Map(),
           },
         });
@@ -762,6 +765,7 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
+            confirmed: new Map(),
             childDeltas: new Map(),
           },
         });
@@ -883,6 +887,7 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
+            confirmed: new Map(),
             childDeltas: new Map(),
           },
         });

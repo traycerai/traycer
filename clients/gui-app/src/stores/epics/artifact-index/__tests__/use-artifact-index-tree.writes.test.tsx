@@ -96,6 +96,7 @@ function openTask(): {
           ],
         ]),
         pinnedRows: new Map([["m1", view.row]]),
+        confirmed: new Map(),
         childDeltas: new Map(),
       };
     },

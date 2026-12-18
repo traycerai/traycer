@@ -28,6 +28,7 @@ import {
   EMPTY_PENDING_OVERLAY,
   mutationNodeId,
   resolvePendingField,
+  type PendingFieldWrites,
   type PendingMetadataMutation,
   type PendingMetadataOverlay,
 } from "@/stores/epics/open-epic/pending-metadata-overlay";
@@ -39,7 +40,7 @@ import {
 } from "./artifact-index-store";
 
 /** The writes a reader draws: rename, status and reparent, on the lane. */
-export interface IndexWrites {
+export interface IndexWrites extends PendingFieldWrites {
   /** Each write's target and the value it was stamped against, in stamp order. */
   readonly overlay: PendingMetadataOverlay;
   /**
@@ -62,6 +63,7 @@ export interface IndexWrites {
 
 export const NO_INDEX_WRITES: IndexWrites = {
   overlay: EMPTY_PENDING_OVERLAY,
+  confirmed: new Map(),
   identities: new Map(),
   pinnedRows: new Map(),
   childDeltas: new Map(),
@@ -107,10 +109,10 @@ function asTicketStatus(value: unknown): TicketStatus | null {
 }
 
 /** The writes `artifact` draws: those of its id made on it. */
-function overlayOn(
+function writesOn(
   artifact: EpicIndexArtifact,
   writes: IndexWrites,
-): PendingMetadataOverlay {
+): PendingFieldWrites {
   const drawsOn = ([requestId, mutation]: [
     string,
     PendingMetadataMutation,
@@ -125,9 +127,14 @@ function overlayOn(
   };
   // Run for every drawn row: a new overlay only where a write is left out.
   for (const entry of writes.overlay) {
-    if (!drawsOn(entry)) return new Map([...writes.overlay].filter(drawsOn));
+    if (!drawsOn(entry)) {
+      return {
+        overlay: new Map([...writes.overlay].filter(drawsOn)),
+        confirmed: writes.confirmed,
+      };
+    }
   }
-  return writes.overlay;
+  return writes;
 }
 
 /** `artifact` with the title, status and parent the writes draw for it. */
@@ -136,10 +143,10 @@ export function drawnIndexArtifact(
   writes: IndexWrites,
 ): EpicIndexArtifact {
   if (writes.overlay.size === 0) return artifact;
-  const overlay = overlayOn(artifact, writes);
+  const drawsOn = writesOn(artifact, writes);
   let drawn = artifact;
   const title = resolvePendingField(
-    overlay,
+    drawsOn,
     "rename",
     artifact.id,
     artifact.title,
@@ -148,7 +155,7 @@ export function drawnIndexArtifact(
     drawn = { ...drawn, title: title.value };
   }
   const parent = resolvePendingField(
-    overlay,
+    drawsOn,
     "reparent",
     artifact.id,
     artifact.parentId,
@@ -161,7 +168,7 @@ export function drawnIndexArtifact(
   }
   if (drawn.kind === "ticket" || drawn.kind === "story") {
     const resolved = resolvePendingField(
-      overlay,
+      drawsOn,
       "status",
       artifact.id,
       drawn.status,
@@ -239,13 +246,13 @@ function isUnansweredTarget(
 function movedParent(
   artifactId: string,
   pinned: EpicIndexPinnedRow,
-  overlay: PendingMetadataOverlay,
+  drawsOn: PendingFieldWrites,
 ): string | null | undefined {
   const shown = pinned.artifact.parentId;
-  const resolved = resolvePendingField(overlay, "reparent", artifactId, shown);
+  const resolved = resolvePendingField(drawsOn, "reparent", artifactId, shown);
   if (resolved.dead) {
     return resolved.deadReason === "echo" ||
-      isUnansweredTarget(overlay, artifactId, shown)
+      isUnansweredTarget(drawsOn.overlay, artifactId, shown)
       ? shown
       : undefined;
   }
@@ -311,7 +318,7 @@ function hiddenOffsets(
     range.rows.forEach((row, index) => {
       if (row.row !== "artifact") return;
       const parent = resolvePendingField(
-        overlayOn(row.artifact, writes),
+        writesOn(row.artifact, writes),
         "reparent",
         row.artifact.id,
         row.artifact.parentId,
@@ -359,11 +366,7 @@ function insertedRows(
   for (const id of reparentedIds(writes.overlay)) {
     const pinned = writes.pinnedRows.get(id);
     if (pinned === undefined || listed.has(id)) continue;
-    const parentId = movedParent(
-      id,
-      pinned,
-      overlayOn(pinned.artifact, writes),
-    );
+    const parentId = movedParent(id, pinned, writesOn(pinned.artifact, writes));
     if (parentId === undefined) continue;
     const position = listedPosition(parentId, pinned.artifact.relativePath);
     if (!samePosition(position, level.key.position)) continue;

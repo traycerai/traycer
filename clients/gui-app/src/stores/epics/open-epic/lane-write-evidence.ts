@@ -534,13 +534,15 @@ export function createLaneWriteEvidence(
 
   /**
    * Each carried write's verdict, judged once in queue order, so each write
-   * reads its predecessors' verdicts rather than judging them again.
+   * reads its predecessors' verdicts rather than judging them again: up to
+   * and including `through`, or every one for `null`.
    */
-  function carriedProofs(): Map<string, CarriedProof> {
+  function carriedVerdicts(through: string | null): Map<string, CarriedProof> {
     const verdicts = new Map<string, CarriedProof>();
-    carried.forEach((write, index) => {
+    for (const [index, write] of carried.entries()) {
       verdicts.set(write.commandId, judgeCarried(index, verdicts));
-    });
+      if (write.commandId === through) break;
+    }
     return verdicts;
   }
 
@@ -638,7 +640,8 @@ export function createLaneWriteEvidence(
    * its own enqueue baseline, the targets earlier writes of the field had
    * committed before it was carried here, and each earlier carried write's of
    * the same field on the same artifact, with that write's target once it
-   * went out.
+   * went out. An earlier write's committed targets came before the later one
+   * too.
    */
   function carriedAnchors(index: number): (string | number | null)[] {
     const write = carried[index];
@@ -653,7 +656,7 @@ export function createLaneWriteEvidence(
       ) {
         continue;
       }
-      anchors.push(earlier.baseline);
+      anchors.push(earlier.baseline, ...earlier.confirmed);
       const command = commandsById.get(earlier.commandId);
       if (
         carriedEnds.get(earlier.commandId) === "committed" ||
@@ -1003,7 +1006,7 @@ export function createLaneWriteEvidence(
       flush();
       return true;
     },
-    carriedProofs,
+    carriedProofs: () => carriedVerdicts(null),
     followCommands(commands) {
       commandsById = new Map(
         commands.map((command) => [command.commandId, command]),
@@ -1020,7 +1023,8 @@ export function createLaneWriteEvidence(
       if (
         disposed ||
         (hold?.carried === true
-          ? bound === null || carriedProofs().get(commandId) !== "proven"
+          ? bound === null ||
+            carriedVerdicts(commandId).get(commandId) !== "proven"
           : !passesLastCheck(intent, lane))
       ) {
         return false;

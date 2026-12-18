@@ -432,13 +432,17 @@ describe("a carried write behind one that committed before it was carried", () =
     rig.overlay.followCommands([command("c2", two, "pending", "sending")]);
     rig.settle();
 
-    // The confirmed value is drawn as the chain's anchor, ahead of the write.
-    expect(rig.overlay.writes().overlay.size).toBe(2);
+    // The confirmed value is a baseline of the chain, published beside the write.
+    expect(rig.overlay.writes().overlay.size).toBe(1);
+    expect(rig.overlay.writes().confirmed.get("c2")).toEqual(["One"]);
+    expect(drawnTitle(rig, "One")).toBe("Two");
+
+    // The ACK arrives before the pin echoes: the row still shows the confirmed value.
+    rig.overlay.followCommands([committed(two, "c2")]);
+    rig.settle();
     expect(drawnTitle(rig, "One")).toBe("Two");
 
     rig.lane.upsert([entryOf(ARTIFACT, { title: "Two" })]);
-    rig.settle();
-    rig.overlay.followCommands([committed(two, "c2")]);
     rig.settle();
     expect(drawnTitle(rig, "Two")).toBe("Two");
 
@@ -482,8 +486,9 @@ function carriedMove(
 }
 
 describe("the proof of a queue of carried writes", () => {
-  function carriedRenames(rig: Rig, count: number): void {
+  function carriedRenames(rig: Rig, count: number): LaneWriteIntent[] {
     const identity = { kind: "spec", createdAt: 1 } as const;
+    const intents: LaneWriteIntent[] = [];
     for (let index = 0; index < count; index += 1) {
       const intent: LaneWriteIntent = {
         ...renameTo(`t${String(index)}`),
@@ -498,7 +503,9 @@ describe("the proof of a queue of carried writes", () => {
       expect(
         rig.overlay.adopt(`c${String(index)}`, intent, rig.authority(), []),
       ).toBe(true);
+      intents.push(intent);
     }
+    return intents;
   }
 
   it("judges each write once, so the reads of one pass grow with the queue and not with its depth", () => {
@@ -514,6 +521,50 @@ describe("the proof of a queue of carried writes", () => {
       true,
     );
     expect(rig.holds.reads).toBeLessThanOrEqual(2 * 19 * 2);
+  });
+
+  it("proves a write behind one whose confirmed value the pin shows, though its own proof lists none", () => {
+    const identity = { kind: "spec", createdAt: 1 } as const;
+    const renameFrom = (title: string): LaneWriteIntent => ({
+      ...renameTo(title),
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-before",
+        baseline: { identity, value: "Old" },
+        identity,
+        destinationChain: null,
+      },
+    });
+    // Old -> One committed elsewhere; Two carries ["One"], Three was queued on top of it and lists none.
+    const rig = openRig([entryOf(ARTIFACT, { title: "One" })]);
+    rig.pin(ARTIFACT);
+    expect(
+      rig.overlay.adopt("two", renameFrom("Two"), rig.authority(), ["One"]),
+    ).toBe(true);
+    expect(
+      rig.overlay.adopt("three", renameFrom("Three"), rig.authority(), []),
+    ).toBe(true);
+
+    expect(Object.fromEntries(rig.overlay.carriedProofs())).toEqual({
+      two: "proven",
+      three: "proven",
+    });
+  });
+
+  it("judges only the head when the head is sent, however long the carried suffix is", () => {
+    const readsOfOneSend = (count: number): number => {
+      const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+      rig.pin(ARTIFACT);
+      const [head] = carriedRenames(rig, count);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.holds.reads = 0;
+      const { lane } = head;
+      if (lane === undefined) throw new Error("no lane evidence");
+      expect(rig.overlay.dispatch("c0", 1, head, lane)).toBe(true);
+      return rig.holds.reads;
+    };
+
+    expect(readsOfOneSend(19)).toBe(readsOfOneSend(2));
   });
 
   describe("a move behind another move of its artifact", () => {
@@ -613,6 +664,16 @@ describe("the rows drawn with a carried write behind one that committed", () => 
     const move = carriedMove("q", "old", null);
     expect(rig.overlay.adopt("c2", move, rig.authority(), ["p"])).toBe(true);
     rig.overlay.followCommands([command("c2", move, "pending", "sending")]);
+    rig.settle();
+
+    expect(outline(layoutOf(rig))).toEqual(["p", "q", `  ${ARTIFACT}`]);
+    expect(Object.fromEntries(rig.overlay.writes().childDeltas)).toEqual({
+      p: -1,
+      q: 1,
+    });
+
+    // The ACK arrives with the pin still under the confirmed parent.
+    rig.overlay.followCommands([committed(move, "c2")]);
     rig.settle();
 
     expect(outline(layoutOf(rig))).toEqual(["p", "q", `  ${ARTIFACT}`]);
