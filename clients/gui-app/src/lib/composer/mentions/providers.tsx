@@ -863,7 +863,7 @@ class EpicMentionProvider extends ComposerMentionProvider {
 
 /**
  * The **Bots** category: the open Task's bots, named and ordered as its Bots
- * tab lists them, the composer's own bot left out. A bot is a chat of the
+ * tab lists them, the composer's own chat left out. A bot is a chat of the
  * Task, so a row inserts the same chat mention a Workers row does. No
  * category while there is no bot to offer.
  */
