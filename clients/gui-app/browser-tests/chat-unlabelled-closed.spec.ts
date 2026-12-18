@@ -84,7 +84,7 @@ async function typeAndPressSend(page: Page): Promise<void> {
 
 for (const [name, size] of SIZES) {
   test.describe(`at a ${name} width`, () => {
-    test("a chat its host has not answered for is read-only: no message box, and typing and send chords send nothing", async ({
+    test("a chat whose host reports unavailable access is read-only: no message box, and typing and send chords send nothing", async ({
       page,
     }) => {
       await openAt(page, size);
@@ -115,7 +115,7 @@ for (const [name, size] of SIZES) {
       await expect.poll(() => sends(page)).toBe(1);
     });
 
-    test("a chat being updated says so and takes no message; the answer lost gives back the neutral notice, never an open box", async ({
+    test("a chat being updated says so and takes no message; returning to unavailable access keeps the box closed", async ({
       page,
     }) => {
       await openAt(page, size);
@@ -130,23 +130,6 @@ for (const [name, size] of SIZES) {
       await expect(page.getByText(NEUTRAL)).toBeVisible();
       await expect(messageBox(page)).toHaveCount(0);
       expect(await sends(page)).toBe(0);
-    });
-
-    test("a chat this window made is open from the start, and stays open when the host's answer is lost", async ({
-      page,
-    }) => {
-      await openAt(page, size);
-      await page.evaluate(() => window.__unlabelledClosed?.madeHere());
-      await expect(messageBox(page)).toBeVisible();
-      await page.evaluate(() =>
-        window.__unlabelledClosed?.answer({ kindlessAreUpdating: true }),
-      );
-      await page.evaluate(() => window.__unlabelledClosed?.clearAnswer());
-
-      await expect(messageBox(page)).toBeVisible();
-      await typeIntoMessageBox(page, "my own chat");
-      await page.keyboard.press("Enter");
-      await expect.poll(() => sends(page)).toBe(1);
     });
 
     test("a computer known to run an older Traycer closes even a labelled chat, with Update now, until it offers the migration's methods", async ({

@@ -6463,10 +6463,10 @@ function useChatTileSessionViewModel(
     accessVerdict.kind === "pending";
   const restingViewer =
     isAtRest &&
+    accessVerdict.kind === "pending" &&
     state.snapshotLoaded &&
-    !inputClosed &&
-    profile !== null &&
-    !canParkCreatorMessage;
+    profile !== null;
+  const sandboxesReadOnly = !ownerMayControlChat(accessVerdict);
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
@@ -6474,7 +6474,7 @@ function useChatTileSessionViewModel(
       isCopy: isCopy || isPoolAtRest,
       isViewer:
         (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage,
-      sandboxesReadOnly: !accessFlags.isOwner,
+      sandboxesReadOnly,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
       messageInput: !inputClosed,
@@ -6486,9 +6486,9 @@ function useChatTileSessionViewModel(
     [
       isCopy,
       isPoolAtRest,
-      accessFlags.isOwner,
       accessFlags.isViewer,
       restingViewer,
+      sandboxesReadOnly,
       canParkCreatorMessage,
       canAct,
       props.ownerHostId,

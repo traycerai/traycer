@@ -10607,9 +10607,8 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
-      // While the resting sandbox's stream is reconnecting, access is pending
-      // (invalidated on disconnect), so sandbox lifecycle menus fail closed to
-      // usage-only until a live open snapshot confirms ownership.
+      // While the sandbox rests its stream stays reconnecting with a pending
+      // access verdict, so sandbox lifecycle menus fail closed to usage-only.
       const offered = ["View usage for box-made"];
       await expandDockSandboxes();
       await waitFor(() => {
@@ -10793,6 +10792,20 @@ describe("<ChatTile />", () => {
     ).toBeDefined();
     fireEvent.keyDown(document, { key: "Escape" });
     await listAnswers(listed);
+    await waitFor(() => expectOffered(suspendFailed));
+
+    // An acting owner on a refused(agent) chat keeps sandbox lifecycle menus.
+    act(() => {
+      chatHarness.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "agent" },
+        accessVerdict: { kind: "refused", code: "agent" },
+        publication: { kind: "published" },
+      });
+    });
     await waitFor(() => expectOffered(suspendFailed));
 
     // The confirmation open and the failure showing, the access turns viewer.

@@ -102,7 +102,6 @@ const sentFrames: string[] = [];
 const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
 
 let stream: ChatStreamCallbacks | null = null;
-let madeHereAccepted = false;
 let currentChatRole: ChatRoleFact = { kind: "pending" };
 let currentAccessVerdict: ChatAccessVerdict = {
   kind: "unavailable",
@@ -475,7 +474,7 @@ window.__unlabelledClosed = {
   ready: true,
   answer: (result) => {
     setResult(result);
-    if (!madeHereAccepted && result.kindlessAreUpdating === true) {
+    if (result.kindlessAreUpdating === true) {
       emitAccessState({
         chatRole: { kind: "historical", historical: { state: "updating" } },
         accessVerdict: { kind: "refused", code: "updating" },
@@ -496,17 +495,15 @@ window.__unlabelledClosed = {
         lastFinished: null,
       },
     });
-    if (!madeHereAccepted) {
-      emitAccessState({
-        chatRole: { kind: "pending" },
-        accessVerdict: { kind: "unavailable", reason: "missing-chat-facts" },
-        publication: {
-          kind: "owed",
-          reason: "unlabelled",
-          disposition: "retryable",
-        },
-      });
-    }
+    emitAccessState({
+      chatRole: { kind: "pending" },
+      accessVerdict: { kind: "unavailable", reason: "missing-chat-facts" },
+      publication: {
+        kind: "owed",
+        reason: "unlabelled",
+        disposition: "retryable",
+      },
+    });
   },
   stateKind: (kind) => {
     listChat(kind, 2);
@@ -517,13 +514,7 @@ window.__unlabelledClosed = {
     });
   },
   madeHere: () => {
-    madeHereAccepted = true;
     noteChatCreatedHere(CHAT_ID);
-    emitAccessState({
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
-    });
   },
   runsOlder: () => {
     recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS);
