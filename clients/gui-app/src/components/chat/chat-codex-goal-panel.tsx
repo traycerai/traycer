@@ -73,12 +73,11 @@ export function ChatCodexGoalPanel(props: {
 
   const submitEdit = () => {
     if (!saveReady) return;
-    send(
-      { kind: "set", objective: trimmedDraft, tokenBudget: goal.tokenBudget },
-      () => {
-        setDraft(null);
-      },
-    );
+    // On a goal that exists, `set` changes the objective only: its status
+    // and, with a null budget, its budget stay as they are.
+    send({ kind: "set", objective: trimmedDraft, tokenBudget: null }, () => {
+      setDraft(null);
+    });
   };
 
   let controls: ReactNode = null;
