@@ -635,26 +635,47 @@ interface SkillMenuItemTooltip {
   readonly onTooltipOpenChange: (open: boolean) => void;
 }
 
-/**
- * The ⋯ menu: Reset and Remove. While a change waits, each stays in it,
- * drawn off and saying why (`SkillMenuItem`). The menu holds which one's
- * tooltip is open, so opening one, by pointer or by keyboard, closes the
- * other: a tooltip opened from outside Radix never tells its siblings to
- * close, as one Radix opens does.
- */
-function SkillDialogMenu(props: {
+interface SkillDialogMenuProps {
   readonly canRemove: boolean;
   readonly waiting: boolean;
   readonly disabled: boolean;
   readonly onReset: (() => void) | null;
   readonly onRemove: () => void;
-}): ReactNode {
+}
+
+/** The ⋯ menu: Reset and Remove. */
+function SkillDialogMenu(props: SkillDialogMenuProps): ReactNode {
+  if (!props.canRemove && props.onReset === null) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="muted" size="icon-sm" aria-label="More">
+          <MoreHorizontal />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <SkillDialogMenuItems {...props} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * The ⋯ menu's items. While a change waits, each stays in it, drawn off and
+ * saying why (`SkillMenuItem`). They hold which one's tooltip is open, so
+ * opening one, by pointer or by keyboard, closes the other: a tooltip opened
+ * from outside Radix never tells its siblings to close, as one Radix opens
+ * does. That state lives inside the menu's content so it goes with it
+ * whenever the menu closes or its pane hides it: Radix does not report a
+ * controlled tooltip closed as it unmounts, so state kept above the content
+ * would reopen the menu with a tooltip nothing pointed at.
+ */
+function SkillDialogMenuItems(props: SkillDialogMenuProps): ReactNode {
   const [openTooltip, setOpenTooltip] = useState<SkillMenuItemId | null>(
     null,
   );
   // A tooltip that went with the wait is not left open for the next one.
   if (!props.waiting && openTooltip !== null) setOpenTooltip(null);
-  if (!props.canRemove && props.onReset === null) return null;
   const tooltipOf = (id: SkillMenuItemId): SkillMenuItemTooltip => ({
     tooltipOpen: openTooltip === id,
     onTooltipOpenChange: (open: boolean) =>
@@ -664,37 +685,30 @@ function SkillDialogMenu(props: {
       }),
   });
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="muted" size="icon-sm" aria-label="More">
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {props.onReset === null ? null : (
-          <SkillMenuItem
-            variant="default"
-            waiting={props.waiting}
-            disabled={props.disabled}
-            {...tooltipOf("reset")}
-            onSelect={props.onReset}
-          >
-            {RESET_TO_TRAYCERS}
-          </SkillMenuItem>
-        )}
-        {props.canRemove ? (
-          <SkillMenuItem
-            variant="destructive"
-            waiting={props.waiting}
-            disabled={props.disabled}
-            {...tooltipOf("remove")}
-            onSelect={props.onRemove}
-          >
-            Remove
-          </SkillMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      {props.onReset === null ? null : (
+        <SkillMenuItem
+          variant="default"
+          waiting={props.waiting}
+          disabled={props.disabled}
+          {...tooltipOf("reset")}
+          onSelect={props.onReset}
+        >
+          {RESET_TO_TRAYCERS}
+        </SkillMenuItem>
+      )}
+      {props.canRemove ? (
+        <SkillMenuItem
+          variant="destructive"
+          waiting={props.waiting}
+          disabled={props.disabled}
+          {...tooltipOf("remove")}
+          onSelect={props.onRemove}
+        >
+          Remove
+        </SkillMenuItem>
+      ) : null}
+    </>
   );
 }
 
