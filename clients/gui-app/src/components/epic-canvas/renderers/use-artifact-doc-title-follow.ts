@@ -330,6 +330,12 @@ export function useArtifactDocTitleFollow(params: {
     const activeEditor = editor;
     const scope: FollowScope = { epicId, artifactId };
     let lastDocTitle = leadingDocTitle(editor);
+    /**
+     * The heading the document showed after the last edit, whether or not
+     * it was judged: what a heading deferred unjudged is judged on. Apart
+     * from `lastDocTitle`, which a deferral leaves where it was.
+     */
+    let docHeading = lastDocTitle;
     const owed = owedAtStart(carriedFollow.current, scope, lastDocTitle);
     carriedFollow.current = null;
     const defaultTitle = DEFAULT_EPIC_NODE_NAMES[nodeType];
@@ -344,13 +350,16 @@ export function useArtifactDocTitleFollow(params: {
     let acceptedTitle = owed.acceptedTitle;
     let persistTimer: number | null = null;
     let deferredHeading = owed.deferredHeading;
+    /** Whether this run's own rename is settling. */
+    let settling = false;
     /**
-     * This run's own rename while it settles: the title the artifact read
-     * when it was sent, and the title sent. Until it settles, the artifact
-     * may show either.
+     * The titles the artifact may show for this run's own rename while it
+     * settles: the one it read when the rename was sent, and the one sent.
+     * `null` once it settles, or once the artifact was seen with another
+     * title, which breaks the follow as any explicit rename does: later
+     * edits are judged as usual.
      */
-    let settlingRename: { readonly from: string; readonly to: string } | null =
-      null;
+    let ownTitles: { readonly from: string; readonly to: string } | null = null;
     let disposed = false;
     const key = writeFieldKey("rename", artifactId);
     const busy = () => readWriteFieldBusy(handle, "rename", artifactId);
@@ -386,9 +395,11 @@ export function useArtifactDocTitleFollow(params: {
     function persist(title: string, from: string): void {
       const supersededTitle = lastRequestedTitle;
       lastRequestedTitle = title;
-      settlingRename = { from, to: title };
+      settling = true;
+      ownTitles = { from, to: title };
       const finish = (committed: boolean): void => {
-        settlingRename = null;
+        settling = false;
+        ownTitles = null;
         if (committed) renameArtifactInTab(viewTabId, artifactId, title, null);
         else if (lastRequestedTitle === title)
           lastRequestedTitle = supersededTitle;
@@ -441,13 +452,7 @@ export function useArtifactDocTitleFollow(params: {
     }
 
     function checkDeferredHeading(): void {
-      if (
-        disposed ||
-        settlingRename !== null ||
-        !deferredHeading ||
-        busy() ||
-        !canFollow()
-      )
+      if (disposed || settling || !deferredHeading || busy() || !canFollow())
         return;
       const state = handle.store.getState();
       if (state.writeSessionEnded) return;
@@ -564,12 +569,13 @@ export function useArtifactDocTitleFollow(params: {
 
     /**
      * Whether the edit is dealt with here instead of by the rule now:
-     * - while this run's own rename settles, the artifact may show the title
-     *   it was sent from or the title sent, and the edit waits, deferred
-     *   unjudged; any other title is somebody else's, so the edit is judged
-     *   out and what the run owes is retired;
-     * - while the artifact can't be read, the edit waits the same way if
-     *   nothing can be sent, and otherwise there is nothing to judge.
+     * - while the artifact can't be read, the edit waits, deferred unjudged,
+     *   if nothing can be sent or this run's own rename is settling, and
+     *   otherwise there is nothing to judge;
+     * - while this run's own rename settles, the artifact may show either of
+     *   `ownTitles`, and the edit waits the same way; any other title is
+     *   somebody else's, so the edit is judged out, what the run owes is
+     *   retired, and later edits are judged as usual.
      * A waiting heading is judged at resume; one dealt with otherwise counts
      * as seen.
      */
@@ -578,17 +584,18 @@ export function useArtifactDocTitleFollow(params: {
       artifact: FollowedArtifact | null,
       sendable: boolean,
     ): boolean {
-      if (settlingRename === null) {
-        if (artifact !== null) return false;
-        if (sendable) {
+      if (artifact === null) {
+        if (sendable && !settling) {
           lastDocTitle = nextDocTitle ?? lastDocTitle;
           return true;
         }
+      } else if (ownTitles === null) {
+        return false;
       } else if (
-        artifact !== null &&
-        artifact.title !== settlingRename.from &&
-        artifact.title !== settlingRename.to
+        artifact.title !== ownTitles.from &&
+        artifact.title !== ownTitles.to
       ) {
+        ownTitles = null;
         retireOwed();
         lastDocTitle = nextDocTitle ?? lastDocTitle;
         return true;
@@ -599,20 +606,25 @@ export function useArtifactDocTitleFollow(params: {
 
     /**
      * Judges a heading deferred unjudged now that `artifact` can be read, on
-     * `lastDocTitle`, the heading this run last saw before this edit. The
-     * edit is judged after it, from that same heading, so what the edit
-     * changes is judged once. Kept, on the title it is accepted on, or
-     * dropped.
+     * `heading`, the one the document showed before this edit, which then
+     * counts as seen. The edit is judged after it, from that heading, so
+     * what the edit changes is judged once. Kept, on the title it is
+     * accepted on, or dropped.
      */
-    function judgeDeferred(artifact: FollowedArtifact): void {
-      if (judgedRename(artifact, lastDocTitle) === null)
-        deferredHeading = false;
+    function judgeDeferred(
+      artifact: FollowedArtifact,
+      heading: string | null,
+    ): void {
+      if (judgedRename(artifact, heading) === null) deferredHeading = false;
       else acceptedTitle = artifact.title;
+      lastDocTitle = heading ?? lastDocTitle;
     }
 
     const onUpdate = ({ transaction }: EditorEvents["update"]): void => {
       if (!transaction.docChanged) return;
       const nextDocTitle = leadingDocTitle(editor);
+      const headingBefore = docHeading;
+      docHeading = nextDocTitle;
       const artifact = followed(handle.store.getState());
       if (unfollowedEdit(nextDocTitle)) return;
       const sendable = canFollow() && !busy();
@@ -621,7 +633,7 @@ export function useArtifactDocTitleFollow(params: {
       // A heading deferred unjudged, carried or typed while nothing could be
       // read, is judged first, so this edit doesn't take it for seen.
       if (!sendable && deferredHeading && acceptedTitle === null)
-        judgeDeferred(artifact);
+        judgeDeferred(artifact, headingBefore);
       const renameTo = headingRename(nextDocTitle, artifact);
       if (renameTo === null) return;
       if (persistTimer !== null) window.clearTimeout(persistTimer);

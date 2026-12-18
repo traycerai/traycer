@@ -1715,4 +1715,82 @@ describe("a reopened tile whose title already matches its heading", () => {
     await sentCount(seam, 1);
     expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha three"));
   });
+
+  /** The row of `t` goes away, as a pin gap or a projection without it. */
+  function loseRow(seam: LaneSeam, onLane: boolean): void {
+    if (onLane) {
+      act(() => {
+        seam.records.lane.remove([markerOf("t")]);
+        seam.records.settle();
+      });
+    } else {
+      seam.handle.store.setState({ artifacts: { byId: {}, allIds: [] } });
+    }
+  }
+
+  it.each(MODES)(
+    "judges a later edit as usual once a peer's title voided the run's own rename, though the title is restored while it settles, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor } = await openAlpha(onLane, true);
+      try {
+        seam.holdEnqueue();
+        await typeHeading(editor, "Bravo");
+        await vi.waitFor(() =>
+          expect(
+            seam.handle.store.getState().occupiedWriteFields[
+              writeFieldKey("rename", "t")
+            ],
+          ).toBe(true),
+        );
+        showTitle(seam, onLane, "Foo");
+        await typeHeading(editor, "Bravo two");
+        showTitle(seam, onLane, "Alpha");
+        await typeHeading(editor, "Bravo three");
+
+        seam.releaseEnqueue();
+        await sentCount(seam, 1);
+        expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
+        const first = seam.requests[0];
+        first.answer({
+          ok: false,
+          failure: {
+            kind: "rejected",
+            resolution: {
+              kind: "rejected",
+              code: "RPC_ERROR",
+              reason: "host refused",
+              retryable: false,
+            },
+          },
+        });
+        await vi.waitFor(() =>
+          expect(seam.commandOf(first.commandId).state).toBe("rejected"),
+        );
+        await seam.worker.settle();
+        await seam.worker.settle();
+
+        expect(seam.requests).toHaveLength(1);
+      } finally {
+        seam.releaseEnqueue();
+      }
+    },
+  );
+
+  it.each(MODES)(
+    "takes a fresh edit just after a heading typed during a pin gap in the same run, once the artifact returns with that title, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor, readiness } = await openAlpha(onLane, false);
+      loseRow(seam, onLane);
+      await typeHeading(editor, "Alpha two");
+
+      showTitle(seam, onLane, "Alpha two");
+      await typeHeading(editor, "Alpha three");
+      setReady(readiness, true);
+
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha three"));
+    },
+  );
 });
