@@ -281,8 +281,12 @@ function copyMarks(
   openSource: (source: SkillDerivation) => (() => void) | null,
 ): SkillMarks {
   const label = derivedFrom === null ? null : derivedFromLine(derivedFrom);
+  let builtIn: SkillMarks["builtIn"] = null;
+  if (skill.builtIn !== null) {
+    builtIn = customized ? "customized" : "as-shipped";
+  }
   return {
-    builtIn: skill.builtIn === null ? null : "customized",
+    builtIn,
     source:
       skill.source === null
         ? null

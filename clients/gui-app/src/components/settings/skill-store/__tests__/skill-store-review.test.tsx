@@ -584,7 +584,9 @@ describe("deciding", () => {
     const review = await openReview(user);
     await within(review).findByText("Yours");
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(review).getByRole("button", { name: "Accept Scribe's" }),
+    );
 
     await findNotice("Accepted");
     expect(shell.writes()).toEqual([
@@ -625,7 +627,7 @@ describe("deciding", () => {
     await waitFor(() => {
       expect(
         within(review)
-          .getByRole("button", { name: "Accept" })
+          .getByRole("button", { name: "Accept Scribe's" })
           .hasAttribute("disabled"),
       ).toBe(false);
       expect(

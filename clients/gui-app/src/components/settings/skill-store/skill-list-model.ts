@@ -313,7 +313,7 @@ function rowInUse(
     builtIn:
       skill.builtIn === null
         ? null
-        : { id: builtInIdOf(skill.builtIn), customized: true },
+        : { id: builtInIdOf(skill.builtIn), customized },
     source:
       skill.source === null
         ? null

@@ -455,19 +455,24 @@ function CompetingChangeTabs(props: {
   readonly onSelect: (version: string) => void;
 }): ReactNode {
   return (
-    <div
-      role="tablist"
-      aria-label="Competing changes"
-      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/60 px-4 pb-2"
-    >
-      {props.skill.waiting.map((item) => (
-        <CompetingChangeTab
-          key={item.version}
-          change={item}
-          active={item.version === props.activeVersion}
-          onSelect={() => props.onSelect(item.version)}
-        />
-      ))}
+    <div className="flex shrink-0 flex-col border-b border-border/60">
+      <div
+        role="tablist"
+        aria-label="Competing changes"
+        className="flex flex-wrap items-center gap-1 px-4 pb-2"
+      >
+        {props.skill.waiting.map((item) => (
+          <CompetingChangeTab
+            key={item.version}
+            change={item}
+            active={item.version === props.activeVersion}
+            onSelect={() => props.onSelect(item.version)}
+          />
+        ))}
+      </div>
+      <p className="px-4 pb-2 text-ui-xs text-muted-foreground">
+        Accepting one drops the other.
+      </p>
     </div>
   );
 }
@@ -811,11 +816,41 @@ interface ReviewerFooterModel {
   } | null;
 }
 
+function competingAcceptLabel(
+  change: WaitingChange,
+  publisher: string | null,
+): string {
+  const label = publisher ?? authorName(change.by);
+  if (label === "A bot" || label === "Someone") return "Accept";
+  return `Accept ${label}'s`;
+}
+
 function reviewerFooterModel(
   skill: ListedSkill,
   change: WaitingChange,
 ): ReviewerFooterModel {
   const publisher = sourceUpdatePublisher(change);
+  const competing = skill.waiting.length > 1;
+  if (competing) {
+    const sourceChange =
+      publisher !== null
+        ? change
+        : skill.waiting.find((item) => isSourceUpdate(item));
+    const sourcePublisher =
+      sourceChange === undefined
+        ? null
+        : (sourceUpdatePublisher(sourceChange) ?? "Traycer");
+    return {
+      declineLabel: "Decline both",
+      declineTooltip: null,
+      acceptLabel: competingAcceptLabel(change, publisher),
+      acceptTooltip: null,
+      mergeTarget:
+        sourceChange === undefined || sourcePublisher === null
+          ? null
+          : { change: sourceChange, publisher: sourcePublisher },
+    };
+  }
   const customizedSourceUpdate =
     publisher !== null && isListedSkillCustomized(skill);
   if (customizedSourceUpdate) {
@@ -827,23 +862,12 @@ function reviewerFooterModel(
       mergeTarget: { change, publisher },
     };
   }
-  const competing = skill.waiting.length > 1;
-  const competingSource =
-    publisher === null && competing
-      ? skill.waiting.find((item) => isSourceUpdate(item))
-      : undefined;
   return {
-    declineLabel: competing ? "Decline both" : "Decline",
+    declineLabel: "Decline",
     declineTooltip: null,
     acceptLabel: "Accept",
     acceptTooltip: null,
-    mergeTarget:
-      competingSource === undefined
-        ? null
-        : {
-            change: competingSource,
-            publisher: sourceUpdatePublisher(competingSource) ?? "Traycer",
-          },
+    mergeTarget: null,
   };
 }
 

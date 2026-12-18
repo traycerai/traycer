@@ -192,7 +192,7 @@ function needsApprovalNames(): string[] {
 async function decide(
   user: UserEvent,
   review: HTMLElement,
-  choice: "Accept" | "Decline",
+  choice: "Accept" | "Decline" | "Accept Scribe's",
 ): Promise<void> {
   const button = await waitFor(() => {
     const found = within(review).getByRole("button", { name: choice });
@@ -315,7 +315,7 @@ describe("a review that steps through the changes waiting", () => {
     const review = await openReviewAt(user, 0);
     await reviewShowing("alpha", "alpha-w1");
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Accept Scribe's");
 
     await reviewShowing("beta", "beta-w");
     expect(shell.writes()).toHaveLength(1);

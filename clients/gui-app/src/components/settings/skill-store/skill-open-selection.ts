@@ -145,8 +145,25 @@ export function reviewSteps(
   review: Pick<WaitingLine, "skill" | "change">,
   lines: readonly WaitingLine[],
 ): ReviewSteps | null {
-  const before = lines.filter((line) => waitingOrder(line, review) < 0);
-  const after = lines.filter((line) => waitingOrder(line, review) > 0);
+  // Needs approval renders one row per skill; competing changes on the same
+  // skill switch via tabs inside the dialog rather than the stepper.
+  const bySkill = new Map<string, WaitingLine>();
+  for (const line of lines) {
+    const existing = bySkill.get(line.skill.skillId);
+    if (existing === undefined || waitingOrder(line, existing) < 0) {
+      bySkill.set(line.skill.skillId, line);
+    }
+  }
+  const current = bySkill.get(review.skill.skillId) ?? review;
+  const others = [...bySkill.values()].filter(
+    (line) => line.skill.skillId !== review.skill.skillId,
+  );
+  const before = others
+    .filter((line) => waitingOrder(line, current) < 0)
+    .sort(waitingOrder);
+  const after = others
+    .filter((line) => waitingOrder(line, current) > 0)
+    .sort(waitingOrder);
   if (before.length + after.length === 0) return null;
   return {
     position: before.length + 1,

@@ -82,8 +82,8 @@ export function SkillModeSelect(props: {
         )}
         <SelectContent align="end" className="max-w-80">
           {options.map((mode) => (
-            <SelectItem key={mode} value={mode} className="items-start py-2">
-              <div className="flex flex-col gap-0.5 text-left">
+            <SelectItem key={mode} value={mode} className="items-start">
+              <div className="flex flex-col gap-0.5 py-0.5 text-left">
                 <span className="font-medium">
                   {skillModeLabel(mode, props.sourceLabel)}
                 </span>
