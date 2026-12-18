@@ -1,9 +1,15 @@
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import type { EpicCanvasSidebarNodeDragData } from "@/components/epic-canvas/dnd/dnd";
+import {
+  SIDEBAR_NODE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+  type EpicCanvasSidebarNodeDragData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { identityOf } from "@/stores/epics/open-epic/lane-write-evidence";
 import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -105,10 +111,38 @@ export function sidebarDragBinding(drag: SidebarNodeDrag): SidebarDragBinding {
 }
 
 /**
+ * Whether what the session already holds for the artifact names `identity`
+ * and nothing else: the answer of its row pin, held by any reader, and every
+ * row a current range lists for it. These are what the write queue's lane
+ * admission takes the artifact's identity from (`artifact-record-port.ts`),
+ * so a drop checked here in the same turn cannot be admitted on another
+ * artifact under the id. A pin answering `deleted` or `unknownId` disagrees,
+ * and one with no answer says nothing. It takes no pin.
+ */
+function heldAnswersName(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  identity: LaneArtifactIdentity,
+): boolean {
+  const view = readArtifactPin(session, artifactId, "row");
+  if (view.state === "deleted" || view.state === "unknownId") return false;
+  if (
+    view.state === "live" &&
+    !sameLaneIdentity(identityOf(view.row.artifact), identity)
+  ) {
+    return false;
+  }
+  return listedArtifactsOf(session.store.getState(), artifactId).every(
+    (artifact) => sameLaneIdentity(identityOf(artifact), identity),
+  );
+}
+
+/**
  * The dragged row for an `index` binding, read now: the row the drag's own
  * tab draws for the bound session, while that tab still reads the bound
  * handle and session, the registry still serves that handle, and the row is
- * still the artifact the drag began on (its kind and creation time). It
+ * still the artifact the drag began on (its kind and creation time), as
+ * everything the session holds for its id agrees (`heldAnswersName`). It
  * takes no pin. `null` otherwise.
  */
 export function boundSidebarRow(
@@ -130,9 +164,35 @@ export function boundSidebarRow(
     artifactId: drag.nodeId,
   });
   return row !== null &&
-    sameLaneIdentity(identityOf(row.artifact), binding.identity)
+    sameLaneIdentity(identityOf(row.artifact), binding.identity) &&
+    heldAnswersName(binding.session, drag.nodeId, binding.identity)
     ? row
     : null;
+}
+
+/**
+ * Whether the drag still holds now: one bound to the index while its bound
+ * row does (`boundSidebarRow`), one bound to the projection always, as
+ * before, and a refused one never.
+ */
+export function sidebarDragHolds(drag: SidebarNodeDrag): boolean {
+  const binding = sidebarDragBinding(drag);
+  if (binding.kind === "index") return boundSidebarRow(binding, drag) !== null;
+  return binding.kind === "projection";
+}
+
+/**
+ * A sidebar artifact row's drag that no longer holds (`sidebarDragHolds`):
+ * it offers no hover effect anywhere, as no release takes it.
+ */
+export function isStaleSidebarArtifactDrag(
+  source: EpicCanvasDragSourceData,
+): boolean {
+  return (
+    source.kind === SIDEBAR_NODE_DND_TYPE &&
+    !source.chatRow &&
+    !sidebarDragHolds(source)
+  );
 }
 
 /**

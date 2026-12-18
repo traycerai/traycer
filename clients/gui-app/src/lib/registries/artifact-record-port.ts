@@ -174,7 +174,7 @@ export function createArtifactRecordPort(
 }
 
 /** Every row current ranges of held levels list for the artifact. */
-function listedArtifactsOf(
+export function listedArtifactsOf(
   state: ArtifactIndexState,
   artifactId: string,
 ): EpicIndexArtifact[] {

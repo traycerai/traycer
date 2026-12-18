@@ -43,7 +43,10 @@ import {
   keepSidebarNodeDragSource,
   readActiveDragSource,
 } from "@/components/epic-canvas/dnd/root-dnd-collision";
-import { bindSidebarDrag } from "@/components/epic-canvas/dnd/sidebar-index-drag";
+import {
+  bindSidebarDrag,
+  isStaleSidebarArtifactDrag,
+} from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import {
   canDropOnHeaderStrip,
   commitHeaderStripDrop,
@@ -529,6 +532,14 @@ function updateCanvasSourcePreview(
   // Not over a sidebar target (or not a sidebar-node source): clear any reparent
   // highlight so switching from a row hover back to canvas works.
   clearSidebarReparentPreview(refs);
+  // A sidebar artifact drag that no longer holds offers no canvas or header
+  // drop either: its release refuses.
+  if (isStaleSidebarArtifactDrag(source)) {
+    refs.lastResolved.current = null;
+    dndStore.headerStripDropIndexChanged(null);
+    dndStore.dropPreviewChanged(null);
+    return;
+  }
   if (updateArtifactTileStripPreview(source, point, refs)) return;
   clearDepartedArtifactStripState(source);
   if (updateHeaderStripTearOffPreview(source, event, point, refs)) {

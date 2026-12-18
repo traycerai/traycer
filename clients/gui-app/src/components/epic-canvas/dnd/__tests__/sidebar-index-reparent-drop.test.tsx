@@ -30,10 +30,17 @@ import {
   entryOf,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import type {
+  FakeEpicIndexLaneSession,
+  FakeIndexEntry,
+} from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import type { EpicIndexSubscribeServerFrameV10 } from "@traycer/protocol/host/epic/index-subscribe";
+import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   SIDEBAR_NODE_DND_TYPE,
+  getArtifactTabGroupBodyDropId,
   getSidebarNodeDragId,
   getSidebarReparentRowDropId,
   type EpicCanvasDragSourceData,
@@ -1022,7 +1029,25 @@ function GestureTarget(): ReactNode {
 
 const restamp = { current: (_source: RowDrag): void => undefined };
 
-function GestureHarness(props: { readonly first: RowDrag }): ReactNode {
+function GestureCanvasTarget(props: { readonly paneId: string }): ReactNode {
+  const data: EpicCanvasDropTargetData = {
+    kind: "artifact-tab-group-body",
+    viewTabId: view.current,
+    groupId: props.paneId,
+    tabCount: 1,
+  };
+  const { setNodeRef } = useDroppable({
+    id: getArtifactTabGroupBodyDropId(props.paneId),
+    data,
+  });
+  return <div ref={setNodeRef} data-testid="gesture-canvas-target" />;
+}
+
+function GestureHarness(props: {
+  readonly first: RowDrag;
+  /** The pane a canvas target is drawn for, `null` for none. */
+  readonly paneId: string | null;
+}): ReactNode {
   const [source, setSource] = useState(props.first);
   useLayoutEffect(() => {
     restamp.current = setSource;
@@ -1032,6 +1057,9 @@ function GestureHarness(props: { readonly first: RowDrag }): ReactNode {
       <RootDndProvider>
         <GestureRow data={source} />
         <GestureTarget />
+        {props.paneId === null ? null : (
+          <GestureCanvasTarget paneId={props.paneId} />
+        )}
       </RootDndProvider>
     </QueryClientProvider>
   );
@@ -1060,7 +1088,9 @@ describe("the real provider's gesture over a row whose payload is re-stamped", (
     rigs.push(next);
     const router = createRouter({
       routeTree: createRootRoute({
-        component: () => <GestureHarness first={sourceOn("s", HOST_A)} />,
+        component: () => (
+          <GestureHarness first={sourceOn("s", HOST_A)} paneId={null} />
+        ),
       }).addChildren([]),
       history: createMemoryHistory({ initialEntries: ["/"] }),
     });
@@ -1094,5 +1124,322 @@ describe("the real provider's gesture over a row whose payload is re-stamped", (
     expect(next.enqueued).toEqual([]);
     expect(next.requests).toEqual([]);
     expect(old.requests).toEqual([]);
+  });
+});
+
+/**
+ * The pin frame the session last delivered for the artifact, answering it
+ * created at `createdAt` instead, as a pin's answer arrives apart from the
+ * level frames.
+ */
+function pinFrameAnswering(
+  session: FakeEpicIndexLaneSession,
+  artifactId: string,
+  createdAt: number,
+): EpicIndexSubscribeServerFrameV10 {
+  for (let index = session.deliveredFrames.length - 1; index >= 0; index -= 1) {
+    const frame = session.deliveredFrames[index];
+    if (frame.kind !== "pins") continue;
+    const entry = frame.answers.find(
+      (candidate) => candidate.artifactId === artifactId,
+    );
+    if (entry === undefined || entry.answer.state !== "live") continue;
+    const { answer } = entry;
+    return {
+      ...frame,
+      answers: [
+        {
+          ...entry,
+          answer: {
+            ...answer,
+            row: {
+              ...answer.row,
+              artifact: { ...answer.row.artifact, createdAt },
+            },
+          },
+        },
+      ],
+    };
+  }
+  throw new Error("the pin was never answered");
+}
+
+/** A pin held by a reader of the row, as an open tab's. */
+function holdPin(seam: LaneSeam, artifactId: string): void {
+  seam.records.pin(artifactId);
+}
+
+describe("a drag whose row the session now answers as another artifact, though the sidebar still draws the one it began on", () => {
+  beforeEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it.each([
+    [
+      "another creation time",
+      (seam: LaneSeam): void =>
+        seam.records.lane.upsert([
+          entryOf("s", { parentId: "p2", createdAt: 2 }),
+        ]),
+    ],
+    [
+      "another kind",
+      (seam: LaneSeam): void =>
+        seam.records.lane.upsert([
+          entryOf("s", { parentId: "p2", kind: "ticket" }),
+        ]),
+    ],
+    [
+      "a deleted row",
+      (seam: LaneSeam): void => seam.records.lane.remove([markerOf("s")]),
+    ],
+    [
+      "an unknown id",
+      (seam: LaneSeam): void => seam.records.lane.forget(["s"]),
+    ],
+  ])(
+    "refuses every drop while a held pin answers %s, and enqueues and sends nothing",
+    async (_answer, change) => {
+      const canvas = openCanvas();
+      const { seam } = await openTask();
+      holdPin(seam, "s");
+      const source = beginDrag("s", HOST_A);
+      const refs = refsOf();
+      updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+      expect(lit()).toBe("b");
+
+      act(() => change(seam));
+      act(() => seam.records.settle());
+
+      expectRefusedEverywhere(held(source), canvas);
+      release(refs);
+      await settled(seam);
+      expect(seam.enqueued).toEqual([]);
+      expect(seam.requests).toEqual([]);
+    },
+  );
+
+  it("refuses every drop when only the held pin answers another artifact, while the level still lists the one drawn", async () => {
+    const canvas = openCanvas();
+    const { seam } = await openTask();
+    holdPin(seam, "s");
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+
+    // The pin's answer alone arrives: no level frame comes with it.
+    act(() =>
+      seam.records.lane.session.deliver(
+        pinFrameAnswering(seam.records.lane.session, "s", 2),
+      ),
+    );
+
+    const session = seam.records.session;
+    expect(
+      listedArtifactsOf(session.store.getState(), "s").map(
+        (artifact) => artifact.createdAt,
+      ),
+    ).toEqual([1]);
+    const pinned = readArtifactPin(session, "s", "row");
+    expect(pinned.state === "live" && pinned.row.artifact.createdAt).toBe(2);
+    expectRefusedEverywhere(held(source), canvas);
+    release(refs);
+    await settled(seam);
+    expect(seam.enqueued).toEqual([]);
+    expect(seam.requests).toEqual([]);
+  });
+
+  it("goes ahead when the held pin answers the same artifact, renamed", async () => {
+    const { seam } = await openTask();
+    holdPin(seam, "s");
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+
+    act(() =>
+      seam.records.lane.upsert([
+        entryOf("s", { parentId: "p2", title: "renamed" }),
+      ]),
+    );
+    act(() => seam.records.settle());
+
+    release(refs);
+    await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+  });
+
+  it("refuses every drop while a current range lists the id as another artifact, with no pin held", async () => {
+    const canvas = openCanvas();
+    const { seam } = await openTask();
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+
+    act(() =>
+      seam.records.lane.upsert([
+        entryOf("s", { parentId: "p2", createdAt: 2 }),
+      ]),
+    );
+    act(() => seam.records.settle());
+
+    expectRefusedEverywhere(held(source), canvas);
+    release(refs);
+    await settled(seam);
+    expect(seam.enqueued).toEqual([]);
+    expect(seam.requests).toEqual([]);
+  });
+});
+
+function folderTarget(folderKey: string): SidebarReparentTarget {
+  return {
+    kind: "sidebar-reparent-folder",
+    epicId: EPIC_ID,
+    viewTabId: view.current,
+    folderKey,
+    panelId: "artifacts",
+  };
+}
+
+function isOpen(key: string): boolean {
+  const scope = `${view.current}::artifacts`;
+  const { userExpandedByScope } = useEpicSidebarExpansionStore.getState();
+  return (
+    Object.hasOwn(userExpandedByScope, scope) &&
+    userExpandedByScope[scope].has(key)
+  );
+}
+
+/** The task is replaced by a second computer's, whose sidebar the tab now draws. */
+async function replaceTask(): Promise<LaneSeam> {
+  const next = await openLaneSeam(entries());
+  rigs.push(next);
+  serve(next, HOST_B);
+  sidebarOf(next).draw(WHOLE);
+  return next;
+}
+
+describe("the hover effects of an artifact drag that no longer holds", () => {
+  beforeEach(() => {
+    useEpicSidebarExpansionStore.setState({
+      userExpandedByScope: {},
+      userCollapsedByScope: {},
+      collapseResetOccasionByScope: {},
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("arms no spring-load over a folder once the bound session is replaced, and opens nothing after the delay", async () => {
+    await openTask();
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    await replaceTask();
+    vi.useFakeTimers();
+
+    updateSidebarReparentPreview(held(source), folderTarget("p0"), refs);
+
+    expect(refs.springLoad.current).toBeNull();
+    vi.advanceTimersByTime(SPRING_MS);
+    expect(isOpen("p0")).toBe(false);
+  });
+
+  it.each([
+    [
+      "the session is replaced",
+      (_seam: LaneSeam, next: LaneSeam): void => {
+        serve(next, HOST_B);
+        sidebarOf(next).draw(WHOLE);
+      },
+      false,
+    ],
+    [
+      "the row's identity changes",
+      (seam: LaneSeam): void => {
+        act(() =>
+          seam.records.lane.upsert([
+            entryOf("s", { parentId: "p2", createdAt: 2 }),
+          ]),
+        );
+        act(() => seam.records.settle());
+      },
+      false,
+    ],
+    ["nothing changes", (): void => undefined, true],
+  ])(
+    "opens a hovered row after the delay, or not, when %s before the timer fires",
+    async (_change, change, opens) => {
+      const { seam } = await openTask();
+      const next = await openLaneSeam(entries());
+      rigs.push(next);
+      const source = beginDrag("s", HOST_A);
+      const refs = refsOf();
+      vi.useFakeTimers();
+
+      updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+      expect(refs.springLoad.current?.nodeId).toBe("b");
+      change(seam, next);
+      vi.advanceTimersByTime(SPRING_MS);
+
+      expect(isOpen("b")).toBe(opens);
+    },
+  );
+
+  it("keeps a chat row's spring-load over a folder", () => {
+    vi.useFakeTimers();
+    const refs = refsOf();
+    const chatRow: RowDrag = { ...sourceOf("chat-1"), chatRow: true };
+
+    updateSidebarReparentPreview(chatRow, folderTarget("p0"), refs);
+    expect(refs.springLoad.current?.nodeId).toBe("p0");
+    vi.advanceTimersByTime(SPRING_MS);
+    expect(isOpen("p0")).toBe(true);
+  });
+
+  it("offers the canvas no drop of a stale artifact drag, as it did while the drag held", async () => {
+    const canvas = openCanvas();
+    await openTask();
+    const next = await openLaneSeam(entries());
+    rigs.push(next);
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <GestureHarness
+            first={sourceOn("s", HOST_A)}
+            paneId={canvas.paneId}
+          />
+        ),
+      }).addChildren([]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    render(<RouterProvider router={router} />);
+    const row = await screen.findByTestId("gesture-row");
+    const body = await screen.findByTestId("gesture-canvas-target");
+    vi.spyOn(body, "getBoundingClientRect").mockReturnValue({
+      x: 200,
+      y: 0,
+      left: 200,
+      top: 0,
+      right: 400,
+      bottom: 50,
+      width: 200,
+      height: 50,
+      toJSON: () => ({}),
+    });
+
+    pointer(row, "pointerDown", 10);
+    pointer(row, "pointerMove", 30);
+    pointer(row, "pointerMove", 300);
+    expect(useEpicDndStore.getState().dropPreview).not.toBeNull();
+
+    serve(next, HOST_B);
+    sidebarOf(next).draw(WHOLE);
+    pointer(row, "pointerMove", 310);
+
+    expect(useEpicDndStore.getState().dropPreview).toBeNull();
+    expect(useEpicDndStore.getState().headerStripDropIndex).toBeNull();
   });
 });

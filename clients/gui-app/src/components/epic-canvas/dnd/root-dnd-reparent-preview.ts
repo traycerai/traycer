@@ -1,6 +1,7 @@
 import {
   boundSidebarRow,
   sidebarDragBinding,
+  sidebarDragHolds,
   type SidebarDragBinding,
 } from "./sidebar-index-drag";
 import {
@@ -101,25 +102,39 @@ export function clearSpringLoad(
   }
 }
 
+/** A hovered row or folder to expand, and the drag hovering it. */
+interface SpringLoadTarget {
+  readonly key: string;
+  readonly panelId: RootCreatePanelId;
+  readonly viewTabId: string;
+  /**
+   * Whether the drag still holds when the timer fires: a drag bound to the
+   * index can lose its tab's session or row while it hovers.
+   */
+  readonly dragHolds: () => boolean;
+}
+
 /**
  * Spring-load: while a row that holds others stays hovered, arm a timer that
- * expands it so the dragger can reach nested children mid-drag. `expand` is
- * idempotent, so an already-expanded row is a harmless no-op. Re-arms only
- * when the hovered key changes; cleared on target change / drag end / cancel.
+ * expands it so the dragger can reach nested children mid-drag, if the drag
+ * still holds then. `expand` is idempotent, so an already-expanded row is a
+ * harmless no-op. Re-arms only when the hovered key changes; cleared on
+ * target change / drag end / cancel.
  */
 function armSpringLoad(
-  key: string,
-  panelId: RootCreatePanelId,
-  viewTabId: string,
+  target: SpringLoadTarget,
   springLoadRef: RefObject<SpringLoadEntry | null>,
 ): void {
-  if (springLoadRef.current?.nodeId === key) return;
+  if (springLoadRef.current?.nodeId === target.key) return;
   clearSpringLoad(springLoadRef);
   const timer = window.setTimeout(() => {
     springLoadRef.current = null;
-    useEpicSidebarExpansionStore.getState().expand(viewTabId, panelId, key);
+    if (!target.dragHolds()) return;
+    useEpicSidebarExpansionStore
+      .getState()
+      .expand(target.viewTabId, target.panelId, target.key);
   }, SPRING_LOAD_DELAY_MS);
-  springLoadRef.current = { nodeId: key, timer };
+  springLoadRef.current = { nodeId: target.key, timer };
 }
 
 /**
@@ -132,6 +147,7 @@ function armSpringLoadForRow(
     { readonly kind: "sidebar-reparent-row" }
   >,
   springLoadRef: RefObject<SpringLoadEntry | null>,
+  dragHolds: () => boolean,
 ): void {
   if (springLoadRef.current?.nodeId === target.nodeId) return;
   const handle = getOpenEpicRegistry().peek(target.epicId);
@@ -145,7 +161,15 @@ function armSpringLoadForRow(
     clearSpringLoad(springLoadRef);
     return;
   }
-  armSpringLoad(target.nodeId, target.panelId, target.viewTabId, springLoadRef);
+  armSpringLoad(
+    {
+      key: target.nodeId,
+      panelId: target.panelId,
+      viewTabId: target.viewTabId,
+      dragHolds,
+    },
+    springLoadRef,
+  );
 }
 
 /** Clears the row/panel highlight and the drop the commit would read. */
@@ -217,15 +241,25 @@ export function updateSidebarReparentPreview(
     clearSidebarReparentPreview(refs);
     return;
   }
+  // An artifact row's drag that no longer holds advertises nothing, not
+  // even a folder opening: no release would take it.
+  const dragHolds = (): boolean => source.chatRow || sidebarDragHolds(source);
+  if (!dragHolds()) {
+    clearSidebarReparentPreview(refs);
+    return;
+  }
   // A folder row holds no drop of its own and covers the panel behind it, so
   // nothing is recorded to commit; it only opens to let the drag reach in.
   if (target.kind === "sidebar-reparent-folder") {
     // Every move over the same folder lands here; the hover timer runs on.
     clearSidebarReparentDrop(refs);
     armSpringLoad(
-      target.folderKey,
-      target.panelId,
-      target.viewTabId,
+      {
+        key: target.folderKey,
+        panelId: target.panelId,
+        viewTabId: target.viewTabId,
+        dragHolds,
+      },
       refs.springLoad,
     );
     return;
@@ -256,7 +290,7 @@ export function updateSidebarReparentPreview(
     viewTabId: target.viewTabId,
     binding,
   };
-  springLoadReparentTarget(target, drop, refs.springLoad);
+  springLoadReparentTarget(target, drop, refs.springLoad, dragHolds);
 }
 
 /**
@@ -299,14 +333,19 @@ function springLoadReparentTarget(
   target: SidebarReparentTarget,
   drop: SidebarIndexDrop | "projected",
   springLoad: RefObject<SpringLoadEntry | null>,
+  dragHolds: () => boolean,
 ): void {
   if (target.kind === "sidebar-reparent-row") {
-    if (drop === "projected") armSpringLoadForRow(target, springLoad);
-    else if (drop.targetHasChildren) {
+    if (drop === "projected") {
+      armSpringLoadForRow(target, springLoad, dragHolds);
+    } else if (drop.targetHasChildren) {
       armSpringLoad(
-        target.nodeId,
-        target.panelId,
-        target.viewTabId,
+        {
+          key: target.nodeId,
+          panelId: target.panelId,
+          viewTabId: target.viewTabId,
+          dragHolds,
+        },
         springLoad,
       );
     } else {
