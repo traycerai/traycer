@@ -136,8 +136,6 @@ interface RowContext {
   readonly controller: TabStripController;
   readonly handlers: SideStripHandlers;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
-  /** The tasks whose count includes requests not placed yet: not a number to show. */
-  readonly needsYouUncounted: ReadonlySet<string>;
   readonly workingById: ReadonlyMap<string, number>;
   /** Tabs drawn before each item, for its Alt-digit badge. */
   readonly memberOffsets: ReadonlyMap<string, number>;
@@ -311,7 +309,7 @@ export function TaskList(props: {
   const needsYouPrompts = useNeedsYouPrompts(null);
   const activeEpicId = useActiveEpicId();
   const ancestries = useOpenTaskAncestries(openEpicIds);
-  const needsYou = useMemo(
+  const needsYouByEpic = useMemo(
     () => needsYouConversationsByEpic(needsYouPrompts, ancestries),
     [needsYouPrompts, ancestries],
   );
@@ -394,8 +392,7 @@ export function TaskList(props: {
   const context: RowContext = {
     controller,
     handlers,
-    needsYouByEpic: needsYou.counts,
-    needsYouUncounted: needsYou.uncounted,
+    needsYouByEpic,
     workingById,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
@@ -1063,11 +1060,7 @@ function PinnedTabItem(props: {
       dropIndicator={null}
       lane={TASK_LIST_PINNED_KEY}
       handlers={context.handlers}
-      needsYouCount={
-        context.needsYouUncounted.has(row.id)
-          ? null
-          : (context.needsYouByEpic.get(row.id) ?? 0)
-      }
+      needsYouCount={context.needsYouByEpic.get(row.id) ?? 0}
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
@@ -1282,11 +1275,7 @@ function TaskListRowItem(props: {
       dropIndicator={props.dropIndicator}
       lane={props.lane}
       handlers={context.handlers}
-      needsYouCount={
-        context.needsYouUncounted.has(row.id)
-          ? null
-          : (context.needsYouByEpic.get(row.id) ?? 0)
-      }
+      needsYouCount={context.needsYouByEpic.get(row.id) ?? 0}
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
@@ -1417,19 +1406,15 @@ function useOpenTaskAncestries(epicIds: ReadonlyArray<string>): TaskAncestries {
  * How many conversations wait on the person in each task: a bot or a thread
  * counts once however many requests it holds. In an open task a request from
  * an agent a bot or thread started counts as that conversation's, and one the
- * panel lists no conversation for (an archived bot's) counts for nothing.
- * Requests from chats the task has not placed yet, as while it loads, count
- * as one conversation together: any of them may be another's agent. A task
- * with such requests is `uncounted`: its count says someone waits, not how
- * many.
+ * panel lists no conversation for (an archived bot's) counts for nothing. A
+ * request whose chat is not placed yet (the task is not open in this window,
+ * or still loading) counts its chat once: a near count, as a worker not yet
+ * placed under its bot counts apart from it.
  */
 function needsYouConversationsByEpic(
   prompts: ReadonlyArray<NeedsYouPrompt>,
   ancestries: TaskAncestries,
-): {
-  readonly counts: ReadonlyMap<string, number>;
-  readonly uncounted: ReadonlySet<string>;
-} {
+): ReadonlyMap<string, number> {
   const byEpic = new Map<string, NeedsYouPrompt[]>();
   for (const prompt of prompts) {
     const group = byEpic.get(prompt.epicId);
@@ -1437,23 +1422,23 @@ function needsYouConversationsByEpic(
     else group.push(prompt);
   }
   const counts = new Map<string, number>();
-  const uncounted = new Set<string>();
   for (const [epicId, group] of byEpic) {
     const ancestry = ancestries.get(epicId);
     const conversations = new Set<string>();
-    group.forEach((prompt, index) => {
+    for (const [index, prompt] of group.entries()) {
       if (prompt.chatId === null) {
         conversations.add(`request:${String(index)}`);
-        return;
+        continue;
       }
       const place = placeOf(prompt.chatId, ancestry);
       if (place.kind === "conversation") conversations.add(place.id);
-      if (place.kind === "unplaced") conversations.add(UNPLACED_CONVERSATION);
-    });
+      if (place.kind === "unplaced") {
+        conversations.add(`unplaced:${prompt.chatId}`);
+      }
+    }
     counts.set(epicId, conversations.size);
-    if (conversations.has(UNPLACED_CONVERSATION)) uncounted.add(epicId);
   }
-  return { counts, uncounted };
+  return counts;
 }
 
 /** Where a chat of a task stands in its panel. */
@@ -1467,9 +1452,6 @@ type ChatPlace =
 
 const HIDDEN: ChatPlace = { kind: "hidden" };
 const UNPLACED: ChatPlace = { kind: "unplaced" };
-
-/** The conversation every unplaced request counts toward, in one task. */
-const UNPLACED_CONVERSATION = "unplaced";
 
 function placeOf(
   chatId: string,
