@@ -134,7 +134,8 @@ function boot(): boolean {
   });
   let dragStart: { x: number; y: number } | null = null;
   let hoveredElement: Element | null = null;
-  let scrollFrame: number | null = null;
+  let layoutFrame: number | null = null;
+  let rebaseElementsOnFrame = false;
 
   function emit(event: unknown): void {
     const fn = W.__traycerAnnotation;
@@ -697,6 +698,7 @@ function boot(): boolean {
     });
     editor.style.left = String(placed.x) + "px";
     editor.style.top = String(placed.y) + "px";
+    targetPicker.reposition();
   }
 
   function hideChromeForCapture(): void {
@@ -708,6 +710,11 @@ function boot(): boolean {
   function resetAfterAttach(): void {
     chromeHidden = false;
     attachPending = false;
+    if (layoutFrame !== null) {
+      W.cancelAnimationFrame(layoutFrame);
+      layoutFrame = null;
+    }
+    rebaseElementsOnFrame = false;
     host.removeAttribute("data-traycer-capture-failed");
     marks.clear();
     comment.value = "";
@@ -737,7 +744,30 @@ function boot(): boolean {
     layoutChrome();
   }
 
+  function rebaseElementMarks(): void {
+    for (const entry of marks.entries) {
+      if (
+        entry.invalid ||
+        entry.model.kind !== "element" ||
+        entry.element === null ||
+        !entry.element.isConnected
+      ) {
+        continue;
+      }
+      const bounds = overlayElementCssRect(entry.element);
+      if (!elementIsVisibleFromBounds(entry.element, bounds)) continue;
+      entry.model = {
+        ...entry.model,
+        bounds: pageRect(bounds),
+      };
+    }
+  }
+
   function validateAll(): boolean {
+    if (rebaseElementsOnFrame) {
+      rebaseElementsOnFrame = false;
+      rebaseElementMarks();
+    }
     let ok = true;
     for (const entry of marks.entries) {
       if (entry.model.kind !== "element") {
@@ -825,14 +855,22 @@ function boot(): boolean {
     swallow(e);
   }
 
-  function refreshAfterScroll(): void {
-    scrollFrame = null;
+  function refreshAfterViewportMove(): void {
+    layoutFrame = null;
     if (done) return;
+    if (rebaseElementsOnFrame) {
+      rebaseElementsOnFrame = false;
+      rebaseElementMarks();
+    }
     for (const entry of marks.entries) {
       paintLiveMark(entry);
     }
     draft.repaint();
-    if (hoveredElement !== null && hoveredElement.isConnected) {
+    if (
+      hoveredElement !== null &&
+      hoveredElement.isConnected &&
+      elementIsVisible(hoveredElement)
+    ) {
       paintHover(hoveredElement);
     } else {
       hideHover();
@@ -840,9 +878,14 @@ function boot(): boolean {
     layoutChrome();
   }
 
-  function onScroll(): void {
-    if (scrollFrame !== null) return;
-    scrollFrame = W.requestAnimationFrame(refreshAfterScroll);
+  function scheduleViewportRefresh(): void {
+    if (layoutFrame !== null) return;
+    layoutFrame = W.requestAnimationFrame(refreshAfterViewportMove);
+  }
+
+  function onResize(): void {
+    rebaseElementsOnFrame = true;
+    scheduleViewportRefresh();
   }
 
   function onPointerMove(e: PointerEvent): void {
@@ -963,7 +1006,7 @@ function boot(): boolean {
     if (done) return;
     done = true;
     listeners.abort();
-    if (scrollFrame !== null) W.cancelAnimationFrame(scrollFrame);
+    if (layoutFrame !== null) W.cancelAnimationFrame(layoutFrame);
     targetPicker.dispose();
     host.remove();
     for (const name of Object.keys(HOOKS)) {
@@ -1002,7 +1045,8 @@ function boot(): boolean {
   D.documentElement.addEventListener("pointerleave", hideHover, listen);
   W.addEventListener("pointerup", onPointerUp, listenPassiveFalse);
   W.addEventListener("pointercancel", onPointerUp, listenPassiveFalse);
-  W.addEventListener("scroll", onScroll, listen);
+  W.addEventListener("scroll", scheduleViewportRefresh, listen);
+  W.addEventListener("resize", onResize, listen);
   W.addEventListener("keydown", onKey, listen);
   comment.addEventListener("keydown", onCommentKey, listen);
   pill.addEventListener("click", onPillClick, listen);
