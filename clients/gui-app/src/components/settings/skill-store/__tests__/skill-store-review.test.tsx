@@ -138,14 +138,18 @@ describe("the review of a change", () => {
     ).toBe(true);
     expect(
       review.classList.contains(
-        "max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
+        "h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
       ),
     ).toBe(true);
     expect(
-      review.classList.contains(
-        "min-h-[min(40dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
+      [...review.classList].filter(
+        (name) =>
+          /(^|:)(min|max)-h-/.test(name) &&
+          name !== "min-h-0" &&
+          name !==
+            "max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))]",
       ),
-    ).toBe(true);
+    ).toEqual([]);
     expect(within(review).getByText("notes")).toBeTruthy();
     expect(within(review).getByText(/^Change from Scribe/)).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
