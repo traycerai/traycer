@@ -38,6 +38,7 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   isNewSkill,
   skillName,
+  skillSourceOf,
   type ListedSkill,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -50,11 +51,11 @@ import {
   reviewSelectedWaitingPrompt,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
+import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
 import {
   ACCEPTING_RESTORES,
   APPLIES_TO,
-  BUILT_IN_MARK,
   CUSTOMIZED_MARK,
   FROZEN,
   LOCK_TOOLTIP_ADMIN,
@@ -67,6 +68,7 @@ import {
   alreadyInUseLine,
   alreadyRemovedLine,
   changeFrom,
+  sourceMark,
   whyLine,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
@@ -75,7 +77,6 @@ import {
   isCustomizedSourcedSkill,
   orderedWaitingChanges,
 } from "./skill-list-model";
-import { AuthorChatMark } from "./skill-list-tab";
 import { SkillPlaceChip } from "./skill-place-chip";
 import {
   movesOnly,
@@ -203,6 +204,7 @@ function ReviewDialogHeader(props: {
   const closeButton = useRef<HTMLButtonElement>(null);
   const focusClose = useCallback(() => closeButton.current?.focus(), []);
   const competing = props.waitingCount > 1;
+  const skillSource = skillSourceOf(props.skill);
   const customized = isCustomizedSourcedSkill(props.skill);
   const singleSource = competing ? null : sourceUpdateName(props.change);
   const showSourceChips = competing || (singleSource !== null && customized);
@@ -226,9 +228,9 @@ function ReviewDialogHeader(props: {
         <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
           {skillName(props.skill)}
         </DialogTitle>
-        {showSourceChips && props.skill.builtIn !== null ? (
+        {showSourceChips && skillSource !== null ? (
           <Badge variant="muted" className="shrink-0">
-            {BUILT_IN_MARK.label}
+            {sourceMark(skillSource).label}
           </Badge>
         ) : null}
         {showSourceChips && customized ? (

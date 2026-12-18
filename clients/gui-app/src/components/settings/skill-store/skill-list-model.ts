@@ -896,12 +896,3 @@ export function waitingRowOrder(
     return a.skill.skillId < b.skill.skillId ? -1 : 1;
   return 0;
 }
-
-/** The sidebar's count: skills waiting on the skills this person reviews. */
-export function reviewableWaitingCount(skills: readonly ListedSkill[]): number {
-  return skills.reduce(
-    (count, skill) =>
-      count + (skill.reviewer && skill.waiting.length > 0 ? 1 : 0),
-    0,
-  );
-}

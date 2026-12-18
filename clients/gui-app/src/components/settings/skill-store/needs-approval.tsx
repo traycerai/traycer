@@ -23,6 +23,7 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   isNewSkill,
   skillName,
+  skillSourceOf,
   type SkillInUse,
   type SkillPlace,
   type WaitingChange,
@@ -41,10 +42,10 @@ import {
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
+import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
 import { CUSTOMIZED_MARK } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
-import { AuthorChatMark } from "./skill-list-tab";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
 
@@ -503,7 +504,7 @@ function AdminNeedsApprovalHeader(props: {
 
   return (
     <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5 @min-[26rem]/approval:h-12 @min-[26rem]/approval:flex-nowrap @min-[26rem]/approval:py-0">
-      <div className="flex min-w-0 items-center gap-2 @min-[26rem]/approval:flex-1">
+      <div className="flex min-w-0 basis-full items-center gap-2 @min-[26rem]/approval:flex-1 @min-[26rem]/approval:basis-auto">
         <TooltipWrapper
           label={hasSelection ? "Clear selection" : null}
           side="top"
@@ -600,6 +601,11 @@ function NeedsApprovalRow(props: {
   const kindLabel = waitingRowKindLabel(row.skill, row.changes);
   const competing = row.changes.length > 1;
   const reachPlaces = nonEmptyPlaces(row.places);
+  const skillSource = skillSourceOf(row.skill);
+  const customizedTooltip =
+    skillSource?.kind === "repo"
+      ? `Updates from ${skillSource.label} wait for approval.`
+      : CUSTOMIZED_MARK.tooltip;
   return (
     <div
       className={cn(
@@ -633,7 +639,7 @@ function NeedsApprovalRow(props: {
           <span className="min-w-0 truncate font-medium">{name}</span>
           {row.customized ? (
             <TooltipWrapper
-              label={CUSTOMIZED_MARK.tooltip}
+              label={customizedTooltip}
               side="top"
               sideOffset={undefined}
               align="center"
@@ -664,6 +670,7 @@ function WaitingRowAuthors(props: {
   readonly latestAt: number;
 }): ReactNode {
   const age = useCompactRelativeTime(props.latestAt);
+  const multiple = props.changes.length > 1;
   return (
     <span className="col-start-2 row-start-1 flex max-w-full min-w-0 items-center justify-end overflow-hidden text-ui-xs whitespace-nowrap text-muted-foreground @min-[47.5rem]/approval:col-start-5 @min-[47.5rem]/approval:min-w-[4.5rem] @min-[47.5rem]/approval:max-w-32 @min-[58rem]/approval:max-w-44">
       <span className="flex min-w-0 items-center overflow-hidden">
@@ -673,8 +680,8 @@ function WaitingRowAuthors(props: {
             <span
               className={cn(
                 "flex items-center gap-0.5 overflow-hidden",
-                sourceUpdateName(change) !== null
-                  ? "max-w-[55%] shrink-0"
+                multiple && sourceUpdateName(change) !== null
+                  ? "max-w-[min(100%,max(3.5rem,55%))] shrink-0"
                   : "min-w-0",
               )}
             >

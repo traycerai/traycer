@@ -4,8 +4,6 @@ import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
-import type { ResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,6 +36,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { OpenOverList } from "./skill-open-selection";
+import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
 import { NeedsApproval } from "./needs-approval";
 import {
@@ -568,31 +567,10 @@ export function ChangedBy(props: {
 }
 
 /**
- * The mark the app draws beside an agent's name: its bot mascot sprite,
- * thread mark, or worker mark when known, falling back to a plain bot icon
- * when redacted or unmarked.
- */
-export function AuthorChatMark(props: {
-  readonly author: Author;
-}): ReactNode {
-  const agentMark = authorIsAgent(props.author) ? (
-    <Bot className="size-3 shrink-0" aria-hidden />
-  ) : null;
-  return (
-    <ResolvedTaskChatMarkIcon
-      mark={authorChatMark(props.author)}
-      className="size-3"
-      fallback={agentMark}
-      mascotSize={12}
-    />
-  );
-}
-
-/**
  * Words led by an author's name, with the bot mark before them when an agent,
  * a bot or its worker, made it; a long one is cut at its end. `chatMark`: a
  * skill's last change draws instead the mark the app gives that agent's chat
- * where it names a task's chats (`authorChatMark`), keeping the bot mark for
+ * where it names a task's chats (`AuthorChatMark`), keeping the bot mark for
  * an agent that has none.
  */
 function AuthorName(props: {
@@ -609,20 +587,4 @@ function AuthorName(props: {
       <span className="min-w-0 truncate">{props.words}</span>
     </span>
   );
-}
-
-/**
- * The mark the app gives the chat of the agent that made it: its bot's sprite
- * in the bot's saved look, a thread's mark, or a worker's mark. Null for a
- * person and Traycer, an agent whose computer did not say what it is, and a
- * bot this person cannot open, whose look they are not told, or whose chat a
- * server from before it was sent leaves out.
- */
-function authorChatMark(author: Author): ResolvedTaskChatMark | null {
-  const { agent, bot } = author;
-  if (agent?.kind === "worker") return { kind: "agent" };
-  if (agent?.kind === "agent") return null;
-  if (agent !== null && agent.botChatId !== null) return { kind: "thread" };
-  if (bot === null || bot.chatId === null || bot.name === null) return null;
-  return { kind: "bot", chatId: bot.chatId, appearance: bot.appearance };
 }
