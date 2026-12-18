@@ -22,7 +22,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createChatDraft,
   closeChatDraft,
+  readChatDraft,
+  useChatDrafts,
+  type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
+import { contentHasInput } from "@/lib/composer/composer-content";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -108,38 +112,26 @@ function openDraft(
     toast.error("Open this task and sign in to start a conversation.");
     return;
   }
-  let hostId = handle.hostId;
-  if (thread !== null) {
-    const chats = handle.store.getState().chats.byId;
-    const bot = Object.hasOwn(chats, thread.botChatId)
-      ? chats[thread.botChatId]
-      : null;
-    if (bot?.chatKind !== "bot" || bot.archivedAt !== null || !bot.hostId) {
-      toast.error(
-        "This bot or its computer is unavailable. Reopen the bot and try again.",
-      );
-      return;
-    }
-    hostId = bot.hostId;
-    const powers = readChatPowers(handle, bot.id, hostId);
-    if (powers !== "full") {
-      toast.error(chatPowersNotice(powers, "bot"));
-      return;
-    }
-  }
-  void createChatDraft(
-    { epicId, userId, hostId, thread, fork, anchorTitle },
-    quote,
-  )
-    .then((draft) => {
-      const canvas = useEpicCanvasStore.getState();
-      if (
-        useAuthStore.getState().profile?.userId !== userId ||
-        canvas.resolveTabIdForEpic(epicId) !== tabId ||
-        !canvas.openTabOrder.includes(tabId)
-      ) {
-        return closeChatDraft(userId, draft.id);
-      }
+  const hostId = draftHostOf(handle, thread);
+  if (hostId === null) return;
+  const stillOpen = (): boolean => {
+    const canvas = useEpicCanvasStore.getState();
+    return (
+      useAuthStore.getState().profile?.userId === userId &&
+      canvas.resolveTabIdForEpic(epicId) === tabId &&
+      canvas.openTabOrder.includes(tabId)
+    );
+  };
+  const open = (ref: ChatDraftTileRef): void => {
+    if (thread) openInSidePane(epicId, ref);
+    else openInBotsPaneOnLeft(epicId, ref);
+  };
+  const createAndOpen = () =>
+    createChatDraft(
+      { epicId, userId, hostId, thread, fork, anchorTitle },
+      quote,
+    ).then((draft) => {
+      if (!stillOpen()) return closeChatDraft(userId, draft.id);
       const initialTitle =
         fork === null || fork.titlePrefix === null
           ? (anchorTitle ?? "")
@@ -147,19 +139,121 @@ function openDraft(
               fork.titlePrefix,
               extractPlainTextFromComposerJSONContent(draft.content),
             );
-      const ref: ChatDraftTileRef = {
+      open({
         type: "chat-draft",
         id: draft.id,
         instanceId: uuidv4(),
         hostId,
         name: displayTitle(initialTitle, thread ? "thread" : "bot"),
-      };
-      if (thread) openInSidePane(epicId, ref);
-      else openInBotsPaneOnLeft(epicId, ref);
+      });
+    });
+  // A plain new bot or fresh thread focuses one of its kind already open here
+  // and unused, rather than opening another; a second press while the first
+  // is still opening its tab does nothing.
+  const reusable =
+    fork === null &&
+    quote === null &&
+    (thread === null || thread.anchorMessageId === null);
+  const key = JSON.stringify([epicId, thread?.botChatId ?? null]);
+  if (reusable && openingDrafts.has(key)) return;
+  if (reusable) openingDrafts.add(key);
+  void (
+    reusable
+      ? unusedDraftTab({ epicId, tabId, userId, hostId, thread })
+      : Promise.resolve(null)
+  )
+    .then((unused) => {
+      if (unused === null) return createAndOpen();
+      if (stillOpen()) open(unused);
     })
     .catch(() =>
       toast.error("Couldn't save the draft on this device. Try again."),
+    )
+    .finally(() => {
+      if (reusable) openingDrafts.delete(key);
+    });
+}
+
+/** Plain new bots and fresh threads being opened, by task and bot. */
+const openingDrafts = new Set<string>();
+
+/**
+ * The computer a new draft is for: the task's, or for a thread its bot's.
+ * `null`, having said why, when the bot cannot take a thread.
+ */
+function draftHostOf(
+  handle: OpenEpicStoreHandle,
+  thread: CreateChatThread | null,
+): string | null {
+  if (thread === null) return handle.hostId;
+  const chats = handle.store.getState().chats.byId;
+  const bot = Object.hasOwn(chats, thread.botChatId)
+    ? chats[thread.botChatId]
+    : null;
+  if (bot?.chatKind !== "bot" || bot.archivedAt !== null || !bot.hostId) {
+    toast.error(
+      "This bot or its computer is unavailable. Reopen the bot and try again.",
     );
+    return null;
+  }
+  const powers = readChatPowers(handle, bot.id, bot.hostId);
+  if (powers !== "full") {
+    toast.error(chatPowersNotice(powers, "bot"));
+    return null;
+  }
+  return bot.hostId;
+}
+
+/**
+ * This person's draft tab open in the task's view tab `tabId` for the same new
+ * bot (`thread` null) or fresh thread of the same bot, with nothing typed,
+ * attached or sent in it; `null` when there is none.
+ */
+async function unusedDraftTab(input: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly userId: string;
+  readonly hostId: string;
+  readonly thread: CreateChatThread | null;
+}): Promise<ChatDraftTileRef | null> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[input.tabId];
+  if (canvas === undefined) return null;
+  for (const ref of Object.values(canvas.tilesByInstanceId)) {
+    if (ref?.type !== "chat-draft" || ref.hostId !== input.hostId) continue;
+    const draft =
+      useChatDrafts.getState().get(ref.id) ??
+      (await readChatDraft(input.userId, ref.id));
+    if (draft !== undefined && unusedDraftFor(draft, input)) return ref;
+  }
+  return null;
+}
+
+function unusedDraftFor(
+  draft: ChatDraft,
+  target: {
+    readonly epicId: string;
+    readonly userId: string;
+    readonly thread: CreateChatThread | null;
+  },
+): boolean {
+  const sameTarget =
+    target.thread === null
+      ? draft.thread === null
+      : draft.thread?.botChatId === target.thread.botChatId &&
+        draft.thread.anchorMessageId === null;
+  return (
+    sameTarget &&
+    draft.userId === target.userId &&
+    draft.epicId === target.epicId &&
+    draft.fork === null &&
+    draft.submission === null &&
+    draft.destination === null &&
+    draft.transfer === null &&
+    draft.files.length === 0 &&
+    draft.crops.length === 0 &&
+    draft.browserAnnotations.length === 0 &&
+    !contentHasInput(draft.content)
+  );
 }
 
 export function createTaskBot(taskId: string): void {

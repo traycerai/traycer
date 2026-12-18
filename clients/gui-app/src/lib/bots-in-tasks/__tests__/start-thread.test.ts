@@ -30,6 +30,37 @@ async function clearToasts(): Promise<void> {
   vi.mocked(toast.error).mockClear();
 }
 
+/** Types `text` into the stored draft `id`, as its tile's editor saves it. */
+async function typeInto(
+  app: App,
+  id: string,
+  text: string,
+): Promise<void> {
+  const { editChatDraft } = await import("@/stores/task-bots/chat-draft-store");
+  const draft = await app.storedDraft(id);
+  if (draft === undefined) throw new Error("expected the draft to be stored");
+  await editChatDraft(draft, {
+    content: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    },
+  });
+}
+
+/** The instance id of the tab the task's focused pane shows. */
+async function focusedInstanceId(
+  app: App,
+): Promise<string | null> {
+  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+  const { collectPanes } = await import("@/stores/epics/canvas/tile-tree");
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[app.tabId];
+  if (canvas === undefined || canvas.root === null) return null;
+  const pane = collectPanes(canvas.root).find(
+    (candidate) => candidate.id === canvas.activePaneId,
+  );
+  return pane?.activeTabId ?? null;
+}
+
 describe("Add a bot", () => {
   it("opens a draft tab in the bots pane and creates nothing: no chat tab and no chat row", async () => {
     const app = await boot();
@@ -59,27 +90,42 @@ describe("Add a bot", () => {
     });
   });
 
-  it("opens a draft of its own for each press, reusing none", async () => {
+  it("focuses the unused new-bot tab instead of opening another, even after another pane took focus", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.createTaskBot();
+    const [bot] = await app.draftTabsOpen(1);
+    app.startFreshThread();
+    await app.draftTabsOpen(2);
+    expect(await focusedInstanceId(app)).not.toBe(bot.ref.instanceId);
+
+    app.createTaskBot();
+
+    await vi.waitFor(async () => {
+      expect(await focusedInstanceId(app)).toBe(bot.ref.instanceId);
+    });
+    expect(app.draftTabs()).toHaveLength(2);
+  });
+
+  it("opens a draft of its own once the first has anything typed in it", async () => {
     const app = await boot();
 
     app.createTaskBot();
+    const [first] = await app.draftTabsOpen(1);
+    await typeInto(app, first.ref.id, "a bot for the nightly export");
     app.createTaskBot();
     const tabs = await app.draftTabsOpen(2);
 
     expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(2);
     expect(new Set(tabs.map(({ ref }) => ref.instanceId)).size).toBe(2);
-    const [first, second] = await Promise.all(
+    const [stored1, stored2] = await Promise.all(
       tabs.map(({ ref }) => app.storedDraft(ref.id)),
     );
-    if (!first || !second) {
+    if (!stored1 || !stored2) {
       throw new Error("expected both drafts to be stored");
     }
-    expect(first.chatId).toBeTruthy();
-    expect(first.messageId).toBeTruthy();
-    expect(second.chatId).toBeTruthy();
-    expect(second.messageId).toBeTruthy();
-    expect(first.chatId).not.toBe(second.chatId);
-    expect(first.messageId).not.toBe(second.messageId);
+    expect(stored1.chatId).not.toBe(stored2.chatId);
+    expect(stored1.messageId).not.toBe(stored2.messageId);
   });
 
   it("opens even where the task's computer runs an older Traycer: that is said when the draft is sent", async () => {
@@ -166,15 +212,53 @@ describe("the thread plus", () => {
     });
   });
 
-  it("two quick clicks open two drafts, as no thread is reused or deduplicated before Send", async () => {
+  it("a second plus focuses the unused fresh thread of the same bot instead of opening another", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.startFreshThread();
+    const [thread] = await app.draftTabsOpen(1);
+    app.createTaskBot();
+    await app.draftTabsOpen(2);
+    expect(await focusedInstanceId(app)).not.toBe(thread.ref.instanceId);
 
     app.startFreshThread();
+
+    await vi.waitFor(async () => {
+      expect(await focusedInstanceId(app)).toBe(thread.ref.instanceId);
+    });
+    expect(app.draftTabs()).toHaveLength(2);
+  });
+
+  it("opens another fresh thread once the first has anything typed in it", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.startFreshThread();
+    const [first] = await app.draftTabsOpen(1);
+    await typeInto(app, first.ref.id, "why is the export slow?");
+
     app.startFreshThread();
     const tabs = await app.draftTabsOpen(2);
 
     expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(2);
+  });
+
+  it("does not reuse an unused fresh thread of another bot, nor a fresh thread for a new bot", async () => {
+    const app = await boot();
+    const { startFreshThread } =
+      await import("@/lib/bots-in-tasks/start-thread");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) => chatRow("bot-b", {}, hostId),
+    ]);
+    app.startFreshThread();
+    await app.draftTabsOpen(1);
+
+    startFreshThread(TASK_ID, "bot-b");
+    await app.draftTabsOpen(2);
+    app.createTaskBot();
+    const tabs = await app.draftTabsOpen(3);
+
+    expect(new Set(tabs.map(({ ref }) => ref.id)).size).toBe(3);
   });
 
   it("opens a new draft after the last one is closed unused, and that one is deleted", async () => {
