@@ -575,6 +575,39 @@ describe("useSandboxWakeForOpenedTile", () => {
         ],
       ]);
     });
+
+    it("reports a timeout when a read is still out as its time runs out, after the list showed the wait", async () => {
+      const list = { answer: listed(resting) };
+      const auth = await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(113_000);
+      });
+      // Every later read answers only at its own 10 s limit.
+      auth.listSandboxes.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => {
+              resolve({ kind: "network-error", detail: "offline" });
+            }, 10_000);
+          }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_000);
+      });
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

@@ -157,8 +157,8 @@ async function wakeSandboxHost(
   origin: WakeOrigin & { readonly gesture: SandboxVerbGesture | null },
   observed: { capacityWaitListed: boolean },
 ): Promise<SandboxWakeOutcome> {
-  // Whether this wake's last list read showed a capacity wait. A read that
-  // failed (`undefined`) showed none.
+  // Whether this wake's latest list read answered with a capacity wait. A
+  // read still out, or one that failed (`undefined`), shows none.
   const note = (row: SandboxSummary | null | undefined): void => {
     observed.capacityWaitListed =
       row !== undefined && row !== null && sandboxCapacityWait(row) !== null;
@@ -216,6 +216,7 @@ async function wakeSandboxHost(
       });
     },
     readFacts: async () => {
+      observed.capacityWaitListed = false;
       if (list === null) {
         const read = await readSandboxFacts(auth, hostId, origin.current);
         const row = read.kind === "unread" ? undefined : read.facts;
