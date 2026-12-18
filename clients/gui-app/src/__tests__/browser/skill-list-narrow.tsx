@@ -217,6 +217,7 @@ export function SkillListPage(): ReactNode {
         search=""
         onSearch={noop}
         onPick={noop}
+        onChangeNewSkills={noop}
         onOpen={noop}
       />
     </div>

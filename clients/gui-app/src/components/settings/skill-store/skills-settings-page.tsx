@@ -32,9 +32,12 @@ import { CloudPageFrame } from "@/components/settings/personal/personal-page-fra
 import { AddSkillButton } from "./add-skill-button";
 import { AddSkillDialog } from "./add-skill-dialog";
 import { InfoTip } from "./info-tip";
+import {
+  NewSkillsControl,
+  type NewSkillsControlHandle,
+} from "./new-skills-control";
 import { chooseSkillsPick, environmentPickFor } from "./open-skills-page";
 import { SkillsForPick } from "./skills-for-pick";
-import { SkillsPageMenu } from "./skills-page-menu";
 import { SkillsPicker } from "./skills-picker";
 
 /**
@@ -104,15 +107,13 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
   const [addingIn, setAddingIn] = useState<string | null>(null);
   const adding = canAdd && addingIn === environmentId;
   if (addingIn !== null && !adding) setAddingIn(null);
+  const newSkillsControlRef = useRef<NewSkillsControlHandle>(null);
   return (
     <SkillsPageShell
       actions={
-        <div className="flex items-center gap-2">
-          <SkillsPageMenu environment={environment} />
-          <AddSkillButton
-            onAdd={canAdd ? () => setAddingIn(environmentId) : null}
-          />
-        </div>
+        <AddSkillButton
+          onAdd={canAdd ? () => setAddingIn(environmentId) : null}
+        />
       }
     >
       {props.pick.kind === "bot" ? (
@@ -123,7 +124,16 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
           pick={props.pick}
         />
       ) : null}
-      <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
+        {canAdd ? (
+          <NewSkillsControl
+            key={environmentId}
+            environment={environment}
+            controlRef={newSkillsControlRef}
+          />
+        ) : null}
+      </div>
       <CloudPageFrame
         key={environmentId}
         section="skills"
@@ -134,7 +144,11 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
             : { kind: "team", environmentId }
         }
       >
-        <SkillsForPick pick={props.pick} onPick={chooseSkillsPick} />
+        <SkillsForPick
+          pick={props.pick}
+          onPick={chooseSkillsPick}
+          onChangeNewSkills={() => newSkillsControlRef.current?.open()}
+        />
         {adding ? (
           <AddSkillDialog pick={props.pick} onClose={() => setAddingIn(null)} />
         ) : null}

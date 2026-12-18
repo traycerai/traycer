@@ -21,6 +21,7 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
+  isNewSkill,
   skillName,
   type SkillInUse,
   type SkillPlace,
@@ -165,14 +166,21 @@ export function NeedsApproval(props: {
   readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
+  readonly newSkillsFrozen: boolean;
+  readonly newSkillsDisabled: boolean;
+  readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
   if (props.rows.length === 0) return null;
   const selectableRows = props.rows.filter((row) => row.skill.reviewer);
+  const explainsNewSkills =
+    props.newSkillsFrozen && props.rows.some((row) => isNewSkill(row.skill));
   if (selectableRows.length === 0) {
     return (
       <MemberNeedsApproval
+        environmentName={props.environment.name}
         rows={props.rows}
+        explainsNewSkills={explainsNewSkills}
         onOpenReview={props.onOpenReview}
       />
     );
@@ -183,13 +191,48 @@ export function NeedsApproval(props: {
       environment={props.environment}
       rows={props.rows}
       selectableRows={selectableRows}
+      explainsNewSkills={explainsNewSkills}
+      newSkillsDisabled={props.newSkillsDisabled}
+      onChangeNewSkills={props.onChangeNewSkills}
       onOpenReview={props.onOpenReview}
     />
   );
 }
 
+function NeedsApprovalNewSkillsLine(props: {
+  readonly environmentName: string;
+  readonly reviewer: boolean;
+  readonly disabled: boolean;
+  readonly onChange: () => void;
+}): ReactNode {
+  return (
+    <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
+      New skills in {props.environmentName} start Frozen, so new ones wait here.
+      {props.reviewer ? (
+        <>
+          {" "}
+          <span className="text-foreground">
+            <Button
+              type="button"
+              variant="plain-link"
+              size="inline-xs"
+              className="underline underline-offset-2"
+              disabled={props.disabled}
+              onClick={props.onChange}
+            >
+              Change
+            </Button>
+          </span>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
 function MemberNeedsApproval(props: {
+  readonly environmentName: string;
   readonly rows: readonly WaitingRow[];
+  readonly explainsNewSkills: boolean;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
   return (
@@ -212,6 +255,14 @@ function MemberNeedsApproval(props: {
           <InfoTip label="An admin decides." mark="info" side="top" />
         </div>
       </div>
+      {props.explainsNewSkills ? (
+        <NeedsApprovalNewSkillsLine
+          environmentName={props.environmentName}
+          reviewer={false}
+          disabled={false}
+          onChange={() => undefined}
+        />
+      ) : null}
       {props.rows.map((row) => (
         <NeedsApprovalRow
           key={row.skill.skillId}
@@ -232,6 +283,9 @@ function AdminNeedsApproval(props: {
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly selectableRows: readonly WaitingRow[];
+  readonly explainsNewSkills: boolean;
+  readonly newSkillsDisabled: boolean;
+  readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
   const { environment, rows, selectableRows } = props;
@@ -364,6 +418,14 @@ function AdminNeedsApproval(props: {
           handleAgentReview(hasSelection ? selectedRows : [])
         }
       />
+      {props.explainsNewSkills ? (
+        <NeedsApprovalNewSkillsLine
+          environmentName={environment.name}
+          reviewer
+          disabled={props.newSkillsDisabled}
+          onChange={props.onChangeNewSkills}
+        />
+      ) : null}
       {rows.map((row) => (
         <NeedsApprovalRow
           key={row.skill.skillId}

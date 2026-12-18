@@ -15,6 +15,7 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useNewSkillsSettingChanging } from "@/hooks/skill-store/use-new-skills-setting-mutation";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
@@ -66,9 +67,13 @@ export function SkillListTab(props: {
   readonly search: string;
   readonly onSearch: (search: string) => void;
   readonly onPick: (pick: SkillsPick) => void;
+  readonly onChangeNewSkills: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { list, listing } = props;
+  const changingNewSkills = useNewSkillsSettingChanging(
+    props.pick.environment.environmentId,
+  );
   const readFailure = (
     <TeamReadFailed
       message={skillsReadFailed(props.pick.environment.name)}
@@ -89,6 +94,9 @@ export function SkillListTab(props: {
           pickKey={skillsPickKey(props.pick)}
           environment={props.pick.environment}
           rows={listing.list.waiting}
+          newSkillsFrozen={list.data.newSkillsFrozen}
+          newSkillsDisabled={list.isError || changingNewSkills}
+          onChangeNewSkills={props.onChangeNewSkills}
           onOpenReview={(row) =>
             props.onOpen({
               kind: "review",

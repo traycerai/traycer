@@ -136,7 +136,7 @@ describe("MobileNotificationsButton", () => {
     ).toBe("Notifications, 1 notification needs attention");
   });
 
-  describe("over skill decisions and changed-without-approval notices", () => {
+  describe("over waiting skill rows and changed-without-approval lines", () => {
     beforeEach(() => {
       signInAsSkillBellUser();
     });
@@ -147,40 +147,40 @@ describe("MobileNotificationsButton", () => {
 
     it.each([
       {
-        mix: "decisions only",
+        mix: "waiting rows only",
         decisions: 1,
         notices: 0,
         failures: 0,
-        label: "Notifications, 1 notification needs attention",
-        amber: null,
-        red: "1",
+        label: "Notifications, unread activity",
+        red: null,
+        quietDot: true,
       },
       {
-        mix: "decisions and failures",
+        mix: "waiting rows and failures",
         decisions: 1,
         notices: 0,
         failures: 2,
-        label: "Notifications, 3 notifications need attention",
-        amber: null,
-        red: "3",
+        label: "Notifications, 2 notifications need attention",
+        red: "2",
+        quietDot: false,
       },
       {
-        mix: "notices only",
+        mix: "lines only",
         decisions: 0,
         notices: 2,
         failures: 0,
-        label: "Notifications, 2 changed without approval",
-        amber: "2",
+        label: "Notifications, unread activity",
         red: null,
+        quietDot: true,
       },
       {
-        mix: "decisions, notices and a failure",
+        mix: "waiting rows, lines and a failure",
         decisions: 1,
         notices: 2,
         failures: 1,
-        label: "Notifications, 2 changed without approval",
-        amber: "2",
-        red: null,
+        label: "Notifications, 1 notification needs attention",
+        red: "1",
+        quietDot: false,
       },
       {
         mix: "none",
@@ -188,12 +188,12 @@ describe("MobileNotificationsButton", () => {
         notices: 0,
         failures: 0,
         label: "Notifications",
-        amber: null,
         red: null,
+        quietDot: false,
       },
     ])(
-      "$mix: says $label, amber $amber and red $red",
-      async ({ decisions, notices, failures, label, amber, red }) => {
+      "$mix: says $label, no amber, red $red and a quiet dot $quietDot",
+      async ({ decisions, notices, failures, label, red, quietDot }) => {
         seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
         testState.bellState =
           failures === 0
@@ -202,14 +202,18 @@ describe("MobileNotificationsButton", () => {
         render(<MobileNotificationsButton />);
 
         const button = await screen.findByRole("button", { name: label });
-        const amberBadge = within(button).queryByTestId(
-          "mobile-notifications-needs-you-badge",
-        );
+        // The phone counts no tasks, and no line makes a number.
+        expect(
+          within(button).queryByTestId("mobile-notifications-needs-you-badge"),
+        ).toBeNull();
         const redBadge = within(button).queryByTestId(
           "mobile-notifications-attention-badge",
         );
-        expect(amberBadge?.textContent ?? null).toBe(amber);
         expect(redBadge?.textContent ?? null).toBe(red);
+        expect(
+          within(button).queryByTestId("mobile-notifications-quiet-dot") !==
+            null,
+        ).toBe(quietDot);
       },
     );
   });

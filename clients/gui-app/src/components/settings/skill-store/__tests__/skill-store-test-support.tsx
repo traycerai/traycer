@@ -1133,6 +1133,7 @@ const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
   "Decline",
   "Accept",
   "Review with an agent",
+  "Change",
 ]);
 
 /** Every row-body button in Needs approval, top to bottom, excluding header actions. */
@@ -1244,7 +1245,10 @@ export function unmountSkillsPage(): void {
   useJustAddedSkillStore.setState({ skillId: null });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSkillsPickStore.setState({ pick: null });
-  useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillReviewRequestsStore.setState(
+    useSkillReviewRequestsStore.getInitialState(),
+    true,
+  );
   useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   windowAttended?.mockRestore();
   windowAttended = null;

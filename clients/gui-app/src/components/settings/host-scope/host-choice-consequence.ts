@@ -65,13 +65,19 @@ export function hostChoiceOwner(host: HostScopeOption): HostChoiceOwner {
   );
 }
 
-/** Null means an explicitly free automation. Unknown billing still has a payer record. */
+/**
+ * Null means a personal Automations host the server leaves unpriced, which it
+ * does only for a pod it does not meter. A priced one has the person as payer.
+ * Unknown billing still has a payer record.
+ */
 export function hostChoicePayer(
   host: HostScopeOption,
   sandbox: HostScopeSandbox,
 ): HostChoiceOwner | null {
   const payer = hostChoiceOwner(host);
-  return sandbox.summary?.kind === "automation" && payer.kind === "user"
+  return sandbox.summary?.kind === "automation" &&
+    sandbox.summary.priceMcPerHour === null &&
+    payer.kind === "user"
     ? null
     : payer;
 }
