@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -47,9 +53,9 @@ import {
   railPieces,
 } from "./team-providers-test-support";
 
-const openHostCalls = vi.hoisted(
-  (): { calls: HostPageTarget[] } => ({ calls: [] }),
-);
+const openHostCalls = vi.hoisted((): { calls: HostPageTarget[] } => ({
+  calls: [],
+}));
 
 vi.mock("@/stores/settings/hosts-page-store", async (importOriginal) => ({
   ...(await importOriginal<
@@ -133,7 +139,10 @@ async function mountProvidersPage(args: {
 
 function packPutValues(
   harness: TeamPageHarness,
-): Array<{ readonly pinnedVersion: string | null; readonly autoDownload: boolean }> {
+): Array<{
+  readonly pinnedVersion: string | null;
+  readonly autoDownload: boolean;
+}> {
   return harness
     .paramsOf("environment.configuration.items.put")
     .map((entry) => environmentConfigurationItemPutRequestSchema.parse(entry))
@@ -192,68 +201,75 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         }),
       },
     });
-    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", (req) => {
-      if (new URL(req.url).searchParams.get("include") === "inventory") {
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/hosts",
+      (req) => {
+        if (new URL(req.url).searchParams.get("include") === "inventory") {
+          return jsonEnvironmentAnswer({
+            hosts: [
+              {
+                hostId: "host-offline",
+                purgePending: false,
+                sandboxState: null,
+              },
+              {
+                hostId: "host-unborrowed",
+                purgePending: false,
+                sandboxState: null,
+              },
+              {
+                hostId: "sb-suspended",
+                purgePending: false,
+                sandboxState: "suspended",
+              },
+            ],
+          });
+        }
         return jsonEnvironmentAnswer({
           hosts: [
-            { hostId: "host-offline", purgePending: false, sandboxState: null },
+            {
+              hostId: "host-offline",
+              hostName: "Offline Mac",
+              hostPlatform: "darwin",
+              enrolledByUserId: "u-1",
+              hostKind: "personal",
+              boundAt: 1,
+              reportedAt: 1,
+              online: false,
+              purgePending: false,
+              hasLocalRow: false,
+              items: [],
+            },
             {
               hostId: "host-unborrowed",
+              hostName: "Unborrowed Remote",
+              hostPlatform: "darwin",
+              enrolledByUserId: "u-1",
+              hostKind: "personal",
+              boundAt: 1,
+              reportedAt: 1,
+              online: true,
               purgePending: false,
-              sandboxState: null,
+              hasLocalRow: false,
+              items: [],
             },
             {
               hostId: "sb-suspended",
+              hostName: "Suspended Sandbox",
+              hostPlatform: "linux",
+              enrolledByUserId: "u-1",
+              hostKind: "sandbox",
+              boundAt: 1,
+              reportedAt: 1,
+              online: true,
               purgePending: false,
-              sandboxState: "suspended",
+              hasLocalRow: false,
+              items: [],
             },
           ],
         });
-      }
-      return jsonEnvironmentAnswer({
-        hosts: [
-          {
-            hostId: "host-offline",
-            hostName: "Offline Mac",
-            hostPlatform: "darwin",
-            enrolledByUserId: "u-1",
-            hostKind: "personal",
-            boundAt: 1,
-            reportedAt: 1,
-            online: false,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-          {
-            hostId: "host-unborrowed",
-            hostName: "Unborrowed Remote",
-            hostPlatform: "darwin",
-            enrolledByUserId: "u-1",
-            hostKind: "personal",
-            boundAt: 1,
-            reportedAt: 1,
-            online: true,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-          {
-            hostId: "sb-suspended",
-            hostName: "Suspended Sandbox",
-            hostPlatform: "linux",
-            enrolledByUserId: "u-1",
-            hostKind: "sandbox",
-            boundAt: 1,
-            reportedAt: 1,
-            online: true,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-        ],
-      });
-    });
+      },
+    );
 
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
@@ -264,12 +280,24 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(hostIdsOf(harness, "providers.list")).toEqual([]);
 
     // Default-when-no-row rules: claude/antigravity on, traycer off, cursor configured->on, opencode unconfigured->off, codex explicit off.
-    expect(railButton("Claude Code").getAttribute("data-settings-provider-enabled")).toBe("true");
-    expect(railButton("Antigravity").getAttribute("data-settings-provider-enabled")).toBe("true");
-    expect(railButton("Cursor").getAttribute("data-settings-provider-enabled")).toBe("true");
-    expect(railButton("Traycer").getAttribute("data-settings-provider-enabled")).toBe("false");
-    expect(railButton("OpenCode").getAttribute("data-settings-provider-enabled")).toBe("false");
-    expect(railButton("Codex").getAttribute("data-settings-provider-enabled")).toBe("false");
+    expect(
+      railButton("Claude Code").getAttribute("data-settings-provider-enabled"),
+    ).toBe("true");
+    expect(
+      railButton("Antigravity").getAttribute("data-settings-provider-enabled"),
+    ).toBe("true");
+    expect(
+      railButton("Cursor").getAttribute("data-settings-provider-enabled"),
+    ).toBe("true");
+    expect(
+      railButton("Traycer").getAttribute("data-settings-provider-enabled"),
+    ).toBe("false");
+    expect(
+      railButton("OpenCode").getAttribute("data-settings-provider-enabled"),
+    ).toBe("false");
+    expect(
+      railButton("Codex").getAttribute("data-settings-provider-enabled"),
+    ).toBe("false");
     expect(railPieces("Codex").subtitle).toBe("off");
 
     // Disabled provider renders inert body and disabled SetForOneHostOffState without double-dimming.
@@ -281,20 +309,26 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(offHostButton.closest("[data-host-override-inert-body]")).toBe(
       inertBody,
     );
-    expect(offHostButton.closest("[data-host-override-set-host]")).not.toBeNull();
+    expect(
+      offHostButton.closest("[data-host-override-set-host]"),
+    ).not.toBeNull();
     expect(within(offHostButton).getByRole("button")).toHaveProperty(
       "disabled",
       true,
     );
     expect(
-      screen.getByTestId("cloud-provider-enabled-switch").closest("[data-host-override-inert-body]"),
+      screen
+        .getByTestId("cloud-provider-enabled-switch")
+        .closest("[data-host-override-inert-body]"),
     ).toBeNull();
 
     // Toggling Cursor off writes provider_enabled = false.
     await userEvent.click(railButton("Cursor"));
     await userEvent.click(screen.getByTestId("cloud-provider-enabled-switch"));
     await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toContainEqual(
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toContainEqual(
         expect.objectContaining({
           kind: "provider_enabled",
           key: "cursor",
@@ -377,12 +411,18 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       within(managed).getByRole("radio", { name: "Managed Claude Code CLI" }),
     ).toHaveProperty("checked", true);
     expect(within(managed).getAllByRole("radio")).toHaveLength(1);
-    expect(within(managed).queryByRole("textbox", { name: /path/i })).toBeNull();
-    expect(within(managed).queryByText("Download updates automatically")).toBeNull();
+    expect(
+      within(managed).queryByRole("textbox", { name: /path/i }),
+    ).toBeNull();
+    expect(
+      within(managed).queryByText("Download updates automatically"),
+    ).toBeNull();
     expect(
       screen.getByRole("switch", { name: "Download updates automatically" }),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add custom path" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Add custom path" }),
+    ).toBeNull();
     expect(within(managed).getByText("2.1.0")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "claude CLI version" }),
@@ -469,7 +509,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       readonly certification: "eligible";
       readonly recommended: false;
       readonly current: boolean;
-      readonly installState: { readonly status: "installed" };
+      readonly installState: { readonly status: "installed" | "absent" };
     } => ({
       version,
       sizeBytes: 1,
@@ -497,6 +537,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
                   installed("1.2.0", false),
                   installed("9.0.0", true),
                   installed("3.0.0", false),
+                  {
+                    ...installed("4.0.0", false),
+                    installState: { status: "absent" },
+                  },
                 ],
               },
             },
@@ -574,14 +618,18 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(
       within(runningRow).getByTestId("version-row-chip-current").textContent,
     ).toBe("Current");
-    expect(within(runningRow).queryByTestId("version-row-chip-selected")).toBeNull();
+    expect(
+      within(runningRow).queryByTestId("version-row-chip-selected"),
+    ).toBeNull();
     const pinnedRow = within(menu).getByTestId(
       "provider-pack-version-row-1.2.0",
     );
     expect(
       within(pinnedRow).getByTestId("version-row-chip-selected").textContent,
     ).toBe("Selected");
-    expect(within(pinnedRow).queryByTestId("version-row-chip-current")).toBeNull();
+    expect(
+      within(pinnedRow).queryByTestId("version-row-chip-current"),
+    ).toBeNull();
     expect(
       within(menu).getByTestId("provider-pack-pinned-banner").textContent,
     ).toContain("1.2.0");
@@ -615,6 +663,23 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         { pinnedVersion: "3.0.0", autoDownload: true },
       ]);
     });
+    // A version the computer does not hold is offered too: pinning it writes
+    // only the environment's item, and the computer fetches it itself.
+    const notHere = within(reopened).getByTestId(
+      "provider-pack-version-row-4.0.0",
+    );
+    expect(within(notHere).queryByText("Not on this computer")).toBeNull();
+    await userEvent.click(
+      within(notHere).getByRole("button", { name: "Use 4.0.0" }),
+    );
+    await waitFor(() => {
+      expect(packPutValues(harness)).toEqual([
+        { pinnedVersion: "1.2.0", autoDownload: true },
+        { pinnedVersion: "3.0.0", autoDownload: true },
+        { pinnedVersion: "4.0.0", autoDownload: true },
+      ]);
+    });
+    expect(harness.paramsOf("providers.installPackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.usePackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.setPackPolicy")).toEqual([]);
   });
@@ -674,8 +739,12 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
 
     expect(screen.getByTestId("cloud-provider-options")).toBeTruthy();
-    expect(screen.getByTestId("cloud-provider-native-subagents-group")).toBeTruthy();
-    expect(screen.getByTestId("cloud-provider-native-memory-group")).toBeTruthy();
+    expect(
+      screen.getByTestId("cloud-provider-native-subagents-group"),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("cloud-provider-native-memory-group"),
+    ).toBeTruthy();
     expect(screen.getByTestId("cloud-claude-artifacts-group")).toBeTruthy();
     expect(screen.getByTestId("cloud-claude-agent-launch-group")).toBeTruthy();
     expect(screen.getByTestId("cloud-claude-session-name-group")).toBeTruthy();
@@ -708,7 +777,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
 
     // Toggle Same for all providers OFF -> pick 120 s -> toggle back ON.
-    const sameForAll = screen.getByTestId("cloud-provider-timeout-same-for-all");
+    const sameForAll = screen.getByTestId(
+      "cloud-provider-timeout-same-for-all",
+    );
     await userEvent.click(sameForAll);
     const timeout120 = within(
       screen.getByTestId("cloud-provider-model-list-group"),
@@ -725,7 +796,13 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await waitFor(() => {
       const puts = harness.paramsOf("environment.configuration.items.put");
       const claudePuts = puts.filter(
-        (entry): entry is { readonly kind: string; readonly key: string; readonly value: Record<string, unknown> } =>
+        (
+          entry,
+        ): entry is {
+          readonly kind: string;
+          readonly key: string;
+          readonly value: Record<string, unknown>;
+        } =>
           typeof entry === "object" &&
           entry !== null &&
           "kind" in entry &&
@@ -784,7 +861,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       await screen.findByRole("option", { name: "Claude Code's classifier" }),
     );
     await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toContainEqual(
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toContainEqual(
         expect.objectContaining({
           kind: "provider_auto_judge",
           key: "claude",
@@ -833,7 +912,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       () => {
         connectedKeys = [
           ...connectedKeys,
-          { harnessId: "opencode", modelProviderId: "anthropic", state: "live" },
+          {
+            harnessId: "opencode",
+            modelProviderId: "anthropic",
+            state: "live",
+          },
         ];
         return jsonEnvironmentAnswer({});
       },
@@ -927,7 +1010,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
   });
 
-  function enabledOn(key: string, revision: number): EnvironmentConfigurationItem {
+  function enabledOn(
+    key: string,
+    revision: number,
+  ): EnvironmentConfigurationItem {
     return configurationItem({
       kind: "provider_enabled",
       key,
@@ -1175,7 +1261,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       },
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
-    await userEvent.click(await screen.findByRole("button", { name: /^Claude Code/ }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Claude Code/ }),
+    );
     await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
     const input = await screen.findByTestId("cloud-claude-session-name-input");
     if (!(input instanceof HTMLInputElement)) {
@@ -1188,7 +1276,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await waitFor(() => {
       const puts = harness
         .paramsOf("environment.configuration.items.put")
-        .map((entry) => environmentConfigurationItemPutRequestSchema.parse(entry))
+        .map((entry) =>
+          environmentConfigurationItemPutRequestSchema.parse(entry),
+        )
         .filter((put) => put.kind === "provider_options");
       expect(puts).toHaveLength(1);
       const value = puts[0]?.value;
@@ -1225,7 +1315,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       () => ({ status: 400, text: JSON.stringify({ code: "item_invalid" }) }),
     );
     render(<EnvironmentProviderSource />, { wrapper: refused.Wrapper });
-    await userEvent.click(await screen.findByRole("button", { name: /^Claude Code/ }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Claude Code/ }),
+    );
     await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
     const refusedInput = await screen.findByTestId(
       "cloud-claude-session-name-input",
@@ -1253,7 +1345,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         request.method === "PUT" &&
         request.url.includes("/items/provider_options"),
     );
-    if (sent === undefined || typeof sent.body !== "object" || sent.body === null) {
+    if (
+      sent === undefined ||
+      typeof sent.body !== "object" ||
+      sent.body === null
+    ) {
       throw new Error("expected the refused put");
     }
     const body = environmentConfigurationItemPutRequestSchema.parse({
@@ -1261,7 +1357,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       kind: "provider_options",
       ...sent.body,
     });
-    if (typeof body.value !== "object" || body.value === null || Array.isArray(body.value)) {
+    if (
+      typeof body.value !== "object" ||
+      body.value === null ||
+      Array.isArray(body.value)
+    ) {
       throw new Error("expected an options object");
     }
     expect("claudeSessionNameTemplate" in body.value).toBe(false);

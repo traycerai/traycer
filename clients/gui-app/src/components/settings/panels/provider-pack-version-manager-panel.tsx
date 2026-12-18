@@ -720,9 +720,7 @@ function ProviderPackVersionManagerPanelInner(
     >
       <VersionManagerBanners
         sharedLine={sharedLine}
-        pinnedVersion={
-          bannerPinnedVersion(managedVersions, environmentPin)
-        }
+        pinnedVersion={bannerPinnedVersion(managedVersions, environmentPin)}
         pinNotice={pinNoticeWithin(pinNotice, panelToken)}
         clearPinPending={
           pendingVersion === CLEAR_PIN_PENDING_KEY && useVersion.isPending
@@ -991,9 +989,7 @@ function VersionManagerFooter(props: {
           <label
             className={cn(
               "flex cursor-pointer items-center gap-2",
-              canCheck
-                ? "ml-auto shrink-0"
-                : "w-full justify-between",
+              canCheck ? "ml-auto shrink-0" : "w-full justify-between",
             )}
           >
             <span>Auto-download updates</span>
@@ -1287,8 +1283,8 @@ function VersionRow(props: VersionRowProps): JSX.Element {
           useElig={useElig}
           del={del}
           showUse={
-            row.installState.status === "installed" &&
-            (environmentPin !== null || !row.current)
+            environmentPin !== null ||
+            (row.installState.status === "installed" && !row.current)
           }
           showDelete={environmentPin === null && versionShowsDeleteAction(row)}
           showFetch={showFetch}

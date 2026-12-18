@@ -169,20 +169,26 @@ export function versionUseEligibility(
 
 /**
  * Use on an environment page selects the environment's pin and writes nothing
- * to the viewed computer, so the computer's own `current` plays no part: its
- * running version may be pinned like any other. The host applies a pin only
- * to a version it already holds (it rolls the pin back otherwise and never
- * downloads), so a version that is not installed here is not offered.
+ * to the viewed computer, so the computer's own `current` and its install
+ * state play no part: any listed version may be pinned. A computer that does
+ * not hold the pinned version downloads it itself when the environment's
+ * setting reaches it. Only a signed refusal still withholds Use.
  */
 export function environmentPinUseEligibility(
   version: ProviderPackVersion,
   selected: boolean,
 ): VersionUseEligibility {
   if (selected) return { allowed: false, reason: "Already selected" };
-  if (version.installState.status !== "installed") {
-    return { allowed: false, reason: "Not on this computer" };
+  if (
+    version.certification === "below-security-floor" ||
+    version.certification === "host-ineligible"
+  ) {
+    return {
+      allowed: false,
+      reason: certificationBlockReason(version.certification),
+    };
   }
-  return versionUseEligibility({ ...version, current: false });
+  return { allowed: true };
 }
 
 export type VersionDeleteEligibility =
