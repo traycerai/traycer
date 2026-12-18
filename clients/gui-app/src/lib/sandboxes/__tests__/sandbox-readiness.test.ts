@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { sandboxReadinessLine } from "@/lib/sandboxes/sandbox-readiness";
+import { environmentStatusResponseSchemaV11 } from "@traycer/protocol/host/environment-schemas";
+import {
+  sandboxReadinessLine,
+  sandboxSettingsReadiness,
+} from "@/lib/sandboxes/sandbox-readiness";
 import {
   durationSentence,
   READINESS_SIZE,
@@ -108,5 +112,30 @@ describe("sandboxReadinessLine", () => {
       sandboxReadinessLine(catalogue, { ...READINESS_SIZE, region: "eu" }),
     ).toBeNull();
     expect(sandboxReadinessLine(catalogue, null)).toBeNull();
+  });
+});
+
+describe("sandboxSettingsReadiness", () => {
+  it("is ready with no failure for a sandbox that stopped sharing and stays Local", () => {
+    const local = environmentStatusResponseSchemaV11.parse({
+      principal: null,
+      reachability: "connected",
+      bindingGeneration: null,
+      desiredRevision: null,
+      receivedRevision: null,
+      appliedRevision: null,
+      receiptAgeMs: 0,
+      remoteAccess: "on",
+      pendingUploads: [],
+      setup: null,
+      items: [],
+      sandboxSettingsOperationId: null,
+      planes: { records: "stopped", broker: "stopped", room: "stopped" },
+    });
+
+    expect(sandboxSettingsReadiness(local)).toEqual({
+      ready: true,
+      failure: null,
+    });
   });
 });

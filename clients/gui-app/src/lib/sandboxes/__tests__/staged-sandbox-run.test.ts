@@ -1758,6 +1758,25 @@ describe("runStagedSandbox settling", () => {
       expect(stageOf().failure).toBeNull();
     });
 
+    it("hands off a sandbox that stopped sharing: Local has no settings to wait for", async () => {
+      await settleWith(() =>
+        Promise.resolve({
+          ...statusOf(null, []),
+          principal: null,
+          bindingGeneration: null,
+          desiredRevision: null,
+          sandboxSettingsOperationId: null,
+          planes: { records: "stopped", broker: "stopped", room: "stopped" },
+        }),
+      );
+
+      expect(stageOf()).toMatchObject({
+        phase: "handoff",
+        step: "delivering",
+        failure: null,
+      });
+    });
+
     it("waits for the current revision even when every item receipt is applied", async () => {
       useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
       const { deps, clock } = harness({}, true);

@@ -16,13 +16,18 @@ import {
   type StageSize,
 } from "@/lib/sandboxes/sandbox-stage-model";
 
-/** Item successes can outlive the revision that produced them. Older hosts omit the operation. */
+/**
+ * Item successes can outlive the revision that produced them. Older hosts omit the operation. A
+ * sandbox that stopped sharing applies nothing of an environment, so it has no settings to wait for.
+ */
 export function sandboxSettingsReadiness(
   status: EnvironmentStatusResponseV11,
 ): {
   readonly ready: boolean;
   readonly failure: SandboxSettingsSteps | null;
 } {
+  if (status.planes.records === "stopped")
+    return { ready: true, failure: null };
   if (sandboxSettingsFailed(status.items))
     return { ready: false, failure: sandboxSettingsSteps(status.items) };
   if (status.sandboxSettingsOperationId !== undefined) {
