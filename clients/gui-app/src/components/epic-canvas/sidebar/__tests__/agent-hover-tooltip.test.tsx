@@ -804,6 +804,38 @@ describe("AgentHoverTooltip host section", () => {
     });
 
     it.each([
+      {
+        name: "an awake agent's",
+        row: { burst: true, state: "awake", setupBuild: false },
+        keeps: true,
+      },
+      {
+        name: "an awake kept",
+        row: { burst: false, state: "awake" },
+        keeps: true,
+      },
+      {
+        name: "a failed agent's",
+        row: { burst: true, state: "failed", setupBuild: false },
+        keeps: false,
+      },
+      {
+        name: "an awake setup build's",
+        row: { burst: true, state: "awake", setupBuild: true },
+        keeps: false,
+      },
+    ] as const)(
+      "says what a suspend keeps on $name sandbox: $keeps",
+      ({ row, keeps }) => {
+        h.sandboxes = [
+          sandboxRow({ destroyAfterRestingMinutes: WEEK, ...row }),
+        ];
+        const text = hostSection().textContent;
+        expect(text.includes(" · Suspend keeps memory")).toBe(keeps);
+      },
+    );
+
+    it.each([
       { name: "a setup build's", row: { setupBuild: true }, offered: false },
       {
         name: "a kept setup build's",
