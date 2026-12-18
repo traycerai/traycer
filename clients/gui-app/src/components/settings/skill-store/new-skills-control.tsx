@@ -24,13 +24,18 @@ import { InfoTip } from "./info-tip";
  * Always names the environment even when a task or bot inside it is picked,
  * because the setting applies to the whole environment.
  */
-export function NewSkillsControl(props: {
+export function NewSkillsControl({
+  environment,
+  open,
+  onOpenChange,
+  triggerRef,
+}: {
   readonly environment: SkillsPickEnvironment;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly triggerRef: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
-  const { environmentId, name, personal } = props.environment;
+  const { environmentId, name, personal } = environment;
   const labelId = useId();
   const valueId = useId();
   const change = useNewSkillsSettingChange(environmentId);
@@ -62,7 +67,7 @@ export function NewSkillsControl(props: {
   }
 
   const disabled = changing || list.isError;
-  const menuOpen = !disabled && props.open;
+  const menuOpen = !disabled && open;
   const adminTip = personal
     ? `Chooses whether new skills created in ${name} wait for you or apply at once. Existing skills are unchanged.`
     : `Chooses whether new skills created in ${name} wait for an admin or apply at once. Existing skills are unchanged.`;
@@ -83,12 +88,12 @@ export function NewSkillsControl(props: {
           open={menuOpen}
           onOpenChange={(next) => {
             if (next && disabled) return;
-            props.onOpenChange(next);
+            onOpenChange(next);
           }}
         >
           <DropdownMenuTrigger asChild>
             <Button
-              ref={props.triggerRef}
+              ref={triggerRef}
               type="button"
               variant="outline"
               size="xs"
