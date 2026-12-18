@@ -1314,7 +1314,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
     }
   });
 
-  it("keeps Accept disabled on a Follows built-in text edit until the settled version resolves and shows the moves-to-Frozen notice", async () => {
+  function reachOnlyFollowsBuiltIn(): SkillStoreShell {
     const change = waitingChange({
       version: "agent-v1",
       name: "traycer-review",
@@ -1330,6 +1330,11 @@ describe("accepting an agent or member change on a Follows skill", () => {
         places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
       },
     );
+    return shell;
+  }
+
+  it("keeps Decline enabled and Accept disabled on a Follows built-in text edit until the settled version resolves and shows the moves-to-Frozen notice", async () => {
+    const shell = reachOnlyFollowsBuiltIn();
     const releaseSettled = shell.holdVersion("app-v0");
     try {
       mountReviewPage(shell);
@@ -1340,6 +1345,11 @@ describe("accepting an agent or member change on a Follows skill", () => {
           removed: ["the settled wording"],
           added: ["agent edit"],
         });
+        expect(
+          within(review)
+            .getByRole("button", { name: "Decline" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
       });
       expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
       expect(
@@ -1361,6 +1371,56 @@ describe("accepting an agent or member change on a Follows skill", () => {
     } finally {
       releaseSettled();
     }
+  });
+
+  it("shows a retryable error while keeping Decline enabled and Accept disabled when the settled version read fails", async () => {
+    const shell = reachOnlyFollowsBuiltIn();
+    shell.failingVersions.set("app-v0", { kind: "no_response" });
+    mountReviewPage(shell);
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["the settled wording"],
+        added: ["agent edit"],
+      });
+      expect(
+        within(review)
+          .getByRole("button", { name: "Decline" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(
+      await within(review).findByText(
+        "Couldn't check whether this changes Traycer's version.",
+      ),
+    ).toBeTruthy();
+    const retry = within(review).getByRole("button", { name: "Retry" });
+    expect(
+      within(review)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    shell.failingVersions.delete("app-v0");
+    await user.click(retry);
+
+    await waitFor(() => {
+      expect(
+        within(review).queryByText(
+          "Couldn't check whether this changes Traycer's version.",
+        ),
+      ).toBeNull();
+    });
+    expect(await within(review).findByText(TEAM_NOTICE)).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        within(review)
+          .getByRole("button", { name: "Accept" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
   });
 });
 

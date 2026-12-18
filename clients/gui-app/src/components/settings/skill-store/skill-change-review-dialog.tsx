@@ -14,6 +14,7 @@ import {
 } from "@/hooks/host/use-start-host-landing-draft";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import {
   SKILL_ENTRY_FILE,
   parseSkillMarkdown,
@@ -297,15 +298,20 @@ function ChangeReview(props: {
     if (failedReadSeen) setDrawnPair(null);
   }
   // A re-read that fails replaces the comparison drawn before it.
-  const restoresUntouched = useRemovesCopyInUse(
+  const classification = useRemovesCopyInUse(
     props.environmentId,
     props.skill,
     props.change,
   );
-  const shown =
-    drawnPair === pair &&
-    versions.kind === "read" &&
-    reviewClassificationReady(props.skill, props.change, restoresUntouched);
+  const shown = drawnPair === pair && versions.kind === "read";
+  const acceptReady = reviewClassificationReady(
+    props.skill,
+    props.change,
+    classification.removes,
+  );
+  const classificationFailed =
+    needsBuiltInClassification(props.skill, props.change) &&
+    classification.failed;
   // An uncustomized Frozen built-in has no local edits, so Traycer's update is
   // a simple two-choice review (Decline / Accept) without TraycerCompare or
   // Merge with an agent.
@@ -323,7 +329,9 @@ function ChangeReview(props: {
           skill={props.skill}
           change={props.change}
           compared={versions.kind === "read" ? versions.change : null}
-          restoresUntouched={restoresUntouched}
+          restoresUntouched={classification.removes}
+          classificationFailed={classificationFailed}
+          onRetryClassification={classification.retry}
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
@@ -355,6 +363,7 @@ function ChangeReview(props: {
           skill={props.skill}
           change={props.change}
           shown={shown}
+          acceptReady={acceptReady}
           frozen={null}
           onDecided={props.onDecided}
           onClose={props.onClose}
@@ -371,7 +380,7 @@ function RequestReach(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
 }): ReactNode {
-  const removes = useRemovesCopyInUse(
+  const { removes } = useRemovesCopyInUse(
     props.environmentId,
     props.skill,
     props.change,
@@ -397,11 +406,19 @@ function RequestReach(props: {
  * Traycer's own or nothing. Null until the versions to tell it by are read,
  * and when either read fails.
  */
+interface RemovesCopyState {
+  readonly removes: boolean | null;
+  readonly failed: boolean;
+  readonly retry: () => void;
+}
+
+const NOOP = (): void => {};
+
 function useRemovesCopyInUse(
   environmentId: string,
   skill: ListedSkill,
   change: WaitingChange,
-): boolean | null {
+): RemovesCopyState {
   const comparesWithTraycers = !change.gone && skill.builtIn !== null;
   const traycers = useSkillVersionQuery(
     environmentId,
@@ -413,10 +430,25 @@ function useRemovesCopyInUse(
     skill.skillId,
     comparesWithTraycers ? change.version : null,
   );
-  if (change.gone) return true;
-  if (!comparesWithTraycers) return false;
-  if (traycers.data === undefined || proposed.data === undefined) return null;
-  return changedSkillFiles(traycers.data, proposed.data).length === 0;
+  if (change.gone) return { removes: true, failed: false, retry: NOOP };
+  if (!comparesWithTraycers)
+    return { removes: false, failed: false, retry: NOOP };
+  if (traycers.isError || proposed.isError)
+    return {
+      removes: null,
+      failed: true,
+      retry: () => {
+        if (traycers.isError) void traycers.refetch();
+        if (proposed.isError) void proposed.refetch();
+      },
+    };
+  if (traycers.data === undefined || proposed.data === undefined)
+    return { removes: null, failed: false, retry: NOOP };
+  return {
+    removes: changedSkillFiles(traycers.data, proposed.data).length === 0,
+    failed: false,
+    retry: NOOP,
+  };
 }
 
 function reviewDiffHeadings(
@@ -431,13 +463,19 @@ function reviewDiffHeadings(
     : { before: "Yours", after: "Traycer's" };
 }
 
+function needsBuiltInClassification(
+  skill: ListedSkill,
+  change: WaitingChange,
+): boolean {
+  return skill.builtIn !== null && isFollowsTextProposal(skill, change);
+}
+
 function reviewClassificationReady(
   skill: ListedSkill,
   change: WaitingChange,
   restoresUntouched: boolean | null,
 ): boolean {
-  if (skill.builtIn === null || !isFollowsTextProposal(skill, change))
-    return true;
+  if (!needsBuiltInClassification(skill, change)) return true;
   return restoresUntouched !== null;
 }
 
@@ -468,6 +506,8 @@ function ChangeSummary(props: {
   readonly change: WaitingChange;
   readonly compared: VersionChange | null;
   readonly restoresUntouched: boolean | null;
+  readonly classificationFailed: boolean;
+  readonly onRetryClassification: () => void;
 }): ReactNode {
   const traycerWaiting =
     !props.change.by.traycer &&
@@ -489,6 +529,12 @@ function ChangeSummary(props: {
           {props.change.reason}
         </p>
       )}
+      {props.classificationFailed ? (
+        <TeamReadFailed
+          message="Couldn't check whether this changes Traycer's version."
+          onRetry={props.onRetryClassification}
+        />
+      ) : null}
       {traycerWaiting ? (
         <p className="text-muted-foreground">
           Traycer's update is also waiting on this skill. Either choice drops
@@ -650,6 +696,7 @@ function NewSkillReview(props: {
           skill={props.skill}
           change={props.change}
           shown={shown}
+          acceptReady
           frozen={frozen}
           onDecided={props.onDecided}
           onClose={props.onClose}
@@ -723,6 +770,8 @@ function ReviewerFooter(props: {
   readonly change: WaitingChange;
   /** The change is on screen: compared and drawn, or for a new skill, read. */
   readonly shown: boolean;
+  /** Extra readiness required before Accept (Decline remains available once shown). */
+  readonly acceptReady: boolean;
   /** The lock Accept leaves the skill with; null keeps the one it has. */
   readonly frozen: boolean | null;
   readonly onDecided: () => void;
@@ -731,6 +780,7 @@ function ReviewerFooter(props: {
   const settle = useSkillSettle(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const unavailable = !props.shown || writing;
+  const acceptUnavailable = unavailable || !props.acceptReady;
   const choose = (settlement: SkillSettlement): void => {
     settle.mutate(settlement, {
       onSuccess: (result) => {
@@ -775,7 +825,7 @@ function ReviewerFooter(props: {
       >
         <Button
           type="button"
-          disabled={unavailable}
+          disabled={acceptUnavailable}
           onClick={() =>
             choose({
               choice: "accept",

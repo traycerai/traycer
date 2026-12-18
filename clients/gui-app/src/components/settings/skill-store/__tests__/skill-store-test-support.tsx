@@ -565,6 +565,8 @@ export class SkillStoreShell {
   versions = new Map<string, VersionAnswer>();
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
+  /** Fails reads of one specific `version` while other versions still answer. */
+  failingVersions = new Map<string, SkillsRequestResult>();
   /**
    * The environment a mount opened. A call for another fails the case.
    * Null when one shell serves more than one environment.
@@ -666,7 +668,11 @@ export class SkillStoreShell {
     if (route === "places") await this.heldPlaces.get(String(fields.kind));
     if (route === "version")
       await this.heldVersions.get(String(fields.version));
-    const failing = this.failing.get(route);
+    const failing =
+      this.failing.get(route) ??
+      (route === "version"
+        ? this.failingVersions.get(String(fields.version))
+        : undefined);
     if (failing !== undefined) return failing;
     const answer = this.answerTo(route, fields);
     return {
