@@ -497,7 +497,10 @@ export function skillModeOf(skill: ListedSkill): SkillMode {
 /** Whether a sourced skill has local text edits relative to its source marker. */
 export function isListedSkillCustomized(skill: ListedSkill): boolean {
   if (skill.customized !== undefined) return skill.customized;
-  return skill.builtIn !== null && skill.inUse !== null;
+  return (
+    (skill.builtIn !== null || skill.followsBuiltIn !== null) &&
+    skill.inUse !== null
+  );
 }
 
 /**

@@ -1,0 +1,1071 @@
+import "../../../../../__tests__/test-browser-apis";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type { OpenLink } from "@/lib/links/open-link";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
+import {
+  SkillStoreShell,
+  WHOLE_ENVIRONMENT,
+  answered,
+  byBot,
+  byPerson,
+  bySource,
+  chooseMode,
+  diffLines,
+  findListRow,
+  findNotice,
+  historyVersion,
+  listedSkill,
+  minutesAgo,
+  modeSelectOf,
+  modeTooltipTriggerOf,
+  modeValue,
+  mountSkillsPage,
+  tooltipOf,
+  unmountSkillsPage,
+  waitingChange,
+  type ListedSkill,
+  type SkillSourceRef,
+} from "./skill-store-test-support";
+
+const linkOpen = vi.hoisted(() => ({
+  openLink: vi.fn<OpenLink>(() => Promise.resolve()),
+}));
+const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => linkOpen.openLink,
+}));
+
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    return {
+      ...actual,
+      usePersonalHostScope: () => ({ hosts: personalHost.hosts }),
+    };
+  },
+);
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+beforeEach(() => {
+  __resetTabNavigationControllerForTesting();
+  linkOpen.openLink.mockClear();
+  personalHost.hosts = [];
+  window.localStorage.clear();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+});
+
+afterEach(() => {
+  unmountSkillsPage();
+  __resetTabNavigationControllerForTesting();
+  personalHost.hosts = [];
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+});
+
+const BRANCH_COMMIT = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+const PINNED_COMMIT = "1234567890abcdef1234567890abcdef12345678";
+
+const BRANCH_SCAN_SOURCE = {
+  label: "acme/skills",
+  owner: "acme",
+  repo: "skills",
+  refKind: "branch" as const,
+  ref: "main",
+  commitSha: BRANCH_COMMIT,
+  subpath: "",
+};
+
+const PINNED_SCAN_SOURCE = {
+  label: "acme/skills",
+  owner: "acme",
+  repo: "skills",
+  refKind: "pinned" as const,
+  ref: PINNED_COMMIT,
+  commitSha: PINNED_COMMIT,
+  subpath: "",
+};
+
+function branchSkillSource(settled: string): SkillSourceRef {
+  return {
+    label: "acme/skills",
+    refKind: "branch",
+    ref: "main",
+    commitSha: BRANCH_COMMIT,
+    subpath: "",
+    settled,
+  };
+}
+
+function pinnedSkillSource(settled: string): SkillSourceRef {
+  return {
+    label: "acme/skills",
+    refKind: "pinned",
+    ref: PINNED_COMMIT,
+    commitSha: PINNED_COMMIT,
+    subpath: "",
+    settled,
+  };
+}
+
+function importedSkill(fields: {
+  readonly skillId: string;
+  readonly name: string;
+  readonly version: string;
+  readonly mode: "follows" | "self-evolving" | "frozen";
+  readonly customized: boolean;
+  readonly source: SkillSourceRef;
+  readonly waiting: ListedSkill["waiting"];
+}): ListedSkill {
+  return listedSkill({
+    skillId: fields.skillId,
+    frozen: fields.mode !== "self-evolving",
+    mode: fields.mode,
+    customized: fields.customized,
+    source: fields.source,
+    shared: fields.version,
+    inUse: {
+      version: fields.version,
+      name: fields.name,
+      description: `Instructions for ${fields.name}.`,
+      places: [WHOLE_ENVIRONMENT],
+      changedAt: minutesAgo(10),
+    },
+    waiting: fields.waiting,
+  });
+}
+
+function reachPersonalComputer(): void {
+  personalHost.hosts = [hostScopeOptionFixture({ hostId: "my-computer" })];
+  mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: "my-computer",
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+    ],
+    localHostId: "my-computer",
+    readyComputers: ["my-computer"],
+    pool: "disabled",
+  });
+}
+
+async function openAddSkillDialog(user: UserEvent): Promise<HTMLElement> {
+  const button = await screen.findByRole("button", { name: "Add skill" });
+  await waitFor(() => {
+    expect(button.hasAttribute("disabled")).toBe(false);
+  });
+  await user.click(button);
+  return screen.findByRole("dialog", { name: "Add skill" });
+}
+
+async function submitRepoInput(
+  user: UserEvent,
+  dialog: HTMLElement,
+  value: string,
+): Promise<void> {
+  const input = within(dialog).getByLabelText("From a repository");
+  await user.clear(input);
+  await user.type(input, value);
+  await user.click(within(dialog).getByRole("button", { name: "Find skills" }));
+}
+
+describe("Add skill from a repository", () => {
+  it("renders the or divider, repository input placeholder, and Find skills button", async () => {
+    const shell = new SkillStoreShell();
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddSkillDialog(user);
+
+    expect(within(dialog).getByText("or")).toBeTruthy();
+    const input = within(dialog).getByLabelText("From a repository");
+    expect(input.getAttribute("placeholder")).toBe(
+      "owner/repo, or a link to a repository or a folder in it",
+    );
+    const findButton = within(dialog).getByRole("button", {
+      name: "Find skills",
+    });
+    expect(findButton.hasAttribute("disabled")).toBe(true);
+
+    await user.type(input, "acme/skills");
+    expect(findButton.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("scans a public branch repo, disables Already here and reserved traycer- skills, presets Applies to and Changes, and highlights all imported rows", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = true;
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: BRANCH_SCAN_SOURCE,
+        truncated: false,
+        skills: [
+          {
+            name: "deploy-checks",
+            description: "Check deploy steps.",
+            path: "skills/deploy-checks",
+            alreadyHere: false,
+            reserved: false,
+          },
+          {
+            name: "pr-checklist",
+            description: "Check PR readiness.",
+            path: "skills/pr-checklist",
+            alreadyHere: false,
+            reserved: false,
+          },
+          {
+            name: "existing-notes",
+            description: "Already present in Acme.",
+            path: "skills/existing-notes",
+            alreadyHere: true,
+            reserved: false,
+          },
+          {
+            name: "traycer-reserved",
+            description: "Uses reserved prefix.",
+            path: "skills/traycer-reserved",
+            alreadyHere: false,
+            reserved: true,
+          },
+        ],
+      });
+    shell.onRepositoryImport = () => {
+      shell.skills = [
+        importedSkill({
+          skillId: "imp-deploy",
+          name: "deploy-checks",
+          version: "imp-deploy-v1",
+          mode: "follows",
+          customized: false,
+          source: branchSkillSource("imp-deploy-v1"),
+          waiting: [],
+        }),
+        importedSkill({
+          skillId: "imp-pr",
+          name: "pr-checklist",
+          version: "imp-pr-v1",
+          mode: "follows",
+          customized: false,
+          source: branchSkillSource("imp-pr-v1"),
+          waiting: [],
+        }),
+      ];
+      return answered({
+        outcome: "imported",
+        skills: [
+          {
+            skillId: "imp-deploy",
+            name: "deploy-checks",
+            version: "imp-deploy-v1",
+            status: "live",
+          },
+          {
+            skillId: "imp-pr",
+            name: "pr-checklist",
+            version: "imp-pr-v1",
+            status: "live",
+          },
+        ],
+        skipped: [],
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, dialog, "acme/skills");
+
+    expect(await within(dialog).findByText("deploy-checks")).toBeTruthy();
+    const deployBox = within(dialog).getByRole("checkbox", {
+      name: "deploy-checks",
+    });
+    const prBox = within(dialog).getByRole("checkbox", {
+      name: "pr-checklist",
+    });
+    const existingBox = within(dialog).getByRole("checkbox", {
+      name: "existing-notes",
+    });
+    const reservedBox = within(dialog).getByRole("checkbox", {
+      name: "traycer-reserved",
+    });
+    expect(deployBox.getAttribute("aria-checked")).toBe("true");
+    expect(deployBox.hasAttribute("disabled")).toBe(false);
+    expect(prBox.getAttribute("aria-checked")).toBe("true");
+    expect(existingBox.getAttribute("aria-checked")).toBe("false");
+    expect(existingBox.hasAttribute("disabled")).toBe(true);
+    expect(within(dialog).getByText("Already here")).toBeTruthy();
+    expect(reservedBox.getAttribute("aria-checked")).toBe("false");
+    expect(reservedBox.hasAttribute("disabled")).toBe(true);
+    expect(within(dialog).getByText("Reserved name")).toBeTruthy();
+
+    // Applies to defaults to All of Acme, not Everywhere.
+    expect(
+      within(dialog).getByRole("button", { name: "Applies to All of Acme" }),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("Everywhere")).toBeNull();
+
+    // Changes presets from newSkillsFrozen (Frozen) and offers all 3 modes for a branch source.
+    const changes = modeSelectOf(dialog, "Changes");
+    expect(modeValue(changes)).toBe("Frozen");
+    await user.click(changes);
+    expect(
+      await screen.findByRole("option", { name: /^Follows acme\/skills/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("option", { name: /^Self-evolving/ }),
+    ).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
+    await user.click(
+      screen.getByRole("option", { name: /^Follows acme\/skills/ }),
+    );
+    expect(modeValue(modeSelectOf(dialog, "Changes"))).toBe(
+      "Follows acme/skills",
+    );
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Import 2 skills" }),
+    );
+
+    await findNotice("Imported 2 skills.");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
+    expect(shell.callsTo("repository/import")).toHaveLength(1);
+    expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
+      source: {
+        owner: "acme",
+        repo: "skills",
+        refKind: "branch",
+        ref: "main",
+        commitSha: BRANCH_COMMIT,
+        subpath: "",
+      },
+      skillNames: ["deploy-checks", "pr-checklist"],
+      appliesTo: { kind: "environment" },
+      mode: "follows",
+    });
+    expect(useJustAddedSkillStore.getState().skillIds).toEqual(
+      new Set(["imp-deploy", "imp-pr"]),
+    );
+    expect(
+      (await findListRow("deploy-checks")).className.includes(
+        "skill-row-added",
+      ),
+    ).toBe(true);
+    expect(
+      (await findListRow("pr-checklist")).className.includes("skill-row-added"),
+    ).toBe(true);
+  });
+
+  it("shows the pinned commit note and restricts Changes to 2 modes in both the import dialog and the opened skill", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = false;
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: PINNED_SCAN_SOURCE,
+        truncated: false,
+        skills: [
+          {
+            name: "pinned-lint",
+            description: "Pinned lint rules.",
+            path: "skills/pinned-lint",
+            alreadyHere: false,
+            reserved: false,
+          },
+        ],
+      });
+    shell.onRepositoryImport = () => {
+      shell.skills = [
+        importedSkill({
+          skillId: "imp-pinned",
+          name: "pinned-lint",
+          version: "imp-pinned-v1",
+          mode: "self-evolving",
+          customized: false,
+          source: pinnedSkillSource("imp-pinned-v1"),
+          waiting: [],
+        }),
+      ];
+      shell.addVersion(
+        "imp-pinned-v1",
+        { "SKILL.md": "# Pinned lint\n" },
+        { name: "pinned-lint" },
+      );
+      return answered({
+        outcome: "imported",
+        skills: [
+          {
+            skillId: "imp-pinned",
+            name: "pinned-lint",
+            version: "imp-pinned-v1",
+            status: "live",
+          },
+        ],
+        skipped: [],
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(
+      user,
+      dialog,
+      `https://github.com/acme/skills/tree/${PINNED_COMMIT}`,
+    );
+
+    expect(
+      await within(dialog).findByText(
+        "Taken at commit 1234567. It will not update.",
+      ),
+    ).toBeTruthy();
+    const importChanges = modeSelectOf(dialog, "Changes");
+    expect(modeValue(importChanges)).toBe("Self-evolving");
+    await user.click(importChanges);
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
+    expect(
+      screen.getByRole("option", { name: /^Self-evolving/ }),
+    ).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
+    await user.keyboard("{Escape}");
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Import 1 skill" }),
+    );
+    await findNotice("Imported 1 skill.");
+
+    await user.click(await findListRow("pinned-lint"));
+    const skillDialog = await screen.findByRole("dialog", {
+      name: "pinned-lint",
+    });
+    const detailChanges = modeSelectOf(skillDialog, "Changes");
+    await user.click(detailChanges);
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
+  });
+
+  it("shows Connect GitHub for an admin on an unreadable private repository and omits it for a member", async () => {
+    const adminShell = new SkillStoreShell();
+    adminShell.onRepositoryScan = () =>
+      answered({
+        outcome: "unreadable",
+        owner: "acme",
+        repo: "private-skills",
+        canConnect: true,
+      });
+    mountSkillsPage(adminShell, "team", "admin");
+    const user = userEvent.setup();
+    const adminDialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, adminDialog, "acme/private-skills");
+
+    expect(
+      await within(adminDialog).findByText(
+        "Traycer can't see this repository. If it is private, connect it.",
+      ),
+    ).toBeTruthy();
+    const connectButton = within(adminDialog).getByRole("button", {
+      name: "Connect GitHub",
+    });
+    await user.click(connectButton);
+    expect(linkOpen.openLink).toHaveBeenCalledWith(
+      expect.stringMatching(/\/team\/handle-a\/environment\/github$/),
+      "account",
+      null,
+    );
+
+    unmountSkillsPage();
+
+    const memberShell = new SkillStoreShell();
+    memberShell.reviewer = false;
+    memberShell.onRepositoryScan = () =>
+      answered({
+        outcome: "unreadable",
+        owner: "acme",
+        repo: "private-skills",
+        canConnect: false,
+      });
+    mountSkillsPage(memberShell, "team", "editor");
+    const memberDialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, memberDialog, "acme/private-skills");
+
+    expect(
+      await within(memberDialog).findByText(
+        "Traycer can't see this repository. If it is private, ask an admin to connect it.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(memberDialog).queryByRole("button", { name: "Connect GitHub" }),
+    ).toBeNull();
+  });
+
+  it("locks Changes to Frozen with member tooltip and says Sent for approval when a member imports under Frozen", async () => {
+    const shell = new SkillStoreShell();
+    shell.reviewer = false;
+    shell.newSkillsFrozen = true;
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: BRANCH_SCAN_SOURCE,
+        truncated: false,
+        skills: [
+          {
+            name: "member-import",
+            description: "Proposed by a member.",
+            path: "skills/member-import",
+            alreadyHere: false,
+            reserved: false,
+          },
+        ],
+      });
+    shell.onRepositoryImport = () =>
+      answered({
+        outcome: "imported",
+        skills: [
+          {
+            skillId: "imp-waiting",
+            name: "member-import",
+            version: "imp-waiting-v1",
+            status: "waiting",
+          },
+        ],
+        skipped: [],
+      });
+    mountSkillsPage(shell, "team", "editor");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, dialog, "acme/skills");
+    await within(dialog).findByText("member-import");
+
+    const changes = modeSelectOf(dialog, "Changes");
+    expect(modeValue(changes)).toBe("Frozen");
+    expect(changes.hasAttribute("disabled")).toBe(true);
+    const tip = modeTooltipTriggerOf(changes);
+    if (tip === null) {
+      throw new Error("Expected member-only tooltip trigger on Changes.");
+    }
+    expect(await tooltipOf(tip)).toBe("Only admins change this.");
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Import 1 skill" }),
+    );
+
+    await findNotice("Sent for approval");
+    expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
+      mode: "frozen",
+    });
+    expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
+  });
+
+  it.each([
+    {
+      name: "empty repository",
+      input: "acme/empty-repo",
+      answer: { outcome: "empty", source: BRANCH_SCAN_SOURCE },
+      message:
+        "No skills found here. A skill folder needs a SKILL.md with a name and a description.",
+    },
+    {
+      name: "invalid input",
+      input: "not a repo url",
+      answer: { outcome: "invalid_input" },
+      message: "Enter owner/repo or a GitHub link to a repository or folder.",
+    },
+    {
+      name: "non-GitHub URL",
+      input: "https://gitlab.com/acme/skills",
+      answer: { outcome: "unsupported_host" },
+      message: "Only GitHub repositories are supported right now.",
+    },
+  ])(
+    "shows the inline error for $name",
+    async ({ input, answer, message }) => {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () => answered(answer);
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+
+      await submitRepoInput(user, dialog, input);
+
+      expect(await within(dialog).findByText(message)).toBeTruthy();
+    },
+  );
+});
+
+describe("imported skill mode transitions and history restore confirmations", () => {
+  it("asks Follow acme/skills again? when switching a Customized imported skill back to Follows, and switches an untouched one immediately", async () => {
+    const customizedSkill = importedSkill({
+      skillId: "imp-custom",
+      name: "custom-deploy",
+      version: "ours-v2",
+      mode: "frozen",
+      customized: true,
+      source: branchSkillSource("src-v1"),
+      waiting: [],
+    });
+    const untouchedSkill = importedSkill({
+      skillId: "imp-clean",
+      name: "clean-deploy",
+      version: "src-v1",
+      mode: "frozen",
+      customized: false,
+      source: branchSkillSource("src-v1"),
+      waiting: [],
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [customizedSkill, untouchedSkill];
+    shell.addVersion(
+      "ours-v2",
+      { "SKILL.md": "# Customized deploy\n" },
+      { name: "custom-deploy" },
+    );
+    shell.addVersion(
+      "src-v1",
+      { "SKILL.md": "# Source deploy\n" },
+      { name: "clean-deploy" },
+    );
+    shell.onWrite = (operation) => {
+      const skillId = String(operation.skillId);
+      shell.skills = shell.skills.map((skill) =>
+        skill.skillId === skillId
+          ? { ...skill, mode: "follows", customized: false }
+          : skill,
+      );
+      return answered({
+        outcome: "mode_set",
+        skillId,
+        mode: "follows",
+        reset: skillId === "imp-custom",
+        held: [],
+        released: [],
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await user.click(await findListRow("custom-deploy"));
+    const customDialog = await screen.findByRole("dialog", {
+      name: "custom-deploy",
+    });
+    await chooseMode(user, customDialog, "Changes", "Follows acme/skills");
+
+    const confirmDialog = await screen.findByRole("dialog", {
+      name: "Follow acme/skills again?",
+    });
+    expect(
+      within(confirmDialog).getByText(
+        "Agents will use the latest version from acme/skills, replacing your team's edits. Your earlier version stays in History if you want to restore it.",
+      ),
+    ).toBeTruthy();
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Cancel" }),
+    );
+    expect(shell.writes()).toEqual([]);
+
+    await chooseMode(user, customDialog, "Changes", "Follows acme/skills");
+    const confirmAgain = await screen.findByRole("dialog", {
+      name: "Follow acme/skills again?",
+    });
+    await user.click(
+      within(confirmAgain).getByRole("button", { name: "Follow acme/skills" }),
+    );
+    await findNotice("Set to Follows acme/skills.");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "set_mode",
+        skillId: "imp-custom",
+        mode: "follows",
+        reason: "Set to Follows acme/skills",
+      },
+    ]);
+
+    await user.click(
+      within(customDialog).getByRole("button", { name: "Close" }),
+    );
+
+    await user.click(await findListRow("clean-deploy"));
+    const cleanDialog = await screen.findByRole("dialog", {
+      name: "clean-deploy",
+    });
+    await chooseMode(user, cleanDialog, "Changes", "Follows acme/skills");
+
+    expect(
+      screen.queryByRole("dialog", { name: "Follow acme/skills again?" }),
+    ).toBeNull();
+    await waitFor(() => {
+      expect(shell.writes()).toHaveLength(2);
+    });
+    expect(shell.writes()[1]).toEqual({
+      kind: "set_mode",
+      skillId: "imp-clean",
+      mode: "follows",
+      reason: "Set to Follows acme/skills",
+    });
+  });
+
+  it("asks Restore this version? before restoring a customized history version onto a Follows skill", async () => {
+    const skill = importedSkill({
+      skillId: "imp-history",
+      name: "deploy-flow",
+      version: "src-v2",
+      mode: "follows",
+      customized: false,
+      source: branchSkillSource("src-v2"),
+      waiting: [],
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [skill];
+    shell.histories.set("imp-history", [
+      historyVersion({
+        version: "custom-v1",
+        by: byPerson("Dana"),
+        reason: "Edited deploy steps",
+        at: minutesAgo(120),
+        customized: true,
+      }),
+      historyVersion({
+        version: "src-v2",
+        by: bySource("acme/skills"),
+        reason: "Set to Follows acme/skills",
+        at: minutesAgo(30),
+        customized: false,
+      }),
+    ]);
+    shell.addVersion(
+      "custom-v1",
+      { "SKILL.md": "Our customized steps.\n" },
+      { name: "deploy-flow" },
+    );
+    shell.addVersion(
+      "src-v2",
+      { "SKILL.md": "Upstream steps.\n" },
+      { name: "deploy-flow" },
+    );
+    shell.onWrite = () =>
+      answered({ outcome: "live", skillId: "imp-history", version: "v3" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await user.click(await findListRow("deploy-flow"));
+    const dialog = await screen.findByRole("dialog", { name: "deploy-flow" });
+    await user.click(within(dialog).getByRole("tab", { name: "History" }));
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: /Edited deploy steps/,
+      }),
+    );
+
+    const restoreButton = await within(dialog).findByRole("button", {
+      name: "Restore this version",
+    });
+    await user.click(restoreButton);
+
+    const confirm = await screen.findByRole("dialog", {
+      name: "Restore this version?",
+    });
+    expect(
+      within(confirm).getByText(
+        "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
+      ),
+    ).toBeTruthy();
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(shell.writes()).toEqual([]);
+
+    await user.click(restoreButton);
+    const confirmAgain = await screen.findByRole("dialog", {
+      name: "Restore this version?",
+    });
+    await user.click(
+      within(confirmAgain).getByRole("button", { name: "Restore" }),
+    );
+
+    await findNotice("Restored");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "restore",
+        skillId: "imp-history",
+        base: "src-v2",
+        version: "custom-v1",
+        reason: "Restored",
+      },
+    ]);
+  });
+});
+
+describe("SkillChangeReviewDialog for repository updates and competing changes", () => {
+  it("shows 2 choices (Decline, Accept) and no compare toggle for an uncustomized source update", async () => {
+    reachPersonalComputer();
+    const update = waitingChange({
+      version: "upstream-v2",
+      name: "deploy-checks",
+      by: bySource("acme/skills"),
+      reason: "",
+      at: minutesAgo(15),
+      sourceCommitSha: "fedcba9876543210fedcba9876543210fedcba98",
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      importedSkill({
+        skillId: "imp-clean",
+        name: "deploy-checks",
+        version: "src-v1",
+        mode: "frozen",
+        customized: false,
+        source: branchSkillSource("src-v1"),
+        waiting: [update],
+      }),
+    ];
+    shell.addVersion(
+      "src-v1",
+      { "SKILL.md": "old upstream line\n" },
+      { name: "deploy-checks" },
+    );
+    shell.addVersion(
+      "upstream-v2",
+      { "SKILL.md": "new upstream line\n" },
+      { name: "deploy-checks" },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    const review = await screen.findByRole("dialog", { name: "deploy-checks" });
+
+    expect(
+      within(review).getByText(/Update from acme\/skills/),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["old upstream line"],
+        added: ["new upstream line"],
+      });
+    });
+    expect(
+      within(review).getByRole("button", { name: "Decline" }),
+    ).toBeTruthy();
+    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(
+      within(review).queryByRole("group", { name: "Compare" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Merge with an agent" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Take theirs" }),
+    ).toBeNull();
+  });
+
+  it("shows 3 choices and the Against yours / Their changes toggle for a customized source update", async () => {
+    reachPersonalComputer();
+    const update = waitingChange({
+      version: "upstream-v2",
+      name: "deploy-checks",
+      by: bySource("acme/skills"),
+      reason: "",
+      at: minutesAgo(15),
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      importedSkill({
+        skillId: "imp-custom",
+        name: "deploy-checks",
+        version: "ours-v1",
+        mode: "frozen",
+        customized: true,
+        source: branchSkillSource("settled-v0"),
+        waiting: [update],
+      }),
+    ];
+    shell.addVersion(
+      "settled-v0",
+      { "SKILL.md": "original upstream line\n" },
+      { name: "deploy-checks" },
+    );
+    shell.addVersion(
+      "ours-v1",
+      { "SKILL.md": "our local edit\n" },
+      { name: "deploy-checks" },
+    );
+    shell.addVersion(
+      "upstream-v2",
+      { "SKILL.md": "updated upstream line\n" },
+      { name: "deploy-checks" },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    const review = await screen.findByRole("dialog", { name: "deploy-checks" });
+
+    expect(
+      within(review).getByRole("button", { name: "Keep yours" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Merge with an agent" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Take theirs" }),
+    ).toBeTruthy();
+
+    const compare = within(review).getByRole("group", { name: "Compare" });
+    const againstYours = within(compare).getByRole("button", {
+      name: "Against yours",
+    });
+    const theirChanges = within(compare).getByRole("button", {
+      name: "Their changes",
+    });
+    expect(againstYours.getAttribute("aria-pressed")).toBe("true");
+    expect(theirChanges.getAttribute("aria-pressed")).toBe("false");
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our local edit"],
+        added: ["updated upstream line"],
+      });
+    });
+
+    await user.click(theirChanges);
+    expect(theirChanges.getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["original upstream line"],
+        added: ["updated upstream line"],
+      });
+    });
+  });
+
+  it("collapses competing agent and upstream changes into one 2 changes row in Needs approval and switches between tabs in the review dialog", async () => {
+    reachPersonalComputer();
+    const agentProposal = waitingChange({
+      version: "agent-v2",
+      name: "deploy-checks",
+      by: byBot("Scribe"),
+      reason: "Added canary step.",
+      at: minutesAgo(30),
+    });
+    const upstreamUpdate = waitingChange({
+      version: "upstream-v2",
+      name: "deploy-checks",
+      by: bySource("acme/skills"),
+      reason: "",
+      at: minutesAgo(10),
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      importedSkill({
+        skillId: "imp-competing",
+        name: "deploy-checks",
+        version: "ours-v1",
+        mode: "frozen",
+        customized: true,
+        source: branchSkillSource("settled-v0"),
+        waiting: [agentProposal, upstreamUpdate],
+      }),
+    ];
+    shell.addVersion(
+      "settled-v0",
+      { "SKILL.md": "settled upstream\n" },
+      { name: "deploy-checks" },
+    );
+    shell.addVersion(
+      "ours-v1",
+      { "SKILL.md": "our version\n" },
+      { name: "deploy-checks" },
+    );
+    shell.addVersion(
+      "agent-v2",
+      { "SKILL.md": "agent canary step\n" },
+      { name: "deploy-checks" },
+    );
+    shell.addVersion(
+      "upstream-v2",
+      { "SKILL.md": "upstream release step\n" },
+      { name: "deploy-checks" },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    expect(
+      within(strip).getByTestId("skills-needs-approval-count").textContent,
+    ).toBe("1 waiting");
+    expect(within(strip).getByText("2 changes")).toBeTruthy();
+    expect(
+      within(strip).getAllByRole("button", { name: "deploy-checks" }),
+    ).toHaveLength(1);
+
+    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    const review = await screen.findByRole("dialog", { name: "deploy-checks" });
+    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+
+    const tablist = within(review).getByRole("tablist", {
+      name: "Competing changes",
+    });
+    const scribeTab = within(tablist).getByRole("tab", { name: /^Scribe/ });
+    const sourceTab = within(tablist).getByRole("tab", {
+      name: /^acme\/skills/,
+    });
+    expect(scribeTab.getAttribute("aria-selected")).toBe("true");
+    expect(sourceTab.getAttribute("aria-selected")).toBe("false");
+    expect(within(review).getByText("Added canary step.")).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Decline both" }),
+    ).toBeTruthy();
+    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our version"],
+        added: ["agent canary step"],
+      });
+    });
+
+    await user.click(sourceTab);
+    expect(sourceTab.getAttribute("aria-selected")).toBe("true");
+    expect(scribeTab.getAttribute("aria-selected")).toBe("false");
+    expect(
+      within(review).getByRole("button", { name: "Keep yours" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Merge with an agent" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Take theirs" }),
+    ).toBeTruthy();
+    expect(
+      within(review).getByRole("group", { name: "Compare" }),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our version"],
+        added: ["upstream release step"],
+      });
+    });
+  });
+});

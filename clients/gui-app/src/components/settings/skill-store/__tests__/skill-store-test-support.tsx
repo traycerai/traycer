@@ -70,6 +70,8 @@ export type Author = {
     readonly appearance?: ChatAppearance | null;
   } | null;
   readonly traycer?: boolean;
+  /** Repository source (`owner/repo`) on an update recorded from a branch source. */
+  readonly source?: string | null;
   /** Absent from a server that predates agents being recorded, read as null. */
   readonly agent?: SavedByAgent | null;
 };
@@ -115,12 +117,24 @@ export type WaitingChange = {
     readonly text: boolean;
     readonly places: boolean;
   };
+  readonly sourceCommitSha?: string | null;
+};
+
+export type SkillSourceRef = {
+  readonly label: string;
+  readonly refKind: "branch" | "pinned";
+  readonly ref: string;
+  readonly commitSha: string;
+  readonly subpath: string;
+  readonly settled: string;
 };
 
 export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
   readonly frozen: boolean;
+  readonly mode?: "follows" | "self-evolving" | "frozen";
+  readonly customized?: boolean;
   readonly reviewer: boolean;
   readonly shared: string | null;
   /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
@@ -133,6 +147,8 @@ export type ListedSkill = {
   } | null;
   /** Set on a copy derived from a built-in under any name, to that built-in's id; a server that predates followed copies leaves it out. */
   readonly followsBuiltIn?: string | null;
+  /** Repository source when imported from GitHub; null for ordinary skills and built-ins. */
+  readonly source?: SkillSourceRef | null;
   readonly inUse: {
     readonly version: string;
     readonly name: string;
@@ -180,6 +196,8 @@ export type HistoryVersion = {
     | null;
   /** For a change that waited: how the settling that ended its wait decided it. Absent from a server that predates the field. */
   readonly decided?: "accepted" | "declined" | null;
+  readonly sourceCommitSha?: string | null;
+  readonly customized?: boolean;
 };
 
 /** What a copied skill was drafted from, as History's answer sends it. */
@@ -416,6 +434,11 @@ export function byAgent(fields: Partial<SavedByAgent>): Author {
 /** Traycer's own text of a built-in. */
 export const BY_TRAYCER: Author = { person: null, bot: null, traycer: true };
 
+/** An update recorded from a GitHub repository branch source (`owner/repo`). */
+export function bySource(source: string): Author {
+  return { person: null, bot: null, traycer: false, source };
+}
+
 /** A skill with a copy in use here; override only what a case is about. */
 export function listedSkill(
   fields: Partial<ListedSkill> & { readonly skillId: string },
@@ -557,6 +580,12 @@ export class SkillStoreShell {
   environmentId: string | null = null;
   onWrite: (operation: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "live", skillId: "any", version: "any" });
+  onRepositoryScan: (input: string) => ShellAnswer = () =>
+    answered({ outcome: "invalid_input" });
+  onRepositoryImport: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "imported", skills: [], skipped: [] });
+  onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "checked" });
   /**
    * What `activity` answers for one environment. The default is that nothing
    * changed. A case replaces it to answer the period, or the read after the
@@ -755,6 +784,12 @@ export class SkillStoreShell {
       case "new-skills":
         this.newSkillsFrozen = body.frozen === true;
         return answered({ frozen: this.newSkillsFrozen });
+      case "repository/scan":
+        return this.onRepositoryScan(String(body.input ?? ""));
+      case "repository/import":
+        return this.onRepositoryImport(body);
+      case "repository/check":
+        return this.onRepositoryCheck(body);
     }
   }
 }
@@ -1013,10 +1048,6 @@ export function expectRemoveOffForWaiting(menu: HTMLElement): HTMLElement {
   return expectItemOffForWaiting(menu, "Remove");
 }
 
-export function expectResetOffForWaiting(menu: HTMLElement): HTMLElement {
-  return expectItemOffForWaiting(menu, "Reset to Traycer's");
-}
-
 /**
  * Mounts the Skills page as the app has it: the reader of the changes
  * waiting beside it, and the shell serving every environment of the person's.
@@ -1116,7 +1147,7 @@ export async function findListRow(name: string): Promise<HTMLElement> {
   // An open dialog hides the page behind it from assistive tech, not from the person.
   const buttons = await screen.findAllByRole("button", {
     name: new RegExp(
-      `^(?:(?:A change is waiting|Traycer has an update)\\.\\s*)?${name}`,
+      `^(?:(?:A change is waiting|[^.]+ has an update)\\.\\s*)?${name}`,
     ),
     hidden: true,
   });
@@ -1183,7 +1214,7 @@ export function unmountSkillsPage(): void {
   toast.dismiss();
   cleanup();
   resetTeamPageHarness();
-  useJustAddedSkillStore.setState({ skillId: null });
+  useJustAddedSkillStore.setState({ skillIds: new Set() });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
@@ -1291,27 +1322,40 @@ export function placesInTwoEnvironments(): PlaceRow[] {
 }
 
 /**
- * The opened skill's "Self-evolving | Frozen" control: a group of two
- * buttons, the pressed one being the skill's state.
+ * The "Changes" or "Once accepted" setting dropdown (`SkillModeSelect`): a
+ * combobox trigger whose text reads the current setting label.
  */
-export function lockOf(dialog: HTMLElement): {
-  readonly selfEvolving: HTMLElement;
-  readonly frozen: HTMLElement;
-} {
-  const group = within(dialog).getByRole("group", {
-    name: "Agents' changes",
-  });
-  return {
-    selfEvolving: within(group).getByRole("button", { name: "Self-evolving" }),
-    frozen: within(group).getByRole("button", { name: "Frozen" }),
-  };
+export function modeSelectOf(
+  container: HTMLElement,
+  ariaLabel: string,
+): HTMLElement {
+  return within(container).getByRole("combobox", { name: ariaLabel });
 }
 
-/** Which word of the opened skill's lock is pressed. */
-export function lockState(dialog: HTMLElement): "self-evolving" | "frozen" {
-  const { selfEvolving, frozen } = lockOf(dialog);
-  if (frozen.getAttribute("aria-pressed") === "true") return "frozen";
-  if (selfEvolving.getAttribute("aria-pressed") === "true")
-    return "self-evolving";
-  throw new Error("neither word of the lock is pressed");
+/** The setting label the mode dropdown currently displays. */
+export function modeValue(trigger: HTMLElement): string {
+  return trigger.textContent.trim();
+}
+
+/** The tooltip trigger wrapping a member-read-only mode dropdown, or null when editable. */
+export function modeTooltipTriggerOf(trigger: HTMLElement): HTMLElement | null {
+  const parent = trigger.parentElement;
+  return parent !== null &&
+    parent.getAttribute("data-slot") === "tooltip-trigger"
+    ? parent
+    : null;
+}
+
+/** Opens the mode dropdown and selects the option whose title starts with `label`. */
+export async function chooseMode(
+  user: UserEvent,
+  container: HTMLElement,
+  ariaLabel: string,
+  label: string,
+): Promise<void> {
+  await user.click(modeSelectOf(container, ariaLabel));
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await user.click(
+    await screen.findByRole("option", { name: new RegExp(`^${escaped}`) }),
+  );
 }

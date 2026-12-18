@@ -582,7 +582,7 @@ describe("deciding", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
-    await within(review).findByText("Proposed");
+    await within(review).findByText("Yours");
 
     await user.click(within(review).getByRole("button", { name: "Accept" }));
 
@@ -596,6 +596,7 @@ describe("deciding", () => {
         result: { version: "w1" },
         reason: "Accepted",
         frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() => {
@@ -621,8 +622,21 @@ describe("deciding", () => {
     const user = userEvent.setup();
     const review = await openReview(user);
 
-    await expectDecidable(review);
-    await user.click(within(review).getByRole("button", { name: "Decline" }));
+    await waitFor(() => {
+      expect(
+        within(review)
+          .getByRole("button", { name: "Accept" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      expect(
+        within(review)
+          .getByRole("button", { name: "Decline both" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    await user.click(
+      within(review).getByRole("button", { name: "Decline both" }),
+    );
 
     await findNotice("Declined");
     expect(shell.writes()).toEqual([
@@ -634,6 +648,7 @@ describe("deciding", () => {
         result: { version: "v1" },
         reason: "Declined",
         frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() => {
@@ -680,6 +695,7 @@ describe("deciding", () => {
         result: { gone: true },
         reason: "Declined",
         frozen: null,
+        mode: null,
       },
     ]);
   });

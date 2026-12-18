@@ -1,6 +1,5 @@
 import {
   changedSkill,
-  confirmReset,
   mountBuiltInPage,
   mountBuiltInPageWithOptions,
   openPendingBuiltIn,
@@ -26,14 +25,12 @@ import {
   SkillStoreShell,
   UNAVAILABLE_WHILE_WAITING,
   botRow,
+  chooseMode,
   environmentRow,
   expectRemoveOffForWaiting,
-  expectResetOffForWaiting,
   findListRow,
-  findNotice,
   historyVersion,
   listedSkill,
-  lockOf,
   minutesAgo,
   openMoreMenu,
   tooltipOf,
@@ -249,101 +246,36 @@ function openTooltipOf(item: HTMLElement): string | null {
     : (document.getElementById(tooltipId)?.textContent ?? null);
 }
 
-describe("Reset in the ⋯ menu of a customized built-in, with a change waiting on it", () => {
-  it("shows its tooltip when it is focused by arrow key, and a click, Enter or Space sends nothing and leaves the menu open", async () => {
-    const user = userEvent.setup();
-    const { shell, menu } = await openMenuOnWaitingCopy(user);
-    const reset = expectResetOffForWaiting(menu);
-
-    await user.keyboard("{ArrowDown}");
-
-    expect((await screen.findByRole("tooltip")).textContent).toBe(
-      UNAVAILABLE_WHILE_WAITING,
-    );
-    await user.keyboard("{Enter}");
-    await user.keyboard(" ");
-    await user.click(reset);
-    expect(screen.getByRole("menu")).toBe(menu);
-    expect(shell.writes()).toEqual([]);
-  });
-
-  it("is on again, and resets the copy, once the change is settled", async () => {
-    const user = userEvent.setup();
-    const { shell, harness, menu } = await openMenuOnWaitingCopy(user);
-    expectResetOffForWaiting(menu);
-
-    await serverMovesOnTo(shell, harness, changedSkill(undefined));
-
-    await waitFor(() => {
-      expect(
-        within(menu)
-          .getByRole("menuitem", { name: "Reset to Traycer's" })
-          .hasAttribute("aria-disabled"),
-      ).toBe(false);
-    });
-    const reset = within(menu).getByRole("menuitem", {
-      name: "Reset to Traycer's",
-    });
-    expect(reset.hasAttribute("aria-description")).toBe(false);
-    await user.click(reset);
-    await confirmReset(user, "traycer-changed");
-    await findNotice("Reset to Traycer's");
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "copy-changed",
-        base: "copy-v2",
-        version: "settled-v1",
-        reason: "Reset to Traycer's",
-      },
-    ]);
-  });
-});
-
 describe("the pointer over an item of the ⋯ menu", () => {
-  const MENU_ITEMS = [
-    { item: "Reset to Traycer's" },
-    { item: "Remove" },
-  ] as const;
-
-  it.each(MENU_ITEMS)(
-    "leaves $item unfocused and unlit under a mouse while a change waits, and shows its tooltip",
-    async ({ item: name }) => {
-      const user = userEvent.setup();
-      const { menu } = await openMenuOnWaitingCopy(user);
-      const item = within(menu).getByRole("menuitem", { name });
-
-      await user.hover(item);
-
-      expect(openTooltipOf(item)).toBe(UNAVAILABLE_WHILE_WAITING);
-      expect(document.activeElement).not.toBe(item);
-      expect(item.hasAttribute("data-highlighted")).toBe(false);
-    },
-  );
-
-  it("closes the tooltip on a press, keeps it closed under moves on the item, opens it again when the pointer leaves and comes back, and shows only the next item's when it moves on", async () => {
+  it("leaves Remove unfocused and unlit under a mouse while a change waits, and shows its tooltip", async () => {
     const user = userEvent.setup();
     const { menu } = await openMenuOnWaitingCopy(user);
-    const reset = expectResetOffForWaiting(menu);
-    const remove = expectRemoveOffForWaiting(menu);
-    await user.hover(reset);
-    expect(openTooltipOf(reset)).toBe(UNAVAILABLE_WHILE_WAITING);
+    const item = expectRemoveOffForWaiting(menu);
 
-    await user.click(reset);
-    expect(openTooltipOf(reset)).toBeNull();
-    fireEvent.pointerMove(reset, { pointerType: "mouse", clientX: 7 });
-    expect(openTooltipOf(reset)).toBeNull();
+    await user.hover(item);
+
+    expect(openTooltipOf(item)).toBe(UNAVAILABLE_WHILE_WAITING);
+    expect(document.activeElement).not.toBe(item);
+    expect(item.hasAttribute("data-highlighted")).toBe(false);
+  });
+
+  it("closes the tooltip on a press, keeps it closed under moves on the item, and opens it again when the pointer leaves and comes back", async () => {
+    const user = userEvent.setup();
+    const { menu } = await openMenuOnWaitingCopy(user);
+    const remove = expectRemoveOffForWaiting(menu);
+    await user.hover(remove);
+    expect(openTooltipOf(remove)).toBe(UNAVAILABLE_WHILE_WAITING);
+
+    await user.click(remove);
+    expect(openTooltipOf(remove)).toBeNull();
+    fireEvent.pointerMove(remove, { pointerType: "mouse", clientX: 7 });
+    expect(openTooltipOf(remove)).toBeNull();
 
     await user.hover(menu);
-    await user.hover(reset);
-    expect(openTooltipOf(reset)).toBe(UNAVAILABLE_WHILE_WAITING);
     await user.hover(remove);
-    expect(openTooltipOf(reset)).toBeNull();
     expect(openTooltipOf(remove)).toBe(UNAVAILABLE_WHILE_WAITING);
-    for (const item of [reset, remove]) {
-      expect(document.activeElement).not.toBe(item);
-      expect(item.hasAttribute("data-highlighted")).toBe(false);
-    }
+    expect(document.activeElement).not.toBe(remove);
+    expect(remove.hasAttribute("data-highlighted")).toBe(false);
   });
 
   it("is not focused by a mouse press on a waiting item, and choosing it still sends nothing and leaves the menu open", async () => {
@@ -357,21 +289,6 @@ describe("the pointer over an item of the ⋯ menu", () => {
     expect(remove.hasAttribute("data-highlighted")).toBe(false);
     expect(screen.getByRole("menu")).toBe(menu);
     expect(shell.writes()).toEqual([]);
-  });
-
-  it("shows only Remove's tooltip when the mouse moves to it while Reset's is open from the keyboard", async () => {
-    const user = userEvent.setup();
-    const { menu } = await openMenuOnWaitingCopy(user);
-    const reset = expectResetOffForWaiting(menu);
-    const remove = expectRemoveOffForWaiting(menu);
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(reset);
-    expect(openTooltipOf(reset)).toBe(UNAVAILABLE_WHILE_WAITING);
-
-    await user.hover(remove);
-
-    expect(openTooltipOf(remove)).toBe(UNAVAILABLE_WHILE_WAITING);
-    expect(openTooltipOf(reset)).toBeNull();
   });
 
   it("closes the tooltip of an item the mouse leaves when the item is not focused", async () => {
@@ -436,11 +353,9 @@ describe("the pointer over an item of the ⋯ menu", () => {
     });
     const reopened = await openMoreMenu(user, dialog);
 
-    for (const name of ["Reset to Traycer's", "Remove"]) {
-      expect(
-        openTooltipOf(within(reopened).getByRole("menuitem", { name })),
-      ).toBeNull();
-    }
+    expect(
+      openTooltipOf(within(reopened).getByRole("menuitem", { name: "Remove" })),
+    ).toBeNull();
   });
 
   it("focuses and lights Remove under a mouse as before when no change waits", async () => {
@@ -548,19 +463,14 @@ describe("what a waiting change leaves out of a skill because it does not apply"
       ...fields,
     });
 
-  it("offers a reviewer Reset, off and saying why, and no Remove, on a customized built-in that applies to a task or a bot only", async () => {
+  it("draws no ⋯ for a reviewer on a customized built-in that applies to a task or a bot only, where Remove does not apply", async () => {
     const shell = shellWith(botOnlyCopyWithWaitingChange({}));
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
     const dialog = await openShippedSkill(user, "traycer-changed");
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
 
-    const menu = await openMoreMenu(user, dialog);
-
-    expect(within(menu).getAllByRole("menuitem")).toEqual([
-      expectResetOffForWaiting(menu),
-    ]);
-    expect(within(menu).queryByRole("menuitem", { name: "Remove" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
   });
 
   it("draws no ⋯ for a member on it, who is offered neither Reset nor Remove", async () => {
@@ -647,7 +557,7 @@ describe("a control that is off for a reason other than a waiting change", () =>
     expect(restore.hasAttribute("disabled")).toBe(false);
     const finishWrite = shell.hold("write");
 
-    await user.click(lockOf(dialog).frozen);
+    await chooseMode(user, dialog, "Changes", "Frozen");
 
     await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
     expect(isOffInSilence(appliesToOf(dialog))).toBe(true);

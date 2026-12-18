@@ -8,12 +8,12 @@ import {
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
+  chooseMode,
   deletedSkill,
   environmentRow,
   findListRow,
   historyVersion,
   listedSkill,
-  lockOf,
   minutesAgo,
   mountSkillsPage,
   noticeIsShown,
@@ -96,8 +96,15 @@ function notesHistory(): SkillStoreShell {
   shell.addVersion("v1", { "SKILL.md": "first line\n" }, {});
   shell.addVersion("v2", { "SKILL.md": "second line\n" }, {});
   shell.onWrite = (operation) =>
-    operation.kind === "freeze"
-      ? answered({ outcome: "frozen", held: [] })
+    operation.kind === "set_mode"
+      ? answered({
+          outcome: "mode_set",
+          skillId: String(operation.skillId ?? "other"),
+          mode: String(operation.mode ?? "frozen"),
+          reset: false,
+          held: [],
+          released: [],
+        })
       : answered({ outcome: "live", skillId: "notes", version: "v3" });
   return shell;
 }
@@ -160,16 +167,16 @@ describe("a second press in the same turn", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await findListRow("other"));
     const other = await screen.findByRole("dialog");
-    await user.click(lockOf(other).frozen);
+    await chooseMode(user, other, "Changes", "Frozen");
 
     expect(shell.writes().map((write) => write.kind)).toEqual([
       "restore",
-      "freeze",
+      "set_mode",
     ]);
 
     release();
     await findNotice("Restored");
-    await findNotice("Frozen");
+    await findNotice("Set to Frozen.");
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
     });

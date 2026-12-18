@@ -365,15 +365,17 @@ export async function confirmRemoval(
   await user.click(within(question).getByRole("button", { name: "Remove" }));
 }
 
-/** Answers the one question every Reset asks, with its button. */
-export async function confirmReset(
+/** Answers the confirmation asked when returning a customized skill to Follows `<sourceLabel>`. */
+export async function confirmFollowAgain(
   user: UserEvent,
-  name: string,
+  sourceLabel: string,
 ): Promise<void> {
   const question = await screen.findByRole("dialog", {
-    name: `Reset ${name}?`,
+    name: `Follow ${sourceLabel} again?`,
   });
-  await user.click(within(question).getByRole("button", { name: "Reset" }));
+  await user.click(
+    within(question).getByRole("button", { name: `Follow ${sourceLabel}` }),
+  );
 }
 
 export async function openPendingBuiltIn(

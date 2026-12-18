@@ -34,8 +34,8 @@ import {
   findListRow,
   historyVersion,
   listedSkill,
-  lockOf,
   minutesAgo,
+  modeSelectOf,
   noticeIsShown,
   SIGNED_IN_USER,
   waitingChange,
@@ -1294,7 +1294,7 @@ describe("an opened built-in", () => {
     await user.hover(within(dialog).getByText("Customized"));
     expect(
       await screen.findByText(
-        "This environment has its own version. Traycer's updates wait for approval.",
+        "Edited here. Updates from Traycer wait for approval.",
       ),
     ).toBeTruthy();
   });
@@ -1406,7 +1406,7 @@ describe("an opened built-in beside a team's changed copy", () => {
       ),
     ).toBeTruthy();
     expect(within(dialog).queryByText("Changed copy.")).toBeNull();
-    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(true);
+    expect(modeSelectOf(dialog, "Changes").hasAttribute("disabled")).toBe(true);
     // Read before the menu opens: its modal layer hides the dialog from role
     // queries, and a missing button would then read as a disabled one.
     expect(
@@ -1432,7 +1432,7 @@ describe("an opened built-in beside a team's changed copy", () => {
 
     expect(await within(dialog).findByText("Changed copy.")).toBeTruthy();
     expect(within(dialog).getByText("Customized")).toBeTruthy();
-    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(false);
+    expect(modeSelectOf(dialog, "Changes").hasAttribute("disabled")).toBe(false);
     expect(
       within(dialog).getByRole("button", { name: /^Applies to/ }),
     ).toBeTruthy();
@@ -1463,7 +1463,7 @@ describe("an opened built-in beside a team's changed copy", () => {
     });
     expect(within(source).getByText("Built-in")).toBeTruthy();
     expect(within(source).queryByText("Customized")).toBeNull();
-    expect(lockOf(source).frozen.hasAttribute("disabled")).toBe(true);
+    expect(modeSelectOf(source, "Changes").hasAttribute("disabled")).toBe(true);
   });
 
   /**
@@ -1478,7 +1478,7 @@ describe("an opened built-in beside a team's changed copy", () => {
     const user = userEvent.setup();
     const own = await openShippedSkill(user, "traycer-new");
     await waitFor(() =>
-      expect(lockOf(own).frozen.hasAttribute("disabled")).toBe(false),
+      expect(modeSelectOf(own, "Changes").hasAttribute("disabled")).toBe(false),
     );
     expect(
       within(own)
@@ -1528,9 +1528,10 @@ describe("an opened built-in beside a team's changed copy", () => {
 
     await waitFor(() =>
       expect(
-        lockOf(
+        modeSelectOf(
           screen.getByRole("dialog", { name: "traycer-new" }),
-        ).frozen.hasAttribute("disabled"),
+          "Changes",
+        ).hasAttribute("disabled"),
       ).toBe(true),
     );
     expect(

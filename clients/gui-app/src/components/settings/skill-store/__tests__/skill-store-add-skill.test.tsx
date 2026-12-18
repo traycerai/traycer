@@ -335,7 +335,9 @@ describe("Add skill dialog", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
-    expect(useJustAddedSkillStore.getState().skillId).toBe("new-skill-42");
+    expect(useJustAddedSkillStore.getState().skillIds).toEqual(
+      new Set(["new-skill-42"]),
+    );
     expect(
       (await findListRow("deploy-notes")).className.includes("skill-row-added"),
     ).toBe(true);

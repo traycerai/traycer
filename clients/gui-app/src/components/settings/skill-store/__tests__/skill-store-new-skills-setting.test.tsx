@@ -26,11 +26,16 @@ import {
   WHOLE_ENVIRONMENT,
   answered,
   byBot,
+  chooseMode,
   findListRow,
   findNotice,
   listedSkill,
   minutesAgo,
+  modeSelectOf,
+  modeTooltipTriggerOf,
+  modeValue,
   signInAsPerson,
+  tooltipOf,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -348,21 +353,9 @@ describe("the review of a new skill waiting for approval", () => {
     expect(matter.textContent).toBe(
       "---\nname: pr-review\ndescription: Review a pull request before it merges.\n---",
     );
-    const choice = within(review).getByRole("group", { name: "Once accepted" });
-    expect(
-      within(choice).getByRole("button", { name: "Frozen", pressed: true }),
-    ).toBeTruthy();
-    expect(
-      within(choice).getByRole("button", {
-        name: "Self-evolving",
-        pressed: false,
-      }),
-    ).toBeTruthy();
-    expect(
-      within(review).getByRole("button", {
-        name: "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
-      }),
-    ).toBeTruthy();
+    const choice = modeSelectOf(review, "Once accepted");
+    expect(modeValue(choice)).toBe("Frozen");
+    expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
       within(review).getByRole("button", { name: "Decline" }),
     ).toBeTruthy();
@@ -409,6 +402,7 @@ describe("the review of a new skill waiting for approval", () => {
         result: { version: "w-new" },
         reason: "Accepted",
         frozen: true,
+        mode: "frozen",
       },
     ]);
     const row = await findListRow("pr-review");
@@ -420,17 +414,11 @@ describe("the review of a new skill waiting for approval", () => {
     mountPage(shell, ACME, "admin");
     const user = userEvent.setup();
     const review = await openReview(user, "Review");
-    const choice = within(review).getByRole("group", { name: "Once accepted" });
+    await chooseMode(user, review, "Once accepted", "Self-evolving");
 
-    await user.click(
-      within(choice).getByRole("button", { name: "Self-evolving" }),
+    expect(modeValue(modeSelectOf(review, "Once accepted"))).toBe(
+      "Self-evolving",
     );
-
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Self-evolving" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
     await accept(user, review);
     await waitFor(() => {
       expect(shell.writes()).toEqual([
@@ -442,6 +430,7 @@ describe("the review of a new skill waiting for approval", () => {
           result: { version: "w-new" },
           reason: "Accepted",
           frozen: false,
+          mode: "self-evolving",
         },
       ]);
     });
@@ -534,26 +523,14 @@ describe("the review of a new skill waiting for approval", () => {
 
     const review = await openReview(user, "View");
 
-    const choice = within(review).getByRole("group", { name: "Once accepted" });
-    expect(choice.getAttribute("aria-disabled")).toBe("true");
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Frozen" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Self-evolving" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(
-      within(choice)
-        .getByRole("button", { name: "Frozen" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(
-      within(review).getByRole("button", { name: "Only admins change this." }),
-    ).toBeTruthy();
+    const choice = modeSelectOf(review, "Once accepted");
+    expect(choice.hasAttribute("disabled")).toBe(true);
+    expect(modeValue(choice)).toBe("Frozen");
+    const tooltipTrigger = modeTooltipTriggerOf(choice);
+    if (tooltipTrigger === null) {
+      throw new Error("Expected member-only tooltip trigger on Once accepted.");
+    }
+    expect(await tooltipOf(tooltipTrigger)).toBe("Only admins change this.");
     const waiting = within(review).getByText("Waiting for an admin");
     const footer = waiting.parentElement;
     if (footer === null) throw new Error("The waiting line has no footer.");

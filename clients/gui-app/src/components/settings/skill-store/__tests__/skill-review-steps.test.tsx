@@ -19,9 +19,12 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   answered,
+  chooseMode,
   findNotice,
   listedSkill,
   minutesAgo,
+  modeSelectOf,
+  modeValue,
   mountSkillsPage,
   noticeIsShown,
   unmountSkillsPage,
@@ -202,17 +205,14 @@ async function decide(
 /** The review of a new skill, once it shows its "Once accepted" choice. */
 async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
   const review = await screen.findByRole("dialog", { name: skillId });
-  await within(review).findByRole("group", { name: "Once accepted" });
+  await within(review).findByRole("combobox", { name: "Once accepted" });
   return review;
 }
 
-/** Which word of a new skill's "Once accepted" choice is pressed. */
+/** Which setting a new skill's "Once accepted" dropdown currently shows. */
 function onceAccepted(review: HTMLElement): "frozen" | "self-evolving" {
-  const group = within(review).getByRole("group", { name: "Once accepted" });
-  const frozen = within(group).getByRole("button", { name: "Frozen" });
-  return frozen.getAttribute("aria-pressed") === "true"
-    ? "frozen"
-    : "self-evolving";
+  const value = modeValue(modeSelectOf(review, "Once accepted"));
+  return value === "Frozen" ? "frozen" : "self-evolving";
 }
 
 function stepButton(
@@ -257,6 +257,7 @@ describe("a review that steps through the changes waiting", () => {
         result: { version: "beta-w" },
         reason: "Accepted",
         frozen: null,
+        mode: null,
       },
     ]);
     expect(noticeIsShown(CHANGED)).toBe(false);
@@ -724,9 +725,7 @@ describe("a review of a new skill", () => {
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
     expect(onceAccepted(review)).toBe("frozen");
-    await user.click(
-      within(review).getByRole("button", { name: "Self-evolving" }),
-    );
+    await chooseMode(user, review, "Once accepted", "Self-evolving");
     expect(onceAccepted(review)).toBe("self-evolving");
 
     await decide(user, review, "Accept");
@@ -746,6 +745,7 @@ describe("a review of a new skill", () => {
         result: { version: "new-a-w" },
         reason: "Accepted",
         frozen: false,
+        mode: "self-evolving",
       },
       {
         kind: "reconcile",
@@ -755,6 +755,7 @@ describe("a review of a new skill", () => {
         result: { version: "new-b-w" },
         reason: "Accepted",
         frozen: true,
+        mode: "frozen",
       },
     ]);
   });
@@ -768,9 +769,7 @@ describe("a review of a new skill", () => {
     const user = userEvent.setup();
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
-    await user.click(
-      within(review).getByRole("button", { name: "Self-evolving" }),
-    );
+    await chooseMode(user, review, "Once accepted", "Self-evolving");
     expect(onceAccepted(review)).toBe("self-evolving");
 
     await user.click(stepButton(review, "Next change"));

@@ -7,7 +7,9 @@ import {
   expectRemoveOffForWaiting,
   historyVersion,
   listedSkill,
-  lockOf,
+  modeSelectOf,
+  modeTooltipTriggerOf,
+  modeValue,
   findListRow,
   mountSkillsPage,
   openMoreMenu,
@@ -89,11 +91,9 @@ async function chooseOlderVersion(
   await within(dialog).findByText("This version");
 }
 
-const ADMIN_LOCK_MARK =
-  "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.";
 const MEMBER_LOCK_MARK = "Only admins change this.";
 
-describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
+describe("a skill's Changes setting follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
   // An editor may change other settings and is still not a reviewer; a
   // viewer's seat says nothing against a skill whose reviewer flag is set.
   it.each([
@@ -115,18 +115,18 @@ describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone,
       const dialog = await openSkill(user);
 
       // A person who may not decide still sees that the skill is frozen.
-      const lock = lockOf(dialog);
-      expect(lock.frozen.getAttribute("aria-pressed")).toBe("true");
-      expect(lock.frozen.hasAttribute("disabled")).toBe(!reviewer);
-      expect(lock.selfEvolving.hasAttribute("disabled")).toBe(!reviewer);
-      expect(
-        within(dialog).queryByRole("button", { name: ADMIN_LOCK_MARK }) !==
-          null,
-      ).toBe(reviewer);
-      expect(
-        within(dialog).queryByRole("button", { name: MEMBER_LOCK_MARK }) !==
-          null,
-      ).toBe(!reviewer);
+      const mode = modeSelectOf(dialog, "Changes");
+      expect(modeValue(mode)).toBe("Frozen");
+      expect(mode.hasAttribute("disabled")).toBe(!reviewer);
+      const tooltipTrigger = modeTooltipTriggerOf(mode);
+      if (reviewer) {
+        expect(tooltipTrigger).toBeNull();
+      } else {
+        if (tooltipTrigger === null) {
+          throw new Error("Expected member-only tooltip trigger on mode select.");
+        }
+        expect(await tooltipOf(tooltipTrigger)).toBe(MEMBER_LOCK_MARK);
+      }
       expect(within(dialog).getByRole("button", { name: "More" })).toBeTruthy();
 
       await chooseOlderVersion(user, dialog);
@@ -192,7 +192,7 @@ describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone,
       within(dialog).getByText("Scribe wants to change this."),
     ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
-    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(false);
+    expect(modeSelectOf(dialog, "Changes").hasAttribute("disabled")).toBe(false);
     expectRemoveOffForWaiting(await openMoreMenu(user, dialog));
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
@@ -320,14 +320,15 @@ describe("the review of a waiting change", () => {
     await user.click(within(strip).getAllByRole("button", { name: "View" })[0]);
     const review = await screen.findByRole("dialog");
 
-    expect(
-      within(review).getByText("Change from Scribe", { exact: false }),
-    ).toBeTruthy();
+    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
     expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
     expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "Decline" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Decline both" }),
     ).toBeNull();
     expect(within(review).queryByText(/Already in use/)).toBeNull();
     expect(within(review).queryByText(/Either choice drops/)).toBeNull();

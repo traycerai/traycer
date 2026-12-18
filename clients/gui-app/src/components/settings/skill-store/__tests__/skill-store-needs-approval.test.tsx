@@ -22,6 +22,8 @@ import {
   byPerson,
   listedSkill,
   minutesAgo,
+  modeSelectOf,
+  modeValue,
   mountSkillsPageForPick,
   shippedSkillsHandlers,
   tooltipOf,
@@ -185,7 +187,7 @@ describe("the Needs approval strip", () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       {
-        ...listedSkill({ skillId: "brand-new", owner: TEAM_OWNER }),
+        ...listedSkill({ skillId: "brand-new-1", owner: TEAM_OWNER }),
         shared: null,
         inUse: null,
         waiting: [
@@ -196,6 +198,13 @@ describe("the Needs approval strip", () => {
             places: [WHOLE_ENVIRONMENT],
             at: minutesAgo(30),
           }),
+        ],
+      },
+      {
+        ...listedSkill({ skillId: "brand-new-2", owner: TEAM_OWNER }),
+        shared: null,
+        inUse: null,
+        waiting: [
           waitingChange({
             version: "w-second",
             name: "brand-new",
@@ -260,16 +269,9 @@ describe("the Needs approval strip", () => {
     expect(bodyAt).toBeGreaterThan(onceAt);
     expect(within(review).getByText("Applies to")).toBeTruthy();
     expect(within(review).getByText("All of traycerai")).toBeTruthy();
-    const choice = within(review).getByRole("group", { name: "Once accepted" });
-    expect(
-      within(choice).getByRole("button", { name: "Frozen", pressed: true }),
-    ).toBeTruthy();
-    expect(
-      within(choice).getByRole("button", {
-        name: "Self-evolving",
-        pressed: false,
-      }),
-    ).toBeTruthy();
+    const choice = modeSelectOf(review, "Once accepted");
+    expect(modeValue(choice)).toBe("Frozen");
+    expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
       within(review).getByRole("button", { name: "Decline" }),
     ).toBeTruthy();

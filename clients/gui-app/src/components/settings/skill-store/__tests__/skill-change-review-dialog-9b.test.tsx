@@ -327,6 +327,7 @@ describe("Traycer's update review", () => {
             result: { version: resultVersion },
             reason,
             frozen: null,
+            mode: null,
           },
         ]);
       });
@@ -367,6 +368,7 @@ describe("Traycer's update review", () => {
     const settledBuiltIn = builtinSkill([], {
       builtIn: { name: "traycer-review", settled: "app-v0" },
       frozen: true,
+      mode: "frozen",
       shared: "settled-v2",
       inUse: null,
     });
@@ -417,6 +419,7 @@ describe("Traycer's update review", () => {
       result: { version: "app-v0" },
       reason: "Declined",
       frozen: null,
+      mode: null,
     });
 
     // The review moves on only once the list is read again, which is held
@@ -589,7 +592,7 @@ describe("Traycer's update review", () => {
   });
 
   it.each([
-    { button: "Decline", resultVersion: "ours-v1", reason: "Declined" },
+    { button: "Decline both", resultVersion: "ours-v1", reason: "Declined" },
     { button: "Accept", resultVersion: "agent-v1", reason: "Accepted" },
   ] as const)(
     "an agent's $button also drops the waiting Traycer update",
@@ -658,6 +661,7 @@ describe("Traycer's update review", () => {
             result: { version: resultVersion },
             reason,
             frozen: null,
+            mode: null,
           },
         ]);
       });

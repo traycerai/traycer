@@ -346,14 +346,17 @@ describe("built-ins on the Skills tab", () => {
       const review = await screen.findByRole("dialog", {
         name: "traycer-removed",
       });
-      const comparison = await within(review).findByTestId("diff-patch");
-      expect(
-        within(review).getByText(/Change from Second submitter/),
-      ).toBeTruthy();
-      expect(comparison.textContent).toContain("Second proposal instructions.");
-      expect(comparison.textContent).not.toContain(
-        "First proposal instructions.",
+      expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+      await user.click(
+        within(review).getByRole("tab", { name: /Second submitter/ }),
       );
+      await waitFor(() => {
+        const comparison = within(review).getByTestId("diff-patch");
+        expect(comparison.textContent).toContain("Second proposal instructions.");
+        expect(comparison.textContent).not.toContain(
+          "First proposal instructions.",
+        );
+      });
       expect(within(review).queryByText("Built-in")).toBeNull();
     } finally {
       releaseDeleted();
@@ -389,34 +392,43 @@ describe("built-ins on the Skills tab", () => {
       const expectSecondProposalShown = async (
         review: HTMLElement,
       ): Promise<void> => {
+        expect(within(review).getByText("2 changes waiting")).toBeTruthy();
         expect(
-          await within(review).findByText(/Change from Second submitter/),
-        ).toBeTruthy();
-        const comparison = await within(review).findByTestId("diff-patch");
-        expect(comparison.textContent).toContain(
-          "Second proposal instructions.",
-        );
-        expect(comparison.textContent).not.toContain(
-          "First proposal instructions.",
-        );
+          within(review)
+            .getByRole("tab", { name: /Second submitter/ })
+            .getAttribute("aria-selected"),
+        ).toBe("true");
+        await waitFor(() => {
+          const comparison = within(review).getByTestId("diff-patch");
+          expect(comparison.textContent).toContain(
+            "Second proposal instructions.",
+          );
+          expect(comparison.textContent).not.toContain(
+            "First proposal instructions.",
+          );
+        });
       };
 
       const strip = await screen.findByRole("region", {
         name: "Needs approval",
       });
-      const secondLine = within(strip)
+      const competingRow = within(strip)
         .getByText(/Second submitter/)
         .closest("div");
-      if (secondLine === null) throw new Error("No row for Second submitter");
+      if (competingRow === null) throw new Error("No row for Second submitter");
       await user.click(
-        within(secondLine).getByRole("button", {
+        within(competingRow).getByRole("button", {
           name: "traycer-removed",
         }),
       );
 
-      await expectSecondProposalShown(
-        await screen.findByRole("dialog", { name: "traycer-removed" }),
+      const opened = await screen.findByRole("dialog", {
+        name: "traycer-removed",
+      });
+      await user.click(
+        within(opened).getByRole("tab", { name: /Second submitter/ }),
       );
+      await expectSecondProposalShown(opened);
 
       shell.failing.set("deleted", {
         kind: "answered",
@@ -484,9 +496,15 @@ describe("built-ins on the Skills tab", () => {
       const review = await screen.findByRole("dialog", {
         name: "traycer-removed",
       });
+      expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+      await user.click(
+        within(review).getByRole("tab", { name: /Second submitter/ }),
+      );
       expect(
-        await within(review).findByText(/Change from Second submitter/),
-      ).toBeTruthy();
+        within(review)
+          .getByRole("tab", { name: /Second submitter/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
 
       const refused = whenQueryState(harness, deletedKey, () => {
         const state = harness.queryClient.getQueryState(deletedKey);
