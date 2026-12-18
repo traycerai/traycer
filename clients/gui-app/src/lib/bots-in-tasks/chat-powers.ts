@@ -170,7 +170,7 @@ export function chatPowers(
   );
 }
 
-/** Only the chat's own host can name it unchecked or exempt. */
+/** Only the chat's own host can name it unchecked. */
 function kindlessPowers(
   chatId: string,
   record: ChatPowersRecord | null,
@@ -183,7 +183,6 @@ function kindlessPowers(
   if (createdHere || (record !== null && record.threadOf !== null))
     return "full";
   if (result === null) return "unknown";
-  if (names(result.exemptChatIds, chatId, owner)) return "full";
   // A run that stopped early labelled none it had not reached, and no update
   // of them is under way: they could not be checked, with Try again.
   if (result.outcome === "could-not-finish") return "unchecked";
@@ -197,24 +196,9 @@ function saysNothingYet(result: ChatMigrationResult): boolean {
     result.runId === 0 &&
     result.outcome === "done" &&
     !result.kindlessAreUpdating &&
-    result.exemptChatIds.length === 0 &&
     result.uncheckedChatIds.length === 0 &&
     result.setAsideChatIds.length === 0
   );
-}
-
-/**
- * The kind the lane's result says an exempt chat of its host was made as, or
- * `null` when it names none: a held file stores no kind, so the result says
- * it. A host before that field says none.
- */
-export function exemptKindOf(
-  result: ChatMigrationResult | null,
-  chatId: string,
-  ownerUserId: string | null,
-): ChatKind | null {
-  if (result === null) return null;
-  return entryNaming(result.exemptChatIds, chatId, ownerUserId)?.kind ?? null;
 }
 
 const membershipByList = new WeakMap<
@@ -242,22 +226,5 @@ function names(
   const owners = members.get(chatId);
   return (
     owners !== undefined && (ownerUserId === null || owners.has(ownerUserId))
-  );
-}
-
-/**
- * The entry of `chats` that names `chatId`: by its owner when the row says it,
- * else by its id alone, since a host mints its chat ids, so the id on the
- * lane's host is this chat.
- */
-function entryNaming<Chat extends EpicChatMigrationChat>(
-  chats: readonly Chat[],
-  chatId: string,
-  ownerUserId: string | null,
-): Chat | undefined {
-  return chats.find(
-    (chat) =>
-      chat.chatId === chatId &&
-      (ownerUserId === null || chat.ownerUserId === ownerUserId),
   );
 }

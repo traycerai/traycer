@@ -44,7 +44,6 @@ const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const OLDER_NOTICE =
   /^This bot is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
 const OWNER = "owner-1";
-const NAMED_ELSEWHERE = [{ ownerUserId: OWNER, chatId: "another-chat" }];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -52,7 +51,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -258,7 +257,7 @@ describe("a chat labelled by a run that has ended, whose record has not arrived"
     const watched = watchTile();
     try {
       // The run ends done, naming other chats: this one's label is not in yet.
-      setResult({ kindlessAreUpdating: false, exemptChatIds: NAMED_ELSEWHERE });
+      setResult({ kindlessAreUpdating: false });
       expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
       expect(sendBox()).toBeNull();
 

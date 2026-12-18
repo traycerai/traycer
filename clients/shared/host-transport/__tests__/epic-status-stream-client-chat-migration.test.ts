@@ -47,7 +47,7 @@ describe("EpicStatusStreamClient chat migration", () => {
       outcome: "done",
       reason: null,
       kindlessAreUpdating: false,
-      exemptChatIds: [],
+      chatCreateReadiness: "ready",
       uncheckedChatIds: [
         { ownerUserId: "owner-1", chatId: "chat-1", reason: "team" },
         { ownerUserId: "owner-1", chatId: "chat-3", reason: "no-evidence" },

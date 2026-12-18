@@ -173,7 +173,7 @@ function setAside(chatId: string): void {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [],
         setAsideChatIds: [{ ownerUserId: ME, chatId }],
         counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },

@@ -74,7 +74,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -101,7 +101,6 @@ function warmTask(): void {
   warmEpic(EPIC_ID, [
     kindless("unchecked", {}),
     kindless("updating", {}),
-    kindless("exempt", {}),
     kindless("elsewhere", { hostId: "host-b" }),
     kindless("set-aside", {}),
     kindless("nested", { parentId: "unchecked" }),
@@ -154,7 +153,6 @@ function stateEveryKind(): void {
 
 const HELD: Partial<ChatMigrationResult> = {
   kindlessAreUpdating: true,
-  exemptChatIds: [named("exempt")],
   uncheckedChatIds: [named("unchecked"), named("nested")].map((chat) => ({
     ...chat,
     reason: "no-evidence" as const,
@@ -234,14 +232,13 @@ afterEach(() => {
 });
 
 describe("the task panel's Bots list while chats carry a reason", () => {
-  it("marks each top-level kind-less chat where it already lists it: with its reason, or not ready on another computer, and open only when exempt", () => {
+  it("marks each top-level kind-less chat where it already lists it: with its reason, or not ready on another computer", () => {
     renderBotsTab();
     setResult(HELD);
 
     expect(marks()).toEqual({
       unchecked: "unchecked",
       updating: "updating",
-      exempt: "full",
       elsewhere: "unknown",
       "set-aside": "set-aside",
     });
@@ -266,13 +263,7 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     stateEveryKind();
     setResult({});
 
-    expect(Object.values(marks())).toEqual([
-      "full",
-      "full",
-      "full",
-      "full",
-      "full",
-    ]);
+    expect(Object.values(marks())).toEqual(["full", "full", "full", "full"]);
     expect(screen.queryByText("Read-only until updated")).toBeNull();
     expect(await offersNewThread("set-aside")).toBe(true);
   });

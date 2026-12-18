@@ -80,7 +80,7 @@ const STATE = {
       outcome: "done",
       reason: null,
       kindlessAreUpdating: false,
-      exemptChatIds: [],
+      chatCreateReadiness: "ready",
       uncheckedChatIds: [],
       setAsideChatIds: [{ ownerUserId: OWNER, chatId: CHAT }],
       counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
@@ -216,31 +216,6 @@ describe("chatPowersIn", () => {
       expect(statedKindOn(carried, chat, laneHostId)).toBe(statedKind);
     },
   );
-});
-
-describe("statedKindOn", () => {
-  it("reads an exempt entry's kind only for the lane host's chat whose row states none", () => {
-    const exemptAgent = {
-      ...STATE,
-      chatMigration: {
-        ...STATE.chatMigration,
-        result: {
-          ...STATE.chatMigration.result,
-          setAsideChatIds: [],
-          exemptChatIds: [
-            { ownerUserId: OWNER, chatId: CHAT, kind: "agent" as const },
-          ],
-        },
-      },
-    };
-
-    expect(
-      statedKindOn(exemptAgent, { chatId: CHAT, hostId: LANE_HOST }, LANE_HOST),
-    ).toBe("agent");
-    expect(
-      statedKindOn(exemptAgent, { chatId: CHAT, hostId: "host-b" }, LANE_HOST),
-    ).toBeNull();
-  });
 });
 
 describe("useChatPowers with no task open", () => {

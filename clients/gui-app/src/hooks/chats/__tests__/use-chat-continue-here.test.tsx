@@ -813,7 +813,7 @@ describe("useChatContinueHere errors", () => {
     await press(clientFailing(rpcError("TASK_UPDATING")));
 
     expect(harness.toast).toHaveBeenCalledWith(
-      "This task's chats are still being updated. Try again after Traycer restarts on its computer.",
+      "This task's chats are still being updated. Try again shortly.",
     );
     expect(harness.toastFromHostError).not.toHaveBeenCalled();
     expect(harness.fallback).not.toHaveBeenCalled();

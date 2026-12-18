@@ -365,6 +365,17 @@ export async function confirmRemoval(
   await user.click(within(question).getByRole("button", { name: "Remove" }));
 }
 
+/** Answers the one question every Reset asks, with its button. */
+export async function confirmReset(
+  user: UserEvent,
+  name: string,
+): Promise<void> {
+  const question = await screen.findByRole("dialog", {
+    name: `Reset ${name}?`,
+  });
+  await user.click(within(question).getByRole("button", { name: "Reset" }));
+}
+
 export async function openPendingBuiltIn(
   user: UserEvent,
   name: string,

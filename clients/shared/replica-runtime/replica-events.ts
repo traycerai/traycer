@@ -17,11 +17,11 @@ import type { SeedTrust } from "./freshness";
 import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
+  ChatCreateReadiness,
   EpicChatMigrationChat,
-  EpicChatMigrationUncheckedChat,
-  EpicChatMigrationExemptChat,
   EpicChatMigrationOutcome,
   EpicChatMigrationReason,
+  EpicChatMigrationUncheckedChat,
 } from "@traycer/protocol/host/epic/status-subscribe";
 
 // ─── Records ──────────────────────────────────────────────────────────────
@@ -717,7 +717,7 @@ export interface ChatMigrationFrame {
   readonly outcome: EpicChatMigrationOutcome;
   readonly reason: EpicChatMigrationReason | null;
   readonly kindlessAreUpdating: boolean;
-  readonly exemptChatIds: readonly EpicChatMigrationExemptChat[];
+  readonly chatCreateReadiness: ChatCreateReadiness;
   readonly uncheckedChatIds: readonly EpicChatMigrationUncheckedChat[];
   readonly setAsideChatIds: readonly EpicChatMigrationChat[];
   readonly counts: {

@@ -2,7 +2,6 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   chatPowers,
-  exemptKindOf,
   type ChatPowers,
   type ChatPowersFacts,
 } from "@/lib/bots-in-tasks/chat-powers";
@@ -94,25 +93,12 @@ function chatRowOn(
     : null;
 }
 
-/**
- * The kind the chat states, `null` when it states none: its row's on its own
- * host, or, for a chat of the lane's host whose row states none, the kind the
- * lane's result names it exempt with (a held file stores no kind).
- */
 export function statedKindOn(
-  state: Pick<OpenEpicState, "chats" | "chatMigration">,
+  state: Pick<OpenEpicState, "chats">,
   chat: ChatPowersAddress,
   laneHostId: string | null,
 ): ChatKind | null {
-  const { chatId, hostId } = chat;
-  const row = chatRowOn(state, chat, laneHostId);
-  const kind = row?.chatKind ?? null;
-  if (kind !== null || hostId === null || hostId !== laneHostId) return kind;
-  return exemptKindOf(
-    state.chatMigration.result,
-    chatId,
-    chat.ownerUserId ?? row?.userId ?? null,
-  );
+  return chatRowOn(state, chat, laneHostId)?.chatKind ?? null;
 }
 
 /** The facts {@link chatPowersIn} takes, read now. */
