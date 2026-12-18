@@ -5,6 +5,7 @@ import {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import {
@@ -168,7 +169,10 @@ import {
   chatMessageDeliverySchema,
   chatMessageDeliverySchemaV142,
 } from "./message-delivery";
-import { chatPortForwardSchema } from "@traycer/protocol/host/port-forward";
+import {
+  chatPortForwardSchema,
+  chatPortForwardSchemaPreLowPorts,
+} from "@traycer/protocol/host/port-forward";
 import {
   guiHarnessIdSchema,
   guiHarnessIdSchemaPreReasonix,
@@ -3168,7 +3172,7 @@ export const chatSnapshotSchemaPreUltracode = lazySchema(() =>
     // full-snapshot shape any more - it is the client's one snapshot TYPE - so
     // the field is here to keep that type in step with the windowed snapshot,
     // and `[]` is simply true of every line that carries a full snapshot.
-    portForwards: z.array(chatPortForwardSchema).default([]),
+    portForwards: z.array(chatPortForwardSchemaPreLowPorts).default([]),
     pendingApprovals: z.array(chatApprovalStateSchema),
     // The live file-edit card (`1.20`); the V17 base is frozen pre-`cautious`.
     pendingFileEditApprovals: z.array(chatFileEditApprovalStateSchema),
@@ -3408,6 +3412,13 @@ const chatSubscribePortForwardsChangedServerFrameSchema = lazySchema(() =>
     ...chatReferenceFields,
     // Defaulted for the same reason as the snapshot's field: a consumer reads
     // one array shape on both channels and never null-checks either.
+    portForwards: z.array(chatPortForwardSchemaPreLowPorts).default([]),
+  }),
+);
+
+/** `1.65`: the same frame with forwards on any port from 1. */
+const chatSubscribePortForwardsChangedServerFrameSchemaLive = lazySchema(() =>
+  chatSubscribePortForwardsChangedServerFrameSchema.extend({
     portForwards: z.array(chatPortForwardSchema).default([]),
   }),
 );
@@ -6677,7 +6688,7 @@ const chatWindowedSnapshotSchemaV114 = lazySchema(() =>
     // `default([])`, not optional, for the reason `managedCommands` is: one
     // array shape on the snapshot and on `portForwardsChanged`, and a host too
     // old to send it has no forwards to show, so `[]` is the truth.
-    portForwards: z.array(chatPortForwardSchema).default([]),
+    portForwards: z.array(chatPortForwardSchemaPreLowPorts).default([]),
   }),
 );
 // The windowed snapshot as `chat.subscribe@1.15` ships it: `1.14` plus the
@@ -6807,7 +6818,7 @@ const openChatWindowedSnapshotSchemaPreNotApplied = lazySchema(() =>
     pendingReturn: pendingReturnSchemaPreUltracode.optional(),
     lastFailedAttempt: lastFailedAttemptSchemaPreUltracode.optional(),
     lastFallbackOutcome: lastFallbackOutcomeSchema.optional(),
-    portForwards: z.array(chatPortForwardSchema).default([]),
+    portForwards: z.array(chatPortForwardSchemaPreLowPorts).default([]),
     messageDelivery: chatMessageDeliverySchema.nullable().optional(),
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
     thinkingTokensEstimate: chatThinkingTokensEstimateSchema.optional(),
@@ -9329,6 +9340,15 @@ const historyFieldsV164 = {
   ),
 };
 
+/**
+ * `chat.subscribe@1.65`: the agent's forwards on any port from 1. Below 1.65
+ * the host leaves out a forward with a port below 1024 (snapshot and
+ * `portForwardsChanged`), so an older reader loses that row, never the frame.
+ */
+const portForwardsFieldsV165 = {
+  portForwards: lazySchema(() => z.array(chatPortForwardSchema).default([])),
+};
+
 const chatSubscribeHistoryChangedServerFrameSchema = lazySchema(() =>
   z.object({
     kind: z.literal("chatHistoryChanged"),
@@ -9350,6 +9370,7 @@ export const chatSnapshotSchema = lazySchema(() =>
     ...retirementHoldFieldsV155,
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...portForwardsFieldsV165,
   }),
 );
 export const openChatSnapshotSchema = lazySchema(() =>
@@ -9363,6 +9384,7 @@ export const openChatSnapshotSchema = lazySchema(() =>
     ...retirementHoldFieldsV155,
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...portForwardsFieldsV165,
   }),
 );
 export const chatWindowedSnapshotSchema = lazySchema(() =>
@@ -9378,6 +9400,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     ...retirementHoldFieldsV155,
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...portForwardsFieldsV165,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9443,6 +9466,7 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccessPublication.extend({
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...portForwardsFieldsV165,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -9757,6 +9781,9 @@ function composeOpenChatWindowedServerFrameSchema<
   IndexChanged extends
     | typeof chatSubscribeIndexChangedServerFrameSchema
     | typeof chatSubscribeIndexChangedServerFrameSchemaV153,
+  PortForwardsChanged extends
+    | typeof chatSubscribePortForwardsChangedServerFrameSchema
+    | typeof chatSubscribePortForwardsChangedServerFrameSchemaLive,
 >(parts: {
   snapshot: Snapshot;
   turnState: TurnState;
@@ -9768,6 +9795,8 @@ function composeOpenChatWindowedServerFrameSchema<
   skeletonChunk: SkeletonChunk;
   /** The `indexChanged` frame, frozen as {@link SkeletonChunk} is. */
   indexChanged: IndexChanged;
+  /** The `portForwardsChanged` frame: ports from 1024 through 1.64, from 1 on 1.65. */
+  portForwardsChanged: PortForwardsChanged;
 }) {
   return z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
@@ -9781,7 +9810,7 @@ function composeOpenChatWindowedServerFrameSchema<
     }),
     parts.turnState,
     parts.managedCommandsChanged,
-    chatSubscribePortForwardsChangedServerFrameSchema,
+    parts.portForwardsChanged,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
@@ -9804,6 +9833,7 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
     common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
     skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
     indexChanged: chatSubscribeIndexChangedServerFrameSchema,
+    portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
   }),
 );
 /**
@@ -9825,6 +9855,7 @@ const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
     common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
     skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
     indexChanged: chatSubscribeIndexChangedServerFrameSchema,
+    portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
   }),
 );
 
@@ -9842,6 +9873,7 @@ const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
     common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
     skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
     indexChanged: chatSubscribeIndexChangedServerFrameSchema,
+    portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
   }),
 );
 
@@ -9865,6 +9897,7 @@ const openChatSubscribeWindowedServerFrameSchemaV151 = lazySchema(() =>
     common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
     skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
     indexChanged: chatSubscribeIndexChangedServerFrameSchema,
+    portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
   }),
 );
 
@@ -9889,6 +9922,7 @@ const openChatSubscribeWindowedServerFrameSchemaV152 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
       indexChanged: chatSubscribeIndexChangedServerFrameSchema,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -9914,6 +9948,7 @@ const openChatSubscribeWindowedServerFrameSchemaV153 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -9941,6 +9976,7 @@ const openChatSubscribeWindowedServerFrameSchemaV154 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -9965,6 +10001,7 @@ const openChatSubscribeWindowedServerFrameSchemaV155 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -9986,6 +10023,7 @@ const openChatSubscribeWindowedServerFrameSchemaV157 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -10007,6 +10045,7 @@ const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -10028,6 +10067,7 @@ const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -10050,6 +10090,7 @@ const openChatSubscribeWindowedServerFrameSchemaV160 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -10072,6 +10113,7 @@ const openChatSubscribeWindowedServerFrameSchemaV161 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -10094,6 +10136,7 @@ const openChatSubscribeWindowedServerFrameSchemaV162 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -10117,6 +10160,7 @@ const openChatSubscribeWindowedServerFrameSchemaV163 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
     chatSubscribeAccessPublicationChangedServerFrameSchema,
@@ -10142,6 +10186,36 @@ const openChatSubscribeWindowedServerFrameSchemaV164 = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged: chatSubscribePortForwardsChangedServerFrameSchema,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+  ]),
+);
+
+/** The open server frame `chat.subscribe@1.65` ships: 1.64's frames with forwards on any port from 1. */
+const openChatSubscribeWindowedServerFrameSchemaV165 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...portForwardsFieldsV165,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged:
+        chatSubscribePortForwardsChangedServerFrameSchemaLive,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
     chatSubscribeAccessPublicationChangedServerFrameSchema,
@@ -10164,6 +10238,8 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged:
+        chatSubscribePortForwardsChangedServerFrameSchemaLive,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
     chatSubscribeAccessPublicationChangedServerFrameSchema,
@@ -10177,7 +10253,7 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
     }),
     chatSubscribeTurnStateChangedServerFrameSchemaLive,
     chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-    chatSubscribePortForwardsChangedServerFrameSchema,
+    chatSubscribePortForwardsChangedServerFrameSchemaLive,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
@@ -10857,6 +10933,23 @@ export const chatSubscribeV164 = defineStreamRpcContract({
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV164,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
+
+/**
+ * 1.65: the agent's forwards, on the snapshot and `portForwardsChanged`, may
+ * be on any port from 1. `1.64` and every older line from `1.14` are sent
+ * only the forwards whose ports are all 1024 or above
+ * (`CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR`).
+ */
+export const chatSubscribeV165 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV164.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV165,
+  clientFrameSchema: chatSubscribeV164.clientFrameSchema,
+});
 // The closed live common frames: the 1.54 action set and the request frames.
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
@@ -10892,7 +10985,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     }),
     chatSubscribeTurnStateChangedServerFrameSchemaLive,
     chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-    chatSubscribePortForwardsChangedServerFrameSchema,
+    chatSubscribePortForwardsChangedServerFrameSchemaLive,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
