@@ -24,6 +24,7 @@ export function SwitcherRenameDialog(props: {
   readonly nodeId: string;
   readonly onSubmit: (value: string) => void;
   readonly submitDisabled?: boolean;
+  readonly returnFocusTo?: HTMLElement | null;
 }) {
   const {
     open,
@@ -38,6 +39,7 @@ export function SwitcherRenameDialog(props: {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         layout="banded"
+        returnFocusTo={props.returnFocusTo}
         // Capped and split into header / scroller / footer like every other
         // dialog that holds a text field: a soft keyboard shrinks the layout
         // viewport in both mobile shells, so `dvh` resolves against the

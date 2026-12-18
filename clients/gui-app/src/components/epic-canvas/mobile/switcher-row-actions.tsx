@@ -5,7 +5,12 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactById } from "@/lib/epic-selectors";
-import { useCallback, useState, type ReactElement } from "react";
+import {
+  useCallback,
+  useState,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import { FileDown, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,6 +23,10 @@ import {
   SidebarDropdownMenuItems,
   type SidebarRowMenuEntry,
 } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
+import {
+  useMenuAnchorHold,
+  useOverlayAnchorHold,
+} from "@/components/ui/overlay-anchor-hold";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { SwitcherRenameDialog } from "@/components/epic-canvas/mobile/switcher-rename-dialog";
 import {
@@ -372,7 +381,13 @@ function SwitcherRowActionsGate(
     </Button>
   );
   if (!mounted) return trigger;
-  const bodyProps = { ...props, trigger, open, onOpenChange: setOpen };
+  const bodyProps = {
+    ...props,
+    trigger,
+    triggerRef,
+    open,
+    onOpenChange: setOpen,
+  };
   if (props.kind !== "artifact") {
     return <SwitcherRowActionsBody {...bodyProps} exportArtifacts={null} />;
   }
@@ -392,6 +407,7 @@ function SwitcherRowActionsBody(
   props: SwitcherRowActionsProps & {
     readonly canMutate: boolean;
     readonly trigger: ReactElement;
+    readonly triggerRef: RefObject<HTMLButtonElement | null>;
     readonly open: boolean;
     readonly onOpenChange: (open: boolean) => void;
     readonly exportArtifacts: ArtifactRowExportAction | null;
@@ -400,6 +416,9 @@ function SwitcherRowActionsBody(
   const { epicId, tabId, kind, nodeId, name, canMutate, trigger, open } = props;
   const [renameOpen, setRenameOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [returnFocusTo, setReturnFocusTo] = useState<HTMLElement | null>(null);
+  const onMenuCloseAutoFocus = useMenuAnchorHold(open);
+  useOverlayAnchorHold(renameOpen || confirmOpen);
 
   // Rename and Delete both reach `ChatRegistryWriter` for a chat row, each
   // gated on the host it is sent to. `"artifact"` and `"terminal"` rows are
@@ -549,6 +568,10 @@ function SwitcherRowActionsBody(
   const isTerminal = kind === "terminal";
   const deletePending = deleteChat.isPending || deleteArtifact.isPending;
 
+  const openDialog = (setOpen: (open: boolean) => void): void => {
+    setReturnFocusTo(props.triggerRef.current);
+    setOpen(true);
+  };
   const menuInput: SwitcherRowMenuItemsProps["input"] = {
     nodeId,
     kind,
@@ -568,17 +591,21 @@ function SwitcherRowActionsBody(
       }),
     onRename: () => {
       if (!readWriteFieldBusy(epicHandle, "rename", artifactRenameId)) {
-        setRenameOpen(true);
+        openDialog(setRenameOpen);
       }
     },
-    onDelete: isTerminal ? closeTerminal : () => setConfirmOpen(true),
+    onDelete: isTerminal ? closeTerminal : () => openDialog(setConfirmOpen),
   };
 
   return (
     <>
       <DropdownMenu open={open} onOpenChange={props.onOpenChange}>
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-max">
+        <DropdownMenuContent
+          align="end"
+          className="w-max"
+          onCloseAutoFocus={onMenuCloseAutoFocus}
+        >
           <SwitcherRowMenuItems
             epicId={epicId}
             isArtifact={isArtifact}
@@ -589,6 +616,7 @@ function SwitcherRowActionsBody(
       </DropdownMenu>
       <SwitcherRenameDialog
         open={renameOpen}
+        returnFocusTo={returnFocusTo}
         onOpenChange={setRenameOpen}
         title={RENAME_TITLE[kind]}
         initialValue={name}
@@ -603,6 +631,7 @@ function SwitcherRowActionsBody(
           nodeId={nodeId}
           title={`Delete "${name}"?`}
           open={confirmOpen}
+          returnFocusTo={returnFocusTo}
           onOpenChange={setConfirmOpen}
         />
       ) : null}
@@ -610,6 +639,7 @@ function SwitcherRowActionsBody(
         <ConfirmDestructiveDialog
           blockedReason={null}
           open={confirmOpen}
+          returnFocusTo={returnFocusTo}
           onOpenChange={setConfirmOpen}
           title={`Delete "${name}"?`}
           description={deleteDisclosure.description}

@@ -49,6 +49,7 @@ export function LaneArtifactDeleteDialog(props: {
   readonly title: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly returnFocusTo?: HTMLElement | null;
 }) {
   const { session, tabId, nodeId, open, onOpenChange } = props;
   const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
@@ -148,6 +149,7 @@ export function LaneArtifactDeleteDialog(props: {
       ) : null}
       <LazySidebarConfirmDialog
         open={open}
+        returnFocusTo={props.returnFocusTo}
         onOpenChange={onOpenChange}
         title={props.title}
         description={disclosure.description}
