@@ -18,6 +18,11 @@ const allowed = new Set([
   // https://github.com/actions/runner-images/blob/main/images/windows/scripts/build/Configure-PowerShell.ps1
   // https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_environment_variables
   "PSMODULEANALYSISCACHEPATH", // reuse the Windows PowerShell startup cache for bounded real-child probes.
+  // Node's environment proxy (NODE_USE_ENV_PROXY) keeps the proxy it read at
+  // startup and reads these exclusions on every request: scrubbed, even
+  // loopback goes to the proxy. Host patterns, never a credential.
+  "NO_PROXY", // the exclusions' upper-case spelling; on Windows `no_proxy` is checked as this name.
+  "no_proxy", // the lower-case spelling, which Node reads first.
   "CI", // suite concurrency/integration timeout behavior explicitly tested/read in source.
   "CI_TOOLS_MIRROR_BASE_URL", // public pinned-tool origin used by real CI acquisition fixtures.
   "ELECTRON_MIRROR", // public Electron artifact origin consumed by real packaging fixtures.

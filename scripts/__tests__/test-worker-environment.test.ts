@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -1084,6 +1085,74 @@ describe("test worker environment guard", () => {
     ).toThrow(
       `${path.relative(repoRoot, rootOrderConfig)}: sequence.setupFiles must be list`,
     );
+  });
+
+  it("keeps the no-proxy list, so a loopback fetch under the environment proxy reaches its own server", async () => {
+    // A port nothing listens on: a request that reaches the proxy is refused.
+    const closed = createServer();
+    await new Promise<void>((resolve) => {
+      closed.listen(0, "127.0.0.1", resolve);
+    });
+    const address = closed.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("the probe server has no TCP address");
+    }
+    const proxy = `http://127.0.0.1:${address.port}`;
+    await new Promise<void>((resolve) => {
+      closed.close(() => resolve());
+    });
+    const noProxy = "localhost,127.0.0.0/8,127.0.0.1,::1,[::1]";
+    const script = [
+      `const http = require("node:http");`,
+      `const server = http.createServer((_request, response) => { response.end("own-server"); });`,
+      `server.listen(0, "127.0.0.1", async () => {`,
+      `  const report = { reached: false, error: null };`,
+      `  try {`,
+      `    const response = await fetch("http://127.0.0.1:" + server.address().port + "/", { signal: AbortSignal.timeout(5000) });`,
+      `    report.reached = (await response.text()) === "own-server";`,
+      `  } catch (error) {`,
+      `    report.error = error.name + ":" + (error.cause && error.cause.code);`,
+      `  }`,
+      `  process.stdout.write(JSON.stringify(report));`,
+      `  server.close();`,
+      `});`,
+    ].join("\n");
+    const home = mkdtempSync(path.join(tmpdir(), "traycer-worker-env-proxy-"));
+    try {
+      const result = spawnSync(
+        process.execPath,
+        ["--import", guardPath, "-e", script],
+        {
+          cwd: repoRoot,
+          env: {
+            PATH: process.env.PATH ?? "",
+            HOME: home,
+            USERPROFILE: home,
+            TMPDIR: home,
+            TMP: home,
+            TEMP: home,
+            SYSTEMROOT: process.env.SYSTEMROOT,
+            WINDIR: process.env.WINDIR,
+            COMSPEC: process.env.COMSPEC,
+            PATHEXT: process.env.PATHEXT,
+            NODE_USE_ENV_PROXY: "1",
+            HTTP_PROXY: proxy,
+            HTTPS_PROXY: proxy,
+            http_proxy: proxy,
+            https_proxy: proxy,
+            NO_PROXY: noProxy,
+            no_proxy: noProxy,
+          },
+          encoding: "utf8",
+          timeout: 15_000,
+          windowsHide: true,
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ reached: true, error: null });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("does not accept an imported base config that the export does not inherit", () => {
