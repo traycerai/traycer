@@ -1,4 +1,5 @@
 import { cleanup, fireEvent } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BrowserScreencastClientFrame,
@@ -14,7 +15,13 @@ import {
   presentedAt,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
-import { coarsePointer } from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
+import {
+  coarsePointer,
+  field,
+  mirroredPhone,
+  physical,
+  typingFrames,
+} from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
 
 type ServerFrame<K extends BrowserScreencastServerFrame["kind"]> = Extract<
   BrowserScreencastServerFrame,
@@ -414,6 +421,130 @@ describe("clipboard", () => {
         { action: "paste", text: "pasted", armEpoch: 1 },
       ]),
     );
+  });
+});
+
+describe("a menu choice made behind held typing", () => {
+  it("sends paste after the typing still queued for the field", async () => {
+    const mounted = mirroredPhone();
+    const base = mounted.sent.length;
+    const wire = (): string[] =>
+      mounted.sent
+        .slice(base)
+        .flatMap((frame) =>
+          frame.kind === "touchMenuAction"
+            ? [`menu ${frame.action} ${frame.text}`]
+            : typingFrames([frame]),
+        );
+    const clipboardRead = Promise.resolve("pasted");
+    const readText = vi.fn(() => clipboardRead);
+    stubClipboard({ readText });
+
+    // The first letter goes with a caret read; the second waits for its answer.
+    physical(mounted, { key: "b", code: "KeyB", value: "ab", caret: 2 });
+    physical(mounted, { key: "c", code: "KeyC", value: "abc", caret: 3 });
+    const typedBeforeAnswer = [
+      "key rawKeyDown KeyB",
+      "key char KeyB",
+      "read",
+      "key keyUp KeyB",
+    ];
+    expect(wire()).toEqual(typedBeforeAnswer);
+
+    mounted.controller.chooseTouchMenuAction("paste");
+    expect(readText).toHaveBeenCalledOnce();
+    await clipboardRead;
+    expect(wire()).toEqual(typedBeforeAnswer);
+
+    const answerRead = (text: string, sampleSeq: number): void => {
+      const lastRead = mounted.sent.findLast(
+        (frame) => frame.kind === "textRead",
+      );
+      if (lastRead?.kind !== "textRead") throw new Error("no caret read");
+      mounted.controller.noteTextField(
+        field({
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+          sampleSeq,
+          appliedSeq: lastRead.editSeq,
+        }),
+      );
+    };
+    const typedAfterAnswer = [
+      "key rawKeyDown KeyC",
+      "key char KeyC",
+      "read",
+      "key keyUp KeyC",
+    ];
+
+    // The held letter leaves with its own read, and the paste still waits
+    // for that read's answer.
+    answerRead("ab", 2);
+    expect(wire()).toEqual([...typedBeforeAnswer, ...typedAfterAnswer]);
+
+    answerRead("abc", 3);
+    expect(wire()).toEqual([
+      ...typedBeforeAnswer,
+      ...typedAfterAnswer,
+      "menu paste pasted",
+    ]);
+  });
+});
+
+describe("a copy that fails", () => {
+  it("tells the person once when the clipboard refuses the text", async () => {
+    const mounted = mountPhone();
+    let toasted: () => void = () => undefined;
+    const told = new Promise<void>((resolve) => {
+      toasted = resolve;
+    });
+    const error = vi.spyOn(toast, "error").mockImplementation(() => {
+      toasted();
+      return "toast";
+    });
+    stubClipboard({
+      writeText: () => Promise.reject(new Error("refused")),
+    });
+
+    mounted.controller.chooseTouchMenuAction("copy");
+    mounted.controller.noteTouchGestureFrame({
+      kind: "clipboardText",
+      hasBinaryPayload: false,
+      text: "hello",
+    });
+    await told;
+
+    expect(error).toHaveBeenCalledExactlyOnceWith("Could not copy text");
+  });
+
+  it("says nothing for a copy a newer one replaced", async () => {
+    const mounted = mountPhone();
+    const error = vi.spyOn(toast, "error");
+    const written: string[] = [];
+    let finishWrite: () => void = () => undefined;
+    const writeDone = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    stubClipboard({
+      writeText: (text) => {
+        written.push(text);
+        finishWrite();
+        return Promise.resolve();
+      },
+    });
+
+    mounted.controller.chooseTouchMenuAction("copy");
+    mounted.controller.chooseTouchMenuAction("copy");
+    mounted.controller.noteTouchGestureFrame({
+      kind: "clipboardText",
+      hasBinaryPayload: false,
+      text: "hello",
+    });
+    await writeDone;
+
+    expect(written).toEqual(["hello"]);
+    expect(error).not.toHaveBeenCalled();
   });
 });
 
