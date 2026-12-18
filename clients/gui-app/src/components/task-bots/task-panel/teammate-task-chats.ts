@@ -1,5 +1,4 @@
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { threadWritten } from "@/components/task-bots/chat-authority";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { cloudChatRoles } from "./cloud-chat-roles";
@@ -64,6 +63,15 @@ function compareIds(left: string, right: string): number {
 }
 
 /**
+ * Whether a teammate's row states that nothing was ever sent in the chat and
+ * that it was not started from a message. A row that leaves either unsaid is
+ * not known unwritten.
+ */
+function knownUnwritten(chat: CloudChatSummaryV14): boolean {
+  return chat.firstMessageAt === null && chat.anchorMessageId === null;
+}
+
+/**
  * The teammates' bots among a task's cloud chat rows, in the order they were
  * added, each with its threads.
  *
@@ -71,8 +79,8 @@ function compareIds(left: string, right: string): number {
  * own computer has not labelled yet that sits at the top of the task, which
  * is listed marked as such. A `thread` is listed under the bot its
  * `threadOf` names under the same owner. An agent, a thread whose bot is not
- * listed and a thread nobody has sent to (`threadWritten`) stay in the side
- * list only.
+ * listed and a thread known never written in (`knownUnwritten`) stay in the
+ * side list only.
  */
 export function teammateTaskBots(
   rows: ReadonlyArray<CloudChatSummaryV14>,
@@ -86,7 +94,7 @@ export function teammateTaskBots(
   const threadsByBot = new Map<string, CloudChatSummaryV14[]>();
   for (const chat of listed) {
     if (chat.chatKind !== "thread" || chat.threadOf === undefined) continue;
-    if (!threadWritten(chat)) continue;
+    if (knownUnwritten(chat)) continue;
     const botKey = cloudChatRowKey({
       taskId: chat.identity.taskId,
       ownerUserId: chat.identity.ownerUserId,

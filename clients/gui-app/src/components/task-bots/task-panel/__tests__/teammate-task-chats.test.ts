@@ -36,6 +36,7 @@ function row(input: {
   readonly archived?: boolean;
   readonly ownedByViewer?: boolean;
   readonly firstMessageAt?: number | null;
+  readonly anchorMessageId?: string | null;
 }): CloudChatSummaryV14 {
   return {
     identity: {
@@ -61,6 +62,9 @@ function row(input: {
     ...(input.firstMessageAt === undefined
       ? {}
       : { firstMessageAt: input.firstMessageAt }),
+    ...(input.anchorMessageId === undefined
+      ? {}
+      : { anchorMessageId: input.anchorMessageId }),
   };
 }
 
@@ -142,35 +146,34 @@ describe("teammateTaskBots", () => {
     ]);
   });
 
-  it("leaves out a teammate's thread nobody has sent to, and lists one written in or whose computer says nothing", () => {
+  it("leaves out a teammate's thread only when its row says nothing was sent in it and it was not started from a message", () => {
+    const thread = (
+      chatId: string,
+      createdAt: number,
+      facts: {
+        readonly firstMessageAt?: number | null;
+        readonly anchorMessageId?: string | null;
+      },
+    ) =>
+      row({ chatId, kind: "thread", threadOf: "bot-a", createdAt, ...facts });
     const bots = listBots([
       row({ chatId: "bot-a", kind: "bot", firstMessageAt: null }),
-      row({
-        chatId: "thread-never",
-        kind: "thread",
-        threadOf: "bot-a",
+      thread("never", 1, { firstMessageAt: null, anchorMessageId: null }),
+      thread("written", 2, { firstMessageAt: 7, anchorMessageId: null }),
+      thread("anchored", 3, {
         firstMessageAt: null,
-        createdAt: 1,
+        anchorMessageId: "message-1",
       }),
-      row({
-        chatId: "thread-written",
-        kind: "thread",
-        threadOf: "bot-a",
-        firstMessageAt: 7,
-        createdAt: 2,
-      }),
-      row({
-        chatId: "thread-unsaid",
-        kind: "thread",
-        threadOf: "bot-a",
-        createdAt: 3,
-      }),
+      thread("anchor-unsaid", 4, { firstMessageAt: null }),
+      thread("unsaid", 5, {}),
     ]);
 
     expect(ids(bots)).toEqual(["bot-a"]);
     expect(ids(bots[0]?.threads.map((chat) => ({ chat })) ?? [])).toEqual([
-      "thread-unsaid",
-      "thread-written",
+      "unsaid",
+      "anchor-unsaid",
+      "anchored",
+      "written",
     ]);
   });
 
