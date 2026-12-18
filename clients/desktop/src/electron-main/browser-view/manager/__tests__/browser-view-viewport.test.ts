@@ -4,10 +4,22 @@ import type {
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
 } from "@traycer-clients/shared/platform/browser-view";
+import type { BrowserAnnotationTheme } from "../../../../ipc-contracts/browser-annotation-types";
 import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
+import {
+  ANNOTATION_BINDING_NAME,
+  callGuestHook,
+} from "../../annotation/browser-annotation-overlay-script";
 import type { BrowserViewWebContents } from "../../browser-view-port";
+import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
-import type { BrowserViewEntry } from "../browser-view-entry";
+import { isRecord } from "../../guards";
+import {
+  requireSurface,
+  toTileKey,
+  type BrowserViewEntry,
+  type BrowserViewSend,
+} from "../browser-view-entry";
 import { BrowserViewAnnotationHost } from "../browser-view-annotation-host";
 import {
   BrowserViewEntryRegistry,
@@ -1078,4 +1090,740 @@ describe("BrowserViewViewport", () => {
 
     expect(presentedIntents).toEqual([{ mode: "fit" }]);
   });
+});
+
+const ANNOTATION_THEME: BrowserAnnotationTheme = {
+  appearance: "dark",
+  background: "#111111",
+  foreground: "#eeeeee",
+  popover: "#222222",
+  popoverForeground: "#eeeeee",
+  mutedForeground: "#aaaaaa",
+  border: "#444444",
+  input: "#333333",
+  ring: "#888888",
+  primary: "#ffffff",
+  primaryForeground: "#000000",
+  accent: "#555555",
+  accentForeground: "#ffffff",
+  destructive: "#ff0000",
+  warning: "#ffaa00",
+  warningForeground: "#000000",
+  fontFamily: "Inter",
+};
+
+const ANNOTATION_ATTACH_PAYLOAD = {
+  targetChatId: "chat-target-1",
+  marks: [
+    {
+      id: "el-1",
+      kind: "element" as const,
+      bounds: { x: 20, y: 40, width: 120, height: 40 },
+      selector: "#target",
+    },
+  ],
+  elements: [
+    {
+      selector: "#target",
+      tagName: "div",
+      elementId: "target",
+      classNames: [],
+      textPreview: "target",
+      ariaRole: null,
+      accessibleName: null,
+      boundingBox: {
+        x: 20,
+        y: 40,
+        width: 120,
+        height: 40,
+        top: 40,
+        right: 140,
+        bottom: 80,
+        left: 20,
+      },
+      computedStyles: [],
+    },
+  ],
+  comment: "keep this open",
+  unionRect: { x: 20, y: 40, width: 120, height: 40 },
+};
+
+const ANNOTATION_RESET_EXPRESSION = callGuestHook(
+  "__traycerAnnotationResetAfterAttach",
+  [],
+);
+
+const ANNOTATION_CAPTURE_FAILED_EXPRESSION = callGuestHook(
+  "__traycerAnnotationCaptureFailed",
+  [],
+);
+
+type ViewportOverrides = Partial<
+  Pick<
+    BrowserViewElectronViewport,
+    "intent" | "geometry" | "touch" | "remoteHolder"
+  >
+>;
+
+interface AnnotatedViewportHarness {
+  readonly entry: BrowserViewEntry;
+  readonly webContents: ZoomScaledReadbackWebContents;
+  readonly debugSessions: BrowserViewDebugSessions;
+  readonly annotations: BrowserViewAnnotationHost;
+  readonly viewport: BrowserViewViewport;
+  readonly attachedAnnotationIds: string[];
+  readonly annotationEvents: unknown[];
+  readonly presentedIntents: unknown[];
+  readonly order: string[];
+  readonly setScreenLocked: (locked: boolean) => void;
+  readonly startAnnotationWithMark: () => Promise<void>;
+  readonly emitAttachRequested: () => void;
+  readonly waitForAttachedSend: () => Promise<string>;
+  readonly prepareAttachEvaluationCount: () => number;
+}
+
+function createAnnotatedViewportHarness(
+  initialGeometry: BrowserViewportGeometry,
+  autoAcknowledgeAttach: boolean,
+): AnnotatedViewportHarness {
+  const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const debugSessions = new BrowserViewDebugSessions({
+    onDetached: () => undefined,
+    isOnScreen: () => false,
+  });
+  const webContents = new ZoomScaledReadbackWebContents(initialGeometry);
+  const attachedAnnotationIds: string[] = [];
+  const annotationEvents: unknown[] = [];
+  const presentedIntents: unknown[] = [];
+  const order: string[] = [];
+  const attachedSendWaiters: Array<(annotationId: string) => void> = [];
+  let screenLocked = false;
+
+  webContents.debugger.responses.set("Page.getFrameTree", {
+    frameTree: { frame: { id: "FRAME-1", url: "https://example.test/" } },
+  });
+  webContents.debugger.responses.set("Page.createIsolatedWorld", {
+    executionContextId: 77,
+  });
+  webContents.debugger.responses.set(
+    "Runtime.evaluate:globalThis.__traycerAnnotationPrepareAttach?.()",
+    { result: { value: ANNOTATION_ATTACH_PAYLOAD } },
+  );
+  webContents.debugger.responses.set(
+    "Runtime.evaluate:traycerAnnotationViewport",
+    { result: { value: { width: 800, height: 600 } } },
+  );
+  webContents.debugger.responses.set("Runtime.evaluate", {
+    result: { value: true },
+  });
+  webContents.debugger.onSendCommand = (command) => {
+    if (command.method !== "Runtime.evaluate") return;
+    if (command.params.expression === ANNOTATION_RESET_EXPRESSION) {
+      order.push("reset-after-attach");
+    } else if (
+      command.params.expression === ANNOTATION_CAPTURE_FAILED_EXPRESSION
+    ) {
+      order.push("capture-failed");
+    }
+  };
+
+  let annotations!: BrowserViewAnnotationHost;
+  let viewport!: BrowserViewViewport;
+
+  const send: BrowserViewSend = (windowId, channel, payload) => {
+    if (
+      channel === RunnerHostEvent.browserViewAnnotationEvent &&
+      isRecord(payload) &&
+      "event" in payload
+    ) {
+      annotationEvents.push(payload.event);
+      return true;
+    }
+    if (
+      channel === RunnerHostEvent.browserViewAnnotationAttached &&
+      isRecord(payload) &&
+      isRecord(payload.payload) &&
+      typeof payload.payload.annotationId === "string"
+    ) {
+      const annotationId = payload.payload.annotationId;
+      attachedAnnotationIds.push(annotationId);
+      order.push("attached-sent");
+      for (const resolve of attachedSendWaiters.splice(0)) {
+        resolve(annotationId);
+      }
+      if (autoAcknowledgeAttach) {
+        queueMicrotask(() => {
+          annotations.reportAttachResult(windowId, {
+            annotationId,
+            status: "attached",
+          });
+        });
+      }
+      return true;
+    }
+    if (
+      channel === RunnerHostEvent.browserViewGuestViewportRequested &&
+      isRecord(payload) &&
+      typeof payload.requestId === "string" &&
+      typeof payload.registrationId === "string" &&
+      typeof payload.revision === "number" &&
+      typeof payload.width === "number" &&
+      typeof payload.height === "number" &&
+      "intent" in payload
+    ) {
+      if (!screenLocked) {
+        webContents.present(payload.width, payload.height);
+        presentedIntents.push(payload.intent);
+        order.push("presentation");
+        const { requestId, registrationId, revision } = payload;
+        queueMicrotask(() => {
+          viewport.reportPresentation(windowId, {
+            requestId,
+            registrationId,
+            revision,
+            applied: true,
+          });
+        });
+      }
+      return true;
+    }
+    return true;
+  };
+
+  annotations = new BrowserViewAnnotationHost({
+    entries,
+    debugSessions,
+    send,
+    drawHolds: new BrowserViewDrawHolds(() => false),
+  });
+  viewport = new BrowserViewViewport(
+    entries,
+    annotations,
+    send,
+    () => screenLocked,
+    () => false,
+    () => ({ release: () => undefined }),
+  );
+  const entry = createEntry(webContents);
+  entries.register(entry);
+
+  const emitBinding = (payload: unknown): void => {
+    webContents.debugger.emitMessage(
+      "Runtime.bindingCalled",
+      {
+        name: ANNOTATION_BINDING_NAME,
+        payload: JSON.stringify(payload),
+        executionContextId: 77,
+      },
+      undefined,
+    );
+  };
+
+  return {
+    entry,
+    webContents,
+    debugSessions,
+    annotations,
+    viewport,
+    attachedAnnotationIds,
+    annotationEvents,
+    presentedIntents,
+    order,
+    setScreenLocked: (locked) => {
+      screenLocked = locked;
+    },
+    startAnnotationWithMark: async () => {
+      const result = await annotations.start("window-1", {
+        ...toTileKey(requireSurface(entry)),
+        theme: ANNOTATION_THEME,
+      });
+      expect(result).toEqual({ ok: true });
+      emitBinding({ type: "stateChanged", mode: "select", markCount: 1 });
+    },
+    emitAttachRequested: () => {
+      emitBinding({
+        type: "attachRequested",
+        payload: ANNOTATION_ATTACH_PAYLOAD,
+      });
+    },
+    waitForAttachedSend: () => {
+      const existing = attachedAnnotationIds[0];
+      if (existing !== undefined) return Promise.resolve(existing);
+      return new Promise((resolve) => {
+        attachedSendWaiters.push(resolve);
+      });
+    },
+    prepareAttachEvaluationCount: () =>
+      webContents.debugger.commands.filter(
+        (command) =>
+          command.method === "Runtime.evaluate" &&
+          command.params.expression ===
+            "globalThis.__traycerAnnotationPrepareAttach?.()",
+      ).length,
+  };
+}
+
+describe("BrowserViewViewport annotation preservation", () => {
+  const activeHosts: BrowserViewAnnotationHost[] = [];
+  const activeLeases: BrowserDebugLease[] = [];
+
+  afterEach(() => {
+    for (const host of activeHosts.splice(0)) host.dispose();
+    for (const lease of activeLeases.splice(0)) lease.release();
+    vi.useRealTimers();
+  });
+
+  it("keeps an active annotation session with marks open across initial and subsequent local Fit resizes without capturing", async () => {
+    const initial: BrowserViewportGeometry = {
+      width: 1_000,
+      height: 700,
+      dpr: 1,
+    };
+    const firstFit: BrowserViewportGeometry = {
+      width: 820,
+      height: 700,
+      dpr: 1,
+    };
+    const secondFit: BrowserViewportGeometry = {
+      width: 640,
+      height: 700,
+      dpr: 1,
+    };
+    const harness = createAnnotatedViewportHarness(initial, true);
+    activeHosts.push(harness.annotations);
+    await harness.startAnnotationWithMark();
+    const session = harness.entry.annotationSession;
+    if (session === null) throw new Error("expected active annotation session");
+    expect(session.zoomLocked()).toBe(true);
+
+    // First local Fit resize from confirmed === null.
+    await expect(
+      harness.viewport.apply(harness.entry, {
+        ...viewportInput(),
+        intent: { mode: "fit" },
+        geometry: firstFit,
+      }),
+    ).resolves.toEqual(firstFit);
+
+    expect(harness.webContents.captureCount).toBe(0);
+    expect(harness.attachedAnnotationIds).toEqual([]);
+    expect(harness.prepareAttachEvaluationCount()).toBe(0);
+    expect(harness.entry.annotationSession).toBe(session);
+    expect(session.isActive()).toBe(true);
+    expect(session.zoomLocked()).toBe(true);
+    expect(harness.annotationEvents).toEqual([
+      { type: "stateChanged", mode: "select", markCount: 1 },
+    ]);
+
+    // Subsequent local Fit -> Fit resize.
+    await expect(
+      harness.viewport.apply(harness.entry, {
+        ...viewportInput(),
+        revision: 2,
+        intent: { mode: "fit" },
+        geometry: secondFit,
+      }),
+    ).resolves.toEqual(secondFit);
+
+    expect(harness.webContents.captureCount).toBe(0);
+    expect(harness.attachedAnnotationIds).toEqual([]);
+    expect(harness.prepareAttachEvaluationCount()).toBe(0);
+    expect(harness.entry.annotationSession).toBe(session);
+    expect(session.isActive()).toBe(true);
+    expect(session.zoomLocked()).toBe(true);
+    expect(harness.annotationEvents).toEqual([
+      { type: "stateChanged", mode: "select", markCount: 1 },
+    ]);
+  });
+
+  it("waits for an in-flight manual capture before landing a local Fit resize without starting a second capture or ending the session", async () => {
+    vi.useFakeTimers();
+    const initial: BrowserViewportGeometry = {
+      width: 900,
+      height: 700,
+      dpr: 1,
+    };
+    const resized: BrowserViewportGeometry = {
+      width: 640,
+      height: 700,
+      dpr: 1,
+    };
+    const harness = createAnnotatedViewportHarness(initial, false);
+    activeHosts.push(harness.annotations);
+    await harness.startAnnotationWithMark();
+    const session = harness.entry.annotationSession;
+    if (session === null) throw new Error("expected active annotation session");
+
+    harness.emitAttachRequested();
+    const annotationId = await harness.waitForAttachedSend();
+    expect(harness.webContents.captureCount).toBe(1);
+
+    let settled = false;
+    const applying = harness.viewport
+      .apply(harness.entry, {
+        ...viewportInput(),
+        intent: { mode: "fit" },
+        geometry: resized,
+      })
+      .finally(() => {
+        settled = true;
+      });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    expect(harness.presentedIntents).toEqual([]);
+
+    harness.annotations.reportAttachResult("window-1", {
+      annotationId,
+      status: "attached",
+    });
+
+    await expect(applying).resolves.toEqual(resized);
+    expect(harness.order).toEqual([
+      "attached-sent",
+      "reset-after-attach",
+      "presentation",
+    ]);
+    expect(harness.webContents.captureCount).toBe(1);
+    expect(harness.attachedAnnotationIds).toEqual([annotationId]);
+    expect(harness.prepareAttachEvaluationCount()).toBe(0);
+    expect(harness.entry.annotationSession).toBe(session);
+    expect(session.isActive()).toBe(true);
+    expect(harness.annotationEvents).toEqual([
+      { type: "stateChanged", mode: "select", markCount: 1 },
+    ]);
+  });
+
+  it("lands a local Fit resize after an in-flight manual capture fails without starting a second capture or ending the session", async () => {
+    vi.useFakeTimers();
+    const initial: BrowserViewportGeometry = {
+      width: 900,
+      height: 700,
+      dpr: 1,
+    };
+    const resized: BrowserViewportGeometry = {
+      width: 640,
+      height: 700,
+      dpr: 1,
+    };
+    const harness = createAnnotatedViewportHarness(initial, false);
+    activeHosts.push(harness.annotations);
+    await harness.startAnnotationWithMark();
+    const session = harness.entry.annotationSession;
+    if (session === null) throw new Error("expected active annotation session");
+
+    harness.emitAttachRequested();
+    const annotationId = await harness.waitForAttachedSend();
+    expect(harness.webContents.captureCount).toBe(1);
+
+    let settled = false;
+    const applying = harness.viewport
+      .apply(harness.entry, {
+        ...viewportInput(),
+        intent: { mode: "fit" },
+        geometry: resized,
+      })
+      .finally(() => {
+        settled = true;
+      });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    expect(harness.presentedIntents).toEqual([]);
+
+    harness.annotations.reportAttachResult("window-1", {
+      annotationId,
+      status: "failed",
+    });
+
+    await expect(applying).resolves.toEqual(resized);
+    expect(harness.order).toEqual([
+      "attached-sent",
+      "capture-failed",
+      "presentation",
+    ]);
+    expect(harness.webContents.captureCount).toBe(1);
+    expect(harness.prepareAttachEvaluationCount()).toBe(0);
+    expect(harness.entry.annotationSession).toBe(session);
+    expect(session.isActive()).toBe(true);
+    expect(session.zoomLocked()).toBe(true);
+    expect(harness.annotationEvents).toEqual([
+      { type: "stateChanged", mode: "select", markCount: 1 },
+    ]);
+  });
+
+  it("rejects a local Fit resize if an in-flight manual capture hangs past the 10 s preservation timeout", async () => {
+    vi.useFakeTimers();
+    const initial: BrowserViewportGeometry = {
+      width: 900,
+      height: 700,
+      dpr: 1,
+    };
+    const resized: BrowserViewportGeometry = {
+      width: 640,
+      height: 700,
+      dpr: 1,
+    };
+    const harness = createAnnotatedViewportHarness(initial, false);
+    activeHosts.push(harness.annotations);
+    await harness.startAnnotationWithMark();
+    const session = harness.entry.annotationSession;
+    if (session === null) throw new Error("expected active annotation session");
+
+    harness.webContents.deferCaptures = true;
+    harness.emitAttachRequested();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.webContents.captureCount).toBe(1);
+
+    let settled = false;
+    const applying = harness.viewport
+      .apply(harness.entry, {
+        ...viewportInput(),
+        intent: { mode: "fit" },
+        geometry: resized,
+      })
+      .finally(() => {
+        settled = true;
+      });
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(settled).toBe(false);
+    expect(harness.presentedIntents).toEqual([]);
+
+    const rejection = expect(applying).rejects.toThrow(
+      "Saving the annotation took too long. The viewport was not changed.",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+
+    expect(harness.presentedIntents).toEqual([]);
+    expect(harness.webContents.captureCount).toBe(1);
+    expect(harness.entry.annotationSession).toBe(session);
+    expect(session.isActive()).toBe(true);
+  });
+
+  it("preserves and ends an active annotation session when local Fit recovers from a failure-cleared viewport, then stays open on subsequent Fit resizes", async () => {
+    const fixed = viewportInput().geometry;
+    const recovered: BrowserViewportGeometry = {
+      width: 900,
+      height: 700,
+      dpr: 1,
+    };
+    const nextFit: BrowserViewportGeometry = {
+      width: 640,
+      height: 700,
+      dpr: 1,
+    };
+    const harness = createAnnotatedViewportHarness(fixed, true);
+    activeHosts.push(harness.annotations);
+
+    await expect(
+      harness.viewport.apply(harness.entry, viewportInput()),
+    ).resolves.toEqual(fixed);
+
+    // An undrawn Fit clears state.confirmed and marks unconfirmedAfterFailure.
+    harness.setScreenLocked(true);
+    await expect(
+      harness.viewport.apply(harness.entry, {
+        ...viewportInput(),
+        revision: 2,
+        intent: { mode: "fit" },
+        geometry: recovered,
+      }),
+    ).rejects.toThrow(SCREEN_LOCKED_MESSAGE);
+    harness.setScreenLocked(false);
+
+    // Hold a peer debugger lease so the debugger stays attached across
+    // annotation teardown while confirmed === null reads pre-land geometry.
+    const lease = harness.debugSessions.ensure(harness.entry).acquire();
+    activeLeases.push(lease);
+    await lease.ready();
+
+    await harness.startAnnotationWithMark();
+    harness.order.length = 0;
+
+    await expect(
+      harness.viewport.apply(harness.entry, {
+        ...viewportInput(),
+        revision: 3,
+        intent: { mode: "fit" },
+        geometry: recovered,
+      }),
+    ).resolves.toEqual(recovered);
+
+    expect(harness.webContents.captureCount).toBe(1);
+    expect(harness.attachedAnnotationIds).toHaveLength(1);
+    expect(harness.entry.annotationSession).toBeNull();
+    expect(harness.annotationEvents).toEqual([
+      { type: "stateChanged", mode: "select", markCount: 1 },
+      { type: "ended", reason: "replaced" },
+    ]);
+    expect(harness.order).toEqual([
+      "attached-sent",
+      "reset-after-attach",
+      "presentation",
+    ]);
+
+    // Once recovery confirms local Fit, subsequent local Fit resizes stay open.
+    await harness.startAnnotationWithMark();
+    const reopened = harness.entry.annotationSession;
+    if (reopened === null) throw new Error("expected reopened session");
+    await expect(
+      harness.viewport.apply(harness.entry, {
+        ...viewportInput(),
+        revision: 4,
+        intent: { mode: "fit" },
+        geometry: nextFit,
+      }),
+    ).resolves.toEqual(nextFit);
+
+    expect(harness.webContents.captureCount).toBe(1);
+    expect(harness.entry.annotationSession).toBe(reopened);
+    expect(reopened.isActive()).toBe(true);
+  });
+
+  it("preserves and ends an active annotation session when an initial Fit viewport enables touch", async () => {
+    const geometry: BrowserViewportGeometry = {
+      width: 900,
+      height: 700,
+      dpr: 1,
+    };
+    const harness = createAnnotatedViewportHarness(geometry, true);
+    activeHosts.push(harness.annotations);
+
+    // Hold a peer debugger lease so the debugger stays attached across
+    // annotation teardown while confirmed === null reads pre-land geometry.
+    const lease = harness.debugSessions.ensure(harness.entry).acquire();
+    activeLeases.push(lease);
+    await lease.ready();
+
+    await harness.startAnnotationWithMark();
+    harness.order.length = 0;
+
+    await expect(
+      harness.viewport.apply(harness.entry, {
+        ...viewportInput(),
+        intent: { mode: "fit" },
+        geometry,
+        touch: true,
+      }),
+    ).resolves.toEqual(geometry);
+
+    expect(harness.webContents.captureCount).toBe(1);
+    expect(harness.attachedAnnotationIds).toHaveLength(1);
+    expect(harness.entry.annotationSession).toBeNull();
+    expect(harness.annotationEvents).toEqual([
+      { type: "stateChanged", mode: "select", markCount: 1 },
+      { type: "ended", reason: "replaced" },
+    ]);
+    expect(harness.order).toEqual([
+      "attached-sent",
+      "reset-after-attach",
+      "presentation",
+    ]);
+    expect(
+      harness.webContents.debugger.commands.some(
+        (command) =>
+          command.method === "Emulation.setTouchEmulationEnabled" &&
+          command.params.enabled === true,
+      ),
+    ).toBe(true);
+  });
+
+  it.each<{
+    readonly name: string;
+    readonly initial: ViewportOverrides;
+    readonly next: ViewportOverrides;
+  }>([
+    {
+      name: "fit -> fixed",
+      initial: {
+        intent: { mode: "fit" },
+        geometry: { width: 900, height: 700, dpr: 1 },
+      },
+      next: {},
+    },
+    {
+      name: "fixed -> fit",
+      initial: {},
+      next: {
+        intent: { mode: "fit" },
+        geometry: { width: 900, height: 700, dpr: 1 },
+      },
+    },
+    {
+      name: "local fit -> remoteHolder fit",
+      initial: {
+        intent: { mode: "fit" },
+        geometry: { width: 900, height: 700, dpr: 1 },
+      },
+      next: {
+        intent: { mode: "fit" },
+        geometry: { width: 720, height: 540, dpr: 1 },
+        remoteHolder: true,
+      },
+    },
+    {
+      name: "remoteHolder fit -> local fit",
+      initial: {
+        intent: { mode: "fit" },
+        geometry: { width: 720, height: 540, dpr: 1 },
+        remoteHolder: true,
+      },
+      next: {
+        intent: { mode: "fit" },
+        geometry: { width: 900, height: 700, dpr: 1 },
+      },
+    },
+    {
+      name: "touch toggle in local fit",
+      initial: {
+        intent: { mode: "fit" },
+        geometry: { width: 900, height: 700, dpr: 1 },
+      },
+      next: {
+        intent: { mode: "fit" },
+        geometry: { width: 900, height: 700, dpr: 1 },
+        touch: true,
+      },
+    },
+  ])(
+    "preserves and ends the annotation session on $name",
+    async ({ initial, next }) => {
+      const initialInput: BrowserViewElectronViewport = {
+        ...viewportInput(),
+        ...initial,
+      };
+      const nextInput: BrowserViewElectronViewport = {
+        ...viewportInput(),
+        revision: 2,
+        ...next,
+      };
+      const harness = createAnnotatedViewportHarness(
+        initialInput.geometry,
+        true,
+      );
+      activeHosts.push(harness.annotations);
+      await harness.viewport.apply(harness.entry, initialInput);
+      await harness.startAnnotationWithMark();
+      harness.order.length = 0;
+
+      await expect(
+        harness.viewport.apply(harness.entry, nextInput),
+      ).resolves.toEqual(nextInput.geometry);
+
+      expect(harness.webContents.captureCount).toBe(1);
+      expect(harness.attachedAnnotationIds).toHaveLength(1);
+      expect(harness.entry.annotationSession).toBeNull();
+      expect(harness.annotationEvents).toEqual([
+        { type: "stateChanged", mode: "select", markCount: 1 },
+        { type: "ended", reason: "replaced" },
+      ]);
+      expect(harness.order).toEqual([
+        "attached-sent",
+        "reset-after-attach",
+        "presentation",
+      ]);
+    },
+  );
 });

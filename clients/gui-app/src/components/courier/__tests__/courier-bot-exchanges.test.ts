@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  exchangeLineFailure,
   exchangeLineWords,
   joinedExchange,
   type CourierExchange,
@@ -11,7 +12,7 @@ function exchange(
   messages: number,
   messageId: string | null,
 ): CourierExchange {
-  return { direction, peers, messages, messageId };
+  return { direction, peers, messages, failed: 0, failedPeers: [], messageId };
 }
 
 describe("Courier bot exchange lines", () => {
@@ -79,6 +80,25 @@ describe("Courier bot exchange lines", () => {
       ),
     ).toEqual(exchange("received", ["a", "b"], 2, "first"));
   });
+
+  it.each([
+    [exchange("sent", ["a"], 1, "first"), 1, ["a"], "not delivered"],
+    [exchange("sent", ["a"], 3, "first"), 1, ["a"], "1 not delivered"],
+    [
+      exchange("sent", ["a", "b", "c"], 4, "first"),
+      2,
+      ["a", "c"],
+      "2 not delivered",
+    ],
+    [exchange("sent", ["a"], 1, "first"), 0, [], null],
+  ] as const)(
+    "describes failed deliveries for %o",
+    (line, failed, failedPeers, expected) => {
+      expect(exchangeLineFailure({ ...line, failed, failedPeers })).toBe(
+        expected,
+      );
+    },
+  );
 
   it("joins opposite directions only for equal peer sets, regardless of order", () => {
     expect(

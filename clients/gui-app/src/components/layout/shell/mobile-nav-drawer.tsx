@@ -19,6 +19,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HistoryRowStatusIcon } from "@/components/epics/epics-list-shared";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import {
   PullIndicator,
   SETTLE_CLASS,
@@ -56,11 +57,8 @@ import {
 } from "@/components/home/data/home-page.data";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
-import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
-import {
-  useBellState,
-  useChangedWithoutApprovalCount,
-} from "@/stores/notifications/needs-you-task-count-store";
+import { notificationBellAccessibleLabel } from "@/stores/notifications/merged-notifications";
+import { useBellState } from "@/stores/notifications/needs-you-task-count-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -335,21 +333,16 @@ export function MobileNavDrawer(): ReactNode {
 
 /**
  * The strip's Notifications row in the drawer: it opens the notifications sheet
- * and picks its mark as the phone header's bell does (the skills count,
- * else the count of what needs attention, else a dot
- * for anything unread, and none while the status is unavailable, which its
- * name alone says), drawn neutral as the strip's row draws it, and it is gated
- * as the strip's row is.
+ * and picks its mark as the phone header's bell does (the count of what needs
+ * attention, else a dot for anything unread, and none while the status is
+ * unavailable, which its name alone says), drawn neutral as the strip's row
+ * draws it, and it is gated as the strip's row is.
  */
 function MobileNavNotificationsRow(props: {
   readonly onOpen: () => void;
 }): ReactNode {
   const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
   const bellState = useBellState();
-  const changedWithoutApproval = useChangedWithoutApprovalCount();
-  // The phone counts no tasks: its amber count is the changed lines alone.
-  const needsYouCount = changedWithoutApproval;
-  const mark = bellMarkOf(bellState, needsYouCount);
   const openNotifications = useOpenMobileNotificationCenter();
   if (!admitted) return null;
   return (
@@ -358,11 +351,7 @@ function MobileNavNotificationsRow(props: {
       variant="ghost"
       className={cn(ROW_CLASS, "mb-1 shrink-0")}
       data-testid="mobile-nav-notifications"
-      aria-label={bellAccessibleLabel(
-        bellState,
-        needsYouCount,
-        changedWithoutApproval,
-      )}
+      aria-label={notificationBellAccessibleLabel(bellState)}
       onClick={() => {
         props.onOpen();
         openNotifications();
@@ -370,19 +359,7 @@ function MobileNavNotificationsRow(props: {
     >
       <Bell className="size-4" />
       <span className="flex-1 text-left">Notifications</span>
-      {mark === "needsYou" ? (
-        <Badge
-          variant="muted"
-          size="sm"
-          aria-hidden
-          data-testid="mobile-nav-notifications-needs-you-count"
-        >
-          <span className="tabular-nums">
-            {formatUnreadCount(needsYouCount)}
-          </span>
-        </Badge>
-      ) : null}
-      {mark === "attention" && bellState.kind === "attention" ? (
+      {bellState.kind === "attention" ? (
         <Badge
           variant="muted"
           size="sm"
@@ -394,7 +371,7 @@ function MobileNavNotificationsRow(props: {
           </span>
         </Badge>
       ) : null}
-      {mark === "quietDot" ? (
+      {bellState.kind === "quietDot" ? (
         <span
           aria-hidden
           data-testid="mobile-nav-notifications-quiet-dot"
@@ -632,24 +609,33 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
                 task, so a repeated glyph carried no information and cost the
                 title ~28px. What does take the leading slot is information:
                 the pin on pinned rows (mirrors the list panel's pinned style,
-                primary + filled), and the task's STATUS - an agent working, or
-                a result waiting to be read - through the same indicator the
-                desktop list and the history page render. A row with neither
-                gives its title the full width. Pinned and running shows both,
-                pin first. */}
-            {item.isPinned ? (
-              <Pin
-                aria-label="Pinned"
-                data-testid="mobile-nav-task-pin"
-                className="size-3.5 shrink-0 fill-current text-primary"
+                primary + filled), the task's STATUS - an agent working, or a
+                result waiting to be read - through the same indicator the
+                desktop list and the history page render, and the coloured
+                factory tile on factories. An idle unpinned ordinary row gives
+                its title the full width; when several apply, order is pin,
+                status, then factory tile before the title. */}
+            <span className="inline-flex shrink-0 items-center gap-1.5 empty:hidden">
+              {item.isPinned ? (
+                <Pin
+                  aria-label="Pinned"
+                  data-testid="mobile-nav-task-pin"
+                  className="size-3.5 shrink-0 fill-current text-primary"
+                />
+              ) : null}
+              <HistoryRowStatusIcon
+                item={item}
+                testIdPrefix="mobile-nav-task"
+                className="text-muted-foreground"
+                defaultIcon={null}
               />
-            ) : null}
-            <HistoryRowStatusIcon
-              item={item}
-              testIdPrefix="mobile-nav-task"
-              className="text-muted-foreground"
-              defaultIcon={null}
-            />
+              {item.taskType === "epic" && item.kind === "factory" ? (
+                <FactoryBadge
+                  color={item.badgeColor ?? null}
+                  className={undefined}
+                />
+              ) : null}
+            </span>
             <span className="min-w-0 flex-1 truncate text-left font-normal">
               {drawerItemDisplayTitle(item)}
             </span>

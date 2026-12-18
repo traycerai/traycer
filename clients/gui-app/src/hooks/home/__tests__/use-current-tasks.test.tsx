@@ -17,6 +17,7 @@ import {
 } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type {
+  GetTaskContextsResponse,
   ListPinnedTasksResponse,
   ListTaskLight,
   ListTasksCompleteness,
@@ -95,6 +96,8 @@ const testState = vi.hoisted(() => {
     openEpicIds: string[];
     /** What the owner-host local read answers for those tabs. */
     localRows: LocalRowsReading;
+    /** Optional `epic.getTaskContexts` wire response for hydration cases. */
+    taskContextsResponse: GetTaskContextsResponse | null;
   } = {
     firstPage: undefined,
     placeholder: undefined,
@@ -113,6 +116,7 @@ const testState = vi.hoisted(() => {
       hasError: false,
       refetchFailed: () => undefined,
     },
+    taskContextsResponse: null,
   };
   return state;
 });
@@ -189,12 +193,32 @@ const NO_TASK_CONTEXTS = vi.hoisted(() => ({
 
 const taskContextRequests = vi.hoisted(() => [] as string[][]);
 
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: (ids: readonly string[]) => {
-    taskContextRequests.push([...ids]);
-    return NO_TASK_CONTEXTS;
-  },
-}));
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", async () => {
+  const { foundTaskContextRows } = await import("@/lib/epics/host-task-reads");
+  const { withHistoryRowPeer } =
+    await import("@/lib/history-composition/history-row-peer");
+  return {
+    useEpicGetTaskContexts: (ids: readonly string[]) => {
+      taskContextRequests.push([...ids]);
+      const response = testState.taskContextsResponse;
+      if (response === null) return NO_TASK_CONTEXTS;
+      const requested = new Set(ids);
+      const tasksById = new Map(
+        [...foundTaskContextRows(response).entries()]
+          .filter(([taskId]) => requested.has(taskId))
+          .map(
+            ([taskId, row]) =>
+              [taskId, withHistoryRowPeer(row, HOST_ID)] as const,
+          ),
+      );
+      return {
+        ...NO_TASK_CONTEXTS,
+        tasksById,
+        localHomedTaskIds: new Set(response.localHomedTaskIds ?? []),
+      };
+    },
+  };
+});
 
 vi.mock("@/hooks/home/use-open-tab-epic-ids", () => ({
   useOpenTabEpicIds: () => testState.openEpicIds,
@@ -343,6 +367,7 @@ beforeEach(() => {
   testState.pinnedPeerId = HOST_ID;
   testState.openEpicIds = [];
   testState.localRows = NO_LOCAL_ROWS;
+  testState.taskContextsResponse = null;
   taskContextRequests.length = 0;
   useCloudEpicTasksPagesStore.setState({
     pagesByIdentity: {},
@@ -429,6 +454,104 @@ describe("useCurrentTasks Pinned group from epic.listPinned", () => {
       expect(
         result.current.groups.inProgress.map((item) => item.epicId),
       ).toEqual(["busy"]);
+    });
+  });
+
+  it("threads factory kind and badgeColor from epic.listPinned onto Pinned items", async () => {
+    testState.firstPage = page([], null, SETTLED);
+    testState.pinnedResponse = pinnedList([
+      {
+        ...pinnedTask("pinned-factory"),
+        kind: "factory",
+        appearance: { color: "green", mascot: null },
+      },
+      {
+        ...pinnedTask("pinned-task"),
+        kind: "task",
+        appearance: null,
+      },
+    ]);
+
+    const { result } = renderHook(() => useCurrentTasks(), {
+      wrapper: wrapperFor(newQueryClient()),
+    });
+
+    await waitFor(() => {
+      expect(pinnedIds(result)).toEqual(["pinned-factory", "pinned-task"]);
+    });
+    expect(
+      result.current.groups.pinned.map((item) => ({
+        epicId: item.epicId,
+        kind: item.kind,
+        badgeColor: item.badgeColor,
+      })),
+    ).toEqual([
+      { epicId: "pinned-factory", kind: "factory", badgeColor: "green" },
+      { epicId: "pinned-task", kind: "task", badgeColor: null },
+    ]);
+  });
+
+  describe("hydrated factory metadata from epic.getTaskContexts", () => {
+    afterEach(() => {
+      resetAgentActivity();
+    });
+
+    it("threads taskKindByTaskId onto hydrated In progress and Open factories", async () => {
+      testState.firstPage = page([], null, SETTLED);
+      testState.openEpicIds = ["open-factory"];
+      publishAgentActivity([
+        {
+          hostId: null,
+          byEpic: {
+            "running-factory": { working: ["agent-1"], turn: ["agent-1"] },
+          },
+        },
+      ]);
+      testState.taskContextsResponse = {
+        tasks: {
+          "running-factory": {
+            status: "found",
+            task: task("running-factory", false, "Running factory", "cloud"),
+          },
+          "open-factory": {
+            status: "found",
+            task: task("open-factory", false, "Open factory", "cloud"),
+          },
+        },
+        taskKindByTaskId: {
+          "running-factory": {
+            kind: "factory",
+            appearance: { color: "purple", mascot: null },
+          },
+          "open-factory": {
+            kind: "factory",
+            appearance: { color: "amber", mascot: null },
+          },
+        },
+      };
+
+      const { result } = renderHook(() => useCurrentTasks(), {
+        wrapper: wrapperFor(newQueryClient()),
+      });
+
+      await waitFor(() => {
+        expect(
+          result.current.groups.inProgress.map((item) => item.epicId),
+        ).toEqual(["running-factory"]);
+        expect(result.current.groups.open.map((item) => item.epicId)).toEqual([
+          "open-factory",
+        ]);
+      });
+      expect(result.current.groups.inProgress[0]).toMatchObject({
+        epicId: "running-factory",
+        kind: "factory",
+        badgeColor: "purple",
+      });
+      expect(result.current.groups.open[0]).toMatchObject({
+        epicId: "open-factory",
+        kind: "factory",
+        badgeColor: "amber",
+      });
     });
   });
 

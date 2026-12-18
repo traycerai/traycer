@@ -433,6 +433,7 @@ describe("TaskList Pinned block", () => {
       epics: {
         "p-split": {
           ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+          pendingFork: false,
           unreadDone: true,
           unreadCount: 0,
         },

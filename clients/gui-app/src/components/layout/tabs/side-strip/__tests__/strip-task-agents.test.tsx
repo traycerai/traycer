@@ -45,7 +45,6 @@ describe("useStripTaskAgents", () => {
     warmEpic("epic-warm", [
       chatProjection("approval", { title: "Needs approval", updatedAt: 10 }),
       chatProjection("reply", { title: "Needs an answer", updatedAt: 15 }),
-      chatProjection("fork", { title: "Fork to resolve", updatedAt: 12 }),
       chatProjection("failed", { title: "Crashed", updatedAt: 20 }),
       chatProjection("turn-new", { title: "Newest turn", updatedAt: 90 }),
       chatProjection("turn-old", { title: "", updatedAt: 40 }),
@@ -68,7 +67,6 @@ describe("useStripTaskAgents", () => {
       wrapper: wrapperOf({
         approval: { ...NO_FLAGS, pendingApproval: true },
         reply: { ...NO_FLAGS, pendingInterview: true },
-        fork: { ...NO_FLAGS, pendingFork: true },
         failed: { ...NO_FLAGS, unreadFailure: true },
         done: { ...NO_FLAGS, unreadDone: true },
       }),
@@ -85,7 +83,6 @@ describe("useStripTaskAgents", () => {
     ).toEqual([
       // No prompt is loaded for them, so no wait is known: no time.
       { id: "approval", title: "Needs approval", status: "waiting", since: 0 },
-      { id: "fork", title: "Fork to resolve", status: "waiting", since: 0 },
       { id: "reply", title: "Needs an answer", status: "waiting", since: 0 },
       { id: "failed", title: "Crashed", status: "failed", since: 20 },
       { id: "turn-new", title: "Newest turn", status: "turn", since: 90 },

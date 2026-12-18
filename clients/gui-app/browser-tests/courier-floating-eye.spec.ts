@@ -68,10 +68,9 @@ async function openScrollingChat(
   await expect(page.getByTestId("chat-tile")).toBeVisible();
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
   await expect(page.locator(EYE)).toBeVisible();
-  await page.evaluate(
-    (isDetailed) => window.__eyeProbe?.chooseView(isDetailed),
-    options.detailed,
-  );
+  if (options.detailed) {
+    await page.evaluate(() => window.__eyeProbe?.chooseView(true));
+  }
   await expect(page.locator(EYE)).toHaveAttribute(
     "aria-pressed",
     String(options.detailed),

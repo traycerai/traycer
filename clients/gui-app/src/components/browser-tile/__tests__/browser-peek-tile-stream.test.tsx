@@ -6,10 +6,7 @@ import {
   fireEvent,
   screen,
 } from "@testing-library/react";
-import {
-  BROWSER_DIALOG_MESSAGE_MAX_CHARS,
-  type BrowserSessionInfo,
-} from "@traycer/protocol/host/browser/contracts";
+import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
 import { RESUME_MASK_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { useEffect, useState, type ReactElement } from "react";
@@ -284,32 +281,6 @@ function agentWatchSessions(
       {
         ...item,
         tabs: item.tabs.map((tab) => ({ ...tab, agentDriven: true })),
-      },
-    ],
-  };
-}
-
-function heldBy(
-  viewerId: string,
-  session: {
-    readonly openedBy: BrowserSessionInfo["openedBy"];
-    readonly agentDriven: boolean;
-  },
-  actions: Pick<BrowserSessionsState, "takeOverTab">,
-): BrowserSessionsState {
-  const sessions = agentWatchSessions(viewerId);
-  const item = sessions.items[0];
-  return {
-    ...sessions,
-    ...actions,
-    items: [
-      {
-        ...item,
-        openedBy: session.openedBy,
-        tabs: item.tabs.map((tab) => ({
-          ...tab,
-          agentDriven: session.agentDriven,
-        })),
       },
     ],
   };
@@ -720,7 +691,7 @@ describe("BrowserPeekTile", () => {
     );
   });
 
-  it("keeps an agent-driven watch-only tile from arming or sending focused IME input", () => {
+  it("keeps a tile whose host would refuse its input from arming or sending focused IME input on an agent-driven tab", () => {
     renderPeekTile(
       <BrowserSessionsContext.Provider
         value={agentWatchSessions("another-viewer")}
@@ -749,7 +720,7 @@ describe("BrowserPeekTile", () => {
     ime.setSelectionRange(1, 1);
     fireEvent.select(ime);
 
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     expect(stream.sentFrames.filter((frame) => frame.kind === "arm")).toEqual(
       [],
     );
@@ -764,89 +735,27 @@ describe("BrowserPeekTile", () => {
     ).toEqual([]);
   });
 
-  it("takes over an agent tab deliberately, and shows no Release or Controlling once it is held", () => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      takeOverTab,
-    };
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    expect(takeOverTab).toHaveBeenCalledTimes(1);
-    const viewerId = takeOverTab.mock.calls[0][2];
-    expect(takeOverTab).toHaveBeenCalledWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      viewerId,
-    );
-
-    // The agent keeps acting on a tab this viewer now holds: no conflict,
-    // so no Take over, and nothing to release either.
-    view.rerender(
-      <BrowserSessionsContext.Provider
-        value={heldBy(
-          viewerId,
-          { openedBy: "agent", agentDriven: true },
-          { takeOverTab },
-        )}
-      >
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
-    expect(screen.queryByText("Controlling")).toBeNull();
-    expect(takeOverTab).toHaveBeenCalledTimes(1);
-  });
-
-  it("takes an agent's tab at once on a phone, before any width settle, with its measured touch shape", () => {
-    vi.useFakeTimers();
-    coarsePointerSnapshot.value = true;
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const events: string[] = [];
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>(
-      (report) => {
-        events.push(report.claim ? "claim" : "shape");
-      },
-    );
-    const takeOverTab = vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>(
-      () => {
-        events.push("takeover");
-      },
-    );
+  it("lets a viewer type into an agent-driven tab on a host at 2.10", () => {
     renderPeekTile(
       <BrowserSessionsContext.Provider
         value={{
           ...agentWatchSessions("another-viewer"),
-          reportViewport,
-          takeOverTab,
+          supportsSharedAgentInput: true,
         }}
       >
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
     );
-    events.length = 0;
+    const stream = liveStream();
+    const ime = imeInput();
 
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    fireEvent.focus(ime);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
 
-    expect(events).toEqual(["takeover", "claim"]);
-    expect(takeOverTab).toHaveBeenCalledExactlyOnceWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      expect.any(String),
-    );
-    expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
-      { claim: true, geometry: { width: 800, height: 600, touch: true } },
-    ]);
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "arm"),
+    ).not.toEqual([]);
   });
 
   it("starts a rebound tab with its own opening loader and no prior picture", () => {
@@ -4032,12 +3941,10 @@ describe("BrowserPeekTile quiet stream status", () => {
     { owner: "agent-driven", failure: "failed frame" },
     { owner: "agent-driven", failure: "disconnected stream" },
   ] as const)(
-    "$owner terminal $failure removes Take over until Retry reacquires pixels",
+    "$owner terminal $failure shows Retry, which reacquires pixels without a claim",
     ({ owner, failure }) => {
       const reportViewport =
         vi.fn<NonNullable<BrowserSessionsState["reportViewport"]>>();
-      const takeOverTab =
-        vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
       const setViewport =
         vi.fn<NonNullable<BrowserSessionsState["setViewport"]>>();
       const openTab = vi.fn<NonNullable<BrowserSessionsState["openTab"]>>();
@@ -4050,7 +3957,6 @@ describe("BrowserPeekTile quiet stream status", () => {
         ...sessions,
         reportViewport,
         setViewport,
-        takeOverTab,
         openTab,
         attachTab,
       };
@@ -4059,15 +3965,12 @@ describe("BrowserPeekTile quiet stream status", () => {
           {tile(true, 1)}
         </BrowserSessionsContext.Provider>,
       );
-      const takeOverButton = (): HTMLElement | null =>
-        screen.queryByRole("button", { name: "Take over" });
 
       expect(client.subscribes).toHaveLength(1);
       receiveJpeg();
       const initialImage = screen.getByAltText("Browser screencast");
       fireEvent.load(initialImage);
       expect(screen.queryByTestId("screencast-connecting")).toBeNull();
-      expect(takeOverButton() !== null).toBe(owner === "agent-driven");
 
       const failedStream = liveStream();
       if (failure === "failed frame") {
@@ -4086,17 +3989,14 @@ describe("BrowserPeekTile quiet stream status", () => {
       }
 
       expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
-      expect(takeOverButton()).toBeNull();
       reportViewport.mockClear();
       setViewport.mockClear();
-      takeOverTab.mockClear();
       openTab.mockClear();
       attachTab.mockClear();
 
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
       expect(client.subscribes).toHaveLength(2);
-      expect(takeOverTab).not.toHaveBeenCalled();
       expect(reportViewport).not.toHaveBeenCalled();
       expect(setViewport).not.toHaveBeenCalled();
       expect(openTab).not.toHaveBeenCalled();
@@ -4105,22 +4005,18 @@ describe("BrowserPeekTile quiet stream status", () => {
       const restoredImage = screen.getByAltText("Browser screencast");
       fireEvent.load(restoredImage);
       expect(screen.queryByTestId("screencast-connecting")).toBeNull();
-      expect(takeOverButton() !== null).toBe(owner === "agent-driven");
       expect(client.subscribes).toHaveLength(2);
       rendered.unmount();
     },
   );
 
-  it("keeps crashed agent watchers able to take ownership", () => {
+  it("keeps Retry disabled on a crashed tab while an agent holds its size", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
     const base = agentWatchSessions("another-viewer");
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
     const existingSession = base.items[0];
     const value: BrowserSessionsState = {
       ...base,
-      takeOverTab,
       items: [
         {
           ...existingSession,
@@ -4142,16 +4038,8 @@ describe("BrowserPeekTile quiet stream status", () => {
     const retryButton = screen.getByRole("button", { name: "Retry" });
     expect(retryButton).toHaveProperty("disabled", true);
     expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     expect(client.subscribes).toHaveLength(0);
-
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-
-    expect(takeOverTab).toHaveBeenCalledExactlyOnceWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
-    );
   });
 
   it("resubscribes as soon as inventory reports the crashed tab ready, without waiting for the action acknowledgement", async () => {

@@ -113,7 +113,7 @@ describe("indicator fleet observer burst", () => {
       tabs.forEach((tab, index) => {
         harness.queryClient.setQueryData(keys[index], {
           epics: {},
-          chats: { [tab.chatId]: lit({ pendingFork: true }) },
+          chats: { [tab.chatId]: lit({ pendingApproval: true }) },
           complete: true,
         });
       });
@@ -123,7 +123,7 @@ describe("indicator fleet observer burst", () => {
       expect(
         screen.getByTestId(`probe-${tabs[0].hostId}-${tabs[0].chatId}`)
           .textContent,
-      ).toBe("fork");
+      ).toBe("approval");
     });
     expect(elapsedMs).toBeLessThan(BURST_BUDGET_MS);
     view.unmount();

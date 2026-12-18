@@ -1,3 +1,4 @@
+import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { taskOrganizationSchema } from "@traycer/protocol/host/organization/schemas";
 import type {
   PermissionRole,
@@ -12,6 +13,10 @@ import { taskOwningTeamId } from "@/lib/epics/team-task-owner";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
+import {
+  taskBadgeColor,
+  type TaskListBadgeColor,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import type { DrawnTaskOrganization } from "@/hooks/organization/organization-context";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
@@ -42,6 +47,17 @@ export interface HistoryItem {
   id: string;
   epicId: string;
   taskType: HistoryItemTaskType;
+  /**
+   * Whether the task is a plain task or a factory (`epic.listTasks@1.11`,
+   * `epic.listPinned`, `epic.getTaskContexts@1.5`). `null` (or absent, in a
+   * hand-built item or pre-`@1.11` row) draws as an ordinary task.
+   */
+  kind?: TaskKind | null;
+  /**
+   * The drawn badge colour from the task's `appearance`, or `null` when unset
+   * or unknown.
+   */
+  badgeColor?: TaskListBadgeColor | null;
   title: string;
   // Raw user prompt (empty for phases); render sites derive the display-title
   // fallback from it via `epicDisplayTitle`.
@@ -300,6 +316,8 @@ function buildHistoryItem(args: {
     id: itemId(light.id, taskType, index),
     epicId: light.id,
     taskType,
+    kind: taskType === "epic" ? (task.kind ?? null) : null,
+    badgeColor: taskType === "epic" ? taskBadgeColor(task.appearance) : null,
     // Epics keep the RAW title - it flows into tab-store mutations via
     // `openEpicFromList` -> `resolveTargetTabForEpic`, so the empty-title
     // fallback must be applied at the render site only. Phases render verbatim

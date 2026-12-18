@@ -15,7 +15,10 @@ import {
   formatSandboxDate,
   formatSandboxUtcDay,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { SANDBOX_LIST_FAILED } from "@/lib/sandboxes/sandbox-strings";
+import {
+  NODE_DELETED_HISTORY_VERB,
+  SANDBOX_LIST_FAILED,
+} from "@/lib/sandboxes/sandbox-strings";
 import { getDetailsProvider } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -929,6 +932,25 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         {},
       ).map((e) => e.label),
     ).toEqual(["Stopped after a failed wake"]);
+  });
+
+  it("names a stop whose node was deleted under an awake sandbox", () => {
+    expect(
+      events(
+        [
+          entryOperation({
+            fromState: "awake",
+            state: "stopped",
+            cause: "failure",
+            outcomeCause: "failure",
+            outcomeDetail: "node-deleted",
+            actor: null,
+            untilAt: null,
+          }),
+        ],
+        {},
+      ).map((e) => e.label),
+    ).toEqual([NODE_DELETED_HISTORY_VERB]);
   });
 
   it("places Kept at the time it was kept, among the operations", () => {
