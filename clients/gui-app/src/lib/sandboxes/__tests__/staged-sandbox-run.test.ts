@@ -44,7 +44,10 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { environmentStatusResponseSchemaV11 } from "@traycer/protocol/host/environment-schemas";
+import {
+  environmentStatusResponseSchemaV11,
+  type EnvironmentStatusResponseV11,
+} from "@traycer/protocol/host/environment-schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
   SandboxCatalogueFetchResult,
@@ -1758,22 +1761,60 @@ describe("runStagedSandbox settling", () => {
       expect(stageOf().failure).toBeNull();
     });
 
-    it("hands off a sandbox that stopped sharing: Local has no settings to wait for", async () => {
-      await settleWith(() =>
-        Promise.resolve({
-          ...statusOf(null, []),
-          principal: null,
-          bindingGeneration: null,
-          desiredRevision: null,
-          sandboxSettingsOperationId: null,
-          planes: { records: "stopped", broker: "stopped", room: "stopped" },
-        }),
+    /** Resumes a person's own awake sandbox that stopped sharing, whose status reads Local with `setup`. */
+    const resumeLocalWith = async (
+      setup: EnvironmentStatusResponseV11["setup"],
+    ): Promise<void> => {
+      useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+      const { deps } = harness(
+        {
+          lists: [
+            listOf(
+              sandboxSummaryFixture({
+                id: "sbx_resting",
+                hostId: "host-resting",
+                state: "awake",
+                guestConfigured: true,
+              }),
+            ),
+          ],
+          entries: [{ ...DIALABLE, hostId: "host-resting" }],
+        },
+        true,
       );
+      await run(false, {
+        ...deps,
+        readSettings: () =>
+          Promise.resolve({
+            ...statusOf(null, []),
+            principal: null,
+            bindingGeneration: null,
+            desiredRevision: null,
+            sandboxSettingsOperationId: null,
+            planes: { records: "stopped", broker: "stopped", room: "stopped" },
+            setup,
+          }),
+      });
+    };
+
+    it("hands off a person's own sandbox that stopped sharing, being resumed: Local has no settings to wait for", async () => {
+      await resumeLocalWith(null);
 
       expect(stageOf()).toMatchObject({
         phase: "handoff",
+        createdSandboxId: "sbx_resting",
         step: "delivering",
         failure: null,
+      });
+    });
+
+    it("holds the send at applying while a Move back to Personal runs on a resumed Local sandbox", async () => {
+      await resumeLocalWith({ stage: "moving_settings", state: "running" });
+
+      expect(stageOf().phase).not.toBe("handoff");
+      expect(stageOf().failure).toEqual({
+        kind: "timed-out",
+        step: "applying",
       });
     });
 

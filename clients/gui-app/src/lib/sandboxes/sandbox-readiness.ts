@@ -17,17 +17,27 @@ import {
 } from "@/lib/sandboxes/sandbox-stage-model";
 
 /**
- * Item successes can outlive the revision that produced them. Older hosts omit the operation. A
- * sandbox that stopped sharing applies nothing of an environment, so it has no settings to wait for.
+ * A sandbox that stopped sharing applies nothing of an environment, so it has no settings to wait for,
+ * except while a Move back to Personal runs: its records stay stopped until Personal has applied. A
+ * Move that stalled or failed has applied nothing of Personal, so the sandbox is still Local.
  */
+function staysLocal(status: EnvironmentStatusResponseV11): boolean {
+  if (status.planes.records !== "stopped") return false;
+  const stage = status.setup?.stage;
+  return (
+    (stage !== "moving_settings" && stage !== "applying") ||
+    status.setup?.state !== "running"
+  );
+}
+
+/** Item successes can outlive the revision that produced them. Older hosts omit the operation. */
 export function sandboxSettingsReadiness(
   status: EnvironmentStatusResponseV11,
 ): {
   readonly ready: boolean;
   readonly failure: SandboxSettingsSteps | null;
 } {
-  if (status.planes.records === "stopped")
-    return { ready: true, failure: null };
+  if (staysLocal(status)) return { ready: true, failure: null };
   if (sandboxSettingsFailed(status.items))
     return { ready: false, failure: sandboxSettingsSteps(status.items) };
   if (status.sandboxSettingsOperationId !== undefined) {

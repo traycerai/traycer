@@ -116,26 +116,78 @@ describe("sandboxReadinessLine", () => {
 });
 
 describe("sandboxSettingsReadiness", () => {
-  it("is ready with no failure for a sandbox that stopped sharing and stays Local", () => {
-    const local = environmentStatusResponseSchemaV11.parse({
-      principal: null,
-      reachability: "connected",
-      bindingGeneration: null,
-      desiredRevision: null,
-      receivedRevision: null,
-      appliedRevision: null,
-      receiptAgeMs: 0,
-      remoteAccess: "on",
-      pendingUploads: [],
-      setup: null,
-      items: [],
-      sandboxSettingsOperationId: null,
-      planes: { records: "stopped", broker: "stopped", room: "stopped" },
-    });
+  const local = environmentStatusResponseSchemaV11.parse({
+    principal: null,
+    reachability: "connected",
+    bindingGeneration: null,
+    desiredRevision: null,
+    receivedRevision: null,
+    appliedRevision: null,
+    receiptAgeMs: 0,
+    remoteAccess: "on",
+    pendingUploads: [],
+    setup: null,
+    items: [],
+    sandboxSettingsOperationId: null,
+    planes: { records: "stopped", broker: "stopped", room: "stopped" },
+  });
 
+  it("is ready with no failure for a sandbox that stopped sharing and stays Local", () => {
     expect(sandboxSettingsReadiness(local)).toEqual({
       ready: true,
       failure: null,
     });
   });
+
+  it("stays ready when the Stop left an owed removal that failed", () => {
+    const owedRemoval = environmentStatusResponseSchemaV11.parse({
+      ...local,
+      items: [
+        {
+          kind: "variable",
+          key: "REGION",
+          os: "any",
+          desiredRevision: 1,
+          status: "failed",
+          code: "native_write_failed",
+          args: { exitStatus: null, stage: null, durationMs: null, kind: null },
+          brokerEnforced: null,
+          minimumHostVersion: null,
+          appliedAs: null,
+        },
+      ],
+    });
+
+    expect(sandboxSettingsReadiness(owedRemoval)).toEqual({
+      ready: true,
+      failure: null,
+    });
+  });
+
+  it.each([
+    ["a Move uploading", { stage: "moving_settings", state: "running" }],
+    ["a Move applying", { stage: "applying", state: "running" }],
+  ])("waits while %s back to Personal", (_name, setup) => {
+    expect(
+      sandboxSettingsReadiness(
+        environmentStatusResponseSchemaV11.parse({ ...local, setup }),
+      ),
+    ).toEqual({ ready: false, failure: null });
+  });
+
+  it.each([
+    { stage: "moving_settings", state: "failed" },
+    { stage: "applying", state: "failed" },
+    { stage: "moving_settings", state: "stalled" },
+    { stage: "applying", state: "stalled" },
+  ])(
+    "hands off while a Move $state at $stage has applied nothing of Personal: the sandbox is still Local",
+    (setup) => {
+      expect(
+        sandboxSettingsReadiness(
+          environmentStatusResponseSchemaV11.parse({ ...local, setup }),
+        ),
+      ).toEqual({ ready: true, failure: null });
+    },
+  );
 });
