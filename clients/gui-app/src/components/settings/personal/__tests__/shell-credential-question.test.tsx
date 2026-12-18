@@ -343,11 +343,18 @@ function renderShellPage(
     new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
+  // Variables & shells reads the cloud under a Personal pick. These cases
+  // exercise the host panel itself, so a Personal pick mounts it in a section
+  // whose Personal source is still the window host's pages.
+  const frameSection =
+    useSettingsEnvironmentPickStore.getState().pick?.kind === "personal"
+      ? "agents"
+      : "shell";
   render(
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HeldValueHostRuntime>
-          <PersonalPageFrame section="shell">
+          <PersonalPageFrame section={frameSection}>
             <ShellSettingsPanel />
           </PersonalPageFrame>
         </HeldValueHostRuntime>
