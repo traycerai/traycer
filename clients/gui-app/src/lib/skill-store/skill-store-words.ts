@@ -79,7 +79,11 @@ export function authorWhere(author: Author): string | null {
 export interface RequestWords {
   /** New skill, Change, Where it applies, Removal, or Traycer's Update. */
   readonly action: string;
-  /** Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot". */
+  /**
+   * Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot".
+   * One string with the place last, so a line cut at its end gives up the
+   * place before who asked: the name matters more than where.
+   */
   readonly from: string;
 }
 

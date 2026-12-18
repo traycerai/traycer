@@ -650,8 +650,10 @@ function WaitingLineRow(props: {
         >
           <span className="truncate">{name}</span>
         </Button>
-        {/* A long name takes the line and this drops under it. Cut at the
-            end of who asked, so what the change does and when always show. */}
+        {/* A long skill name takes the line and this drops under it. Who
+            asked and the place are one string cut at its end, so the place
+            gives way before the name, and what the change does and when
+            always show. */}
         <span className="flex max-w-full min-w-0 items-center overflow-hidden whitespace-nowrap text-muted-foreground">
           <span className="shrink-0">{words.action}&nbsp;·&nbsp;</span>
           {/* Never cut to nothing: the bot mark or an ellipsis stays between
