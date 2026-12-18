@@ -2413,6 +2413,7 @@ describe("external record metadata across a viewer switch", () => {
       ).toEqual(aExternal);
 
       signedInAs("user-b");
+      const firstBListSeq = handle.store.getState().peekChatIngestSeq();
       const bH1 = currentStreamRecord(
         currentListRecord({
           ...aH1,
@@ -2448,7 +2449,6 @@ describe("external record metadata across a viewer switch", () => {
         chatId: "environment-thread",
       });
 
-      const firstBListSeq = handle.store.getState().peekChatIngestSeq();
       handle.store.getState().applyChatRecords([h2Tombstone], firstBListSeq);
       expect(
         handle.store.getState().chats.byId["environment-thread"],

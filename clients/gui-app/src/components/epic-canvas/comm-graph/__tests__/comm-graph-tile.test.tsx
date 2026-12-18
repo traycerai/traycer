@@ -612,10 +612,9 @@ async function renderOfficeTile(): Promise<void> {
 }
 
 /**
- * Hands the mounted session chats the way a computer-to-pool swap does: the
- * predecessor showed them with a host, and the successor carries them
- * re-listed with `hostId: null`. They stand in only until the successor's
- * first list answer, so a caller holds the record list.
+ * Hands the mounted session legacy hostless chats (`hostId: null`) carried
+ * provisionally across a session swap. They stand in only until the
+ * successor's first list answer, so a caller holds the record list.
  */
 async function carryHostlessChats(
   chats: readonly { readonly chatId: string; readonly title: string }[],
@@ -642,10 +641,19 @@ async function carryHostlessChats(
     const successor = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (successor === null) throw new Error("the session did not open");
     const shown = predecessor.store.getState();
+    const hostlessChats = {
+      ...shown.chats,
+      byId: Object.fromEntries(
+        shown.chats.allIds.map((id) => [
+          id,
+          { ...shown.chats.byId[id], hostId: null },
+        ]),
+      ),
+    };
     await act(async () => {
       successor.store
         .getState()
-        .carryProvisionalRecords(shown.chats, shown.recordStandIns);
+        .carryProvisionalRecords(hostlessChats, shown.recordStandIns);
       await Promise.resolve();
     });
   } finally {

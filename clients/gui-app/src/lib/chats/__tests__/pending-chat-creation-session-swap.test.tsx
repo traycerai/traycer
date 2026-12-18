@@ -156,7 +156,10 @@ describe("a pending chat row across an in-place session swap", () => {
     beginPendingChatCreation(EPIC_ID, pending(CHAT_RETRACTED));
     outgoing.store
       .getState()
-      .applyChatRecords([chatListRow(CHAT_SERVED, "Served", 1)], null);
+      .applyChatRecords(
+        [{ ...chatListRow(CHAT_SERVED, "Served", 1), originHostId: OLD_HOST }],
+        null,
+      );
     outgoing.store.getState().applyChatRecordDelta({
       kind: "remove",
       epicId: EPIC_ID,
@@ -341,9 +344,15 @@ describe("a pending chat row across an in-place session swap", () => {
     expect(marked()).toBe(false);
 
     act(() => {
-      successor.store
-        .getState()
-        .applyChatRecords([chatListRow(CHAT_BEFORE, "Served", 1)], null);
+      successor.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(CHAT_BEFORE, "Served", 1),
+            originHostId: OLD_HOST,
+          },
+        ],
+        null,
+      );
     });
     expect(successor.store.getState().chats.byId[CHAT_BEFORE].title).toBe(
       "Served",
