@@ -7,41 +7,73 @@
  * unsent, and the store must settle the send rather than keep it pending as
  * dispatched.
  *
- * The transport here is a queue with the remote scheduler's pull rule:
- * a frame whose `hostDispatchIsCurrent` is false when pulled is dropped.
+ * The transport here is the remote session's own scheduler, paused while the
+ * retry waits, as it is while a relay leg has no host behind it. Each frame
+ * rides its own stream, so the streams written name the frames sent.
  */
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
+  ChatQueuedManagedCommandItem,
   ChatRunSettings,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { OutboundChunkSource } from "@traycer/protocol/host-transport/chunking";
+import { MuxFrameType, QosClass } from "@traycer/protocol/host-transport/mux";
+import { PriorityScheduler } from "@traycer/protocol/host-transport/remote/scheduler";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   createChatSessionStore,
+  type ChatSendRestore,
+  type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
+  CHAT_STORE_FIXED_HEAP_ESTIMATE_BYTES,
+  CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
+  chatWholeSetSliceBytes,
+  legacyTranscriptResidencyBytes,
+} from "@/stores/replica-memory/chat-window-budget";
+import { createChatOwnedStateAccount } from "@/stores/replica-memory/chat-owned-state-account";
+import {
+  getProcessMemoryAccountant,
+  resetProcessMemoryRuntimeForTests,
+} from "@/stores/replica-memory/process-memory-accountant";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
+  useWorktreeIntentStagingStore,
+  type WorktreeStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   putDraftBlobs,
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
+import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { openDesktopPreferences } from "@/lib/persist/preference-storage";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
-
-vi.mock("@/lib/drafts/draft-mirror-coordinator", () => ({
-  draftMirrorClientForHost: () => null,
-}));
+import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 
 const EPIC_ID = "epic-queue-drop";
 const CHAT_ID = "chat-queue-drop";
@@ -70,6 +102,23 @@ const OK_CLIENT: DraftBlobClient = {
       ok: true as const,
     })) as HostRequester<HostRpcRegistry>["requestWithOptions"],
 };
+
+/** A managed command the host already holds: a send now queues behind it. */
+const BUSY_QUEUE: readonly ChatQueuedManagedCommandItem[] = [
+  {
+    kind: "managed-command",
+    queueItemId: "queue-seed",
+    commandId: "queue-seed-command",
+    description: "bun test --watch",
+    monitoring: true,
+    hostId: null,
+    delivery: "next_turn",
+    targetTurnId: null,
+    status: "pending",
+    createdAt: 1000,
+    updatedAt: 1000,
+  },
+];
 
 async function seedConfirmedImage(): Promise<string> {
   await putAndEnd(startImageWrite(), IMAGE_BYTES);
@@ -102,19 +151,54 @@ function hashOnlyContent(hash: string): JsonContent {
   };
 }
 
-/** A remote session's outbound queue: frames wait until pulled. */
-interface QueuedTransport {
-  readonly queued: ChatSubscribeClientFrame[];
-  readonly delivered: ChatSubscribeClientFrame[];
-  readonly dropped: ChatSubscribeClientFrame[];
-  /** The scheduler's pull: a frame no longer current is dropped, unsent. */
-  pull(): void;
+/** The remote session's outbound scheduler, with what it wrote. */
+interface RemoteTransport {
+  readonly scheduler: PriorityScheduler;
+  /** Frames in send order; frame `i` rides stream `i + 1`. */
+  readonly frames: ChatSubscribeClientFrame[];
+  readonly writtenStreams: number[];
+  /** A write failure ends the connection: the session recovers from it. */
+  readonly connectionErrors: unknown[];
 }
 
-function createStore(transport: QueuedTransport): {
+function createTransport(): RemoteTransport {
+  const writtenStreams: number[] = [];
+  const connectionErrors: unknown[] = [];
+  const scheduler = new PriorityScheduler({
+    write: (frame) => {
+      writtenStreams.push(frame.streamId);
+      return Promise.resolve();
+    },
+    onWriteError: (error) => {
+      connectionErrors.push(error);
+    },
+    initialBulkCredits: 1_000_000,
+    now: undefined,
+  });
+  scheduler.pause();
+  return { scheduler, frames: [], writtenStreams, connectionErrors };
+}
+
+/** Resume the scheduler until it has pulled everything queued, then hold it. */
+async function pull(transport: RemoteTransport): Promise<void> {
+  transport.scheduler.resume();
+  await transport.scheduler.writeSettled();
+  transport.scheduler.pause();
+}
+
+function wasWritten(
+  transport: RemoteTransport,
+  frame: ChatSubscribeClientFrame,
+): boolean {
+  return transport.writtenStreams.includes(transport.frames.indexOf(frame) + 1);
+}
+
+interface OpenStore {
   readonly handle: ChatSessionStoreHandle;
   callbacks(): ChatStreamCallbacks;
-} {
+}
+
+function createStore(transport: RemoteTransport): OpenStore {
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -130,7 +214,21 @@ function createStore(transport: QueuedTransport): {
       callbacks = next;
       return {
         sendAction: (frame) => {
-          transport.queued.push(frame);
+          transport.frames.push(frame);
+          transport.scheduler.enqueue(
+            new OutboundChunkSource(
+              {
+                type: MuxFrameType.STREAM_FRAME,
+                streamId: transport.frames.length,
+                qos: QosClass.INTERACTIVE,
+                json: { kind: frame.kind },
+                binary: null,
+                dispatchIsCurrent: () => hostDispatchIsCurrent(frame),
+              },
+              () => 0,
+              false,
+            ),
+          );
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
@@ -150,24 +248,10 @@ function createStore(transport: QueuedTransport): {
   };
 }
 
-function createTransport(): QueuedTransport {
-  const queued: ChatSubscribeClientFrame[] = [];
-  const delivered: ChatSubscribeClientFrame[] = [];
-  const dropped: ChatSubscribeClientFrame[] = [];
-  return {
-    queued,
-    delivered,
-    dropped,
-    pull: () => {
-      for (const frame of queued.splice(0)) {
-        if (hostDispatchIsCurrent(frame)) delivered.push(frame);
-        else dropped.push(frame);
-      }
-    },
-  };
-}
-
-function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
+function emitOwnerSnapshot(
+  callbacks: ChatStreamCallbacks,
+  queueItems: readonly ChatQueuedManagedCommandItem[],
+): void {
   callbacks.onConnectionStatus("open", null, null, null);
   const chat: Chat = {
     id: CHAT_ID,
@@ -194,7 +278,10 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
+      queue: {
+        status: queueItems.length > 0 ? "running" : "idle",
+        items: [...queueItems],
+      },
       runStatus: "idle",
       activeTurn: null,
       pendingApprovals: [],
@@ -212,6 +299,7 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
 }
 
 let main: DesktopStateTestMain | null = null;
+let ledger: LandingSendsTestMain | null = null;
 let handle: ChatSessionStoreHandle | null = null;
 
 beforeEach(() => {
@@ -222,30 +310,70 @@ afterEach(async () => {
   handle?.dispose();
   handle = null;
   resetDraftBlobTransportForTests();
+  useWorktreeIntentStagingStore.getState().resetForTests();
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  await ledger?.close();
+  ledger = null;
   await main?.close();
   main = null;
 });
 
-it("does not keep a retry pending as sent when the transport drops it at its first pull after another window's Clear", async () => {
-  main = await DesktopStateTestMain.create();
-  await openDesktopPreferences(main.bridge);
-  const hash = await seedConfirmedImage();
+interface Opened {
+  readonly main: DesktopStateTestMain;
+  readonly sends: LandingSendsTestMain;
+  readonly transport: RemoteTransport;
+  readonly store: OpenStore;
+  readonly handle: ChatSessionStoreHandle;
+}
+
+/** A signed-in desktop window with the chat open, its host at `queueItems`. */
+async function openChat(
+  queueItems: readonly ChatQueuedManagedCommandItem[],
+): Promise<Opened> {
+  const opened = await DesktopStateTestMain.create();
+  main = opened;
+  await openDesktopPreferences(opened.bridge);
+  const sends = await LandingSendsTestMain.attach(
+    opened.service,
+    opened.directory,
+    new ManualSendsClock(),
+  );
+  ledger = sends;
+  installDesktopLandingSends(sends.openWindow("window-1").landingSends);
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
+  });
   const transport = createTransport();
   const store = createStore(transport);
   handle = store.handle;
-  emitOwnerSnapshot(store.callbacks());
+  emitOwnerSnapshot(store.callbacks(), queueItems);
+  return { main: opened, sends, transport, store, handle: store.handle };
+}
 
-  const content = hashOnlyContent(hash);
-  const sent = handle.store.getState().sendMessage({
+/**
+ * Sends `content`, has the host refuse it for bytes it does not hold, and
+ * returns the retry the store then queued for the scheduler, not yet pulled.
+ */
+async function sendUntilRetryQueued(
+  opened: Opened,
+  content: JsonContent,
+  restore: ChatSendRestore,
+): Promise<{
+  readonly messageId: string;
+  readonly retry: Extract<ChatSubscribeClientFrame, { kind: "send" }>;
+}> {
+  const { transport, store } = opened;
+  const sent = opened.handle.store.getState().sendMessage({
     content,
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(content),
     deliveryPolicy: "auto",
-    restore: { content, browserAnnotations: [] },
+    restore,
   });
   if (sent === null) throw new Error("sendMessage was refused");
-  transport.pull();
+  await pull(transport);
   store.callbacks().onActionAck({
     kind: "actionAck",
     hasBinaryPayload: false,
@@ -261,23 +389,239 @@ it("does not keep a retry pending as sent when the transport drops it at its fir
     token: null,
   });
   // The inline retry is queued: the store's own checks passed.
-  await vi.waitFor(() => expect(transport.queued).toHaveLength(1));
-  const retry = transport.queued[0];
+  await vi.waitFor(() => expect(transport.frames).toHaveLength(2));
+  const retry = transport.frames[1];
   if (retry.kind !== "send") throw new Error("expected the retry's send");
   expect(retry.messageId).toBe(sent.messageId);
   expect(hostDispatchIsCurrent(retry)).toBe(true);
+  return { messageId: sent.messageId, retry };
+}
 
-  await main.openWindow("window-2").clear({ requestId: "clear" });
-  transport.pull();
+/** Another window clears local app state; the scheduler then pulls the retry. */
+async function clearThenPull(opened: Opened): Promise<void> {
+  await opened.main.openWindow("window-2").clear({ requestId: "clear" });
+  await pull(opened.transport);
+}
 
-  // The transport dropped it unsent.
-  expect(transport.dropped).toEqual([retry]);
-  expect(transport.delivered).toHaveLength(1);
+function retrySettled(
+  state: ChatSessionState,
+  retry: Extract<ChatSubscribeClientFrame, { kind: "send" }>,
+): boolean {
+  return !Object.hasOwn(state.pendingActions, retry.clientActionId);
+}
+
+it("does not keep a retry pending as sent when the transport drops it at its first pull after another window's Clear", async () => {
+  const opened = await openChat([]);
+  const content = hashOnlyContent(await seedConfirmedImage());
+  const { retry } = await sendUntilRetryQueued(opened, content, {
+    content,
+    browserAnnotations: [],
+  });
+
+  await clearThenPull(opened);
+
+  // The scheduler dropped it unsent.
+  expect(wasWritten(opened.transport, retry)).toBe(false);
+  expect(opened.transport.scheduler.queuedCount()).toBe(0);
   // The host was never sent it and no answer will come: no pending action and
   // no echo stays behind.
-  const state = handle.store.getState();
-  expect(Object.keys(state.pendingActions)).not.toContain(retry.clientActionId);
+  await vi.waitFor(() =>
+    expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
+  );
   expect(
-    state.pendingUserMessages.map((message) => message.clientActionId),
+    opened.handle.store
+      .getState()
+      .pendingUserMessages.map((message) => message.clientActionId),
   ).not.toContain(retry.clientActionId);
+});
+
+it("removes a queued retry's row and settles desktop main's draft take as not delivered when the transport drops it", async () => {
+  const opened = await openChat(BUSY_QUEUE);
+  const content = hashOnlyContent(await seedConfirmedImage());
+  const address = { epicId: EPIC_ID, chatId: CHAT_ID };
+  useComposerDraftStore.getState().replaceDraft(address, content, null);
+  await opened.main.flush();
+  if (readComposerDraftSnapshot(address).draftId === null)
+    throw new Error("expected the composer's draft");
+  const { draftDeliveries } = captureComposerDraftDeliveries(address, HOST_ID);
+  expect(draftDeliveries).toHaveLength(1);
+  const { messageId, retry } = await sendUntilRetryQueued(opened, content, {
+    content,
+    browserAnnotations: [],
+    draftDeliveries,
+  });
+  const retryRow = optimisticQueuedItemId(retry.clientActionId);
+  expect(
+    opened.handle.store.getState().queue.items.map((item) => item.queueItemId),
+  ).toContain(retryRow);
+  const ledgerPath = join(opened.main.directory, "landing-sends.json");
+  await opened.main.flush();
+  expect(await readFile(ledgerPath, "utf8")).toContain(messageId);
+
+  await clearThenPull(opened);
+
+  expect(wasWritten(opened.transport, retry)).toBe(false);
+  await vi.waitFor(() =>
+    expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
+  );
+  expect(
+    opened.handle.store.getState().queue.items.map((item) => item.queueItemId),
+  ).not.toContain(retryRow);
+  // Main settled the take as not delivered: the cleared draft is not handed
+  // back, and its send leaves the ledger.
+  await opened.main.flush();
+  await opened.sends.close();
+  ledger = null;
+  expect(await readFile(ledgerPath, "utf8")).not.toContain(messageId);
+});
+
+it("re-settles the chat's memory budget without the queued retry's row when the transport drops it", async () => {
+  resetProcessMemoryRuntimeForTests();
+  const opened = await openChat(BUSY_QUEUE);
+  const content = hashOnlyContent(await seedConfirmedImage());
+  const { retry } = await sendUntilRetryQueued(opened, content, {
+    content,
+    browserAnnotations: [],
+  });
+  const retryRow = optimisticQueuedItemId(retry.clientActionId);
+  expect(
+    opened.handle.store.getState().queue.items.map((item) => item.queueItemId),
+  ).toContain(retryRow);
+
+  await clearThenPull(opened);
+  await vi.waitFor(() =>
+    expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
+  );
+
+  const state = opened.handle.store.getState();
+  expect(state.queue.items.map((item) => item.queueItemId)).not.toContain(
+    retryRow,
+  );
+  const ownedStateAccount = createChatOwnedStateAccount();
+  ownedStateAccount.update(state);
+  const plane = getProcessMemoryAccountant()
+    .snapshot()
+    .planes.find(({ planeId }) => planeId === BUDGET_PLANE_IDS.chatWindows);
+  expect(plane?.settledBytes).toBe(
+    legacyTranscriptResidencyBytes(state.messages, state.events) +
+      chatWholeSetSliceBytes({
+        queue: state.queue,
+        pendingApprovals: state.pendingApprovals,
+        pendingFileEditApprovals: state.pendingFileEditApprovals,
+        pendingInterviews: state.pendingInterviews,
+        pendingRequests: state.pendingRequests,
+        backgroundItems: state.backgroundItems,
+        managedCommands: state.managedCommands,
+      }) +
+      CHAT_STORE_FIXED_HEAP_ESTIMATE_BYTES +
+      (state.messages.length + state.events.length) *
+        CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES +
+      ownedStateAccount.size().estimatedHeapBytes,
+  );
+});
+
+it("retires the retry's sweep evidence when the transport drops it", async () => {
+  const stagingKey: WorktreeStagingKey = {
+    surface: "owner",
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    ownerKind: "chat",
+    ownerId: CHAT_ID,
+  };
+  // Only an import or worktree entry can be reported swept.
+  const intent: WorktreeIntent = {
+    entries: [
+      {
+        kind: "import",
+        workspacePath: "/repo-queue-drop",
+        worktreePath: "/repo-queue-drop",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  };
+  const opened = await openChat([]);
+  useWorktreeIntentStagingStore.getState().stageIntent(stagingKey, intent);
+  const content = hashOnlyContent(await seedConfirmedImage());
+  const { retry } = await sendUntilRetryQueued(opened, content, {
+    content,
+    browserAnnotations: [],
+  });
+  expect(retry.worktreeIntent).toEqual(intent);
+  // The host sweeps the path while the retry waits: the store folds the fact
+  // into the retry's own sweep evidence.
+  useWorktreeIntentStagingStore
+    .getState()
+    .purgeRemovedWorktreeIntents(HOST_ID, {
+      worktreePaths: new Set(["/repo-queue-drop"]),
+      branches: [],
+    });
+
+  // The evidence map is private to the store; a spy on the map prototype
+  // sees its entry for the retry deleted.
+  const deleteDescriptor = Object.getOwnPropertyDescriptor(
+    Map.prototype,
+    "delete",
+  );
+  if (
+    deleteDescriptor === undefined ||
+    typeof deleteDescriptor.value !== "function"
+  )
+    throw new Error("Expected Map.prototype.delete to exist.");
+  const originalDelete = deleteDescriptor.value as (
+    this: Map<unknown, unknown>,
+    key: unknown,
+  ) => boolean;
+  const retiredEvidence: unknown[] = [];
+  const deleteSpy = vi
+    .spyOn(Map.prototype, "delete")
+    .mockImplementation(function (this: Map<unknown, unknown>, key: unknown) {
+      if (key === retry.clientActionId && this.has(key))
+        retiredEvidence.push(this.get(key));
+      return originalDelete.call(this, key);
+    });
+  try {
+    await clearThenPull(opened);
+    await vi.waitFor(() =>
+      expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
+    );
+  } finally {
+    deleteSpy.mockRestore();
+  }
+
+  expect(wasWritten(opened.transport, retry)).toBe(false);
+  expect(retiredEvidence).toContainEqual({
+    worktreePaths: new Set(["/repo-queue-drop"]),
+    branches: [],
+  });
+});
+
+it("keeps the remote connection when a store subscriber throws while the dropped retry settles", async () => {
+  const opened = await openChat([]);
+  const content = hashOnlyContent(await seedConfirmedImage());
+  const { retry } = await sendUntilRetryQueued(opened, content, {
+    content,
+    browserAnnotations: [],
+  });
+  const fault = new Error("subscriber failed");
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown): void => {
+    uncaught.push(error);
+  };
+  process.on("uncaughtException", onUncaught);
+  const unsubscribe = opened.handle.store.subscribe((state) => {
+    if (retrySettled(state, retry)) throw fault;
+  });
+  try {
+    await clearThenPull(opened);
+    await vi.waitFor(() =>
+      expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
+    );
+    expect(opened.transport.connectionErrors).toEqual([]);
+    // The fault still surfaces, outside the scheduler.
+    await vi.waitFor(() => expect(uncaught).toContain(fault));
+  } finally {
+    unsubscribe();
+    process.off("uncaughtException", onUncaught);
+  }
 });

@@ -4645,6 +4645,7 @@ export function createChatSessionStoreWithNotificationDependencies(
   const ownedStateAccount = createChatOwnedStateAccount();
   const lineBreakNotices = new WeakSet<ChatErrorNotice>();
   let settleOwnedStateBudget = (): void => undefined;
+  let retireSweptEvidence: (clientActionId: string) => void = () => undefined;
   let unsubscribeOwnedState = (): void => undefined;
   let recencyStamp = 0;
   let disposed = false;
@@ -5077,6 +5078,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       input.pending.restore?.draftDeliveries !== undefined
     )
       settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    retireSweptEvidence(clientActionId);
     input.set((state) => ({
       pendingActions: withoutPendingAction(
         state.pendingActions,
@@ -5090,6 +5092,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         clientActionId,
       ),
     }));
+    settleOwnedStateBudget();
   };
 
   const sendAction = (input: SendActionInput): string | null => {
@@ -5174,7 +5177,11 @@ export function createChatSessionStoreWithNotificationDependencies(
             if (dispatchIsCurrent()) return true;
             // A transport asks just before the frame's first byte and drops
             // it unsent on `false`; an ended write lifetime never comes back.
-            settleWithdrawnAction(input, pending.clientActionId);
+            // It asks from inside its queue scan, where a throw would end
+            // the connection, so the settle runs once the scan is over.
+            queueMicrotask(() => {
+              settleWithdrawnAction(input, pending.clientActionId);
+            });
             return false;
           });
     client.sendAction(frame);
@@ -11224,6 +11231,9 @@ export function createChatSessionStoreWithNotificationDependencies(
      * action settles.
      */
     const stickySweptByAction = new Map<string, RemovedWorktreeRefs>();
+    retireSweptEvidence = (clientActionId) => {
+      stickySweptByAction.delete(clientActionId);
+    };
 
     /** Fold whatever the host ledger currently says about `intent` into the record. */
     const observeSweptForAction = (
