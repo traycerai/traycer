@@ -135,6 +135,13 @@ export function skillReviewRowEnvironmentId(row: SkillReviewRow): string {
     : row.latest.environmentId;
 }
 
+/**
+ * Where an unread waiting row goes. Off: it waits in Needs attention and
+ * counts in the bell's red number. On: it arrives in Recent activity, unread,
+ * with the bell's quiet dot and in no number. Either way it is read the same.
+ */
+export const WAITING_ROWS_IN_RECENT: boolean = false;
+
 /** The bell's skill rows, by whether the person has read them. */
 export interface BellSkillReviewRows {
   /** Asked for after the person's seen moment in their environment: Needs attention's, counted in the bell's number. */

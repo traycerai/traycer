@@ -14,9 +14,9 @@ import { NotificationRowControlButton } from "@/components/notifications/notific
 import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
 
 /**
- * A change waiting for this person's decision, among Needs attention's rows:
- * the skill, what the change does, who asked and when, and Review, which
- * opens its review.
+ * A change waiting for this person's decision, as one of the bell's rows: the
+ * skill, what the change does, who asked and when. Pressing it opens its
+ * review.
  */
 export function SkillReviewItem(props: {
   readonly request: SkillReviewRequest;
@@ -45,8 +45,8 @@ export function SkillReviewItem(props: {
 
 /**
  * Several skills waiting for this person's decision in one environment, as
- * one of Needs attention's rows: how many, where, who asked last and when,
- * and Review, which opens that environment's Needs approval list.
+ * one of the bell's rows: how many, where, who asked last and when. Pressing
+ * it opens that environment's Needs approval list.
  */
 export function SkillReviewEnvironmentItem(props: {
   readonly row: SkillReviewEnvironmentRow;
@@ -74,13 +74,13 @@ export function SkillReviewEnvironmentItem(props: {
 }
 
 /**
- * Drawn as a notification's row is: the row is where Up and Down land and
- * Enter there opens Review; inside it the body is the one button that opens
- * Review, named by its Review and described by the rest, and beside it the
- * tick reads the row. Read, by its tick, Review, Mark all read or Clear, it
- * moves from Needs attention to Recent activity with the read look and no
- * tick, until a newer request in its environment makes it unread again; it
- * goes only when nothing waits, for every reviewer once one decides.
+ * Drawn as a notification's row is: the row is where Up and Down land, and
+ * Enter there opens it; inside it the body is the button that opens it, named
+ * by its title and described by its detail, and beside it the age and the
+ * tick, which reads it. Read, by its tick, by opening it, by Mark all read or
+ * by Clear, it moves from Needs attention to Recent activity with the read
+ * look and no tick, until a newer request in its environment makes it unread
+ * again; it goes only when nothing waits, for every reviewer once one decides.
  *
  * Needs attention's section still draws its rows while it fades out. A row
  * leaving with it keeps any focus it holds but is marked departing, as a
@@ -100,7 +100,7 @@ function ReviewRow(props: {
   readonly read: boolean;
 }): ReactNode {
   const age = useCompactRelativeTime(props.at);
-  const labelId = useId();
+  const titleId = useId();
   const detailId = useId();
   const leaving = !useIsPresent();
   const row = useRef<HTMLDivElement>(null);
@@ -126,7 +126,7 @@ function ReviewRow(props: {
     // Inset from the feed's divided slot, so the pressable card floats in it.
     <div className="px-2 py-1">
       {/* The feed's arrow-key stop is the row, as on a notification's row,
-        and Enter there opens Review; the row itself is not a control. */}
+        and Enter there opens it; the row itself is not a control. */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
       <div
         ref={row}
@@ -135,64 +135,55 @@ function ReviewRow(props: {
         onKeyDown={onRowKeyDown}
         data-notification-id={props.feedId}
         data-notification-departing={leaving ? "" : undefined}
-        className="relative rounded-lg outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/5"
+        className="flex items-start gap-2 rounded-lg px-2.5 py-2 outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/5"
       >
+        <span
+          aria-hidden
+          className={cn(
+            "mt-1.5 size-1.5 shrink-0 rounded-full bg-info",
+            props.read && "invisible",
+          )}
+        />
         <button
           type="button"
           data-testid={props.testId}
           aria-disabled={leaving}
-          aria-labelledby={labelId}
+          aria-labelledby={titleId}
           aria-describedby={detailId}
           onClick={leaving ? undefined : props.onReview}
-          className="group flex w-full min-w-0 flex-col items-start gap-2 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:press-scrim"
+          className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:press-scrim"
         >
-          <span id={detailId} className="flex w-full min-w-0 items-start gap-2">
-            <span
-              aria-hidden
-              className={cn(
-                "mt-1.5 size-1.5 shrink-0 rounded-full bg-info",
-                props.read && "invisible",
-              )}
-            />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span
-                className={cn(
-                  "truncate text-ui-sm",
-                  props.read
-                    ? "font-normal text-foreground/85"
-                    : "font-medium text-foreground",
-                )}
-              >
-                {props.title}
-              </span>
-              <span className="truncate text-ui-xs text-muted-foreground">
-                {props.detail}
-              </span>
-            </span>
-            <span className="shrink-0 pt-0.5 text-ui-xs text-muted-foreground tabular-nums">
-              {age}
-            </span>
-          </span>
-          {/* Drawn as the board's Review button, under the row's title: the dot
-            and its gap in. The row around it is what presses. */}
           <span
-            id={labelId}
-            className="ms-3.5 inline-flex h-6 items-center rounded-sm bg-primary px-2 text-ui-xs font-medium text-primary-foreground group-hover:bg-primary/90"
+            id={titleId}
+            className={cn(
+              "truncate text-ui-sm",
+              props.read
+                ? "font-normal text-foreground/85"
+                : "font-medium text-foreground",
+            )}
           >
-            Review
+            {props.title}
+          </span>
+          <span
+            id={detailId}
+            className="truncate text-ui-xs text-muted-foreground"
+          >
+            {props.detail}
           </span>
         </button>
-        {/* Beside the body, not in it, level with Review at the row's end. */}
-        {props.read ? null : (
-          <div className="absolute end-2.5 bottom-2.5">
+        <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
+          <span className="text-ui-xs text-muted-foreground tabular-nums">
+            {age}
+          </span>
+          {props.read ? null : (
             <NotificationRowControlButton
               label="Mark as read"
               testId={`${props.testId}-mark-read`}
               onClick={onMarkRead}
               isPending={props.isMarkingRead}
             />
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

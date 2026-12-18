@@ -71,6 +71,7 @@ import {
   useBellSkillReviewRows,
   type SkillReviewEnvironmentRow,
   type SkillReviewRequest,
+  WAITING_ROWS_IN_RECENT,
   type BellSkillReviewRows,
   type SkillReviewRow,
 } from "@/stores/notifications/skill-review-requests-store";
@@ -415,8 +416,11 @@ export function NotificationsPopover(
   // No notification row stands for a skill request: its rows are placed by
   // time among Attention's, as one of them would be.
   const skillRows = useBellSkillReviewRows();
+  // Unread waiting rows wait among Needs attention's rows, unless they arrive
+  // in Recent activity (`WAITING_ROWS_IN_RECENT`).
   const skillRowTimes = useMemo(
-    () => skillRows.unread.map(skillReviewRowTime),
+    () =>
+      WAITING_ROWS_IN_RECENT ? [] : skillRows.unread.map(skillReviewRowTime),
     [skillRows.unread],
   );
   const skillChangeLines = useSkillChangeLines();
@@ -1526,7 +1530,7 @@ const NO_CHANGE_LINES: readonly SkillChangeLine[] = [];
 interface SkillNewsInFeed {
   /** The changed-without-approval lines Recent activity shows under the current filter. */
   readonly shown: readonly SkillChangeLine[];
-  /** Where each shown line, and each read waiting row shown, sorts among Recent activity's rows. */
+  /** Where each shown line, and each waiting row shown in Recent, sorts among Recent activity's rows. */
   readonly times: readonly TimedFeedRow[];
   /** Whether a read of the environment's seen moment up to `at` or later is on its way, from any control. */
   readonly isReading: (environmentId: string, at: number) => boolean;
@@ -1639,6 +1643,8 @@ function useSkillNewsInFeed(
   // the category can hide it; Unread only also hides a read waiting row.
   const collaboration = categories.has("collaboration");
   const shown = collaboration ? lines : NO_CHANGE_LINES;
+  const unreadRowsShown =
+    WAITING_ROWS_IN_RECENT && collaboration ? rows.unread : NO_SKILL_ROWS;
   const readRowsShown =
     collaboration && !unreadOnly ? rows.read : NO_SKILL_ROWS;
   return useMemo(() => {
@@ -1655,6 +1661,7 @@ function useSkillNewsInFeed(
           feedId: skillChangeFeedId(line),
           at: line.at,
         })),
+        ...unreadRowsShown.map(skillReviewRowTime),
         ...readRowsShown.map(skillReviewRowTime),
       ],
       isReading,
@@ -1687,6 +1694,7 @@ function useSkillNewsInFeed(
     readRowsShown,
     rows.unread,
     shown,
+    unreadRowsShown,
   ]);
 }
 
