@@ -435,7 +435,7 @@ function NotificationRowTrailingControl(
           : "notification-acknowledge"
       }
       onClick={() => props.onAcknowledge(props.row)}
-      // The feed store reads the row at once, so there is nothing to wait for.
+      // The feed's read mutations keep no pending state per row to show here.
       isPending={false}
     />
   );
@@ -445,11 +445,7 @@ interface NotificationRowControlButtonProps {
   readonly label: string;
   readonly testId: string;
   readonly onClick: () => void;
-  /**
-   * Its press is on its way. The tick shows dots, and a further press joins
-   * the one in flight. It stays enabled: a disabled tick drops keyboard focus
-   * out of the row, and the row's removal then can't hand it to the heading.
-   */
+  /** Its press is on its way: the tick is disabled and shows dots. */
   readonly isPending: boolean;
 }
 
@@ -469,11 +465,12 @@ export function NotificationRowControlButton(
     >
       <button
         type="button"
-        onClick={props.isPending ? undefined : props.onClick}
+        onClick={props.onClick}
+        disabled={props.isPending}
         aria-busy={props.isPending}
         aria-label={props.label}
         data-testid={props.testId}
-        className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/8 hover:text-foreground active:press-scrim focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/8 hover:text-foreground active:press-scrim focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
       >
         {props.isPending ? (
           <AgentSpinningDots

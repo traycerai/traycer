@@ -40,6 +40,14 @@ export function SkillChangeLineItem(props: {
     event.preventDefault();
     props.onOpen(line);
   };
+  // The tick is disabled while its read is on its way, which would drop
+  // keyboard focus out of the row. The row holds it instead, so Up and Down
+  // still step on from here, and the row's removal hands it to the heading.
+  const onMarkRead = (): void => {
+    if (row.current?.contains(document.activeElement) === true)
+      row.current.focus({ preventScroll: true });
+    props.onMarkRead(line);
+  };
   return (
     // The feed's arrow-key stop is the row, as on a notification's row, and
     // Enter there opens the line; the row itself is not a control.
@@ -75,7 +83,7 @@ export function SkillChangeLineItem(props: {
         <NotificationRowControlButton
           label="Mark as read"
           testId="skill-change-line-mark-read"
-          onClick={() => props.onMarkRead(line)}
+          onClick={onMarkRead}
           isPending={props.isMarkingRead}
         />
       </div>

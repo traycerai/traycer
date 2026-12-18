@@ -15,6 +15,7 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { BellOff, CheckCheck, Settings, Trash2 } from "lucide-react";
+import type { Mutation } from "@tanstack/react-query";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -37,7 +38,16 @@ import {
 } from "@/lib/notifications/notification-feed-window-model";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import { SkillChangeLineItem } from "@/components/notifications/skill-change-line-item";
-import { useSkillSeenMutation } from "@/hooks/skill-store/use-skill-seen-mutation";
+import {
+  useSkillSeenMutation,
+  type SkillSeenMove,
+} from "@/hooks/skill-store/use-skill-seen-mutation";
+import { useSkillStoreViewer } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useIsMutatingOf,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
+import { skillStoreMutationKeys } from "@/lib/query-keys";
 import {
   SkillReviewEnvironmentItem,
   SkillReviewItem,
@@ -696,7 +706,7 @@ export function NotificationsPopover(
       });
       actions.markAllAsRead();
     }
-    changeLines.markAllRead("mark-all");
+    changeLines.markAllRead();
   }, [
     actions,
     changeLines,
@@ -726,7 +736,7 @@ export function NotificationsPopover(
   const handleConfirmClearAll = (): void => {
     if (clearAllConfirmOpen) {
       if (!notificationsClearAllDisabled) actions.clearAll();
-      changeLines.markAllRead("clear");
+      changeLines.clearAll();
     }
     setClearAllConfirmation(null);
   };
@@ -886,15 +896,15 @@ export function NotificationsPopover(
           onMarkAllRead={handleMarkAllRead}
           isMarkAllReadDisabled={headerActionDisabled(
             notificationsMarkAllDisabled,
-            skillChangeLines,
+            changeLines.notBeingRead,
           )}
-          isMarkingAllRead={changeLines.headerRead === "mark-all"}
+          isMarkingAllRead={changeLines.isMarkingAllRead}
           showClearAll={feedMode === "cloud" || feedMode === "local"}
           isClearAllDisabled={headerActionDisabled(
             notificationsClearAllDisabled,
-            skillChangeLines,
+            changeLines.notBeingRead,
           )}
-          isClearingAll={changeLines.headerRead === "clear"}
+          isClearingAll={changeLines.isClearing}
           onClearAll={handleClearAll}
           onOpenSettings={handleOpenSettings}
           subtitle={notificationsSubtitle(feedMode, {
@@ -1475,21 +1485,32 @@ const NO_NEEDS_YOU_ITEMS: ReadonlyArray<NeedsYouItemData> = [];
 
 const NO_CHANGE_LINES: readonly SkillChangeLine[] = [];
 
-/** The header action that reads every changed-without-approval line. */
-type ChangeLinesHeaderRead = "mark-all" | "clear";
-
 interface ChangeLinesInFeed {
   /** The lines Recent activity shows under the current filter. */
   readonly shown: readonly SkillChangeLine[];
   /** Where each shown line sorts among Recent activity's rows. */
   readonly times: readonly TimedFeedRow[];
-  /** Whether the line's read is on its way, from its tick or a header action. */
+  /** Whether a read of the line's environment is on its way, from any control. */
   readonly isMarkingRead: (line: SkillChangeLine) => boolean;
-  /** The header action whose reads of the lines are on their way. */
-  readonly headerRead: ChangeLinesHeaderRead | null;
+  /** The lines with no read on its way, which Mark all read and Clear would read. */
+  readonly notBeingRead: readonly SkillChangeLine[];
+  readonly isMarkingAllRead: boolean;
+  readonly isClearing: boolean;
   readonly markRead: (line: SkillChangeLine) => void;
   /** Mark all read and Clear read every line, as they act on every notification whatever the filter. */
-  readonly markAllRead: (action: ChangeLinesHeaderRead) => void;
+  readonly markAllRead: () => void;
+  readonly clearAll: () => void;
+}
+
+/** The environment a move of the seen moment reads. */
+function seenMoveEnvironmentId(mutation: Mutation): string | null {
+  const move = mutation.state.variables;
+  return typeof move === "object" &&
+    move !== null &&
+    "environmentId" in move &&
+    typeof move.environmentId === "string"
+    ? move.environmentId
+    : null;
 }
 
 /**
@@ -1497,62 +1518,77 @@ interface ChangeLinesInFeed {
  * Reading a line moves the person's seen moment there up to the newest change
  * it counts, not to now: a change that arrives meanwhile was never shown, so
  * it stays unread. A line stays until the store has the move and the seen
- * moment is read back, so each read shows as pending until then.
+ * moment is read back, so each read shows as on its way until then. That is
+ * read from the mutation cache, so it still shows after the center closes and
+ * opens again.
  */
 function useChangeLinesInFeed(
   lines: readonly SkillChangeLine[],
   categories: ReadonlySet<NotificationCategory>,
 ): ChangeLinesInFeed {
-  // Each read awaits its own promise: lines in several environments are read
-  // at once, and the mutation's pending flag and per-call callbacks follow
-  // only its latest call.
-  const { mutateAsync: markSeen } = useSkillSeenMutation();
-  const [readingEnvironmentIds, setReadingEnvironmentIds] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
-  const [headerRead, setHeaderRead] = useState<ChangeLinesHeaderRead | null>(
-    null,
+  const { userId } = useSkillStoreViewer();
+  const { mutate: markLineRead } = useSkillSeenMutation("bell-line");
+  const { mutate: markEveryLineRead } = useSkillSeenMutation("bell-mark-all");
+  const { mutate: clearEveryLine } = useSkillSeenMutation("bell-clear");
+  const readingEnvironmentIds = useMutationStateOf(
+    { mutationKey: skillStoreMutationKeys.seenBy(userId), status: "pending" },
+    seenMoveEnvironmentId,
   );
+  const isMarkingAllRead =
+    useIsMutatingOf({
+      mutationKey: skillStoreMutationKeys.seen(userId, "bell-mark-all"),
+    }) > 0;
+  const isClearing =
+    useIsMutatingOf({
+      mutationKey: skillStoreMutationKeys.seen(userId, "bell-clear"),
+    }) > 0;
   // Skills changed by other people's bots are collaboration news. A line is
   // always unread, so of the filters only the category can hide it.
   const shown = categories.has("collaboration") ? lines : NO_CHANGE_LINES;
   return useMemo(() => {
-    const readLine = async (line: SkillChangeLine): Promise<void> => {
-      const { environmentId } = line;
-      setReadingEnvironmentIds((ids) => new Set(ids).add(environmentId));
-      // The mutation's onError tells the person; the line stays to try again.
-      await markSeen({ environmentId, upTo: line.at }).catch(() => undefined);
-      setReadingEnvironmentIds(
-        (ids) => new Set([...ids].filter((id) => id !== environmentId)),
-      );
-    };
+    const isMarkingRead = (line: SkillChangeLine): boolean =>
+      readingEnvironmentIds.includes(line.environmentId);
+    const notBeingRead = lines.filter((line) => !isMarkingRead(line));
+    const moveOf = (line: SkillChangeLine): SkillSeenMove => ({
+      environmentId: line.environmentId,
+      upTo: line.at,
+    });
     return {
       shown,
       times: shown.map((line) => ({
         feedId: skillChangeFeedId(line),
         at: line.at,
       })),
-      isMarkingRead: (line) => readingEnvironmentIds.has(line.environmentId),
-      headerRead,
-      markRead: (line) => void readLine(line),
-      markAllRead: (action) => {
-        const unread = lines.filter(
-          (line) => !readingEnvironmentIds.has(line.environmentId),
-        );
-        if (unread.length === 0) return;
-        setHeaderRead(action);
-        void Promise.all(unread.map(readLine)).then(() => setHeaderRead(null));
+      isMarkingRead,
+      notBeingRead,
+      isMarkingAllRead,
+      isClearing,
+      markRead: (line) => markLineRead(moveOf(line)),
+      markAllRead: () => {
+        for (const line of notBeingRead) markEveryLineRead(moveOf(line));
+      },
+      clearAll: () => {
+        for (const line of notBeingRead) clearEveryLine(moveOf(line));
       },
     };
-  }, [headerRead, lines, markSeen, readingEnvironmentIds, shown]);
+  }, [
+    clearEveryLine,
+    isClearing,
+    isMarkingAllRead,
+    lines,
+    markEveryLineRead,
+    markLineRead,
+    readingEnvironmentIds,
+    shown,
+  ]);
 }
 
-/** Mark all read and Clear also read the changed-without-approval lines, so each stays live while one waits. */
+/** Mark all read and Clear also read the changed-without-approval lines, so each stays live while a line waits with no read on its way. */
 function headerActionDisabled(
   notificationsDisabled: boolean,
-  changeLines: readonly SkillChangeLine[],
+  changeLinesNotBeingRead: readonly SkillChangeLine[],
 ): boolean {
-  return notificationsDisabled && changeLines.length === 0;
+  return notificationsDisabled && changeLinesNotBeingRead.length === 0;
 }
 
 /** A section's ids without the rows the Needs you group already shows. */
