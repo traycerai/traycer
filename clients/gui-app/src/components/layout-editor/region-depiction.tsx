@@ -29,7 +29,6 @@ import {
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
 import { CodexGoalRow } from "@/components/chat/chat-codex-goal-panel";
-import { codexGoalChipText } from "@/components/chat/chat-codex-goal";
 import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { contextUsageTone } from "@/components/chat/context-usage";
 import {
@@ -713,6 +712,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        caption={null}
         variant="segment"
         more={0}
         tone="default"
@@ -742,6 +742,7 @@ function depictChangedFiles(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        caption={null}
         variant="segment"
         more={0}
         tone="default"
@@ -786,6 +787,7 @@ function depictBackground(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        caption={null}
         variant="segment"
         more={0}
         tone="default"
@@ -821,6 +823,7 @@ function depictSandboxes(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        caption={null}
         variant="segment"
         more={0}
         tone="default"
@@ -858,6 +861,7 @@ function depictTodo(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        caption={null}
         variant="segment"
         more={0}
         tone="default"
@@ -895,11 +899,12 @@ function depictGoal(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        caption={SAMPLE_GOAL.objective}
         variant="segment"
         more={0}
         tone="default"
         icon={<Target className="size-3.5" />}
-        text={codexGoalChipText(SAMPLE_GOAL)}
+        text="Active"
         working={false}
         lineDeltas={null}
         awake={false}

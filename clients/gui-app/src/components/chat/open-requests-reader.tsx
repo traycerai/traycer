@@ -88,6 +88,7 @@ export function OpenRequestsReader(): ReactNode {
       icon: <NeedsYouDot />,
       name: "Needs you",
       text: `${count}`,
+      caption: null,
       words: (
         <span className="text-ui-xs font-medium whitespace-nowrap text-warning-foreground">
           {openRequestsHeadline(count)}

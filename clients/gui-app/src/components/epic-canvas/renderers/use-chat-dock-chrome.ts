@@ -27,10 +27,7 @@ import {
 import { chatChangesPanelHasContent } from "@/components/chat/chat-pinned-stack-utils";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
 import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
-import {
-  CODEX_GOAL_STATUS_LABEL,
-  codexGoalChipText,
-} from "@/components/chat/chat-codex-goal";
+import { CODEX_GOAL_STATUS_LABEL } from "@/components/chat/chat-codex-goal";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -560,9 +557,10 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         working: goal.status === "active",
         lineDeltas: null,
         awake: false,
-        // The status and the objective, cut short: the chip stands in for
-        // the row's one line, and the panel it opens has the rest.
-        text: codexGoalChipText(goal),
+        // The status always shows; the objective takes what width the line
+        // has left and truncates there, so the other pills keep theirs.
+        text: status,
+        caption: objective,
         label: `Goal. ${status}. ${objective}.`,
         detail: `${status} · ${objective}`,
         // A status change is the news: a goal blocking or completing rings.

@@ -18,6 +18,7 @@ import {
 interface ChipProps {
   readonly icon: ReactElement;
   readonly text: string;
+  readonly caption: string | null;
   readonly working: boolean;
   readonly tone: "default" | "failure";
   readonly lineDeltas: DiffLineCounts | null;
@@ -37,6 +38,7 @@ function baseProps(): ChipProps {
   return {
     icon: <span data-testid="chip-icon" />,
     text: "3",
+    caption: null,
     working: false,
     tone: "default",
     lineDeltas: null,
