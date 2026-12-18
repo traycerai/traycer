@@ -154,7 +154,14 @@ export function reviewSteps(
       bySkill.set(line.skill.skillId, line);
     }
   }
-  const current = bySkill.get(review.skill.skillId) ?? review;
+  let current: Pick<WaitingLine, "skill" | "change"> =
+    bySkill.get(review.skill.skillId) ?? review;
+  if (!bySkill.has(review.skill.skillId)) {
+    for (const change of review.skill.waiting) {
+      const candidate = { skill: review.skill, change };
+      if (waitingOrder(candidate, current) < 0) current = candidate;
+    }
+  }
   const others = [...bySkill.values()].filter(
     (line) => line.skill.skillId !== review.skill.skillId,
   );

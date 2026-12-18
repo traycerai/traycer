@@ -780,4 +780,33 @@ describe("a review of a new skill", () => {
     expect(onceAccepted(review)).toBe("frozen");
     expect(shell.writes()).toEqual([]);
   });
+
+  it("advances to the next skill after deciding from a later tab of a competing-changes skill", async () => {
+    const alpha = skillWaiting("alpha", [
+      changeOn("alpha", "alpha-bot", minutesAgo(90)),
+      changeOn("alpha", "alpha-late", minutesAgo(30)),
+    ]);
+    const beta = skillWaiting("beta", [
+      changeOn("beta", "beta-w", minutesAgo(60)),
+    ]);
+    const shell = shellOf(alpha, beta);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-bot");
+    expect(within(review).getByText("1 of 2")).toBeTruthy();
+
+    const tabs = within(review).getAllByRole("tab");
+    const secondTab = tabs[1];
+    if (secondTab === undefined) throw new Error("expected competing tab");
+    await user.click(secondTab);
+    await waitFor(() => {
+      expect(within(review).getByText("alpha-late")).toBeTruthy();
+    });
+
+    await decide(user, review, "Decline both");
+    const next = await reviewShowing("beta", "beta-w");
+    expect(within(next).queryByText(/\d+ of \d+/)).toBeNull();
+  });
 });
