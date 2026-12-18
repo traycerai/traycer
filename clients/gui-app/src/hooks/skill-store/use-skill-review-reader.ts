@@ -54,7 +54,8 @@ type RoundReach = "every" | "some";
 /**
  * The bell's skill requests and changed-without-approval lines, read once per
  * window and published for every surface (`useSkillReviewRequests`,
- * `useSkillChangeLines`).
+ * `useSkillChangeLines`), with each environment's seen moment, which hides a
+ * waiting row the person has read (`useBellSkillReviewRows`).
  *
  * A round reads every configuration's list, and what changed there after the
  * person's seen moment, into the entries the Skills page reads, so a read by
@@ -180,9 +181,6 @@ export function useSkillReviewReader(): void {
     () => reviewRequests(configurations, lists),
     [configurations, lists],
   );
-  useEffect(() => {
-    useSkillReviewRequestsStore.setState({ userId, requests });
-  }, [userId, requests]);
   const activities = useQueries({
     queries: configurations.map((configuration) => ({
       ...skillActivitySeenQueryOptions(
@@ -194,6 +192,13 @@ export function useSkillReviewReader(): void {
     })),
     combine: activitiesHeld,
   });
+  const seenUpTo = useMemo(
+    () => seenMoments(configurations, activities),
+    [configurations, activities],
+  );
+  useEffect(() => {
+    useSkillReviewRequestsStore.setState({ userId, requests, seenUpTo });
+  }, [userId, requests, seenUpTo]);
   const lines = useMemo(
     () => changeLines(configurations, activities),
     [configurations, activities],
@@ -268,6 +273,20 @@ function activitiesHeld(
   results: Array<UseQueryResult<SkillActivityAnswer>>,
 ): ReadonlyArray<SkillActivityAnswer> {
   return results.map((result) => result.data ?? null);
+}
+
+/** Each read configuration's seen moment, which the bell's waiting rows are read against too. */
+function seenMoments(
+  configurations: readonly ReviewConfiguration[],
+  activities: ReadonlyArray<SkillActivityAnswer>,
+): ReadonlyMap<string, number | null> {
+  const seen = new Map<string, number | null>();
+  configurations.forEach((configuration, index) => {
+    const activity = activities[index];
+    if (activity !== null)
+      seen.set(configuration.environmentId, activity.seenUpTo);
+  });
+  return seen;
 }
 
 /** One line for each configuration where a change counts for the person since they last looked. */

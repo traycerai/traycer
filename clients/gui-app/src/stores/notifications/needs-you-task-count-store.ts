@@ -6,10 +6,7 @@ import {
   type NotificationBellState,
 } from "@/stores/notifications/merged-notifications";
 import { useSkillChangeLines } from "@/stores/notifications/skill-change-lines-store";
-import {
-  skillReviewRows,
-  useSkillReviewRequests,
-} from "@/stores/notifications/skill-review-requests-store";
+import { useBellSkillReviewRows } from "@/stores/notifications/skill-review-requests-store";
 
 /**
  * How many tasks need the person, counted as the window's tab strip sections
@@ -50,15 +47,16 @@ export function useChangedWithoutApprovalCount(): number {
  * The bell's state with the skill decisions in it. Each of their rows, an
  * environment's several skills or one skill's change, is one of Needs
  * attention's rows, so it adds one to the red count, as a notification there
- * does. Counted only while Needs action is switched on on this device, as
- * they always were. While the feed's own state is unknown the bell stays
- * unknown: a count with the skills alone would read as exact.
+ * does, until the person reads it. Counted only while Needs action is
+ * switched on on this device, as they always were. While the feed's own state
+ * is unknown the bell stays unknown: a count with the skills alone would read
+ * as exact.
  */
 export function useBellState(): NotificationBellState {
   const state = useNotificationBellState();
   const counted = useCountedNotificationSeverities().needs_action;
-  const requests = useSkillReviewRequests();
-  const skillRows = counted ? skillReviewRows(requests).length : 0;
+  const bellRows = useBellSkillReviewRows().unread.length;
+  const skillRows = counted ? bellRows : 0;
   return useMemo(() => {
     if (skillRows === 0 || state.kind === "unknown") return state;
     const notifications = state.kind === "attention" ? state.count : 0;

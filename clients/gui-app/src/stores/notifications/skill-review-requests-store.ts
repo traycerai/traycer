@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { create } from "zustand";
 import {
   PERSONAL_CONFIGURATION_ID,
@@ -28,6 +29,8 @@ export interface SkillReviewRequest {
 
 const NO_REQUESTS: readonly SkillReviewRequest[] = [];
 
+const NO_SEEN_MOMENTS: ReadonlyMap<string, number | null> = new Map();
+
 /**
  * The requests as the window's one reader last derived them
  * (`useSkillReviewReader`), with the person they were read for. Published
@@ -37,7 +40,13 @@ const NO_REQUESTS: readonly SkillReviewRequest[] = [];
 export const useSkillReviewRequestsStore = create<{
   readonly userId: string | null;
   readonly requests: readonly SkillReviewRequest[];
-}>(() => ({ userId: null, requests: NO_REQUESTS }));
+  /**
+   * Each environment's seen moment, as its last activity read gave it, the
+   * one the changed-without-approval line also reads from. Null where the
+   * person never looked; absent where it is not read yet.
+   */
+  readonly seenUpTo: ReadonlyMap<string, number | null>;
+}>(() => ({ userId: null, requests: NO_REQUESTS, seenUpTo: NO_SEEN_MOMENTS }));
 
 /**
  * Every change waiting for the signed-in person's decision, newest first.
@@ -117,6 +126,43 @@ function listedForApproval(request: SkillReviewRequest): boolean {
 /** When a row's change was asked for: its newest, for an environment's. */
 export function skillReviewRowAt(row: SkillReviewRow): number {
   return row.kind === "request" ? row.request.change.at : row.latest.change.at;
+}
+
+/** The environment whose seen moment a row is read against: where its Review opens. */
+export function skillReviewRowEnvironmentId(row: SkillReviewRow): string {
+  return row.kind === "request"
+    ? row.request.environmentId
+    : row.latest.environmentId;
+}
+
+/** The bell's skill rows, by whether the person has read them. */
+export interface BellSkillReviewRows {
+  /** Asked for after the person's seen moment in their environment: Needs attention's, counted in the bell's number. */
+  readonly unread: readonly SkillReviewRow[];
+  /** Read: listed in Recent activity, as a read prompt is, until nothing waits there. */
+  readonly read: readonly SkillReviewRow[];
+}
+
+/**
+ * The bell's skill rows, read or not by the person's seen moment in their
+ * environment, as a notification is by its read time. Reading a row moves
+ * that moment up to it, on every device, and a newer request there makes it
+ * unread again. A row goes only when nothing waits. The Skills page's counts
+ * read every request (`useSkillReviewRequests`).
+ */
+export function useBellSkillReviewRows(): BellSkillReviewRows {
+  const requests = useSkillReviewRequests();
+  const seenUpTo = useSkillReviewRequestsStore((state) => state.seenUpTo);
+  return useMemo(() => {
+    const unread: SkillReviewRow[] = [];
+    const read: SkillReviewRow[] = [];
+    for (const row of skillReviewRows(requests)) {
+      const seen = seenUpTo.get(skillReviewRowEnvironmentId(row)) ?? null;
+      if (seen === null || skillReviewRowAt(row) > seen) unread.push(row);
+      else read.push(row);
+    }
+    return { unread, read };
+  }, [requests, seenUpTo]);
 }
 
 /** The id the feed's Up and Down keys reach a row by. */
