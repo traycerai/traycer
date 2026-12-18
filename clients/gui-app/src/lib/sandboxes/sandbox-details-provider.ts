@@ -6,6 +6,7 @@ import type {
   SandboxCostSegment,
   SandboxHistoryEntry,
   SandboxListResponse,
+  SandboxOperation,
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
@@ -278,12 +279,31 @@ const RESTING_STATES: ReadonlySet<string> = new Set([
   "released",
 ]);
 
+/** The `outcomeDetail` of a Suspend or Stop that found the guest in use. */
+const OUTCOME_GUEST_IN_USE = "busy";
+
+/**
+ * A request refused or rolled back to the state it left: a Suspend or Stop
+ * that found the guest in use, a Resume that failed back to suspended. The
+ * row never moved. A wake rolled back to stopped is not one: its line says
+ * the wake failed.
+ */
+function returnedUnmoved(entry: SandboxOperation): boolean {
+  return (
+    entry.state === entry.fromState &&
+    entry.state !== "stopped" &&
+    (entry.outcomeCause === "failure" ||
+      entry.outcomeDetail === OUTCOME_GUEST_IN_USE)
+  );
+}
+
 /**
  * What an operation did: `Created`, `Resumed`, `Suspended`, `Stopped`, or
  * `Failed to start (SBX-0412)` for a create or a start that failed, by its
- * support reference.
+ * support reference. `null` for a request that returned unmoved, which is no
+ * line of its own; a cancelled wake keeps the line that says so.
  */
-function operationVerb(entry: SandboxHistoryEntry): string {
+function operationVerb(entry: SandboxOperation): string | null {
   if (entry.outcomeDetail === SANDBOX_CAPACITY_WAIT_CANCELLED)
     return "Wake cancelled";
   if (entry.state === "failed") {
@@ -291,6 +311,7 @@ function operationVerb(entry: SandboxHistoryEntry): string {
   }
   if (entry.fromState === "creating") return "Created";
   if (entry.cause === "freeze") return HOST_FROZEN_WORD;
+  if (returnedUnmoved(entry)) return null;
   switch (entry.state) {
     case "suspending":
     case "suspended":
@@ -347,6 +368,7 @@ function operationCause(
  */
 function historyEntryEvent(
   entry: SandboxHistoryEntry,
+  label: string,
   input: SandboxDetailsInput,
 ): SandboxDetailsEvent {
   const cause = operationCause(entry, input);
@@ -370,9 +392,57 @@ function historyEntryEvent(
   }
   return {
     at: entry.at,
-    label: operationVerb(entry),
+    label,
     value: span.filter((part): part is string => part !== null).join(" · "),
   };
+}
+
+/**
+ * The operations that are lines, oldest first. One that is no line hands its
+ * span and its charges to the line before, so the awake time around a
+ * refused Suspend reads as one span costing what both cost.
+ */
+function historyLines(
+  history: readonly SandboxHistoryEntry[],
+): { readonly entry: SandboxHistoryEntry; readonly label: string }[] {
+  const lines: { entry: SandboxHistoryEntry; label: string }[] = [];
+  for (const entry of history) {
+    const label = operationVerb(entry);
+    const previous = lines.at(-1);
+    if (label !== null) lines.push({ entry, label });
+    else if (previous !== undefined) {
+      previous.entry = {
+        ...previous.entry,
+        untilAt: entry.untilAt,
+        millicredits: previous.entry.millicredits + entry.millicredits,
+      };
+    }
+  }
+  return lines;
+}
+
+/**
+ * A resting row's rest when no operations were read: the row's current
+ * operation, read as the operations read it once they arrive. The summary's
+ * `restingSince` is set by every rest, the person's Suspend as well as the
+ * idle rule's, so it names no cause. Out of credits has its own line.
+ */
+function restEvent(input: SandboxDetailsInput): SandboxDetailsEvent | null {
+  const rest = input.summary.operation;
+  if (
+    rest === null ||
+    !RESTING_STATES.has(rest.state) ||
+    rest.cause === "freeze"
+  )
+    return null;
+  const label = operationVerb(rest);
+  return label === null
+    ? null
+    : historyEntryEvent(
+        { ...rest, untilAt: null, millicredits: 0 },
+        label,
+        input,
+      );
 }
 
 function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
@@ -380,12 +450,12 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
   // Prefer recorded operations. Older ledgers describe the timeline as segments.
   if (cost !== null && cost.history.length > 0) {
     // The cost read can lag Cancel. A wake in progress has no outcome yet.
-    const events = cost.history
-      .filter(
+    const events = historyLines(
+      cost.history.filter(
         ({ state, untilAt }) =>
           untilAt !== null || (state !== "starting" && state !== "resuming"),
-      )
-      .map((entry) => historyEntryEvent(entry, input));
+      ),
+    ).map(({ entry, label }) => historyEntryEvent(entry, label, input));
     if (summary.keptBy !== null) {
       events.push({
         at: summary.keptAt,
@@ -410,13 +480,8 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
       value: `until ${formatSandboxDate(segment.toAt, true)} · ${formatSandboxCost(segment.millicredits)}`,
     });
   }
-  if (summary.restingSince !== null) {
-    events.push({
-      at: summary.restingSince,
-      label: "Idle",
-      value: "it went idle",
-    });
-  }
+  const rest = restEvent(input);
+  if (rest !== null) events.push(rest);
   if (summary.frozenAt !== null) {
     events.push({ at: summary.frozenAt, label: HOST_FROZEN_WORD, value: "" });
   }

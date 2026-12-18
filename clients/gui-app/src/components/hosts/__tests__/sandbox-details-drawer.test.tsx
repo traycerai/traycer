@@ -14,11 +14,16 @@ import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-h
 import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
 import type {
   SandboxCost,
+  SandboxHistoryEntry,
   SandboxSummary,
   SandboxListResponse,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxRowOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import type {
   SandboxControlFailure,
@@ -194,6 +199,129 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(await within(history).findByText(/Resumed/)).toBeTruthy();
     expect(history.textContent).toContain("awake from then");
     expect(mocks.getSandboxCost).toHaveBeenCalledWith(summary.id);
+  });
+
+  it("shows the History a person saw: a refused Suspend is no Resumed line", async () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx-refused-suspend",
+      state: "awake",
+    });
+    const local = (hours: number, minutes: number): number =>
+      new Date(2026, 9, 25, hours, minutes).getTime();
+    const entry = (
+      from: [number, number],
+      until: [number, number] | null,
+      overrides: Partial<SandboxHistoryEntry>,
+    ): SandboxHistoryEntry => ({
+      ...sandboxOperationFixture({ at: local(...from), state: "awake" }),
+      untilAt: until === null ? null : local(...until),
+      millicredits: 0,
+      ...overrides,
+    });
+    const ledger = sandboxCostFixture(summary.id, {
+      history: [
+        entry([12, 33], [12, 40], {
+          fromState: "creating",
+          millicredits: 20,
+        }),
+        entry([12, 40], [12, 48], { outcomeDetail: "busy", millicredits: 10 }),
+        entry([12, 48], [12, 50], { state: "suspended", millicredits: 3 }),
+        entry([12, 50], [12, 54], {
+          fromState: "suspended",
+          cause: "wake",
+          outcomeCause: "wake",
+          millicredits: 4,
+        }),
+        entry([12, 54], null, { outcomeDetail: "busy", millicredits: 2 }),
+      ],
+    });
+    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-me", username: "me" },
+    });
+    list.data = { sandboxes: [summary] };
+    setEmptyListCostRow(summary.id);
+    render(<SandboxDetailsDrawerHost />);
+
+    act(() => {
+      openSandboxDetails(summary.id);
+    });
+
+    const history = screen.getByRole("region", { name: "History" });
+    // Only the ledger's lines say "from then" here: the drawer has read it.
+    await within(history).findByText(/awake from then/);
+    const lines = within(history)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent);
+    expect(lines).toEqual([
+      `${formatSandboxDate(local(12, 33), true)} · Created by you · awake until ${formatSandboxDate(local(12, 48), true)} · $0.03`,
+      `${formatSandboxDate(local(12, 48), true)} · Suspended by you until ${formatSandboxDate(local(12, 50), true)} · under $0.01`,
+      `${formatSandboxDate(local(12, 50), true)} · Resumed by you · awake from then`,
+    ]);
+  });
+
+  it("names a pressed Suspend, never idle, before and after the ledger answers", async () => {
+    const restedAt = new Date(2026, 9, 25, 12, 48).getTime();
+    const pressed = sandboxOperationFixture({
+      at: restedAt,
+      fromState: "awake",
+      state: "suspended",
+      cause: "verb",
+      outcomeCause: "verb",
+      actor: { userId: "u-me", displayName: "Me" },
+    });
+    const summary = sandboxSummaryFixture({
+      id: "sbx-pressed-suspend",
+      state: "suspended",
+      restingSince: restedAt,
+      operation: pressed,
+    });
+    let answer: (result: SandboxCostFetchResult) => void = () => {};
+    mocks.getSandboxCost.mockReturnValue(
+      new Promise<SandboxCostFetchResult>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-me", username: "me" },
+    });
+    list.data = { sandboxes: [summary] };
+    costs.current = null;
+    render(<SandboxDetailsDrawerHost />);
+
+    act(() => {
+      openSandboxDetails(summary.id);
+    });
+
+    const history = screen.getByRole("region", { name: "History" });
+    const suspended = `${formatSandboxDate(restedAt, true)} · Suspended by you · resting from then`;
+    expect(history.textContent).toContain(suspended);
+    expect(history.textContent).not.toMatch(/idle/i);
+
+    answer({
+      kind: "ok",
+      cost: sandboxCostFixture(summary.id, {
+        state: "suspended",
+        history: [
+          {
+            ...sandboxOperationFixture({
+              at: restedAt - 600_000,
+              fromState: "creating",
+              state: "awake",
+            }),
+            untilAt: restedAt,
+            millicredits: 20,
+          },
+          { ...pressed, untilAt: null, millicredits: 0 },
+        ],
+      }),
+    });
+    // Only the ledger's Created line says until when it was awake.
+    await within(history).findByText(/Created by you · awake until/);
+    expect(history.textContent).toContain(suspended);
+    expect(history.textContent).not.toMatch(/idle/i);
   });
 
   it("prefers ledger segments when its History is empty like the list row", async () => {

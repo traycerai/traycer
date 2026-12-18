@@ -7,7 +7,10 @@ import type {
   SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
 import { SANDBOX_CAPACITY_WAIT_CANCELLED } from "@traycer/protocol/host/sandbox-control";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { sandboxDetailsEntry } from "@/lib/sandboxes/sandbox-details-provider";
@@ -574,6 +577,35 @@ describe("the Settings Details drawer's sandbox provider", () => {
     expect(exported).not.toContain("/home/dev");
   });
 
+  it("reads a pressed Suspend as Suspended by you in the History, never as Idle", async () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx-1",
+      state: "suspended",
+      restingSince: NOW,
+      operation: sandboxOperationFixture({
+        at: NOW,
+        fromState: "awake",
+        state: "suspended",
+        cause: "verb",
+        outcomeCause: "verb",
+        actor: { userId: "u-me", displayName: "Me" },
+      }),
+    });
+    const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
+
+    const { entries } = (
+      await loadSandboxDetails(queryClient, "sbx-1")
+    ).history();
+
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        operation: "Suspended",
+        outcome: "by you · resting from then",
+      }),
+    );
+    expect(entries.map((event) => event.operation)).not.toContain("Idle");
+  });
+
   it("shows the state, growing size and server region label in the status summary", async () => {
     const distractor = sandboxSummaryFixture({
       id: "sbx-other",
@@ -1033,6 +1065,326 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       });
     },
   );
+
+  describe("a request that returned unmoved is no line of its own", () => {
+    const created = (overrides: Partial<SandboxHistoryEntry>) =>
+      entryOperation({
+        fromState: "creating",
+        state: "awake",
+        outcomeCause: "verb",
+        at: at(12, 33),
+        untilAt: at(12, 40),
+        millicredits: 20,
+        ...overrides,
+      });
+    const refusedSuspend = (overrides: Partial<SandboxHistoryEntry>) =>
+      entryOperation({
+        fromState: "awake",
+        state: "awake",
+        outcomeDetail: "busy",
+        at: at(12, 40),
+        untilAt: at(12, 48),
+        millicredits: 10,
+        ...overrides,
+      });
+    const resumed = (overrides: Partial<SandboxHistoryEntry>) =>
+      entryOperation({
+        fromState: "suspended",
+        state: "awake",
+        cause: "wake",
+        outcomeCause: "wake",
+        at: at(12, 50),
+        untilAt: at(12, 54),
+        millicredits: 4,
+        ...overrides,
+      });
+
+    function readers(history: readonly SandboxHistoryEntry[]) {
+      const entry = sandboxDetailsEntry({
+        summary: sandboxSummaryFixture({}),
+        cost: costOf(history),
+        wakeString: null,
+        viewerUserId: ME.userId,
+        personal: true,
+        now: at(13, 0),
+      });
+      return {
+        timeline: entry.history.map(({ label, value }) => ({ label, value })),
+        exported: entry.export().history.map(({ event, detail }) => ({
+          label: event,
+          value: detail,
+        })),
+      };
+    }
+
+    it("reads the History a person saw: no Resumed between Created and Suspended", () => {
+      const lines = [
+        {
+          label: "Created",
+          value: "by you · awake until Oct 25 at 12:48 · $0.03",
+        },
+        {
+          label: "Suspended",
+          value: "by you until Oct 25 at 12:50 · under $0.01",
+        },
+        { label: "Resumed", value: "by you · awake from then" },
+      ];
+      expect(
+        readers([
+          created({}),
+          refusedSuspend({}),
+          entryOperation({
+            at: at(12, 48),
+            untilAt: at(12, 50),
+            millicredits: 3,
+          }),
+          resumed({}),
+          refusedSuspend({
+            at: at(12, 54),
+            untilAt: null,
+            millicredits: 2,
+          }),
+        ]),
+      ).toEqual({ timeline: lines, exported: lines });
+    });
+
+    it("shows the sum of the charges, not one of the parts", () => {
+      expect(
+        readers([
+          entryOperation({
+            fromState: "suspended",
+            state: "awake",
+            cause: "wake",
+            at: at(12, 0),
+            untilAt: at(12, 10),
+            millicredits: 6,
+          }),
+          refusedSuspend({
+            at: at(12, 10),
+            untilAt: at(12, 20),
+            millicredits: 6,
+          }),
+        ]).timeline,
+      ).toEqual([
+        {
+          label: "Resumed",
+          value: "by you · awake until Oct 25 at 12:20 · $0.01",
+        },
+      ]);
+    });
+
+    // A refused Stop is the same entry as a refused Suspend (a verb, `busy`,
+    // awake to awake), so the case above covers it.
+    it.each([
+      {
+        name: "a Suspend that failed and rolled back",
+        before: () => resumed({ untilAt: at(12, 54), millicredits: 5 }),
+        unmoved: {
+          fromState: "awake",
+          state: "awake",
+          outcomeCause: "failure",
+          outcomeDetail: null,
+        },
+        line: "Resumed",
+        value: "by you · awake until Oct 25 at 12:58 · $0.01",
+      },
+      {
+        name: "a Resume that failed back to suspended",
+        before: () =>
+          entryOperation({
+            at: at(12, 40),
+            untilAt: at(12, 54),
+            millicredits: 5,
+          }),
+        unmoved: {
+          fromState: "suspended",
+          state: "suspended",
+          cause: "wake",
+          outcomeCause: "failure",
+          outcomeDetail: "resume:firecracker-node-slot-unavailable",
+        },
+        line: "Suspended",
+        value: "by you until Oct 25 at 12:58 · $0.01",
+      },
+      {
+        name: "a Start that failed back to released",
+        before: () =>
+          entryOperation({
+            state: "released",
+            at: at(12, 40),
+            untilAt: at(12, 54),
+            millicredits: 5,
+          }),
+        unmoved: {
+          fromState: "released",
+          state: "released",
+          cause: "wake",
+          outcomeCause: "failure",
+        },
+        line: "Released",
+        value: "by you until Oct 25 at 12:58 · $0.01",
+      },
+    ] as const)("folds $name into the line before it", (row) => {
+      const result = readers([
+        row.before(),
+        entryOperation({
+          ...row.unmoved,
+          at: at(12, 54),
+          untilAt: at(12, 58),
+          millicredits: 5,
+        }),
+      ]);
+      const lines = [{ label: row.line, value: row.value }];
+      expect(result).toEqual({ timeline: lines, exported: lines });
+    });
+
+    it("guard: a freeze of a suspended row keeps its Out of credits line", () => {
+      expect(
+        readers([
+          entryOperation({
+            fromState: "suspended",
+            state: "suspended",
+            cause: "freeze",
+            outcomeCause: "freeze",
+            actor: null,
+            untilAt: null,
+          }),
+        ]).timeline.map((line) => line.label),
+      ).toEqual(["Out of credits"]);
+    });
+
+    it("guard: a failed start of a failed row keeps its Failed to start line", () => {
+      expect(
+        readers([
+          entryOperation({
+            fromState: "failed",
+            state: "failed",
+            outcomeCause: "failure",
+            outcomeDetail: "create:kube-create-service-account",
+            actor: null,
+            untilAt: null,
+          }),
+        ]).timeline.map((line) => line.label),
+      ).toEqual([
+        "Failed to start · The sandbox service couldn't start it. · SBX-0412",
+      ]);
+    });
+  });
+
+  describe("the fallback History names the rest by its operation", () => {
+    const pressedSuspend = sandboxOperationFixture({
+      at: at(12, 48),
+      fromState: "awake",
+      state: "suspended",
+      cause: "verb",
+      outcomeCause: "verb",
+      actor: ME,
+    });
+    const restingSummary = {
+      state: "suspended",
+      restingSince: at(12, 48),
+      operation: pressedSuspend,
+    } as const;
+
+    function fallback(
+      summary: Parameters<typeof sandboxSummaryFixture>[0],
+      cost: SandboxCost | null,
+    ) {
+      return sandboxDetailsEntry({
+        summary: sandboxSummaryFixture(summary),
+        cost,
+        wakeString: null,
+        viewerUserId: ME.userId,
+        personal: true,
+        now: at(13, 0),
+      }).history;
+    }
+
+    it("reads a pressed Suspend as Suspended by you, never as gone idle", () => {
+      const history = fallback(restingSummary, null);
+      expect(history).toContainEqual({
+        at: at(12, 48),
+        label: "Suspended",
+        value: "by you · resting from then",
+      });
+      expect(history.some((event) => event.label === "Idle")).toBe(false);
+      expect(history.some((event) => /idle/i.test(event.value))).toBe(false);
+    });
+
+    it("draws the same Suspended line before and after the ledger answers", () => {
+      const created = entryOperation({
+        fromState: "creating",
+        state: "awake",
+        at: at(12, 33),
+        untilAt: at(12, 48),
+      });
+      const current = entryOperation({
+        at: at(12, 48),
+        untilAt: null,
+        millicredits: 0,
+      });
+      const suspendedLines = (cost: SandboxCost | null) =>
+        fallback(restingSummary, cost).filter(
+          (event) => event.label === "Suspended",
+        );
+      expect(suspendedLines(costOf([created, current]))).toEqual(
+        suspendedLines(null),
+      );
+      expect(suspendedLines(null)).toHaveLength(1);
+    });
+
+    it("names the idle period for a rest the idle rule made", () => {
+      expect(
+        fallback(
+          {
+            ...restingSummary,
+            idleMinutes: 45,
+            operation: {
+              ...pressedSuspend,
+              cause: "idle",
+              outcomeCause: "idle",
+              actor: null,
+            },
+          },
+          null,
+        ),
+      ).toContainEqual({
+        at: at(12, 48),
+        label: "Suspended",
+        value: "after 45 idle minutes · resting from then",
+      });
+    });
+
+    it("says Out of credits once for a frozen row whose operation is the freeze", () => {
+      const history = fallback(
+        {
+          state: "suspended",
+          restingSince: at(12, 48),
+          frozen: true,
+          frozenAt: at(12, 48),
+          operation: {
+            ...pressedSuspend,
+            cause: "freeze",
+            outcomeCause: "freeze",
+            actor: null,
+          },
+        },
+        null,
+      );
+      expect(
+        history.filter((event) => event.label === "Out of credits"),
+      ).toHaveLength(1);
+    });
+
+    it("gives a resting row with no operation no rest line", () => {
+      expect(
+        fallback(
+          { state: "suspended", restingSince: at(12, 48), operation: null },
+          null,
+        ).map((event) => event.label),
+      ).toEqual(["Created"]);
+    });
+  });
 
   it("falls back to the ledger's segments when the server sends no operations", () => {
     const entry = sandboxDetailsEntry({
