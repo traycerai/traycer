@@ -1135,6 +1135,19 @@ describe("a stopped row's clock, by who stopped it", () => {
     ).toBe("Stopped after a failed wake");
   });
 
+  it("says Stopped unexpectedly for a stop its node's deletion caused", () => {
+    expect(
+      lead(
+        operation({
+          cause: "failure",
+          outcomeCause: "failure",
+          outcomeDetail: "node-deleted",
+          actor: null,
+        }),
+      ),
+    ).toBe("Stopped unexpectedly");
+  });
+
   it("leads a stopped row whose start was refused for image verification with that sentence", () => {
     const line = sandboxClockLine({
       summary: sandboxSummaryFixture({

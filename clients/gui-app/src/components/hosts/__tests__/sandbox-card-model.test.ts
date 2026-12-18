@@ -6,7 +6,6 @@ import {
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
-import { NODE_DELETED_STOPPED_LINE } from "@/lib/sandboxes/sandbox-strings";
 import {
   sandboxCardActions,
   sandboxFrozenLine,
@@ -263,7 +262,7 @@ describe("sandboxStateLine", () => {
 
     expect(
       sandboxHeaderFailureLine({ state: "stopped", frozen: false, summary }),
-    ).toBe(NODE_DELETED_STOPPED_LINE);
+    ).toBe("Stopped unexpectedly. Start brings it back as it was last saved.");
   });
 
   it("names the support reference of a start that did not finish on a stopped row", () => {
