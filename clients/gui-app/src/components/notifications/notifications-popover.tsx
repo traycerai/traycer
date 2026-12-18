@@ -134,10 +134,7 @@ const VARIANT_CHROME: Readonly<
   center: {
     title: "Notifications",
     attentionLabel: "Needs attention",
-    // The open session's locked px width can outrun the room beside the bell
-    // in a narrow window; the room Radix measures, kept live, caps it.
-    shellClassName:
-      "w-[min(90vw,34rem)] max-w-(--radix-popover-content-available-width)",
+    shellClassName: "w-[min(90vw,34rem)]",
   },
   inbox: {
     title: "Notifications",
@@ -876,12 +873,17 @@ export function NotificationsPopover(
       {/* `data-notification-center` marks this surface for code that must ask
           "is focus inside the center right now?" without reaching for the
           shell ref (the keybinding chord's toggle-close, in
-          `notifications-bell.tsx`). */}
+          `notifications-bell.tsx`). The bell's center and the strip's drawer
+          open beside a column, and in a narrow window their width (the
+          center's locked px, the drawer's share of the viewport) can outrun
+          the room on that side; the room Radix measures, kept live, caps
+          both. The phone's sheet is no popover and leaves it unset, so it
+          caps nothing there. */}
       <div
         ref={shellRef}
         style={shellStyle}
         className={cn(
-          "flex min-w-0 flex-col gap-0 overflow-hidden",
+          "flex min-w-0 max-w-(--radix-popover-content-available-width) flex-col gap-0 overflow-hidden",
           chrome.shellClassName,
         )}
         data-notification-center=""
