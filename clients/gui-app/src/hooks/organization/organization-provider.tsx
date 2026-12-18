@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useRef,
   useMemo,
@@ -25,7 +26,7 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import {
-  organizationSubscribeV11,
+  organizationSubscribeV12,
   type OrganizationCommand,
   type OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
@@ -55,6 +56,12 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  botOrderRequests,
+  isBotOrderScope,
+  mergeBotOrders,
+  useServesBotOrders,
+} from "./organization-bot-orders";
 
 const EMPTY_TASK_IDS: string[] = [];
 
@@ -218,6 +225,28 @@ export function OrganizationProvider({
       result.push(taskIds.slice(i, i + 100));
     return [EMPTY_TASK_IDS, ...result];
   }, [requestedTasks]);
+  // The open cloud tasks, apart from History's chunks: each is opted into its
+  // Bots order by a request of its own few tasks.
+  const [botOrderTasks, setBotOrderTasks] = useState<
+    ReadonlyMap<string, string>
+  >(new Map());
+  const registerBotOrder = useCallback((id: string, taskId: string) => {
+    setBotOrderTasks((current) => new Map(current).set(id, taskId));
+    return () =>
+      setBotOrderTasks((current) => {
+        const next = new Map(current);
+        next.delete(id);
+        return next;
+      });
+  }, []);
+  const botOrderTaskKey = [...new Set(botOrderTasks.values())].sort().join(",");
+  const botOrderChunks = useMemo(
+    () =>
+      botOrderRequests(
+        botOrderTaskKey === "" ? [] : botOrderTaskKey.split(","),
+      ),
+    [botOrderTaskKey],
+  );
   const query = useHostQuery({
     client,
     method: "organization.read",
@@ -226,7 +255,11 @@ export function OrganizationProvider({
     options: { enabled: false, staleTime: Infinity },
   });
   const accept = useCallback(
-    (next: OrganizationView, ids: readonly string[]) => {
+    (
+      next: OrganizationView,
+      ids: readonly string[],
+      botOrderIds: readonly string[],
+    ) => {
       const current = identityScope.current;
       if (
         client.getRequestContextUserId() !== userId ||
@@ -276,18 +309,26 @@ export function OrganizationProvider({
           );
       }
       const requestedIds = new Set(ids);
-      queryClient.setQueryData<OrganizationView>(key, (previous) => ({
-        ...next,
-        ready: previous?.ready || next.ready,
-        taskLabels: {
-          ...Object.fromEntries(
-            Object.entries(previous?.taskLabels ?? {}).filter(
-              ([id]) => !requestedIds.has(id),
+      queryClient.setQueryData<OrganizationView>(key, (previous) => {
+        const botOrders = mergeBotOrders(
+          previous?.botOrders,
+          next.botOrders,
+          botOrderIds,
+        );
+        return {
+          ...next,
+          ready: previous?.ready || next.ready,
+          taskLabels: {
+            ...Object.fromEntries(
+              Object.entries(previous?.taskLabels ?? {}).filter(
+                ([id]) => !requestedIds.has(id),
+              ),
             ),
-          ),
-          ...next.taskLabels,
-        },
-      }));
+            ...next.taskLabels,
+          },
+          ...(botOrders === undefined ? {} : { botOrders }),
+        };
+      });
     },
     [
       key,
@@ -365,7 +406,14 @@ export function OrganizationProvider({
     const current = lifecycle.current;
     if (current === null) return;
     const view = query.data;
-    if (!supported || !view?.ready || view.pending.length > 0) return;
+    // A Bots-order edit moves no History filter, and one retrying must not
+    // hold History back.
+    if (
+      !supported ||
+      !view?.ready ||
+      view.pending.some((item) => !isBotOrderScope(item.scope))
+    )
+      return;
     const previous = current.confirmedView;
     if (previous !== null && organizationFiltersChanged(previous, view)) {
       void queryClient.invalidateQueries({
@@ -428,13 +476,29 @@ export function OrganizationProvider({
   return (
     <OrganizationContext value={value}>
       {openIds.map((taskId) => (
-        <OrganizationOpenTask key={taskId} taskId={taskId} />
+        <OrganizationOpenTask
+          key={taskId}
+          taskId={taskId}
+          registerBotOrder={registerBotOrder}
+        />
       ))}
       {streamAdmitted
         ? chunks.map((ids) => (
             <OrganizationSubscription
               key={ids.join(",")}
               taskIds={ids}
+              botOrders={false}
+              userId={userId}
+              accept={accept}
+            />
+          ))
+        : null}
+      {streamAdmitted
+        ? botOrderChunks.map((ids) => (
+            <OrganizationSubscription
+              key={`bot-orders:${ids.join(",")}`}
+              taskIds={ids}
+              botOrders
               userId={userId}
               accept={accept}
             />
@@ -460,20 +524,40 @@ export function OrganizationProvider({
   );
 }
 
+/**
+ * One organization subscription: History's account-wide baseline (no tasks),
+ * a chunk of the tasks History and menus asked for, or with `botOrders` a
+ * few open tasks opted into their Bots orders as well. An opted-in request is
+ * sent only to a computer that serves orders (`useServesBotOrders`), and
+ * never with no task.
+ */
 function OrganizationSubscription(props: {
   readonly userId: string | null;
   readonly taskIds: string[];
-  readonly accept: (view: OrganizationView, ids: readonly string[]) => void;
+  readonly botOrders: boolean;
+  readonly accept: (
+    view: OrganizationView,
+    ids: readonly string[],
+    botOrderIds: readonly string[],
+  ) => void;
 }) {
   const client = usePoolTierHostClient(useHostClient());
   const binding = useSurfaceHostStreamBinding(null);
-  const streamClient = useRoutedStreamClient(
+  const routed = useRoutedStreamClient(
     "organization.subscribe",
     binding?.hostId ?? null,
     binding?.wsStreamClient ?? null,
     { userId: props.userId, computerScope: "app-serving-peer" },
-  ).client;
-  const { taskIds, accept, userId } = props;
+  );
+  const streamClient = routed.client;
+  const servesBotOrders = useServesBotOrders(routed.peerHostId);
+  const { taskIds, botOrders, accept, userId } = props;
+  const opens = !botOrders || servesBotOrders;
+  const botOrderIds = botOrders ? taskIds : EMPTY_TASK_IDS;
+  const request = useMemo(
+    () => (botOrders ? { taskIds, botOrderTaskIds: taskIds } : { taskIds }),
+    [botOrders, taskIds],
+  );
   const lastFrame = useRef<OrganizationView | null>(null);
   const acceptFrame = useEffectEvent(
     (
@@ -483,7 +567,7 @@ function OrganizationSubscription(props: {
     ) => {
       if (source !== streamClient || sourceUserId !== userId) return;
       lastFrame.current = view;
-      accept(view, taskIds);
+      accept(view, taskIds, botOrderIds);
     },
   );
   const poolBuild = readProcessHostRpcTierPlan().pool !== null;
@@ -494,7 +578,7 @@ function OrganizationSubscription(props: {
   const refresh = useHostQuery({
     client,
     method: "organization.refresh",
-    params: { taskIds },
+    params: request,
     cacheKeyIdentity: [props.userId],
     preflight: organizationPreflight(
       client,
@@ -502,7 +586,7 @@ function OrganizationSubscription(props: {
       "organization.refresh",
     ),
     options: {
-      enabled: !poolBuild || refreshSupported === true,
+      enabled: opens && (!poolBuild || refreshSupported === true),
       staleTime: Infinity,
       refetchOnMount: "always",
     },
@@ -516,25 +600,23 @@ function OrganizationSubscription(props: {
   const refreshedAfterMount = refresh.isFetchedAfterMount && refresh.isSuccess;
   useEffect(() => {
     if (refresh.data && refreshedAfterMount && lastFrame.current === null)
-      accept(refresh.data, taskIds);
-  }, [refresh.data, refreshedAfterMount, accept, taskIds]);
+      accept(refresh.data, taskIds, botOrderIds);
+  }, [refresh.data, refreshedAfterMount, accept, taskIds, botOrderIds]);
   useEffect(() => {
     // A new read key can show the existing subscription's latest view.
     const view = lastFrame.current;
-    if (poolBuild && view !== null) accept(view, taskIds);
-  }, [poolBuild, accept, taskIds]);
+    if (poolBuild && view !== null) accept(view, taskIds, botOrderIds);
+  }, [poolBuild, accept, taskIds, botOrderIds]);
   useEffect(() => {
-    if (streamClient === null) return;
+    if (streamClient === null || !opens) return;
     // A pool-free refresh yields to the previous frame through a transport
     // gap. A concrete subscription starts a fresh baseline.
     if (!poolBuild) lastFrame.current = null;
     let active = true;
-    const session = streamClient.subscribe("organization.subscribe", {
-      taskIds,
-    });
+    const session = streamClient.subscribe("organization.subscribe", request);
     session.onServerFrame((envelope) => {
       const result =
-        organizationSubscribeV11.serverFrameSchema.safeParse(envelope);
+        organizationSubscribeV12.serverFrameSchema.safeParse(envelope);
       if (active && result.success) {
         acceptFrame(result.data.view, streamClient, userId);
       }
@@ -544,7 +626,15 @@ function OrganizationSubscription(props: {
       if (poolBuild) lastFrame.current = null;
       session.close();
     };
-  }, [legacyClient, legacyAccept, poolBuild, streamClient, userId, taskIds]);
+  }, [
+    legacyClient,
+    legacyAccept,
+    opens,
+    poolBuild,
+    request,
+    streamClient,
+    userId,
+  ]);
   return null;
 }
 
@@ -595,8 +685,21 @@ function createLifecycle(): OrganizationLifecycle {
     confirmedView: null,
   };
 }
-function OrganizationOpenTask({ taskId }: { readonly taskId: string }) {
+/**
+ * An open task's organization: its labels, and while it is in the cloud its
+ * Bots order. A task only on this computer has no order.
+ */
+function OrganizationOpenTask(props: {
+  readonly taskId: string;
+  readonly registerBotOrder: (id: string, taskId: string) => () => void;
+}) {
+  const { taskId, registerBotOrder } = props;
   const isLocal = useRegisteredEpicLocalHome(taskId);
   useOrganizationTasks(isLocal ? [] : [taskId]);
+  const id = useId();
+  useEffect(
+    () => (isLocal ? undefined : registerBotOrder(id, taskId)),
+    [id, isLocal, registerBotOrder, taskId],
+  );
   return null;
 }

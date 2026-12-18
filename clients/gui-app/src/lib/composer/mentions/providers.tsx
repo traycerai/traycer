@@ -283,6 +283,12 @@ export interface ComposerMentionProviderContext {
    */
   readonly botEntries: ReadonlyArray<EpicChatMentionEntry>;
   /**
+   * `botEntries` in the person's Bots order, for the Bots page while nothing
+   * is typed in it; `null` while no order is served, where the page lists
+   * `botEntries`. A search, here or from the root, ranks `botEntries`.
+   */
+  readonly botPageEntries: ReadonlyArray<EpicChatMentionEntry> | null;
+  /**
    * The open Task's threads as its Bots tab lists them, less the composer's
    * own chat.
    */
@@ -863,9 +869,10 @@ class EpicMentionProvider extends ComposerMentionProvider {
 
 /**
  * The **Bots** category: the open Task's bots, named and ordered as its Bots
- * tab lists them, the composer's own bot left out. A bot is a chat of the
- * Task, so a row inserts the same chat mention a Workers row does. No
- * category while there is no bot to offer.
+ * tab lists them, the composer's own bot left out; the page with nothing
+ * typed in it follows the person's Bots order. A bot is a chat of the Task,
+ * so a row inserts the same chat mention a Workers row does. No category
+ * while there is no bot to offer.
  */
 class TaskBotMentionProvider extends ComposerMentionProvider {
   readonly id = "bots" as const;
@@ -895,9 +902,15 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
+    const unfiltered = context.query.trim().length === 0;
     return [
       backEntry("Mentions"),
-      ...listedSuggestionEntries(context.botEntries, context),
+      ...listedSuggestionEntries(
+        unfiltered && context.botPageEntries !== null
+          ? context.botPageEntries
+          : context.botEntries,
+        context,
+      ),
     ];
   }
 
