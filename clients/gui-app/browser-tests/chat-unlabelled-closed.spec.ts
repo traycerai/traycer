@@ -31,7 +31,7 @@ declare global {
 
 // Each names the chat by its kind ("This bot …"), as the task panel reads it.
 const NEUTRAL =
-  /^This (bot|thread|agent) is read-only until Traycer has checked it\.$/;
+  /^We couldn't load access details for this (bot|thread|agent)\. It's read-only for now\.$/;
 const UPDATING =
   /^This (bot|thread|agent) is read-only until its update finishes\.$/;
 const OLDER =

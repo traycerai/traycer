@@ -10607,10 +10607,10 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
-      const offered =
-        role === "owner"
-          ? ["View usage for box-made", "Actions for box-made"]
-          : ["View usage for box-made"];
+      // While the resting sandbox's stream is reconnecting, access is pending
+      // (invalidated on disconnect), so sandbox lifecycle menus fail closed to
+      // usage-only until a live open snapshot confirms ownership.
+      const offered = ["View usage for box-made"];
       await expandDockSandboxes();
       await waitFor(() => {
         for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {

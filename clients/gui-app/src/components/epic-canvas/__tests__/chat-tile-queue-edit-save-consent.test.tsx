@@ -17,6 +17,7 @@ import {
   selectorCapture,
   submitCapture,
 } from "./chat-tile-queue-edit-captures";
+import { emitHostVerdict } from "./chat-tile-migration-reason-harness";
 import {
   QUEUED_CONTENT,
   queuedPromptItem,
@@ -86,6 +87,7 @@ function labelAgent(): void {
   act(() => {
     handle.store.getState().applyChatRecords([record], null);
   });
+  emitHostVerdict({ kind: "agent" }, { kind: "refused", code: "agent" });
 }
 
 describe("chat-tile saving a queued message's folders while a chat shell runs where the chat is bound", () => {

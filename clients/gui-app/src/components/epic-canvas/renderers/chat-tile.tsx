@@ -6461,13 +6461,20 @@ function useChatTileSessionViewModel(
     state.snapshotLoaded &&
     state.connectionStatus === "open" &&
     accessVerdict.kind === "pending";
+  const restingViewer =
+    isAtRest &&
+    state.snapshotLoaded &&
+    !inputClosed &&
+    profile !== null &&
+    !canParkCreatorMessage;
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || isPoolAtRest,
-      isViewer: accessFlags.isViewer && !canParkCreatorMessage,
-      sandboxesReadOnly: accessFlags.isViewer,
+      isViewer:
+        (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage,
+      sandboxesReadOnly: !accessFlags.isOwner,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
       messageInput: !inputClosed,
@@ -6479,7 +6486,9 @@ function useChatTileSessionViewModel(
     [
       isCopy,
       isPoolAtRest,
+      accessFlags.isOwner,
       accessFlags.isViewer,
+      restingViewer,
       canParkCreatorMessage,
       canAct,
       props.ownerHostId,
