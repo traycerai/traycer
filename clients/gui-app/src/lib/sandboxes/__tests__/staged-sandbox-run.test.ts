@@ -1808,15 +1808,21 @@ describe("runStagedSandbox settling", () => {
       });
     });
 
-    it("holds the send at applying while a Move back to Personal runs on a resumed Local sandbox", async () => {
-      await resumeLocalWith({ stage: "moving_settings", state: "running" });
+    it.each([
+      { stage: "moving_settings", state: "running" },
+      { stage: "applying", state: "running" },
+    ] as const)(
+      "holds the send at applying while a Move at $stage runs on a resumed Local sandbox",
+      async (setup) => {
+        await resumeLocalWith(setup);
 
-      expect(stageOf().phase).not.toBe("handoff");
-      expect(stageOf().failure).toEqual({
-        kind: "timed-out",
-        step: "applying",
-      });
-    });
+        expect(stageOf().phase).not.toBe("handoff");
+        expect(stageOf().failure).toEqual({
+          kind: "timed-out",
+          step: "applying",
+        });
+      },
+    );
 
     it("waits for the current revision even when every item receipt is applied", async () => {
       useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);

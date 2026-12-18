@@ -132,6 +132,24 @@ describe("sandboxSettingsReadiness", () => {
     planes: { records: "stopped", broker: "stopped", room: "stopped" },
   });
 
+  const owedRemoval = environmentStatusResponseSchemaV11.parse({
+    ...local,
+    items: [
+      {
+        kind: "variable",
+        key: "REGION",
+        os: "any",
+        desiredRevision: 1,
+        status: "failed",
+        code: "native_write_failed",
+        args: { exitStatus: null, stage: null, durationMs: null, kind: null },
+        brokerEnforced: null,
+        minimumHostVersion: null,
+        appliedAs: null,
+      },
+    ],
+  });
+
   it("is ready with no failure for a sandbox that stopped sharing and stays Local", () => {
     expect(sandboxSettingsReadiness(local)).toEqual({
       ready: true,
@@ -140,29 +158,25 @@ describe("sandboxSettingsReadiness", () => {
   });
 
   it("stays ready when the Stop left an owed removal that failed", () => {
-    const owedRemoval = environmentStatusResponseSchemaV11.parse({
-      ...local,
-      items: [
-        {
-          kind: "variable",
-          key: "REGION",
-          os: "any",
-          desiredRevision: 1,
-          status: "failed",
-          code: "native_write_failed",
-          args: { exitStatus: null, stage: null, durationMs: null, kind: null },
-          brokerEnforced: null,
-          minimumHostVersion: null,
-          appliedAs: null,
-        },
-      ],
-    });
-
     expect(sandboxSettingsReadiness(owedRemoval)).toEqual({
       ready: true,
       failure: null,
     });
   });
+
+  it.each([
+    { stage: "moving_settings", state: "running" },
+    { stage: "applying", state: "running" },
+  ])(
+    "waits without a failure for a Move at $stage though the Stop's owed removal failed",
+    (setup) => {
+      expect(
+        sandboxSettingsReadiness(
+          environmentStatusResponseSchemaV11.parse({ ...owedRemoval, setup }),
+        ),
+      ).toEqual({ ready: false, failure: null });
+    },
+  );
 
   it.each([
     ["a Move uploading", { stage: "moving_settings", state: "running" }],

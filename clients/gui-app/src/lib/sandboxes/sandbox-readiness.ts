@@ -17,27 +17,35 @@ import {
 } from "@/lib/sandboxes/sandbox-stage-model";
 
 /**
- * A sandbox that stopped sharing applies nothing of an environment, so it has no settings to wait for,
- * except while a Move back to Personal runs: its records stay stopped until Personal has applied. A
- * Move that stalled or failed has applied nothing of Personal, so the sandbox is still Local.
+ * Whether a Move back to Personal is under way on a sandbox whose records plane is still stopped:
+ * uploading its settings (`moving_settings`), or past its marker with the planes not yet open
+ * (`applying`). Only `running` counts: while the records are stopped nothing of Personal has
+ * applied, so a Move in any other state leaves the sandbox Local. (`moveIsRunning` reads an unnamed
+ * state as under way, and covers `moving_settings` alone.)
  */
-function staysLocal(status: EnvironmentStatusResponseV11): boolean {
-  if (status.planes.records !== "stopped") return false;
+function moveBackRunning(status: EnvironmentStatusResponseV11): boolean {
   const stage = status.setup?.stage;
   return (
-    (stage !== "moving_settings" && stage !== "applying") ||
-    status.setup?.state !== "running"
+    (stage === "moving_settings" || stage === "applying") &&
+    status.setup?.state === "running"
   );
 }
 
-/** Item successes can outlive the revision that produced them. Older hosts omit the operation. */
+/**
+ * Item successes can outlive the revision that produced them. Older hosts omit the operation. A
+ * sandbox whose records plane is stopped applies nothing of an environment, so it has no settings to
+ * wait for, nor a failure to show, except that the send waits while a Move back to Personal runs. A
+ * Move opens the records plane before anything of Personal applies; from then on the rule below
+ * waits for the apply.
+ */
 export function sandboxSettingsReadiness(
   status: EnvironmentStatusResponseV11,
 ): {
   readonly ready: boolean;
   readonly failure: SandboxSettingsSteps | null;
 } {
-  if (staysLocal(status)) return { ready: true, failure: null };
+  if (status.planes.records === "stopped")
+    return { ready: !moveBackRunning(status), failure: null };
   if (sandboxSettingsFailed(status.items))
     return { ready: false, failure: sandboxSettingsSteps(status.items) };
   if (status.sandboxSettingsOperationId !== undefined) {
