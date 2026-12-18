@@ -151,14 +151,22 @@ const WAKE_TERMS_CHANGED: SandboxWakeOutcome = {
   detail: "the selected sandbox's wake terms changed",
 };
 
+/** What a wake's list reads showed, for a tab open's report at its end. */
+interface WakeListObservation {
+  /** Whether the last read to answer showed a capacity wait. */
+  capacityWaitListed: boolean;
+  /** Settles once the latest read has answered or failed. */
+  lastRead: Promise<void>;
+}
+
 async function wakeSandboxHost(
   auth: AuthService,
   hostId: string,
   origin: WakeOrigin & { readonly gesture: SandboxVerbGesture | null },
-  observed: { capacityWaitListed: boolean },
+  observed: WakeListObservation,
 ): Promise<SandboxWakeOutcome> {
-  // Whether this wake's latest list read answered with a capacity wait. A
-  // read still out, or one that failed (`undefined`), shows none.
+  // Only a read's answer changes this; a read that failed (`undefined`)
+  // showed no wait.
   const note = (row: SandboxSummary | null | undefined): void => {
     observed.capacityWaitListed =
       row !== undefined && row !== null && sandboxCapacityWait(row) !== null;
@@ -182,6 +190,23 @@ async function wakeSandboxHost(
   const list = supportsCapacityWait
     ? sandboxListQueryOptions(auth, origin.userId, true)
     : null;
+  const readListRow = async (): Promise<SandboxSummary | null | undefined> => {
+    if (list === null) {
+      const read = await readSandboxFacts(auth, hostId, origin.current);
+      const row = read.kind === "unread" ? undefined : read.facts;
+      note(row);
+      return row;
+    }
+    assertStillSignedIn(origin.current);
+    const answer = await origin.client
+      .fetchQuery({ ...list, staleTime: 0, retry: false })
+      .catch(() => undefined);
+    assertStillSignedIn(origin.current);
+    if (answer === undefined || answer === null) return undefined;
+    const row = answer.sandboxes.find((item) => item.hostId === hostId) ?? null;
+    note(row);
+    return row;
+  };
   const controller = new AbortController();
   const unsubscribe = useAuthStore.subscribe(() => {
     if (!origin.current()) controller.abort();
@@ -215,24 +240,13 @@ async function wakeSandboxHost(
         answerOnceRecorded: false,
       });
     },
-    readFacts: async () => {
-      observed.capacityWaitListed = false;
-      if (list === null) {
-        const read = await readSandboxFacts(auth, hostId, origin.current);
-        const row = read.kind === "unread" ? undefined : read.facts;
-        note(row);
-        return row;
-      }
-      assertStillSignedIn(origin.current);
-      const answer = await origin.client
-        .fetchQuery({ ...list, staleTime: 0, retry: false })
-        .catch(() => undefined);
-      assertStillSignedIn(origin.current);
-      if (answer === undefined || answer === null) return undefined;
-      const row =
-        answer.sandboxes.find((item) => item.hostId === hostId) ?? null;
-      note(row);
-      return row;
+    readFacts: () => {
+      const read = readListRow();
+      observed.lastRead = read.then(
+        () => undefined,
+        () => undefined,
+      );
+      return read;
     },
     sleep,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
@@ -297,7 +311,10 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
       afterTermsRefusal: call.afterTermsRefusal || joined.afterTermsRefusal,
     });
   }
-  const observed = { capacityWaitListed: false };
+  const observed: WakeListObservation = {
+    capacityWaitListed: false,
+    lastRead: Promise.resolve(),
+  };
   const answer = wakeSandboxHost(
     auth,
     hostId,
@@ -332,8 +349,20 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
     (afterTermsRefusal && outcome === WAKE_TERMS_CHANGED) ||
     (origin.automaticTileOpen &&
       outcome.kind !== "awake" &&
-      observed.capacityWaitListed);
+      (await waitListedAtEnd(observed)));
   return silent ? { outcome, reports: false } : { outcome, reports: true };
+}
+
+/**
+ * Whether the list showed a capacity wait when the wake ended. A read still
+ * out then decides by its answer, which comes within the read's own limit
+ * (`SANDBOX_CONTROL_FETCH_TIMEOUT_MS`), as a failure if nothing else.
+ */
+async function waitListedAtEnd(
+  observed: WakeListObservation,
+): Promise<boolean> {
+  await observed.lastRead;
+  return observed.capacityWaitListed;
 }
 
 /**
