@@ -1891,8 +1891,10 @@ describe("a reopened tile whose title already matches its heading", () => {
 
   /**
    * The host commits the request at `index`, and the command ends in `state`.
-   * A peer's row on the lane before the answer supersedes the command, so
-   * there it ends "superseded"; on the projection it ends "committed".
+   * The follow settles the rename as committed. What the worker records
+   * after that is the command's state: on the lane, a peer's row shown
+   * before the answer makes it "superseded"; on the projection it stays
+   * "committed".
    */
   async function answeredAs(
     seam: LaneSeam,
@@ -1909,7 +1911,7 @@ describe("a reopened tile whose title already matches its heading", () => {
   it.each([
     [
       "the lane",
-      "a peer sets that heading before the settlement, so the answer is superseded",
+      "a peer sets that heading before the settlement, and the worker then records the committed write as superseded",
     ],
     ["the projection", "a peer sets that heading before the settlement"],
     ["the lane", "no peer renames it"],
@@ -1951,7 +1953,7 @@ describe("a reopened tile whose title already matches its heading", () => {
 
   it.each([
     ["the lane", "refused"],
-    ["the lane", "superseded by the peer's title"],
+    ["the lane", "committed, then recorded as superseded by the peer's title"],
     ["the projection", "refused"],
     ["the projection", "committed"],
   ] as const)(
@@ -1973,4 +1975,53 @@ describe("a reopened tile whose title already matches its heading", () => {
       expect(seam.requests).toHaveLength(1);
     },
   );
+
+  it("sends nothing of a heading owed behind a queued rename the worker supersedes before it is sent, though the pin shows the pre-write title again by then, on the lane", async () => {
+    const seam = await openLaneSeam([
+      specEntry("Alpha", true, "spec"),
+      entryOf("b", { kind: "spec", title: "other" }),
+    ]);
+    seams.push(seam);
+    seam.records.pin("t");
+    seam.records.pin("b");
+    const { editor } = mountFollow(
+      seam,
+      { ready: true, listeners: [] },
+      "<h1>Alpha</h1>",
+    );
+    try {
+      // An unanswered write ahead of it keeps the queue from sending the rename.
+      const blocker = await seam.handle.store.getState().enqueueWriteCommand({
+        kind: "rename-artifact",
+        artifactId: "b",
+        title: "blocker",
+      });
+      if (blocker === null) throw new Error("the blocker was refused");
+      await sentCount(seam, 1);
+      await typeHeading(editor, "Bravo");
+      await vi.waitFor(() => expect(seam.enqueued).toHaveLength(2));
+      await typeHeading(editor, "Bravo two");
+      // The worker hears "Foo" while main already shows "Alpha" again.
+      seam.holdEvidence();
+      showTitle(seam, true, "Foo");
+      showTitle(seam, true, "Alpha");
+      seam.releaseEvidence();
+      await vi.waitFor(() =>
+        expect(
+          (seam.worker.view().writeCommands ?? []).find(
+            (command) =>
+              command.commandId !== blocker && command.state === "superseded",
+          ),
+        ).toBeDefined(),
+      );
+      seam.requests[0].answer(COMMITTED_AT_SEAM);
+      await seam.worker.settle();
+      await seam.worker.settle();
+
+      expect(seam.requests).toHaveLength(1);
+      expect(seam.enqueued).toHaveLength(2);
+    } finally {
+      seam.releaseEvidence();
+    }
+  });
 });

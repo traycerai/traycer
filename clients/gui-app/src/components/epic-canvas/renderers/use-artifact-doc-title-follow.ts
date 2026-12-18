@@ -5,6 +5,7 @@ import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
+import { SupersededEpicWriteError } from "@/lib/local-epic-write-outcome";
 import {
   DEFAULT_EPIC_NODE_NAMES,
   isMarkdownArtifactKind,
@@ -137,6 +138,13 @@ export function nextTitleFollow(params: {
     lastDocTitle: nextDocTitle,
   };
 }
+
+/**
+ * How a run's own rename settled: committed; superseded by a newer change to
+ * the title; or failed otherwise, refused or not known to have landed, which
+ * the follow takes to leave the title it read.
+ */
+type RenameSettlement = "committed" | "superseded" | "failed";
 
 /** See `unjudged` in the hook. */
 interface UnjudgedBasis {
@@ -348,8 +356,9 @@ export function useArtifactDocTitleFollow(params: {
      * the rule took. While the artifact still reads it, later headings move
      * the rename on and it is sent; a read of any other title retires it.
      * A heading deferred while this run's own rename settles is owed on the
-     * title that rename leaves: the one sent, or, once it is refused, the one
-     * it read. Any other title then, even the default, is somebody else's.
+     * title that rename leaves: the one sent, or, once it fails, the one it
+     * read. Any other title then, even the default, is somebody else's; a
+     * rename superseded by a newer change to the title leaves nothing owed.
      */
     let acceptedTitle = owed.acceptedTitle;
     let persistTimer: number | null = null;
@@ -401,18 +410,27 @@ export function useArtifactDocTitleFollow(params: {
     function persist(title: string, from: string): void {
       settling = true;
       ownTitles = { from, to: title };
-      const finish = (committed: boolean): void => {
+      const finish = (settlement: RenameSettlement): void => {
         settling = false;
-        if (!committed && ownTitles !== null && acceptedTitle !== null)
-          acceptedTitle = ownTitles.from;
+        // A heading deferred behind the rename: see `acceptedTitle`.
+        if (ownTitles !== null && acceptedTitle !== null) {
+          if (settlement === "superseded") retireOwed();
+          else if (settlement === "failed") acceptedTitle = ownTitles.from;
+        }
         ownTitles = null;
-        if (committed) renameArtifactInTab(viewTabId, artifactId, title, null);
+        if (settlement === "committed")
+          renameArtifactInTab(viewTabId, artifactId, title, null);
         checkDeferredHeading();
       };
       settleDetachedEpicMutation(
         persistRename({ epicId, artifactId, title }).then(
-          (result) => finish(result.updated),
-          () => finish(false),
+          (result) => finish(result.updated ? "committed" : "failed"),
+          (error: unknown) =>
+            finish(
+              error instanceof SupersededEpicWriteError
+                ? "superseded"
+                : "failed",
+            ),
         ),
         "artifact doc title follow",
         "artifact rename settlement",
