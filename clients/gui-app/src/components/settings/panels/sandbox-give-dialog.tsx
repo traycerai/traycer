@@ -21,6 +21,7 @@ import {
 } from "@/hooks/auth/use-host-ownership";
 import { useSandboxOwnerChange } from "@/hooks/sandboxes/use-sandbox-owner-change-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 
 /**
  * Give a person's sandbox to a team: the computer's Give dialog, with the
@@ -97,7 +98,10 @@ export function SandboxGiveDialog(props: {
             {ownershipLine}
           </p>
         )}
-        {give.error === null || giving ? null : (
+        {/* A press whose sign-in ended says nothing, as the computer's Give. */}
+        {give.error === null ||
+        giving ||
+        give.error instanceof SettingsSaveSignInEndedError ? null : (
           <p role="alert" className="text-ui-sm text-destructive">
             {give.error.message}
           </p>

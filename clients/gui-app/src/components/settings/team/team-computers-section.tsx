@@ -20,8 +20,10 @@ import {
 } from "@/hooks/auth/use-team-computers";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxOwnerChange } from "@/hooks/sandboxes/use-sandbox-owner-change-mutation";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { noteHostMembershipChanged } from "@/lib/host/local-admission-invalidation";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import { noteOwnClaim } from "@/stores/hosts/claimed-computer-notice-store";
 import { AddComputerDialog } from "./add-computer-dialog";
 import { ClaimRunningWork } from "./claim-running-work";
@@ -78,7 +80,11 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
     (host) =>
       host.hostKind === "personal" || (mayClaim && takeBack.has(host.hostId)),
   );
-  const busy = claim.isPending;
+  // A Take back runs on after its dialog closes: the rows wait for it, as
+  // they wait for a computer's claim.
+  const takingBack =
+    useIsMutatingOf({ mutationKey: sandboxMutationKeys.ownerChangeAll() }) > 0;
+  const busy = claim.isPending || takingBack;
   let contents: ReactNode;
   if (read.isPending) {
     contents = (
@@ -228,7 +234,7 @@ function SandboxTakeBackDialog(props: {
     <TeamComputerClaimDialog
       computer={computer}
       pending={pending}
-      failure={pending ? null : (takeBack.error?.message ?? null)}
+      failure={pending ? null : claimFailureText(takeBack.error)}
       onClose={onClose}
       onClaim={() => {
         const release = slot.take("claim");
@@ -246,13 +252,15 @@ function SandboxTakeBackDialog(props: {
                 environmentId: computer.environmentId,
                 hostId: computer.hostId,
               });
-            onClose();
+            // Only its own dialog: one opened since is another claim's.
+            if (watched.current) onClose();
           })
           .catch((error: unknown) => {
             // The answer outlives the dialog: a failure it is no longer there
             // to show is the toast's, in the same words.
-            if (!watched.current && error instanceof Error)
-              toast.error(error.message);
+            const failure =
+              error instanceof Error ? claimFailureText(error) : null;
+            if (!watched.current && failure !== null) toast.error(failure);
           })
           .finally(release);
       }}

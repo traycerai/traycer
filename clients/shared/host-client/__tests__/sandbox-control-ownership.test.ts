@@ -112,7 +112,33 @@ describe("runSandboxOwnershipViaHttp", () => {
     stubFetch(() => jsonResponse(200, {}));
     expect(
       await runSandboxOwnershipViaHttp(BASE, BEARER, null, CONFIRM),
-    ).toMatchObject({ kind: "network-error" });
+    ).toEqual({ kind: "unreadable" });
+  });
+
+  it.each([
+    ["a 500 with an HTML body", 500, "<html>Bad gateway</html>"],
+    ["a 500 with an empty body", 500, ""],
+    ["a 404 with no typed body", 404, "{}"],
+  ] as const)(
+    "answers unreadable, not network-error, to %s, for the preview and the confirm",
+    async (_name, status, body) => {
+      stubFetch(() => new Response(body, { status }));
+      for (const step of [PREVIEW, CONFIRM])
+        expect(
+          await runSandboxOwnershipViaHttp(BASE, BEARER, null, step),
+        ).toEqual({ kind: "unreadable" });
+    },
+  );
+
+  it("still answers network-error when the request never completes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(() => Promise.reject(new TypeError("fetch failed"))),
+    );
+    for (const step of [PREVIEW, CONFIRM])
+      expect(
+        await runSandboxOwnershipViaHttp(BASE, BEARER, null, step),
+      ).toMatchObject({ kind: "network-error" });
   });
 });
 

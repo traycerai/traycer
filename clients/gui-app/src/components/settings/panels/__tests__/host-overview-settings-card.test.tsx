@@ -122,6 +122,12 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
+// A write's press reads its sign-in through the runtime's own hook.
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => hostBindingMock.current,
+}));
+
 // Through the binding's id-pinned requester: the hook's own `useHostClient()` needs
 // a runtime provider.
 vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
@@ -571,6 +577,15 @@ beforeEach(() => {
         onBearerRotated: () => () => undefined,
         onSessionVerified: () => () => undefined,
       }),
+      chosenSignIn: () => ({
+        identityGeneration: 0,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+      }),
+      signInCurrent: (chosen: { readonly userId: string | null }) =>
+        chosen.userId ===
+        (useAuthStore.getState().contextMetadata?.userId ?? null),
       readHostOwnership: (hostId: string) => giveOwnerRead(hostId),
       runSandboxOwnership: (step: SandboxOwnershipStep) => {
         ownershipSteps.push(step);
@@ -2337,6 +2352,179 @@ describe("<HostOverviewSettingsCard /> for a sandbox", () => {
       vi.useRealTimers();
     }
     expect(await screen.findByText(RECEIPT)).toBeTruthy();
+    expect(
+      screen.queryByTestId("host-settings-card-give-not-finished"),
+    ).toBeNull();
+  });
+
+  it("sends no further confirm once another user signs in, and shows B no Give line", async () => {
+    let confirms = 0;
+    ownershipAnswer = (step) => {
+      if (step.kind === "preview") return ok("available");
+      confirms += 1;
+      return ok("pending");
+    };
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      fireEvent.click(confirmButton());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(confirms).toBe(1);
+
+      act(() => {
+        useAuthStore.setState({
+          contextMetadata: { userId: "user-b", username: "user-b" },
+        });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * FOLLOW_INTERVAL_MS);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(confirms).toBe(1);
+    expect(ownershipSteps.map((step) => step.kind)).toEqual([
+      "preview",
+      "confirm",
+    ]);
+    expect(screen.queryByText(GIVING)).toBeNull();
+    expect(
+      screen.queryByTestId("host-settings-card-give-not-finished"),
+    ).toBeNull();
+  });
+
+  it("ends the follow at a confirm it cannot read, and says the Give was not finished", async () => {
+    ownershipAnswer = (step) =>
+      step.kind === "preview"
+        ? ok("available")
+        : Promise.resolve({ kind: "unreadable" });
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      fireEvent.click(confirmButton());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * FOLLOW_INTERVAL_MS);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(ownershipSteps.map((step) => step.kind)).toEqual([
+      "preview",
+      "confirm",
+    ]);
+    const line = await screen.findByTestId(
+      "host-settings-card-give-not-finished",
+    );
+    expect(line.textContent).toBe(NOT_FINISHED);
+  });
+
+  it.each([
+    [
+      "a lost answer",
+      { kind: "network-error", detail: "connection lost" } as const,
+    ],
+    ["an unreadable answer", { kind: "unreadable" } as const],
+  ])(
+    "is not a not-finished Give when the preview gets %s",
+    async (_name, previewAnswer) => {
+      ownershipAnswer = () => Promise.resolve(previewAnswer);
+      renderSandboxCard("give");
+      await chooseAdminTeam();
+      fireEvent.click(confirmButton());
+
+      expect(
+        await within(screen.getByRole("dialog")).findByText(
+          "Couldn't reach Traycer. Try again in a moment.",
+        ),
+      ).toBeTruthy();
+      expect(ownershipSteps.map((step) => step.kind)).toEqual(["preview"]);
+      expect(screen.queryByText(GIVING)).toBeNull();
+      expect(
+        screen.queryByTestId("host-settings-card-give-not-finished"),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    "owner_change_unavailable",
+    "stale_generation",
+    "sandbox_busy",
+    "sandbox_transition_conflict",
+    "sandbox_not_found",
+  ])(
+    "shows the not-finished line when the preview is refused %s",
+    async (code) => {
+      ownershipAnswer = () => refused(code);
+      renderSandboxCard("give");
+      await chooseAdminTeam();
+      fireEvent.click(confirmButton());
+
+      const line = await screen.findByTestId(
+        "host-settings-card-give-not-finished",
+      );
+      expect(line.textContent).toBe(NOT_FINISHED);
+      expect(ownershipSteps.map((step) => step.kind)).toEqual(["preview"]);
+    },
+  );
+
+  it("shows no card line when the preview is refused with a code that is not an owner change's", async () => {
+    ownershipAnswer = () => refused("provider_failed");
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(ownershipSteps).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText(GIVING)).toBeNull());
+    expect(
+      screen.queryByTestId("host-settings-card-give-not-finished"),
+    ).toBeNull();
+  });
+
+  it("shows no card line when the preview is unauthorized", async () => {
+    ownershipAnswer = () => Promise.resolve({ kind: "unauthorized" });
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+    fireEvent.click(confirmButton());
+
+    expect(
+      await within(screen.getByRole("dialog")).findByText(
+        "Sign in again to try that.",
+      ),
+    ).toBeTruthy();
+    expect(ownershipSteps.map((step) => step.kind)).toEqual(["preview"]);
+    expect(screen.queryByText(GIVING)).toBeNull();
+    expect(
+      screen.queryByTestId("host-settings-card-give-not-finished"),
+    ).toBeNull();
+  });
+
+  it("sends no confirm and shows no card line when the sign-in ends before the preview answers", async () => {
+    const preview = Promise.withResolvers<SandboxOwnershipFetchResult>();
+    ownershipAnswer = (step) =>
+      step.kind === "preview" ? preview.promise : ok("done");
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(ownershipSteps).toHaveLength(1));
+
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-b", username: "user-b" },
+      });
+    });
+    await act(async () => {
+      preview.resolve({ kind: "ok", outcome: "available" });
+      await preview.promise;
+    });
+
+    await waitFor(() => expect(screen.queryByText(GIVING)).toBeNull());
+    expect(ownershipSteps.map((step) => step.kind)).toEqual(["preview"]);
     expect(
       screen.queryByTestId("host-settings-card-give-not-finished"),
     ).toBeNull();

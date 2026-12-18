@@ -1090,13 +1090,23 @@ export type SandboxOwnershipStep =
       readonly request: SandboxOwnershipConfirmRequest;
     };
 
-/** `available` answers a preview; `done` and `pending` a confirm. */
+/**
+ * `available` answers a preview; `done` and `pending` a confirm. `unreadable`
+ * is an answer that arrived and that this build cannot read: a non-2xx with no
+ * typed refusal, or a 2xx body of another shape. `network-error` is then only
+ * a request that never completed, or a sandbox id refused before any request.
+ */
 export type SandboxOwnershipFetchResult =
   | {
       readonly kind: "ok";
       readonly outcome: "available" | "done" | "pending";
     }
+  | { readonly kind: "unreadable" }
   | SandboxControlFailure;
+
+const UNREADABLE_OWNERSHIP_ANSWER: SandboxOwnershipFetchResult = {
+  kind: "unreadable",
+};
 
 /** A step from another process (the desktop renderer); throws on any other shape. */
 export function parseSandboxOwnershipStep(raw: unknown): SandboxOwnershipStep {
@@ -1150,16 +1160,17 @@ export async function runSandboxOwnershipViaHttp(
     proxyToken,
   );
   if (raw.kind === "network-error") return raw;
-  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  if (!isSuccess(raw.status)) {
+    const failure = failureOf(raw.status, raw.body);
+    return failure.kind === "network-error"
+      ? UNREADABLE_OWNERSHIP_ANSWER
+      : failure;
+  }
   if (preview) return { kind: "ok", outcome: "available" };
   const answer = sandboxOwnershipConfirmAnswerSchema.safeParse(raw.body);
   return answer.success
     ? { kind: "ok", outcome: answer.data.ownerChange.outcome }
-    : {
-        kind: "network-error",
-        detail:
-          "the control plane's owner change answer is not one this build reads",
-      };
+    : UNREADABLE_OWNERSHIP_ANSWER;
 }
 
 /**

@@ -203,6 +203,19 @@ function mountSection(
   vi.spyOn(harness.auth, "runSandboxOwnership").mockImplementation(
     runSandboxOwnership,
   );
+  // The press's sign-in is the account the store holds, so `setSignedInUser`
+  // ends it as a sign-in elsewhere does.
+  vi.spyOn(harness.auth, "chosenSignIn").mockImplementation(() => ({
+    identityGeneration: 0,
+    accountGeneration: 0,
+    sessionFamily: null,
+    userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+  }));
+  vi.spyOn(harness.auth, "signInCurrent").mockImplementation(
+    (chosen) =>
+      chosen.userId ===
+      (useAuthStore.getState().contextMetadata?.userId ?? null),
+  );
   hostBinding.value = { auth: harness.auth, directory };
   const runnerHost = dashboardRunnerHost();
   const view = render(
@@ -949,5 +962,139 @@ describe("TeamComputersSection: a team's sandboxes", () => {
     });
     await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(NOT_CLAIMED));
     expect(toasts.error).toHaveBeenCalledOnce();
+  });
+
+  async function claimSandbox(user: UserEvent): Promise<HTMLElement> {
+    const row = (await screen.findByText("Build box")).closest("li");
+    if (row === null) throw new Error("The sandbox row is missing");
+    await user.click(
+      within(row).getByRole("button", { name: "Claim this computer" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+    return dialog;
+  }
+
+  const SIGN_IN_ENDED = "The sign-in ended before the save was sent";
+
+  it("sends no further confirm and toasts no ended-save line once another user signs in", async () => {
+    listsSandbox("take-back");
+    let confirms = 0;
+    runSandboxOwnership.mockImplementation((step) => {
+      if (step.kind === "preview")
+        return Promise.resolve({ kind: "ok", outcome: "available" });
+      confirms += 1;
+      return Promise.resolve({ kind: "ok", outcome: "pending" });
+    });
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+    vi.useFakeTimers({ toFake: ["setTimeout"], shouldAdvanceTime: true });
+    try {
+      await claimSandbox(user);
+      await waitFor(() => expect(confirms).toBe(1));
+
+      act(() => setSignedInUser(OTHER_USER));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 2_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(confirms).toBe(1);
+    expect(
+      toasts.error.mock.calls.filter(([text]) =>
+        String(text).includes(SIGN_IN_ENDED),
+      ),
+    ).toEqual([]);
+  });
+
+  it("says the claim's own words, never the ended-save line, where the account's dialog is still open when its sign-in ends", async () => {
+    listsSandbox("take-back");
+    runSandboxOwnership.mockImplementation((step) =>
+      Promise.resolve({
+        kind: "ok",
+        outcome: step.kind === "preview" ? "available" : "pending",
+      }),
+    );
+    const { harness } = mountSection(
+      ENVIRONMENT_ID,
+      "admin",
+      `handle-${ENVIRONMENT_ID}`,
+    );
+    const user = userEvent.setup();
+    vi.useFakeTimers({ toFake: ["setTimeout"], shouldAdvanceTime: true });
+    let dialog: HTMLElement;
+    try {
+      dialog = await claimSandbox(user);
+      await waitFor(() => expect(runSandboxOwnership).toHaveBeenCalledTimes(2));
+      // The same account's sign-in ends: its page is open, so its notice shows.
+      vi.spyOn(harness.auth, "signInCurrent").mockReturnValue(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 2_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(
+      await within(dialog).findByText("Couldn't claim this computer."),
+    ).toBeTruthy();
+    expect(screen.queryByText(SIGN_IN_ENDED)).toBeNull();
+    expect(runSandboxOwnership).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes only its own dialog when a late done arrives", async () => {
+    listsSandbox("take-back");
+    listTeamComputers.mockResolvedValue({
+      kind: "ok",
+      hosts: [computer({}), teamSandbox()],
+    });
+    const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
+    runSandboxOwnership.mockImplementation((step) =>
+      step.kind === "preview"
+        ? Promise.resolve({ kind: "ok", outcome: "available" })
+        : confirm.promise,
+    );
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+    await claimSandbox(user);
+    await waitFor(() => expect(runSandboxOwnership).toHaveBeenCalledTimes(2));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const studio = (await screen.findByText("Studio")).closest("li");
+    if (studio === null) throw new Error("The computer row is missing");
+    await user.click(
+      within(studio).getByRole("button", { name: "Claim this computer" }),
+    );
+    const other = await screen.findByRole("dialog");
+
+    await act(async () => {
+      confirm.resolve({ kind: "ok", outcome: "done" });
+      await confirm.promise;
+    });
+    await waitFor(() => expect(noteHostMembershipChanged).toHaveBeenCalled());
+    expect(screen.getByRole("dialog")).toBe(other);
+  });
+
+  it("ends a take back at a confirm it cannot read, after one confirm, saying it was not claimed", async () => {
+    listsSandbox("take-back");
+    runSandboxOwnership.mockImplementation((step) =>
+      Promise.resolve(
+        step.kind === "preview"
+          ? { kind: "ok", outcome: "available" }
+          : { kind: "unreadable" },
+      ),
+    );
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+    const dialog = await claimSandbox(user);
+
+    expect(await within(dialog).findByText(NOT_CLAIMED)).toBeTruthy();
+    expect(runSandboxOwnership.mock.calls.map(([step]) => step.kind)).toEqual([
+      "preview",
+      "confirm",
+    ]);
   });
 });
