@@ -228,6 +228,23 @@ describe("lowerSurfaceFrame", () => {
     expect(emptied.topSpacing).toBe("normal");
   });
 
+  it("connects the composer to a Codex goal row, whatever else is a pill", () => {
+    expect(
+      lowerSurfaceFrame({
+        ...EVERY_MEMBER_WITH_CONTENT,
+        folded: EVERY_SECTION,
+        goalVisible: true,
+      }),
+    ).toEqual({
+      pinnedStackVisible: false,
+      queueVisible: false,
+      dockAgentsVisible: false,
+      dockBackgroundVisible: false,
+      dockSandboxesVisible: false,
+      topSpacing: "connected",
+    });
+  });
+
   it("draws nothing in the frame for members that are only pills", () => {
     const frame = lowerSurfaceFrame({
       ...EVERY_MEMBER_WITH_CONTENT,

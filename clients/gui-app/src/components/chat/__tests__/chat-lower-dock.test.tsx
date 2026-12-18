@@ -1,4 +1,6 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -37,6 +39,13 @@ import type { SegmentTodoItem } from "@/stores/composer/chat-store";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
+import {
+  CHAT_ID as STORE_CHAT_ID,
+  EPIC_ID as STORE_EPIC_ID,
+  openHarness,
+} from "@/stores/chats/__tests__/reaction-store-harness";
 
 interface CapturedDndContextProps {
   readonly children: ReactNode;
@@ -79,6 +88,12 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: { readonly label: string }) => (
     <button type="button">{props.label}</button>
   ),
+}));
+
+// The goal row's controls send through the tab's host; no test here presses
+// one (`chat-codex-goal-panel.test.tsx` does).
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
 }));
 
 // The background panel reaches for the managed half's RPCs whether or not any
@@ -376,6 +391,133 @@ describe("<ChatLowerDock />", () => {
     expect(attached.compareDocumentPosition(queue)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+  });
+
+  describe("a Codex chat's goal", () => {
+    it("draws the goal row after the members' rows and before the queue", () => {
+      renderDock({
+        ...emptyDock(),
+        changes: [fileChange()],
+        queue: queueState([queuedItem("queue-1", "Queued prompt")]),
+        codexGoal: codexGoal({ status: "paused" }),
+      });
+
+      const frame = screen.getByTestId("chat-dock-frame");
+      const changes = screen.getByTestId("accumulated-changes-panel");
+      const goal = screen.getByTestId("codex-goal-panel");
+      const queue = screen.getByTestId("queued-message-rows");
+      expect(frame.contains(goal)).toBe(true);
+      expect(changes.compareDocumentPosition(goal)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      expect(goal.compareDocumentPosition(queue)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      expect(screen.getByTestId("codex-goal-status").textContent).toBe(
+        "Paused",
+      );
+    });
+
+    it("keeps an otherwise empty dock on screen for the goal alone", () => {
+      renderDock({ ...emptyDock(), codexGoal: codexGoal({}) });
+
+      const frame = screen.getByTestId("chat-dock-frame");
+      expect(frame.childElementCount).toBe(1);
+      expect(frame.contains(screen.getByTestId("codex-goal-panel"))).toBe(true);
+    });
+
+    it("draws nothing for a chat with no goal", () => {
+      renderDock({ ...emptyDock(), codexGoal: null });
+
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+      expect(screen.queryByTestId("chat-lower-dock")).toBeNull();
+    });
+
+    it("draws no goal before the chat's snapshot has landed", () => {
+      renderDock({
+        ...emptyDock(),
+        codexGoal: codexGoal({}),
+        snapshotLoaded: false,
+      });
+
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+    });
+
+    it("offers a read-only chat's goal with no controls", () => {
+      renderDock({
+        ...emptyDock(),
+        codexGoal: codexGoal({ status: "active" }),
+        readOnly: true,
+      });
+
+      const panel = screen.getByTestId("codex-goal-panel");
+      fireEvent.click(within(panel).getByRole("button", { name: /^Goal/ }));
+      expect(within(panel).getByTestId("codex-goal-usage")).toBeTruthy();
+      expect(within(panel).queryByRole("button", { name: "Pause" })).toBeNull();
+      expect(within(panel).queryByRole("button", { name: "Clear" })).toBeNull();
+    });
+
+    it("follows the chat session store's goal from snapshot to codexGoalChanged", () => {
+      const harness = openHarness({
+        codexGoal: codexGoal({ status: "active" }),
+      });
+      function StoreDock() {
+        const goal = harness.handle.store((state) => state.codexGoal);
+        return dockElement({ ...emptyDock(), codexGoal: goal });
+      }
+      render(<StoreDock />);
+      expect(screen.getByTestId("codex-goal-status").textContent).toBe(
+        "Active",
+      );
+
+      act(() => {
+        harness.callbacks().onCodexGoalChanged({
+          kind: "codexGoalChanged",
+          hasBinaryPayload: false,
+          epicId: STORE_EPIC_ID,
+          chatId: STORE_CHAT_ID,
+          codexGoal: codexGoal({ status: "budgetLimited" }),
+        });
+      });
+      expect(screen.getByTestId("codex-goal-status").textContent).toBe(
+        "Budget limit",
+      );
+
+      act(() => {
+        harness.callbacks().onCodexGoalChanged({
+          kind: "codexGoalChanged",
+          hasBinaryPayload: false,
+          epicId: STORE_EPIC_ID,
+          chatId: STORE_CHAT_ID,
+          codexGoal: null,
+        });
+      });
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+      harness.handle.dispose();
+    });
+
+    it("draws no goal and no error for a host that never sends the key", () => {
+      const errors = vi.spyOn(console, "error");
+      // The shared snapshot carries no `codexGoal` key, as a host below
+      // `chat.subscribe@1.65` sends it.
+      const harness = openHarness({});
+      function StoreDock() {
+        const goal = harness.handle.store((state) => state.codexGoal);
+        return dockElement({
+          ...emptyDock(),
+          changes: [fileChange()],
+          codexGoal: goal,
+        });
+      }
+      render(<StoreDock />);
+
+      expect(harness.handle.store.getState().codexGoal).toBeNull();
+      expect(screen.getByTestId("accumulated-changes-panel")).toBeTruthy();
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+      expect(errors).not.toHaveBeenCalled();
+      errors.mockRestore();
+      harness.handle.dispose();
+    });
   });
 
   // A pill can exist while its panel draws nothing: `dockPanelContent`
@@ -770,6 +912,11 @@ interface DockInput {
   readonly onBackgroundItemClick: (item: BackgroundItem) => void;
   readonly onBackgroundItemStop: (taskId: string) => string | null;
   readonly onBackgroundItemsStopAll: () => string | null;
+  /** A Codex chat's goal; none when omitted. */
+  readonly codexGoal?: CodexGoal | null;
+  /** Whether the chat's snapshot has landed; it has when omitted. */
+  readonly snapshotLoaded?: boolean;
+  readonly readOnly?: boolean;
 }
 
 /** `DEFAULT_DOCK_ORDER` as the registry holds it: today's top-to-bottom frame
@@ -852,67 +999,73 @@ function renderDock(input: DockInput) {
   return render(dockElement(input));
 }
 
+// The goal row's controls hold a mutation, which needs a query client.
+const queryClient = new QueryClient();
+
 function dockElement(input: DockInput) {
   return (
-    // The dock's background panel reads the tile's bound host to open a
-    // managed command's output window, the same as it does inside a real tile.
-    <TabHostProvider hostId="host-1">
-      <TooltipProvider delayDuration={0}>
-        <ChatDockCompactStripProvider
-          value={{
-            chips: input.chips ?? [],
-            openSection: input.openSection ?? null,
-            panelId: "dock-panel-1",
-            onToggle: () => undefined,
-          }}
-        >
-          <ChatLowerDock
-            snapshotLoaded
-            epicId="epic-1"
-            chatId="chat-1"
-            viewTabId="tab-1"
-            selfAgent={input.selfAgent}
-            activeAgents={input.activeAgents}
-            todo={input.todo}
-            codexGoal={null}
-            restore={baseRestore(input.changes)}
-            queue={input.queue}
-            folded={input.folded ?? new Set()}
-            dockOrder={DEFAULT_DOCK_ORDER}
-            hotspots={dockHotspotsFor(input)}
-            backgroundItems={input.backgroundItems}
-            sandboxes={input.sandboxes ?? []}
-            sandboxRow={(sandbox) => <span>{sandbox.displayName}</span>}
-            runningManagedCommandCount={0}
-            heldManagedCommandCount={input.heldManagedCommandCount}
-            portForwardCount={0}
-            backgroundStopPendingTaskIds={new Set()}
-            backgroundStopAllPending={false}
-            backgroundSessionStopPending={false}
-            activeTurnStatus={
-              input.activeTurnStatus === undefined
-                ? "running"
-                : input.activeTurnStatus
-            }
-            canAct
-            readOnly={false}
-            editingQueueItemId={null}
-            topSpacing="normal"
-            scrollRegionMaxHeightClass="max-h-96"
-            onQueueEdit={vi.fn()}
-            onQueueCancel={vi.fn()}
-            onQueueAbortSteer={vi.fn()}
-            onQueueReorder={vi.fn()}
-            onQueueLegacyResume={null}
-            onQueueSteerNow={vi.fn()}
-            onBackgroundItemClick={input.onBackgroundItemClick}
-            onBackgroundItemStop={input.onBackgroundItemStop}
-            onBackgroundItemsStopAll={input.onBackgroundItemsStopAll}
-            onBackgroundSessionStop={() => null}
-          />
-        </ChatDockCompactStripProvider>
-      </TooltipProvider>
-    </TabHostProvider>
+    <QueryClientProvider client={queryClient}>
+      {/* The dock's background panel reads the tile's bound host to open a
+        managed command's output window, the same as it does inside a real
+        tile. */}
+      <TabHostProvider hostId="host-1">
+        <TooltipProvider delayDuration={0}>
+          <ChatDockCompactStripProvider
+            value={{
+              chips: input.chips ?? [],
+              openSection: input.openSection ?? null,
+              panelId: "dock-panel-1",
+              onToggle: () => undefined,
+            }}
+          >
+            <ChatLowerDock
+              snapshotLoaded={input.snapshotLoaded ?? true}
+              epicId="epic-1"
+              chatId="chat-1"
+              viewTabId="tab-1"
+              selfAgent={input.selfAgent}
+              activeAgents={input.activeAgents}
+              todo={input.todo}
+              codexGoal={input.codexGoal ?? null}
+              restore={baseRestore(input.changes)}
+              queue={input.queue}
+              folded={input.folded ?? new Set()}
+              dockOrder={DEFAULT_DOCK_ORDER}
+              hotspots={dockHotspotsFor(input)}
+              backgroundItems={input.backgroundItems}
+              sandboxes={input.sandboxes ?? []}
+              sandboxRow={(sandbox) => <span>{sandbox.displayName}</span>}
+              runningManagedCommandCount={0}
+              heldManagedCommandCount={input.heldManagedCommandCount}
+              portForwardCount={0}
+              backgroundStopPendingTaskIds={new Set()}
+              backgroundStopAllPending={false}
+              backgroundSessionStopPending={false}
+              activeTurnStatus={
+                input.activeTurnStatus === undefined
+                  ? "running"
+                  : input.activeTurnStatus
+              }
+              canAct
+              readOnly={input.readOnly ?? false}
+              editingQueueItemId={null}
+              topSpacing="normal"
+              scrollRegionMaxHeightClass="max-h-96"
+              onQueueEdit={vi.fn()}
+              onQueueCancel={vi.fn()}
+              onQueueAbortSteer={vi.fn()}
+              onQueueReorder={vi.fn()}
+              onQueueLegacyResume={null}
+              onQueueSteerNow={vi.fn()}
+              onBackgroundItemClick={input.onBackgroundItemClick}
+              onBackgroundItemStop={input.onBackgroundItemStop}
+              onBackgroundItemsStopAll={input.onBackgroundItemsStopAll}
+              onBackgroundSessionStop={() => null}
+            />
+          </ChatDockCompactStripProvider>
+        </TooltipProvider>
+      </TabHostProvider>
+    </QueryClientProvider>
   );
 }
 
