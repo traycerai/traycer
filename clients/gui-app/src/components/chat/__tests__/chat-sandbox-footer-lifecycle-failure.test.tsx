@@ -48,6 +48,17 @@ vi.mock("@/lib/host", async (importOriginal) => {
       mocks.useRuntimeBinding ? actual.useHostBinding() : mocks.binding,
   };
 });
+// The pod Stop dialog reads the host's running sessions; this suite has no
+// host runtime.
+vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
+  useSandboxSessionReport: () => ({
+    report: { kind: "unknown" },
+    failed: false,
+  }),
+}));
+vi.mock("@/components/host/host-restart-sessions", () => ({
+  KnownHostSessionsList: () => null,
+}));
 vi.mock("@/lib/host/fleet-refresh", () => ({
   requestFleetRefresh: mocks.requestFleetRefresh,
 }));
@@ -337,6 +348,36 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
         expect.any(Number),
       ],
     ]);
+  });
+
+  it("asks again in the pod Stop dialog on Retry of an unreachable pod's refused Stop, and sends no second Stop", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("the sandbox binding is missing");
+    binding.auth.runSandboxVerb.mockResolvedValueOnce(
+      refusal(409, "sandbox_busy"),
+    );
+
+    renderUnreachableFooter({
+      kind: "unreachable",
+      sandbox: sandboxSummaryFixture({
+        id: "sbx-unreachable",
+        displayName: "e2e-pod",
+        kind: "automation",
+        state: "awake",
+      }),
+      lastSeenAt: null,
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByRole("alert");
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Stop e2e-pod?");
+    expect(dialog.textContent).toContain(
+      "Running shells stop. Files are kept. The next shell starts it again.",
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
   it("shows a failed Stop with the same action-level Retry", async () => {

@@ -103,7 +103,7 @@ export function LiveSandboxStatusRow(
   const notice =
     props.readOnly || sandboxCapacityWait(summary) !== null
       ? null
-      : cardNotice(operation, offer);
+      : cardNotice(summary, operation, offer);
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -224,12 +224,15 @@ function cardOffers(offer: SandboxCardOffer, verb: SandboxRowVerb): boolean {
  * sandbox woke.
  */
 function cardNotice(
+  summary: SandboxSummary,
   operation: SandboxRowOperation | null,
   offer: SandboxCardOffer,
 ): SandboxRowOperation | null {
   if (operation?.kind === "skipped") return operation;
   if (operation?.kind !== "failed") return null;
-  return sandboxOperationShown(operation, (verb) => cardOffers(offer, verb));
+  return sandboxOperationShown(summary.kind, operation, (verb) =>
+    cardOffers(offer, verb),
+  );
 }
 
 function SandboxStatusRowButtons(props: {
@@ -305,11 +308,14 @@ function SandboxStatusRowButtons(props: {
       />
       <SandboxStopDialog
         sandbox={summary}
+        name={summary.displayName}
         open={dialog === "stop"}
         onOpenChange={(open) => setDialog(open ? "stop" : null)}
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        name={summary.displayName}
+        hostAwake={undefined}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}

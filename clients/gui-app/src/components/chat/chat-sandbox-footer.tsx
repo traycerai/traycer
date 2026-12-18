@@ -1,12 +1,16 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   HOST_FROZEN_WORD,
   hostSandboxStateWord,
 } from "@traycer/protocol/host/host-status";
+import { SandboxStopDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  sandboxRetryConfirmation,
+  useSandboxOperation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type {
   ChatSandboxLine,
@@ -140,6 +144,7 @@ function UnreachableSandboxFooter(props: {
       : Math.max(0, Math.floor((now - lastSeenAt) / 60_000));
   const stop = useSandboxVerb(sandbox);
   const operation = useSandboxOperation(sandbox.id);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const pending = operation?.kind === "pending";
   const retryVerb =
     operation?.kind === "failed" && operation.verb === "stop"
@@ -183,8 +188,24 @@ function UnreachableSandboxFooter(props: {
         hostId={sandbox.hostId}
         operation={retryVerb === null ? null : operation}
         busy={pending}
-        onRetry={retryVerb === null ? null : () => stop.mutate(retryVerb)}
+        onRetry={
+          retryVerb === null
+            ? null
+            : () => {
+                if (sandboxRetryConfirmation(sandbox.kind, retryVerb) !== null)
+                  setConfirmOpen(true);
+                else stop.mutate(retryVerb);
+              }
+        }
       />
+      {confirmOpen ? (
+        <SandboxStopDialog
+          sandbox={sandbox}
+          name={sandbox.displayName}
+          open
+          onOpenChange={setConfirmOpen}
+        />
+      ) : null}
     </div>
   );
 }

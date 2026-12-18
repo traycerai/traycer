@@ -267,6 +267,7 @@ function Rows(): ReactNode {
   return list.data?.sandboxes.map((summary) => (
     <section key={summary.id} aria-label={summary.displayName}>
       <SandboxRowActions
+        pod={null}
         summary={summary}
         configuration={LISTED_UNDER}
         credits={mocks.configuration}

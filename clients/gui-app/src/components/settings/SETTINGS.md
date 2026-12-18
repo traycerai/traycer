@@ -1042,7 +1042,20 @@ show **Retry applying** (or **Repair setup** on an older host), applicable
 starter and keeper, agent/task purpose, session counts and names, and setup
 evidence with support references. **Details** retains lifecycle status, settings
 diagnostics, history and export. Keep states who pays while it is awake (you,
-or the team) once. A size option carries its hourly rate
+or the team) once. A team
+pod's row reads **{name} (Pod {n})**, numbered from the environment's pod list;
+when that label is another row's too, or the pod list does not name the pod,
+the end of its sandbox ID tells colliding labels apart across the whole list.
+Search matches the label shown, and the row, **More**, Stop and Destroy use it,
+the typed confirmation included. A member the team read confirms gets **Stop**
+on an awake pod, **Start** on a released one and **Destroy** where the host
+card offers it, after **Rename** in **More**; the server still checks each. A
+pod's Stop asks first, in Settings and on its host card: running shells stop,
+files are kept, and the next shell starts it again. Its Destroy says running
+shells end while its row or its host reports it awake. A pod's failed Stop or
+Destroy shows only where that action is offered now, and its **Retry** asks
+for the confirmation again. The host card's confirmations close once it no
+longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
 the suspended and stopped rates beside the selection. The defaults shape
 control is the operating system, the resources, that rate, and how waking

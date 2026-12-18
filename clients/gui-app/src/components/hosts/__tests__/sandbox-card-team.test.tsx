@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import {
   cleanup,
   fireEvent,
@@ -19,6 +20,7 @@ import {
 import type { SandboxGrantsSummary } from "@traycer/protocol/host/sandbox-secrets";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -29,6 +31,7 @@ import {
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const mocks = vi.hoisted(() => ({
@@ -728,4 +731,156 @@ describe("waking a team sandbox", () => {
       );
     });
   });
+});
+
+describe("a team pod's stale Retry and confirmations in the Overview header", () => {
+  const POD = {
+    id: "sbx-pod",
+    kind: "automation",
+    environmentId: ENV,
+  } as const;
+
+  /** Another surface's Stop of the same pod, through the shared cache. */
+  function StopElsewhere(props: { readonly sandboxId: string }): ReactNode {
+    const verb = useSandboxVerb(props.sandboxId);
+    return (
+      <button type="button" onClick={() => verb.mutate("stop")}>
+        Stop elsewhere
+      </button>
+    );
+  }
+
+  function renderHeader(
+    sandbox: HostScopeSandbox,
+    beside: ReactNode,
+  ): {
+    readonly show: (next: HostScopeSandbox) => void;
+  } {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    const element = (current: HostScopeSandbox) => (
+      <QueryClientProvider client={queryClient}>
+        <SandboxHeaderActions
+          hostName="Host name"
+          sandbox={{ ...current, teamOwned: true }}
+          onDestroyed={null}
+          renderActions={null}
+        />
+        {beside}
+      </QueryClientProvider>
+    );
+    const view = render(element(sandbox));
+    return { show: (next) => view.rerender(element(next)) };
+  }
+
+  function typeName(name: string): void {
+    fireEvent.change(screen.getByTestId("sandbox-confirm-destroy-typed"), {
+      target: { value: name },
+    });
+  }
+
+  it("reopens the Destroy dialog on Retry of a failed pod Destroy, and sends nothing until the name is typed", async () => {
+    mocks.binding?.auth.destroySandbox.mockResolvedValue(
+      refusal(409, "sandbox_transition_conflict"),
+    );
+    renderHeader(sandboxOf("awake", false, POD), null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName(NAME);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await screen.findByTestId("confirm-destructive-dialog");
+    expect(screen.getByTestId("confirm-action").hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
+
+    typeName(NAME);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("asks a pod's first Stop press in the Stop dialog", async () => {
+    renderHeader(sandboxOf("awake", false, POD), null);
+    fireEvent.click(screen.getByTestId("sandbox-card-stop"));
+    const dialog = await screen.findByTestId("sandbox-confirm-stop");
+    expect(dialog.textContent).toContain(`Stop ${NAME}?`);
+    expect(dialog.textContent).toContain(
+      "Running shells stop. Files are kept. The next shell starts it again.",
+    );
+    expect(mocks.binding?.auth.runSandboxVerb).not.toHaveBeenCalled();
+  });
+
+  it("asks again in the Stop dialog on Retry of a pod's Stop that failed elsewhere, and sends no second Stop", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue(
+      refusal(409, "sandbox_transition_conflict"),
+    );
+    renderHeader(
+      sandboxOf("awake", false, POD),
+      <StopElsewhere sandboxId={POD.id} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop elsewhere" }));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await screen.findByTestId("sandbox-confirm-stop");
+    expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("still sends an ordinary sandbox's Stop at once", async () => {
+    renderHeader(sandboxOf("awake", false, { environmentId: ENV }), null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("sandbox-confirm-stop")).toBeNull();
+  });
+
+  it.each([
+    ["an ordinary sandbox", { environmentId: ENV }],
+    ["a pod", POD],
+  ] as const)(
+    "closes %s's Destroy dialog when Destroy is withdrawn, and does not reopen it when Destroy returns",
+    async (_name, overrides) => {
+      const header = renderHeader(sandboxOf("awake", false, overrides), null);
+      fireEvent.keyDown(
+        screen.getByRole("button", { name: "More actions for Host name" }),
+        { key: "ArrowDown" },
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      await screen.findByTestId("confirm-destructive-dialog");
+
+      header.show(sandboxOf("resuming", false, overrides));
+      await waitFor(() => {
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      });
+
+      header.show(sandboxOf("awake", false, overrides));
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "More actions for Host name" }),
+      ).toBeTruthy();
+      expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+    },
+  );
 });

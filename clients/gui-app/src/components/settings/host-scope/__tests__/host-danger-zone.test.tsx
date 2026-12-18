@@ -15,6 +15,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
@@ -43,6 +44,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-operation", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
   useSandboxSessionReport: () => ({ report: { kind: "unknown" } }),
+}));
+
+vi.mock("@/components/host/host-restart-sessions", () => ({
+  KnownHostSessionsList: () => null,
 }));
 
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
@@ -533,6 +538,41 @@ describe("HostDangerZone", () => {
 
     expect(destroySandbox).toHaveBeenCalledTimes(1);
     expect(removeFromAccountSpy).not.toHaveBeenCalled();
+  });
+
+  it("warns a pod the registry reports awake of its shells, though its summary says released", () => {
+    const pod = sandboxSummaryFixture({
+      hostId: "host-pod",
+      displayName: "Auto",
+      kind: "automation",
+      state: "released",
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <HostDangerZone
+          scope={hostScopeFixture({
+            host: hostScopeOptionFixture({
+              hostId: pod.hostId,
+              isLocalMachine: false,
+              sandbox: {
+                state: "awake",
+                frozen: false,
+                summary: pod,
+                ownerKind: "team",
+                teamOwned: true,
+              },
+            }),
+            status: "unreachable",
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+    const dialog = screen.getByRole("dialog", { name: "Destroy Auto?" });
+    expect(dialog.textContent).toContain(
+      "Destroying this pod ends any running shells.",
+    );
+    expect(dialog.textContent).not.toContain("Nothing is running on it.");
   });
 
   it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {

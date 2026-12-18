@@ -16,6 +16,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -29,6 +30,7 @@ import {
 } from "@/components/hosts/sandbox-confirm-dialogs";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
 import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
+import { sandboxCardActions } from "@/components/hosts/sandbox-card-model";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { SandboxFailedRowActions } from "@/components/hosts/sandbox-failed-row-actions";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
@@ -36,6 +38,7 @@ import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-hos
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
+  sandboxRetryConfirmation,
   useSandboxOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -55,8 +58,11 @@ import {
   sandboxGiveAnotherLabel,
   sandboxRowActionLabel,
   sandboxRowActions,
+  sandboxRowName,
   type SandboxPageConfiguration,
   type SandboxRowAction,
+  type SandboxRowActions as SandboxRowActionSet,
+  type SandboxRowPod,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   DETAILS,
@@ -81,6 +87,8 @@ const DIALOG_OF: Partial<Record<SandboxRowAction, RowDialog>> = {
 
 interface SandboxRowActionsProps {
   readonly summary: SandboxSummary;
+  /** `null` on every row but a team pod's. */
+  readonly pod: SandboxRowPod | null;
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
   readonly unreachable: boolean;
@@ -158,10 +166,37 @@ function useRowAutomationTerminal(
   });
 }
 
+/**
+ * The row's actions, and on a team pod the viewer may act on, its lifecycle:
+ * Stop while awake, Start while released, and Destroy where the host card
+ * offers it. A pod has no Resume or Suspend, and a pod that reads stopped is
+ * in a VM state its Start does not cover.
+ */
+function settingsRowActions(
+  props: SandboxRowActionsProps,
+): SandboxRowActionSet {
+  const { summary } = props;
+  const actions = sandboxRowActions(props);
+  if (props.pod === null || !props.pod.lifecycle) return actions;
+  const lifecycle = sandboxCardActions(
+    summary.state,
+    summary.frozen,
+    summary.kind,
+    true,
+  ).filter(
+    (action) =>
+      action === "destroy" ||
+      action === "stop" ||
+      (action === "start" && summary.state === "released"),
+  );
+  return { primary: actions.primary, menu: [...actions.menu, ...lifecycle] };
+}
+
 function SandboxLifecycleRowActions(
   props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
 ): ReactNode {
   const { summary, configuration } = props;
+  const name = sandboxRowName(summary, props.pod);
   const chooseAnother = useChooseAnotherHost();
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
@@ -179,12 +214,7 @@ function SandboxLifecycleRowActions(
     configuration,
   );
   const now = useSampledNow();
-  const actions = sandboxRowActions({
-    summary,
-    unreachable: props.unreachable,
-    frozenOffersAddCredits: props.frozenOffersAddCredits,
-    settingsFailed: props.settingsFailed,
-  });
+  const actions = settingsRowActions(props);
   const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
   const giveAnother = sandboxGiveAnotherLabel(summary, now);
   const inlineActions = settingsFailureInlineActions(
@@ -199,7 +229,11 @@ function SandboxLifecycleRowActions(
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
   const [dialog, setDialog] = useRowDialog(offered);
-  const shownOperation = sandboxOperationShown(operation, offered);
+  const shownOperation = sandboxOperationShown(
+    summary.kind,
+    operation,
+    offered,
+  );
   const busy =
     pendingVerb !== null ||
     patch.isPending ||
@@ -211,8 +245,7 @@ function SandboxLifecycleRowActions(
   // A team wake no longer asks first: its payer is said where it is picked.
   const wake = (pressed: SandboxLifecycleVerb): void => {
     verb.mutate(pressed, {
-      onSuccess: (outcome) =>
-        toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
+      onSuccess: (outcome) => toastSandboxVerbOutcome(pressed, outcome, name),
     });
   };
   // The actions that act at once; the rest open their dialog.
@@ -252,10 +285,7 @@ function SandboxLifecycleRowActions(
           {openAutomationTerminal.failure}
         </p>
       ) : null}
-      <SettingsApplyFailure
-        operation={applyingOperation}
-        name={summary.displayName}
-      />
+      <SettingsApplyFailure operation={applyingOperation} name={name} />
       {giveAnother === null ? null : (
         <Button
           type="button"
@@ -334,20 +364,23 @@ function SandboxLifecycleRowActions(
       </Button>
       <SandboxRowMenu
         actions={menuActions}
-        name={summary.displayName}
+        name={name}
+        labelled={props.pod !== null}
         busy={busy}
         run={run}
       />
       <SandboxOperationFailure
         sandboxId={summary.id}
-        name={summary.displayName}
+        name={name}
         configuration={props.credits ?? undefined}
         operation={
           sandboxCapacityWait(summary) === null ? shownOperation : null
         }
         busy={busy}
         onRetry={(pressed) => {
-          if (pressed === "destroy")
+          const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
+          if (confirmation !== null) setDialog(confirmation);
+          else if (pressed === "destroy")
             destroy.mutate(
               operation?.kind === "failed"
                 ? operation.destroyRequest
@@ -363,11 +396,14 @@ function SandboxLifecycleRowActions(
       />
       <SandboxStopDialog
         sandbox={summary}
+        name={name}
         open={dialog === "stop"}
         onOpenChange={(open) => setDialog(open ? "stop" : null)}
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        name={name}
+        hostAwake={undefined}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}
@@ -407,6 +443,8 @@ function settingsFailureInlineActions(
 function SandboxRowMenu(props: {
   readonly actions: readonly SandboxRowAction[];
   readonly name: string;
+  /** Heads the menu with the name its actions act on. */
+  readonly labelled: boolean;
   readonly busy: boolean;
   readonly run: (action: SandboxRowAction) => void;
 }): ReactNode {
@@ -441,6 +479,11 @@ function SandboxRowMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" data-testid="sandbox-row-menu-content">
+        {props.labelled ? (
+          <DropdownMenuLabel className="wrap-anywhere">
+            {props.name}
+          </DropdownMenuLabel>
+        ) : null}
         {props.actions
           .filter((action) => action !== "destroy")
           .map((action) => (
