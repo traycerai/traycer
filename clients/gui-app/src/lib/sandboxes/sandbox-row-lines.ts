@@ -345,7 +345,7 @@ export function sandboxRowShapeAndCostLine(
   if (summary.kind === "automation") {
     return credits === null
       ? AUTOMATIONS_RUN_NO_AGENTS
-      : automationsShapeLine(credits);
+      : automationsShapeLine(credits, summary);
   }
   const creator = agentCreatorClause(summary);
   if (summary.priceMcPerHour === null) {
@@ -387,13 +387,25 @@ function agentCreatorClause(summary: SandboxSummary): string | null {
 
 const AUTOMATIONS_RUN_NO_AGENTS = "agents can't run here";
 
-/** What the configuration's Automations host is for, and what it costs. */
+/**
+ * What the configuration's Automations host is for, and what it costs. A
+ * personal host costs nothing only while the server leaves it unpriced, which
+ * it does only for a pod it does not meter. `summary` null is a host no shell
+ * has created yet: it states no cost, since the pod its first shell starts
+ * may be charged.
+ */
 export function automationsShapeLine(
   configuration: SandboxPageConfiguration,
+  summary: SandboxSummary | null,
 ): string {
-  return configuration.kind === "team"
-    ? `Runs ${configuration.teamName}'s long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · uses ${configuration.teamName}'s shared credits, not a member's allowance`
-    : `Runs your long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · no charge`;
+  if (configuration.kind === "team") {
+    return `Runs ${configuration.teamName}'s long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · uses ${configuration.teamName}'s shared credits, not a member's allowance`;
+  }
+  const purpose = `Runs your long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS}`;
+  if (summary === null) return purpose;
+  const price = summary.priceMcPerHour;
+  if (price === null) return `${purpose} · no charge`;
+  return `${purpose} · ${costLine(price.awakeMc, price.offer ?? null, configurationCopy(configuration))}`;
 }
 
 const RELEASED_CLAUSE = "files kept · the next shell starts it";
