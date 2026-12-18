@@ -224,6 +224,7 @@ export function SkillDialog(props: {
 function removeOnlyDropsChange(skill: SkillWithCopy): boolean {
   return (
     skill.builtIn !== null &&
+    isListedSkillCustomized(skill) &&
     skill.inUse.places.every(
       (place) => place.kind === "factory" || place.kind === "bot",
     )
@@ -260,9 +261,12 @@ function CopyAppliesTo(props: {
       environment={environment}
       places={skill.inUse.places}
       base={base}
-      // A built-in's copy listed with a version in use is one its owner
-      // changed; one that follows the app is listed as the built-in.
-      othersKeepTraycers={skill.builtIn !== null}
+      // A customized built-in copy narrowed to specific tasks/bots leaves
+      // other agents on Traycer's version; an uncustomized Frozen built-in
+      // replaces Traycer's version everywhere it applies.
+      othersKeepTraycers={
+        skill.builtIn !== null && isListedSkillCustomized(skill)
+      }
       disabled={base === null || writing || !ready}
       waiting={base !== null && skill.waiting.length > 0}
       pending={apply.isPending}
@@ -551,6 +555,7 @@ export function RemovedSkillDialog(props: {
           owner={props.owner}
           inUseVersion={removal}
           markerVersion={null}
+          builtInCopy={false}
           skillMode="frozen"
           openedAt={props.historyAt}
           restore={null}

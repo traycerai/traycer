@@ -72,6 +72,7 @@ export function SkillHistoryTab(props: {
       owner={skill.owner}
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
       markerVersion={skill.builtIn?.settled ?? skill.source?.settled ?? null}
+      builtInCopy={skill.builtIn !== null}
       skillMode={skillModeOf(skill)}
       openedAt={props.openedAt}
       restore={
@@ -103,13 +104,6 @@ type RestoreTarget = {
   readonly onRestored: (version: string) => void;
 };
 
-/**
- * A skill's History: its entries, newest first, and what the chosen one
- * changed. It opens on the entry for `openedAt`, the version itself or the
- * waiting change it accepted, and otherwise on the newest. `restore` offers
- * "Restore this version" beside a version the skill can go back to; null
- * where it cannot.
- */
 function shouldWarnFollowsToFrozen(
   skillMode: SkillMode,
   entry: HistoryEntry,
@@ -122,12 +116,20 @@ function shouldWarnFollowsToFrozen(
   );
 }
 
+/**
+ * A skill's History: its entries, newest first, and what the chosen one
+ * changed. It opens on the entry for `openedAt`, the version itself or the
+ * waiting change it accepted, and otherwise on the newest. `restore` offers
+ * "Restore this version" beside a version the skill can go back to; null
+ * where it cannot.
+ */
 export function SkillHistory(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
   readonly inUseVersion: string;
   readonly markerVersion: string | null;
+  readonly builtInCopy: boolean;
   readonly skillMode: SkillMode;
   readonly openedAt: string | null;
   readonly restore: RestoreTarget | null;
@@ -217,7 +219,7 @@ export function SkillHistory(props: {
             environmentId={props.environmentId}
             skillId={props.skillId}
             owner={props.owner}
-            builtInCopy={props.markerVersion !== null}
+            builtInCopy={props.builtInCopy}
             warnsFollowsToFrozen={shouldWarnFollowsToFrozen(
               props.skillMode,
               chosen,

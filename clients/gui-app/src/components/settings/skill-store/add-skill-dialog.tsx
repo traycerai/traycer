@@ -173,7 +173,7 @@ export function AddSkillDialog(props: {
         if (answer.outcome === "ok") {
           setSelectedNames(initialSelectedRepositorySkills(answer.skills));
           setRepoAppliesTo({ kind: "environment" });
-          setRepoMode(defaultNewSkillMode);
+          setRepoMode(null);
         }
       },
       onError: () => {
@@ -371,6 +371,7 @@ function AddSkillDialogBody(props: {
       <RepositoryImportForm
         source={okScan.source}
         skills={okScan.skills}
+        truncated={okScan.truncated}
         environment={props.environment}
         selected={props.selectedNames}
         appliesTo={props.repoAppliesTo}
@@ -643,6 +644,7 @@ function RepositoryScanFeedback(props: {
 function RepositoryImportForm(props: {
   readonly source: SkillRepositorySource;
   readonly skills: readonly ScannedRepositorySkill[];
+  readonly truncated: boolean;
   readonly environment: SkillsPickEnvironment;
   readonly selected: ReadonlySet<string>;
   readonly appliesTo: AppliesTo;
@@ -697,6 +699,12 @@ function RepositoryImportForm(props: {
           {source.refKind === "pinned" ? (
             <p className="text-ui-xs text-muted-foreground">
               Taken at commit {shortSha}. It will not update.
+            </p>
+          ) : null}
+          {props.truncated ? (
+            <p className="text-ui-xs text-muted-foreground">
+              Showing the first 500 folders. Paste a folder link if a skill is
+              missing.
             </p>
           ) : null}
         </div>

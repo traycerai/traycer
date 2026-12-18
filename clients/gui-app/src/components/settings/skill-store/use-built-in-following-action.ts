@@ -172,7 +172,7 @@ export function useBuiltInFollowingAction(input: {
                   ),
           );
         }
-        if (skill !== null && (action.mode !== "self-evolving" || skill.waiting.length > 0))
+        if (skill !== null && (action.mode === "follows" || skill.waiting.length > 0))
           return setModeWrite(skill.skillId, action.mode, "Traycer");
         return targetFor(caller, input.reviewer, input.read, null).then(
           (target) =>
