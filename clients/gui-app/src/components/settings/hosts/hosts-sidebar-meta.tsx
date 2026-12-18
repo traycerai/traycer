@@ -11,6 +11,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   configurationOf,
   type EnvironmentPick,
@@ -94,7 +95,10 @@ export function HostsSidebarMeta(): ReactNode {
     poll: false,
   });
   const sandboxList = useSandboxList().data ?? null;
-  const listedSandboxes = sandboxList === null ? null : sandboxList.sandboxes;
+  const listedSandboxes = useMemo(
+    () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
+    [sandboxList],
+  );
 
   const cloudSummary = useMemo(() => {
     if (configuration === null) return null;

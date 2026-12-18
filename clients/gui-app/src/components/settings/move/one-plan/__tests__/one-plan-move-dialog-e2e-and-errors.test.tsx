@@ -49,6 +49,7 @@ import {
 import { unavailableSignInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-request-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { emptyHostDirectory } from "@/lib/host/__tests__/empty-host-directory-fixture";
+import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostPageTarget } from "@/stores/settings/hosts-page-store";
@@ -57,6 +58,7 @@ import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import {
   openMoveDialog,
   useOnePlanMoveStore,
+  type MoveDestination,
   type OpenMoveDialogArgs,
 } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -1944,6 +1946,117 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       expect(boundary.openedHostTargets).toEqual([]);
     });
   });
+
+  // A move that restarts its host loses execute's answer and is committed all
+  // the same: Settings follows the computer, so the saved pick (what a reload
+  // opens on) names the destination and its Hosts page opens on the computer.
+  it.each<{
+    readonly name: string;
+    readonly to: MoveDestination;
+    readonly dest: MoveCloudEnvironmentSnapshot | null;
+    readonly pick: EnvironmentPick;
+  }>([
+    {
+      name: "team → team",
+      to: { kind: "team", teamId: TEST_TEAM_B_ID },
+      dest: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_B_ENV_ID,
+        label: "Beta",
+        teamId: TEST_TEAM_B_ID,
+      }),
+      pick: { kind: "team", environmentId: TEST_TEAM_B_ENV_ID },
+    },
+    {
+      name: "team → Personal",
+      to: { kind: "personal" },
+      dest: makeCloudSnapshot({ hostCount: 0 }),
+      pick: { kind: "personal" },
+    },
+    {
+      name: "team → Local",
+      to: { kind: "local" },
+      dest: null,
+      pick: { kind: "local", hostId: TEST_HOST_ID, hostName: TEST_HOST_NAME },
+    },
+  ])(
+    "$name with execute's answer lost: the pick names the destination and its Hosts page opens on the computer",
+    async (spec) => {
+      const harness = mountE2eDialog({
+        initialSnapshot: makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+          teamId: TEST_TEAM_A_ID,
+          detectedPathVersions: {},
+          declarative: { variables: { VAR_A: "1" } },
+        }),
+        destSnapshot: spec.dest,
+        storedSourceTeamSnapshot: null,
+        environments: [
+          personalDescriptor(1),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_A_ENV_ID,
+            ownerId: TEST_TEAM_A_ID,
+            label: "Alpha",
+          }),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_B_ENV_ID,
+            ownerId: TEST_TEAM_B_ID,
+            label: "Beta",
+          }),
+        ],
+        registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: () => {
+          const lostError = new RetryableTransportError({
+            replaySafetyFromKey: false,
+            code: "RPC_ERROR",
+            message: "The relay did not answer.",
+            requestId: "req-lost",
+            method: "environment.move.execute",
+            fatalDetails: null,
+          });
+          markMayHaveReachedHost(lostError);
+          throw lostError;
+        },
+        extraHostHandlers: {},
+      });
+
+      openFor({ hostId: TEST_HOST_ID, from: "team", to: spec.to });
+      await screen.findByTestId("one-plan-move-review-body");
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+      await waitFor(() =>
+        expect(useOnePlanMoveStore.getState().request).toBeNull(),
+      );
+      expect(harness.executeRequests).toHaveLength(1);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        spec.pick,
+      );
+      expect(boundary.openedHostTargets).toEqual([
+        {
+          hostId: TEST_HOST_ID,
+          tab: "overview",
+          providerId: null,
+          segment: null,
+          focusKey: null,
+          returnTo: null,
+          hostFilter: null,
+          hostFilterLabel: null,
+        },
+      ]);
+      // A move to Local answers the upgrade card, as a completed one does.
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+      ).toBe(spec.to.kind === "local");
+      expect(useMoveProgressDialogStore.getState().target?.planId).toBe(
+        harness.plansServed.at(-1)?.planId,
+      );
+    },
+  );
 
   describe("environment.move.execute conflict reasons", () => {
     it.each(["owed", "not_followed"])(

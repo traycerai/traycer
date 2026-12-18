@@ -192,25 +192,18 @@ export interface HostListRowItem {
 export const SUSPENDED_SANDBOXES_INITIAL_LIMIT = 4;
 export const SEARCH_FIELD_VISIBLE_ROW_THRESHOLD = 8;
 
+/**
+ * An update was asked that the host does not run yet: its desired version is
+ * newer than the one it runs, or, its version unknown, the latest. The one
+ * rule for the row's pending tag and the Update N hosts count.
+ */
 function isUpdateAsked(
-  currentVersion: string | null,
-  desiredVersion: string | null,
-): boolean {
-  return (
-    currentVersion !== null &&
-    desiredVersion !== null &&
-    (compareSemver(currentVersion, desiredVersion) ?? 0) < 0
-  );
-}
-
-function isDesiredUpdateQueued(
   currentNorm: string | null,
   desiredNorm: string | null,
   latestNorm: string | null,
 ): boolean {
   if (desiredNorm === null) return false;
-  if (latestNorm !== null && desiredNorm === latestNorm) return true;
-  if (currentNorm === null) return false;
+  if (currentNorm === null) return desiredNorm === latestNorm;
   return (compareSemver(currentNorm, desiredNorm) ?? 0) < 0;
 }
 
@@ -240,11 +233,7 @@ export function computeHostUpdateEligibility(input: {
   const latestNorm = normalizeSemver(input.latestAvailableVersion);
   const currentNorm = normalizeSemver(input.currentVersion);
   const desiredNorm = normalizeSemver(input.desiredVersion);
-  const isQueuedForUpdate = isDesiredUpdateQueued(
-    currentNorm,
-    desiredNorm,
-    latestNorm,
-  );
+  const isQueuedForUpdate = isUpdateAsked(currentNorm, desiredNorm, latestNorm);
 
   // Offline computers and offline/excluded sandboxes are not offered in Update N hosts;
   // suspended sandboxes ARE eligible (policy updates queue for resume).
@@ -355,11 +344,6 @@ export interface BuildHostsPageRowsInput {
     readonly name: string;
   }>;
   readonly scopeHosts: readonly HostScopeOption[];
-  /**
-   * The server's sandbox list as it answered, destroyed rows included: it
-   * owns a sandbox's lifecycle, so its destroy outranks the older state the
-   * directory and the host list mirror. `null` until it answers.
-   */
   readonly listedSandboxes: readonly SandboxSummary[] | null;
   readonly summaryByHostId: ReadonlyMap<
     string,
@@ -523,17 +507,15 @@ function resolveSandboxStateAndBucket(
   scopeHost: HostScopeOption | undefined,
   sbSummary: SandboxSummary | null,
   record: EnvironmentHostRecordV13 | undefined,
-  serverDestroy: HostSandboxState | null,
 ): {
   readonly sandboxState: HostSandboxState;
   readonly sandboxBucket: HostSandboxBucket;
 } {
-  const destroy =
-    preferredAnsweredDestroy(scopeHost, sbSummary, record) ?? serverDestroy;
-  if (destroy !== null) {
+  const answered = preferredAnsweredDestroy(scopeHost, sbSummary, record);
+  if (answered !== null) {
     return {
-      sandboxState: destroy,
-      sandboxBucket: classifySandboxBucket(destroy),
+      sandboxState: answered,
+      sandboxBucket: classifySandboxBucket(answered),
     };
   }
   const recordState = isHostSandboxState(record?.sandboxState)
@@ -639,11 +621,7 @@ interface ShortHostIdEntry {
 interface RowBuildContext {
   readonly input: BuildHostsPageRowsInput;
   readonly scopeById: ReadonlyMap<string, HostScopeOption>;
-  /** The server's rows that are not destroyed, or `null` until it answers. */
-  readonly liveSandboxes: readonly SandboxSummary[] | null;
   readonly sandboxByHostId: ReadonlyMap<string, SandboxSummary>;
-  /** Hosts whose only server row is destroyed. */
-  readonly destroyedSandboxHostIds: ReadonlySet<string>;
   readonly recordById: ReadonlyMap<string, EnvironmentHostRecordV13>;
   readonly fallbackNameById: ReadonlyMap<string, string>;
   readonly fallbackThisMacIds: ReadonlySet<string>;
@@ -665,20 +643,8 @@ function detectIsSandboxRow(
     record?.kind === "sandbox" ||
     ctx.fallbackSandboxIds.has(hostId) ||
     (scopeHost !== undefined && scopeHost.sandbox !== null) ||
-    sbSummary !== null ||
-    ctx.destroyedSandboxHostIds.has(hostId)
+    sbSummary !== null
   );
-}
-
-/** The server's destroy for this host, which no older mirrored state undoes. */
-function serverDestroyState(
-  ctx: RowBuildContext,
-  hostId: string,
-): HostSandboxState | null {
-  if (ctx.destroyedSandboxHostIds.has(hostId)) return "destroyed";
-  return ctx.sandboxByHostId.get(hostId)?.state === "destroying"
-    ? "destroying"
-    : null;
 }
 
 function resolveRowIdentity(input: {
@@ -778,7 +744,7 @@ function resolveRowPolicyRoute(
   return resolveHostPolicyWriteRoute({
     hostId,
     isTeamSandbox,
-    listedSandboxes: ctx.liveSandboxes,
+    listedSandboxes: ctx.input.listedSandboxes,
   });
 }
 
@@ -848,12 +814,7 @@ function buildSingleHostRow(
   const isSandbox = detectIsSandboxRow(ctx, hostId, isStillLocal, sbSummary);
 
   const sandboxResolved = isSandbox
-    ? resolveSandboxStateAndBucket(
-        scopeHost,
-        sbSummary,
-        record,
-        serverDestroyState(ctx, hostId),
-      )
+    ? resolveSandboxStateAndBucket(scopeHost, sbSummary, record)
     : null;
   if (
     sandboxResolved !== null &&
@@ -921,6 +882,7 @@ function buildSingleHostRow(
           updateAsked: isUpdateAsked(
             versions.currentVersion,
             versions.desiredVersion,
+            versions.latestAvailableVersion,
           ),
         };
 
@@ -960,19 +922,8 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   readonly latestVersion: string | null;
 } {
   const scopeById = new Map(input.scopeHosts.map((h) => [h.hostId, h]));
-  const liveSandboxes =
-    input.listedSandboxes === null
-      ? null
-      : input.listedSandboxes.filter((sb) => sb.state !== "destroyed");
   const sandboxByHostId = new Map(
-    (liveSandboxes ?? []).map((sb) => [sb.hostId, sb]),
-  );
-  const destroyedSandboxHostIds = new Set(
-    (input.listedSandboxes ?? []).flatMap((sb) =>
-      sb.state === "destroyed" && !sandboxByHostId.has(sb.hostId)
-        ? [sb.hostId]
-        : [],
-    ),
+    (input.listedSandboxes ?? []).map((sb) => [sb.hostId, sb]),
   );
   const recordById = new Map(input.envRecords.map((r) => [r.hostId, r]));
 
@@ -994,9 +945,7 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   const ctx: RowBuildContext = {
     input,
     scopeById,
-    liveSandboxes,
     sandboxByHostId,
-    destroyedSandboxHostIds,
     recordById,
     fallbackNameById,
     fallbackThisMacIds,

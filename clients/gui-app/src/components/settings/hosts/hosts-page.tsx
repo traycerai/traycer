@@ -71,6 +71,7 @@ import {
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   configurationOf,
   type EnvironmentPick,
@@ -284,7 +285,10 @@ function useHostsPageInventory(
     [overridesSummaryQuery.data],
   );
   const sandboxList = useSandboxList().data ?? null;
-  const listedSandboxes = sandboxList === null ? null : sandboxList.sandboxes;
+  const listedSandboxes = useMemo(
+    () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
+    [sandboxList],
+  );
 
   const envName = resolvePageEnvironmentName({
     pick,

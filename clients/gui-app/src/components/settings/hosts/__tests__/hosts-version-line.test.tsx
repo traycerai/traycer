@@ -242,6 +242,28 @@ describe("a host's version line on the Hosts page", () => {
       "2.0.1 installs on its own",
     );
   });
+
+  it.each([
+    ["nothing asked", ONLINE_BEHIND, false],
+    ["an update asked", { ...ONLINE_BEHIND, desiredVersion: LATEST }, true],
+    [
+      "the newest asked",
+      { ...ONLINE_BEHIND, desiredVersion: "latest:01press" },
+      true,
+    ],
+    [
+      "the asked version already running",
+      { ...ONLINE_BEHIND, appVersion: LATEST, desiredVersion: LATEST },
+      false,
+    ],
+  ])(
+    "the pending tag and the Update N hosts count read one rule: %s",
+    (_name, state, asked) => {
+      const row = rowFor("host-1", state);
+      expect(row.versionFacts?.updateAsked).toBe(asked);
+      expect(row.isQueuedForUpdate).toBe(asked);
+    },
+  );
 });
 
 describe("an answered version policy across an account change", () => {

@@ -33,6 +33,7 @@ import {
   configurationOf,
   environmentPickValue,
   leavesWithConfiguration,
+  type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
@@ -294,6 +295,7 @@ export function useHostScope(): SettingsHostScope {
     },
     fromRow === null ? mainOptions : { ...options, hosts, retryLists },
     readHostAtDispatch,
+    readsPageHost(configuration, ready),
   );
   return {
     ...scope,
@@ -590,6 +592,7 @@ export function useHostScopeFor(selection: HostScopeSelection): HostScope {
     selection,
     options,
     offeredHostReader(options, options.hosts),
+    true,
   );
 }
 
@@ -599,10 +602,30 @@ function useListedAway(host: HostScopeOption | null): boolean {
   return host !== null && hostReadsAway(host, lease);
 }
 
+/**
+ * Whether Settings' scope, with nothing chosen and no computer listed, reads
+ * the page's own host. A configuration that answered names its own
+ * computers: the window's computer, once it moved out, is not that page's
+ * host, and pinned there it read as removed from the account with nothing on
+ * the page leading away.
+ */
+function readsPageHost(
+  configuration: ConfigurationPick | null,
+  ready: boolean,
+): boolean {
+  return configuration === null || !ready;
+}
+
+/**
+ * `pageHostDefault`: with nothing selected, the scope reads the Settings
+ * page's own host (the computer that serves the app), else whatever
+ * `resolveScopedHost` resolves with nothing pinned.
+ */
 function useHostScopeWithOptions(
   selection: HostScopeSelection,
   options: HostOptions,
   readHostAtDispatch: HostScope["readHostAtDispatch"],
+  pageHostDefault: boolean,
 ): HostScope {
   const ambientClient = useHostClient();
   const { hosts, listsResolved, listsFailed, nowMs } = options;
@@ -610,7 +633,8 @@ function useHostScopeWithOptions(
   const { setScopedHostId, defaultsToFirstHost } = selection;
   const pageHostId = useSettingsDefaultHostId(null);
   const activeHostId = useEffectiveHostId();
-  const scopedHostId = selection.scopedHostId ?? pageHostId;
+  const scopedHostId =
+    selection.scopedHostId ?? (pageHostDefault ? pageHostId : null);
 
   // Still loading is not the same as gone, and a list that FAILED cannot prove
   // a host was removed. Both rules — and the reason the `vanished` verdict is

@@ -872,22 +872,21 @@ describe("Auto-update on the open host's Overview", () => {
 });
 
 describe("A removed sandbox on the Hosts page", () => {
-  it("stays out on a fresh mount while the host list still mirrors its old state, because the server's sandbox list has destroyed it", async () => {
+  it("stays out on a fresh mount while the host list still mirrors its old state, because the server's sandbox list says it is destroying", async () => {
     const awake = SANDBOXES.filter((host) => host.hostId === AWAKE);
-    const stopped = spare("sandbox-venue-stopped", "Venue stopped");
     const failed: InventoryHost = {
       ...spare("sandbox-venue-failed", "Venue failed"),
       sandboxState: "failed",
     };
-    const { harness } = serveHosts([STUDIO, ...awake, stopped, failed], LATEST);
-    // The server owns the lifecycle; authn's mirror has not caught up.
+    const { harness } = serveHosts([STUDIO, ...awake, failed], LATEST);
+    // The server owns the lifecycle; authn's mirror has not caught up. Its
+    // list never carries a destroyed sandbox, only one still destroying.
     harness.auth.listSandboxes = () =>
       Promise.resolve({
         kind: "ok",
         response: {
           sandboxes: sandboxRows([
             ...awake,
-            { ...stopped, sandboxState: "destroyed" },
             { ...failed, sandboxState: "destroying" },
           ]),
         },

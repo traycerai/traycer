@@ -37,6 +37,7 @@ import {
   useNamedHostScope,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { MoveDestinationPicker } from "@/components/settings/move/one-plan/move-destination-picker";
 import {
   computerPlacement,
@@ -104,7 +105,6 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
-import { openHostPage } from "@/stores/settings/hosts-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import {
@@ -113,7 +113,6 @@ import {
   type MoveDestination,
   type MoveDialogRequest,
 } from "@/stores/settings/one-plan-move-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useStopNotesStore } from "@/stores/settings/stop-notes-store";
 
 interface PendingProfileEntry {
@@ -409,29 +408,8 @@ function finishCompletedMove(input: {
 }): void {
   if (input.destination.kind === "local") input.keepLocal(input.hostId);
   if (!input.openingCurrent) return;
-  const setPick = useSettingsEnvironmentPickStore.getState().setPick;
-  if (input.destination.kind === "local") {
-    setPick({
-      kind: "local",
-      hostId: input.hostId,
-      hostName: input.hostName,
-    });
-  } else if (input.destination.kind === "personal") {
-    setPick({ kind: "personal" });
-  } else if (input.targetEnvironmentId !== null) {
-    setPick({ kind: "team", environmentId: input.targetEnvironmentId });
-  }
   input.onClose();
-  openHostPage({
-    hostId: input.hostId,
-    tab: "overview",
-    providerId: null,
-    segment: null,
-    focusKey: null,
-    returnTo: null,
-    hostFilter: null,
-    hostFilterLabel: null,
-  });
+  followMovedComputer(input);
 }
 
 function settlePersonalLeaveCompletion(input: {
@@ -542,7 +520,19 @@ function handleConfirmOutcome(input: {
             unkeptSignInLines(results, input.rows, input.states),
         });
       }
-      if (input.openingCurrent) input.onClose();
+      // A move that restarts its host loses execute's answer, and is
+      // committed all the same: the review closes and Settings follows the
+      // computer, as for a completed move.
+      finishCompletedMove({
+        hostId: input.hostId,
+        hostName: input.hostName,
+        destination: input.destination,
+        targetEnvironmentId:
+          input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId,
+        keepLocal: input.keepLocal,
+        onClose: input.onClose,
+        openingCurrent: input.openingCurrent,
+      });
       useMoveProgressDialogStore.getState().openDialog({
         hostId: input.hostId,
         hostName: input.hostName,
