@@ -1,7 +1,9 @@
 import type {
   CloudListTasksRequest,
+  CloudListTasksResponse,
   CloudTaskFilters,
 } from "@traycer/protocol/host/organization/schemas";
+import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   getNegotiatedHostMethodVersion,
   getNegotiatedHostMethods,
@@ -48,7 +50,10 @@ import {
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import { negotiatedOrganizationHistorySortsByCreated } from "@/lib/cloud-epic-tasks-query/created-sort-admission";
-import { negotiatedOrganizationHistorySupportsTaskKinds } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
+import {
+  ORGANIZATION_HISTORY_TASK_KINDS_FLOOR,
+  negotiatedOrganizationHistorySupportsTaskKinds,
+} from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
 import {
   admitCloudEpicTasksFirstPage,
   removeDeletedEpicsFromCloudTaskCaches,
@@ -920,6 +925,9 @@ async function dispatchScopedPageWithCurrentRequestContext(
   };
 }
 
+const FACTORY_FILTER_UPDATE_MESSAGE =
+  "Update this device to filter by Factory.";
+
 export function hasOrganizationFilters(
   filters: CloudTaskFilters | null,
 ): boolean {
@@ -930,17 +938,18 @@ async function fetchOrganizationHistory(
   hostId: string,
   options: FetchCloudEpicTasksScopedPageOptions,
 ): Promise<DispatchedHistoryPage> {
+  const hasTaskKindsFilter = Boolean(
+    options.request.filters?.taskKinds?.length,
+  );
   const version = getNegotiatedHostMethodVersion(
     hostId,
     "organization.history",
   );
   if (
-    options.request.filters?.taskKinds?.length &&
+    hasTaskKindsFilter &&
     !negotiatedOrganizationHistorySupportsTaskKinds(version)
   )
-    return Promise.reject(
-      new Error("Update this device to filter by Factory."),
-    );
+    return Promise.reject(new Error(FACTORY_FILTER_UPDATE_MESSAGE));
   // The tier that serves `organization.history` (the pool, in a build with
   // one), whose manifest is the one that says whether it is there.
   if (!getNegotiatedHostMethods(hostId)?.has("organization.history"))
@@ -958,18 +967,51 @@ async function fetchOrganizationHistory(
         "Update this device to use Newest created with labels or groups.",
       ),
     );
-  const response = await client.requestWithSignal(
-    "organization.history",
-    {
-      ...options.request,
-      ...(options.cursor ? { cursor: options.cursor } : {}),
-    },
+  const params: CloudListTasksRequest = {
+    ...options.request,
+    ...(options.cursor ? { cursor: options.cursor } : {}),
+  };
+  const response = await dispatchOrganizationHistory(
+    client,
+    params,
     options.abortSignal,
+    hasTaskKindsFilter,
   );
   return {
     response: historyPageFromAddress(response, hostId),
     answeringHostId: hostId,
   };
+}
+
+async function dispatchOrganizationHistory(
+  client: HostClient<HostRpcRegistry>,
+  params: CloudListTasksRequest,
+  abortSignal: AbortSignal | undefined,
+  requireTaskKindsFloor: boolean,
+): Promise<CloudListTasksResponse> {
+  if (!requireTaskKindsFloor) {
+    return client.requestWithSignal(
+      "organization.history",
+      params,
+      abortSignal,
+    );
+  }
+  // Bind the `@1.3` floor to the wire dispatch itself so a host rollback
+  // after the last handshake refuses pre-send instead of stripping
+  // `taskKinds` and returning an unfiltered page.
+  try {
+    return await client.requestWithSignalRequiringHostMethodVersion(
+      "organization.history",
+      params,
+      abortSignal,
+      ORGANIZATION_HISTORY_TASK_KINDS_FLOOR,
+    );
+  } catch (error) {
+    if (error instanceof HostMethodVersionUnsatisfiedError) {
+      throw new Error(FACTORY_FILTER_UPDATE_MESSAGE);
+    }
+    throw error;
+  }
 }
 
 function hasMatchingRequestContext(
