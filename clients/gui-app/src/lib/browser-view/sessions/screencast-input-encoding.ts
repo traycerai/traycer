@@ -112,6 +112,14 @@ export type ScreencastNavInput = StripInputEnvelope<
   >
 >;
 
+/** A selection handle's move or a press on the touch menu (2.8). */
+export type ScreencastTouchGestureInput = StripInputEnvelope<
+  Extract<
+    BrowserScreencastClientFrame,
+    { readonly kind: "touchSelectionHandle" | "touchMenuAction" }
+  >
+>;
+
 export type ScreencastInputFrame =
   | ScreencastPointerInput
   | ScreencastKeyboardInput
@@ -123,7 +131,8 @@ export type ScreencastInputFrame =
         { readonly kind: "textEdit" | "textSelect" | "textRead" }
       >
     >
-  | ScreencastNavInput;
+  | ScreencastNavInput
+  | ScreencastTouchGestureInput;
 
 export interface ScreencastFrameSize {
   readonly width: number;
@@ -420,7 +429,12 @@ function containFit(
   return { width: frameSize.width * scale, height: frameSize.height * scale };
 }
 
-function normalizedPointerPosition(request: {
+/**
+ * A client point as the share of the painted frame's width and height it
+ * sits at: what every aimed input frame carries, with the frame or epoch it
+ * was taken against.
+ */
+export function normalizedPointerPosition(request: {
   readonly clientX: number;
   readonly clientY: number;
   readonly surface: HTMLElement | null;
