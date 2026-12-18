@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { createChatRecordTable } from "../runtime/chat-record-table";
+
+const VIEWER = "user-a";
+
+function record(
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
+  return {
+    chatId: "chat-1",
+    ownerUserId: VIEWER,
+    originHostId: "host-1",
+    title: "A chat",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: "claude",
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: false,
+    ...overrides,
+  };
+}
+
+function tableFor(viewer: { current: string | null }) {
+  return createChatRecordTable({
+    getCurrentUserId: () => viewer.current,
+    onBeforePublish: () => undefined,
+    now: () => 0,
+  });
+}
+
+describe("a table applying the rows a read by id answered", () => {
+  it("holds an archived row for the viewer the read was answered for", () => {
+    const table = tableFor({ current: VIEWER });
+
+    const published = table.applyLookedUpRows(
+      [
+        record({
+          chatId: "archived-chat",
+          title: "Archived",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      VIEWER,
+    );
+
+    expect(published?.chatRecords.byId["archived-chat"].title).toBe("Archived");
+  });
+
+  it("applies nothing once the viewer is no longer the one the read was answered for", () => {
+    const viewer: { current: string | null } = { current: VIEWER };
+    const table = tableFor(viewer);
+    viewer.current = "user-b";
+
+    const published = table.applyLookedUpRows(
+      [record({ ownerUserId: "user-b" })],
+      VIEWER,
+    );
+
+    expect(published).toBeNull();
+  });
+
+  it("skips a row of an identity this table saw deleted", () => {
+    const table = tableFor({ current: VIEWER });
+    table.applyConfirmedMutation({
+      kind: "remove",
+      ownerUserId: VIEWER,
+      originHostId: "host-1",
+      chatId: "chat-1",
+    });
+
+    const published = table.applyLookedUpRows([record({})], VIEWER);
+
+    expect(published).toBeNull();
+  });
+
+  it("skips another host's row of an identity held from one host", () => {
+    const table = tableFor({ current: VIEWER });
+    table.applyRecords([record({ title: "held", revision: 1 })], null);
+
+    const published = table.applyLookedUpRows(
+      [record({ originHostId: "host-2", title: "other host", revision: 5 })],
+      VIEWER,
+    );
+
+    expect(published).toBeNull();
+  });
+
+  it("skips a row older than the held revision even where a list snapshot would replace it, and takes a newer one", () => {
+    const table = tableFor({ current: VIEWER });
+    table.applyRecords(
+      [record({ title: "held", revision: 5, docResident: true })],
+      null,
+    );
+
+    const older = table.applyLookedUpRows(
+      [record({ title: "older", revision: 3, docResident: true })],
+      VIEWER,
+    );
+    const newer = table.applyLookedUpRows(
+      [record({ title: "newer", revision: 6, docResident: true })],
+      VIEWER,
+    );
+
+    expect(older).toBeNull();
+    expect(newer?.chatRecords.byId["chat-1"].title).toBe("newer");
+  });
+
+  it("refuses a chat the stream retracted", () => {
+    const table = tableFor({ current: VIEWER });
+    table.applyDelta({
+      kind: "remove",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      reason: "deleted",
+    });
+
+    const published = table.applyLookedUpRows([record({})], VIEWER);
+
+    expect(published).toBeNull();
+  });
+});

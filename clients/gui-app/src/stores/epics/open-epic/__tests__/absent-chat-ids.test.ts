@@ -176,3 +176,47 @@ describe("a delete this app made and its host confirmed", () => {
     expect(store.getState().confirmedChatDeletions).toEqual([]);
   });
 });
+
+describe("ids a read by id answered as absent", () => {
+  it("are recorded under the generation they were read under, except an id the session holds", () => {
+    const { store } = openSession();
+    store.setState({ chatListCoverage: "unarchived" });
+    store.getState().applyChatRecords([record("held")], null);
+    const generation = store.getState().absentIdsGeneration;
+
+    store.getState().recordAbsentChatIds(["held", "gone"], generation);
+
+    expect([...store.getState().absentIds]).toEqual(["gone"]);
+  });
+
+  it("are dropped when forgetting the absent ids moved the generation past the read", () => {
+    const { store } = openSession();
+    store.setState({ chatListCoverage: "unarchived" });
+    const generation = store.getState().absentIdsGeneration;
+    store.getState().forgetAbsentChatIds();
+
+    store.getState().recordAbsentChatIds(["gone"], generation);
+
+    expect(store.getState().absentIdsGeneration).toBe(generation + 1);
+    expect(store.getState().absentIds.size).toBe(0);
+  });
+});
+
+describe("the sequence of the last snapshot the chat list answered", () => {
+  it("moves with a snapshot, not with an answer that restates nothing, and resets for a new viewer", () => {
+    signIn("user-a");
+    const { store } = openSession();
+
+    store.getState().recordChatPublicationRedirectRevision(null, false, 3, []);
+    expect(store.getState().chatRecordSnapshotSequence).toBe(3);
+
+    store
+      .getState()
+      .recordChatPublicationRedirectRevision(null, false, 4, null);
+    expect(store.getState().chatRecordListAnswerSequence).toBe(4);
+    expect(store.getState().chatRecordSnapshotSequence).toBe(3);
+
+    signIn("user-b");
+    expect(store.getState().chatRecordSnapshotSequence).toBe(0);
+  });
+});

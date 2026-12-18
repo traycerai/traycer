@@ -91,12 +91,22 @@ function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
   // while another tab is in front. A background epic that stopped hearing about
   // its own chats would lose the rows again the moment it was swept.
   const poolChats = useEpicSyncChatRecords(props.epicId);
-  // Beside the list and for the same reason: an archived chat a background
-  // tab shows is read too.
+  return (
+    <>
+      {/* Beside the list and for the same reason: an archived chat a
+          background tab shows is read too. */}
+      <TaskChatLookupEffects tabId={props.tabId} />
+      {props.active ? (
+        <EpicRouteActiveEffects {...props} poolChats={poolChats} />
+      ) : null}
+    </>
+  );
+}
+
+/** Its own component, so the rows it watches re-render nothing else. */
+function TaskChatLookupEffects(props: { readonly tabId: string }) {
   useTaskChatLookups(props.tabId);
-  return props.active ? (
-    <EpicRouteActiveEffects {...props} poolChats={poolChats} />
-  ) : null;
+  return null;
 }
 
 function EpicRouteActiveEffects(

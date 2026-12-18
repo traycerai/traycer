@@ -2,10 +2,10 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { StoreApi } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import type {
+import {
   HostRpcError,
-  RequiredHostMethodVersion,
-  ResponseOfMethod,
+  type RequiredHostMethodVersion,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { jitteredBackoffFor } from "@traycer/protocol/host-transport/backoff";
 import {
@@ -33,27 +33,30 @@ const LOOKUP_FLOOR: RequiredHostMethodVersion = {
   version: { major: 1, minor: CHAT_RECORD_SELECT_LIST_MINOR },
 };
 
-/** How many parent levels a read follows from a row it answered. */
+/**
+ * How many parent levels a read follows from an id asked for on its own: the
+ * id and at most this many parents above it are read.
+ */
 export const CHAT_LOOKUP_PARENT_DEPTH = 8;
 
 const RETRY_INITIAL_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
+const LOOKUP_ATTEMPTS = 3;
 
-const LOOKUP_QUERY_OPTIONS = {
-  // Not again what meets the same answer: a peer without the select, a
-  // request it rejects, and a lasting refusal, which access handling owns.
-  retry: (failureCount: number, error: HostRpcError) =>
-    failureCount < 2 &&
-    !isUnservedMethodCode(error.code) &&
-    error.code !== "DOWNGRADE_UNSUPPORTED" &&
-    error.code !== "E_INVALID_ARGUMENT" &&
-    lastingHostRefusal(error) === null,
-  retryDelay: (attempt: number) =>
-    jitteredBackoffFor(attempt, RETRY_INITIAL_MS, RETRY_MAX_MS, Math.random),
-  staleTime: 0,
-  gcTime: 0,
-  refetchOnWindowFocus: false,
-} as const;
+/**
+ * A failure that asking again under the same session and host would meet
+ * again: a peer without the select, a request it rejects, and a lasting
+ * refusal, which access handling owns.
+ */
+function lastingLookupFailure(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError &&
+    (isUnservedMethodCode(error.code) ||
+      error.code === "DOWNGRADE_UNSUPPORTED" ||
+      error.code === "E_INVALID_ARGUMENT" ||
+      lastingHostRefusal(error) !== null)
+  );
+}
 
 /** What a task's mounted session sends its reads by id with. */
 export interface ChatLookupTransport {
@@ -63,13 +66,25 @@ export interface ChatLookupTransport {
   readonly viewerUserId: string;
 }
 
+/** Whether a read sent through `a` may go on and be taken through `b`. */
+function sameSender(a: ChatLookupTransport, b: ChatLookupTransport): boolean {
+  return (
+    a.client === b.client &&
+    a.queryClient === b.queryClient &&
+    a.servedByCloud === b.servedByCloud &&
+    a.viewerUserId === b.viewerUserId
+  );
+}
+
 /**
  * Why an id is not read again. Each holds while the facts it names stand:
  *  - `row`: a row was answered and is on its way into the record table, until
  *    a later snapshot, which may drop it again;
  *  - `notChat`: the id's visible winner is not a chat, until a row or a stream
  *    change for the id;
- *  - `failed`: its read failed, until the list next answers.
+ *  - `failed`: its read failed, until the list next answers;
+ *  - `refused`: the session's host refused it for good, until the sender, the
+ *    host or its version changes.
  * All end when the viewer or the list's epoch changes.
  */
 type Settlement =
@@ -83,25 +98,37 @@ type Settlement =
       readonly kind: "failed";
       readonly authority: string;
       readonly answerSequence: number;
+    }
+  | {
+      readonly kind: "refused";
+      readonly authority: string;
+      readonly sender: string;
     };
 
 interface SentBatch {
   readonly ids: readonly string[];
-  /** How many parent levels each id is from a read a caller asked for. */
-  readonly depths: ReadonlyMap<string, number>;
+  readonly sender: ChatLookupTransport;
   readonly authority: string;
   readonly absentIdsGeneration: number;
-  readonly viewerUserId: string;
+}
+
+interface InFlightRead {
+  readonly sent: SentBatch;
   readonly queryKey: QueryKey;
 }
 
 interface ChatLookupReader {
   readonly store: StoreApi<OpenEpicState>;
+  /** The sessions attached, the latest last: it sends. */
   readonly transports: ChatLookupTransport[];
-  /** Ids waiting for the next request, with their parent depth. */
-  readonly queued: Map<string, number>;
+  readonly queued: Set<string>;
+  /**
+   * The fewest parent levels any ask put between each id and an id asked for
+   * on its own, so a walk resumed from a row it read keeps counting.
+   */
+  readonly depths: Map<string, number>;
   readonly settled: Map<string, Settlement>;
-  inFlight: SentBatch | null;
+  inFlight: InFlightRead | null;
   pumpScheduled: boolean;
 }
 
@@ -113,7 +140,8 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
   const reader: ChatLookupReader = {
     store,
     transports: [],
-    queued: new Map(),
+    queued: new Set(),
+    depths: new Map(),
     settled: new Map(),
     inFlight: null,
     pumpScheduled: false,
@@ -122,12 +150,45 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
   return reader;
 }
 
+function sendingTransport(
+  reader: ChatLookupReader,
+): ChatLookupTransport | null {
+  return reader.transports.at(-1) ?? null;
+}
+
 /**
  * The viewer and the list's epoch an answer is read under. A re-pointed
  * session is another store, so another reader.
  */
 function authorityOf(state: OpenEpicState): string {
   return `${String(currentViewerGeneration())}:${String(state.absentIdsGeneration)}`;
+}
+
+const identities = new WeakMap<object, number>();
+let nextIdentity = 0;
+
+function identityOf(value: object): number {
+  const held = identities.get(value);
+  if (held !== undefined) return held;
+  nextIdentity += 1;
+  identities.set(value, nextIdentity);
+  return nextIdentity;
+}
+
+/** Who sends the task's reads now, to which host, at which version. */
+function senderKeyOf(reader: ChatLookupReader): string {
+  const transport = sendingTransport(reader);
+  if (transport === null) return "";
+  const readiness = readHostReadiness(transport.client);
+  const version = readHostMethodSchemaVersion(readiness.hostId, METHOD);
+  return JSON.stringify([
+    transport.client === null ? null : identityOf(transport.client),
+    identityOf(transport.queryClient),
+    transport.servedByCloud,
+    transport.viewerUserId,
+    readiness.hostId,
+    version === null ? null : [version.major, version.minor],
+  ]);
 }
 
 /**
@@ -139,22 +200,24 @@ function authorityOf(state: OpenEpicState): string {
 function refsStampOf(refs: ChatRecordRefs, id: string): string {
   const entries = Object.entries(refs.byKey)
     .filter(([, ref]) => ref.chatId === id)
-    .map(
-      ([key, ref]) =>
-        `${key}:${ref.deltaSeq === null ? "s" : String(ref.deltaSeq)}:${ref.pendingMove ? "m" : ""}`,
-    )
-    .sort();
+    .map(([key, ref]) => [key, ref.deltaSeq, ref.pendingMove] as const)
+    // Record keys are unique, so no two entries compare equal.
+    .sort(([a], [b]) => (a < b ? -1 : 1));
   const removedAt = Object.hasOwn(refs.removedAt, id)
-    ? String(refs.removedAt[id])
-    : "";
-  return `${entries.join(",")}|${removedAt}`;
+    ? refs.removedAt[id]
+    : null;
+  return JSON.stringify([entries, removedAt]);
 }
 
 function notChatEvidence(state: OpenEpicState, id: string): string {
-  return `${authorityOf(state)}|${refsStampOf(state.chatRecordRefs, id)}`;
+  return JSON.stringify([
+    authorityOf(state),
+    refsStampOf(state.chatRecordRefs, id),
+  ]);
 }
 
 function settlementHolds(
+  reader: ChatLookupReader,
   settlement: Settlement,
   state: OpenEpicState,
   id: string,
@@ -171,6 +234,11 @@ function settlementHolds(
       return (
         settlement.authority === authorityOf(state) &&
         settlement.answerSequence === state.chatRecordListAnswerSequence
+      );
+    case "refused":
+      return (
+        settlement.authority === authorityOf(state) &&
+        settlement.sender === senderKeyOf(reader)
       );
   }
 }
@@ -192,24 +260,20 @@ function needsLookup(
   if (state.absentIds.has(id)) return false;
   if (Object.hasOwn(state.chatRetractions, id)) return false;
   if (reader.queued.has(id)) return false;
-  if (reader.inFlight?.ids.includes(id) === true) return false;
+  if (reader.inFlight?.sent.ids.includes(id) === true) return false;
   const settlement = reader.settled.get(id);
   if (settlement === undefined) return true;
-  if (settlementHolds(settlement, state, id)) return false;
+  if (settlementHolds(reader, settlement, state, id)) return false;
   reader.settled.delete(id);
   return true;
 }
 
-function servesLookups(readiness: ReactiveHostReadiness): boolean | null {
-  const version = readHostMethodSchemaVersion(readiness.hostId, METHOD);
-  if (version === null) return null;
-  return version.major > 1 || version.minor >= CHAT_RECORD_SELECT_LIST_MINOR;
-}
-
 /**
  * Reads by id each of `ids` the task does not hold and knows nothing final
- * about, so a reader that needs an archived chat gets its row. Under `whole`
- * coverage the list holds every chat of the task, and nothing is read.
+ * about, so a reader that needs an archived chat gets its row, and then the
+ * parents that row names, up to {@link CHAT_LOOKUP_PARENT_DEPTH} levels.
+ * Under `whole` coverage the list holds every chat of the task, and nothing
+ * is read.
  *
  * Ids are read in batches of at most {@link LIST_CHAT_RECORDS_MAX_IDS}, one
  * request at a time per task, from the task's session host, and only while a
@@ -220,20 +284,48 @@ export function ensureChatsHeld(
   store: StoreApi<OpenEpicState>,
   ids: readonly string[],
 ): void {
-  enqueue(readerOf(store), ids, 0);
+  enqueue(
+    readerOf(store),
+    ids.map((id) => [id, 0] as const),
+  );
+}
+
+/**
+ * Reads by id the parent each held chat names that the task does not hold,
+ * as {@link ensureChatsHeld} does. A chat a read by id brought in continues
+ * that read's walk: its parent is one level further from the id first asked
+ * for, and past {@link CHAT_LOOKUP_PARENT_DEPTH} it is not read.
+ */
+export function ensureChatParentsHeld(
+  store: StoreApi<OpenEpicState>,
+  parents: ReadonlyArray<{
+    readonly chatId: string;
+    readonly parentId: string;
+  }>,
+): void {
+  const reader = readerOf(store);
+  enqueue(
+    reader,
+    parents.map(({ chatId, parentId }) => {
+      const below = reader.depths.get(chatId);
+      return [parentId, below === undefined ? 0 : below + 1] as const;
+    }),
+  );
 }
 
 function enqueue(
   reader: ChatLookupReader,
-  ids: readonly string[],
-  depth: number,
+  asks: ReadonlyArray<readonly [string, number]>,
 ): void {
   const state = reader.store.getState();
   if (state.chatListCoverage === "whole") return;
   let added = false;
-  for (const id of ids) {
+  for (const [id, depth] of asks) {
+    if (depth > CHAT_LOOKUP_PARENT_DEPTH) continue;
+    const held = reader.depths.get(id);
+    if (held === undefined || depth < held) reader.depths.set(id, depth);
     if (!needsLookup(reader, state, id)) continue;
-    reader.queued.set(id, depth);
+    reader.queued.add(id);
     added = true;
   }
   if (added) schedulePump(reader);
@@ -249,10 +341,16 @@ function schedulePump(reader: ChatLookupReader): void {
   });
 }
 
+function servesLookups(readiness: ReactiveHostReadiness): boolean | null {
+  const version = readHostMethodSchemaVersion(readiness.hostId, METHOD);
+  if (version === null) return null;
+  return version.major > 1 || version.minor >= CHAT_RECORD_SELECT_LIST_MINOR;
+}
+
 function pump(reader: ChatLookupReader): void {
   if (reader.inFlight !== null || reader.queued.size === 0) return;
-  const transport = reader.transports.at(-1);
-  if (transport === undefined) return;
+  const transport = sendingTransport(reader);
+  if (transport === null) return;
   const state = reader.store.getState();
   if (state.chatListCoverage === "whole") {
     reader.queued.clear();
@@ -272,24 +370,29 @@ function pump(reader: ChatLookupReader): void {
   // it was queued leaves the queue.
   const waiting = [...reader.queued];
   reader.queued.clear();
-  const depths = new Map<string, number>();
-  for (const [id, depth] of waiting) {
+  const ids: string[] = [];
+  for (const id of waiting) {
     if (!needsLookup(reader, state, id)) continue;
-    if (depths.size < LIST_CHAT_RECORDS_MAX_IDS) depths.set(id, depth);
-    else reader.queued.set(id, depth);
+    if (ids.length < LIST_CHAT_RECORDS_MAX_IDS) ids.push(id);
+    else reader.queued.add(id);
   }
-  if (depths.size === 0) return;
-  send(reader, transport, readiness, depths);
+  if (ids.length === 0) return;
+  send(reader, transport, readiness, ids.sort());
 }
 
 function send(
   reader: ChatLookupReader,
   transport: ChatLookupTransport,
   readiness: ReactiveHostReadiness,
-  depths: ReadonlyMap<string, number>,
+  ids: readonly string[],
 ): void {
   const state = reader.store.getState();
-  const ids = [...depths.keys()].sort();
+  const sent: SentBatch = {
+    ids,
+    sender: transport,
+    authority: authorityOf(state),
+    absentIdsGeneration: state.absentIdsGeneration,
+  };
   const options = hostQueryOptions<
     HostRpcRegistry,
     typeof METHOD,
@@ -302,7 +405,32 @@ function send(
         transport.viewerUserId,
         state.ingestFenceIdentity,
       ]),
-      options: LOOKUP_QUERY_OPTIONS,
+      options: {
+        // Each retry leaves only while this read is still the task's and its
+        // sender still sends; a lasting failure is not asked again.
+        retry: (failureCount: number, error: HostRpcError) =>
+          failureCount < LOOKUP_ATTEMPTS - 1 &&
+          isOut(reader, sent) &&
+          stillSending(reader, sent) &&
+          !lastingLookupFailure(error),
+        retryDelay: (attempt: number) =>
+          jitteredBackoffFor(
+            attempt,
+            RETRY_INITIAL_MS,
+            RETRY_MAX_MS,
+            Math.random,
+          ),
+        staleTime: 0,
+        gcTime: 0,
+        refetchOnWindowFocus: false,
+      },
+      // Every attempt, the first and each retry, checks the same before it
+      // leaves.
+      preflight: () => {
+        if (!isOut(reader, sent) || !stillSending(reader, sent)) {
+          throw new Error("The read by id was replaced before it left.");
+        }
+      },
       requiredHostMethodVersion: () => LOOKUP_FLOOR,
       mapResponse: ({ response }) => response,
     },
@@ -312,42 +440,64 @@ function send(
         epicId: state.epicId,
         hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
         knownRevision: null,
-        select: { kind: "ids", ids },
+        select: { kind: "ids", ids: [...ids] },
       },
     },
     { readiness, servedByCloud: transport.servedByCloud },
     transport.queryClient,
   );
-  const sent: SentBatch = {
-    ids,
-    depths,
-    authority: authorityOf(state),
-    absentIdsGeneration: state.absentIdsGeneration,
-    viewerUserId: transport.viewerUserId,
-    queryKey: options.queryKey,
-  };
-  reader.inFlight = sent;
+  reader.inFlight = { sent, queryKey: options.queryKey };
   transport.queryClient.fetchQuery(options).then(
     (response) => {
       settle(reader, sent, response);
     },
-    () => {
-      if (current(reader, sent)) markFailed(reader, sent);
+    (error: unknown) => {
+      if (!taken(reader, sent)) return;
+      markUnanswered(reader, sent, lastingLookupFailure(error));
     },
   );
 }
 
-/** Whether `sent` still belongs to the reader and the facts it left under. */
-function current(reader: ChatLookupReader, sent: SentBatch): boolean {
-  if (reader.inFlight !== sent) return false;
-  reader.inFlight = null;
-  schedulePump(reader);
+function isOut(reader: ChatLookupReader, sent: SentBatch): boolean {
+  return reader.inFlight?.sent === sent;
+}
+
+/**
+ * Whether `sent` may still be sent and taken: under the viewer and epoch it
+ * left under, while the session sending now is the one it left through or
+ * one equivalent to it, as another tab of the task attaches.
+ */
+function stillSending(reader: ChatLookupReader, sent: SentBatch): boolean {
+  const transport = sendingTransport(reader);
   const state = reader.store.getState();
   return (
-    reader.transports.length > 0 &&
+    transport !== null &&
+    sameSender(transport, sent.sender) &&
     state.chatListCoverage !== "whole" &&
     sent.authority === authorityOf(state)
   );
+}
+
+/**
+ * Takes the settled `sent` off the reader. `false` when its answer is not
+ * the task's to apply; a read that was still out then gives its ids back to
+ * the queue, so none a caller asked for while it was out is lost.
+ */
+function taken(reader: ChatLookupReader, sent: SentBatch): boolean {
+  if (!isOut(reader, sent)) return false;
+  reader.inFlight = null;
+  const current = stillSending(reader, sent);
+  if (!current) requeue(reader, sent.ids);
+  schedulePump(reader);
+  return current;
+}
+
+function requeue(reader: ChatLookupReader, ids: readonly string[]): void {
+  const state = reader.store.getState();
+  if (state.chatListCoverage === "whole") return;
+  for (const id of ids) {
+    if (needsLookup(reader, state, id)) reader.queued.add(id);
+  }
 }
 
 function settle(
@@ -355,16 +505,16 @@ function settle(
   sent: SentBatch,
   response: unknown,
 ): void {
-  // An answer under another viewer, epoch or session is dropped whole. Its
-  // ids are read again when a caller next asks for them.
-  if (!current(reader, sent)) return;
+  // An answer under another viewer, epoch, session or sender is dropped
+  // whole, and its ids are asked again.
+  if (!taken(reader, sent)) return;
   const answer = rowsAnswerForIds(sent.ids, response);
   if (answer === null) {
-    markFailed(reader, sent);
+    markUnanswered(reader, sent, false);
     return;
   }
   const state = reader.store.getState();
-  state.applyLookedUpChatRows(answer.chats, sent.viewerUserId);
+  state.applyLookedUpChatRows(answer.chats, sent.sender.viewerUserId);
   for (const row of answer.chats) {
     reader.settled.set(row.chatId, {
       kind: "row",
@@ -380,40 +530,72 @@ function settle(
     });
   }
   // The parents a row names that the task does not hold, until a held row, a
-  // root, an id already answered (a cycle) or one the viewer may not see.
+  // root, an id already answered (a cycle), one the viewer may not see, or
+  // the depth bound.
+  const parents: Array<readonly [string, number]> = [];
   for (const row of answer.chats) {
-    const depth = (sent.depths.get(row.chatId) ?? 0) + 1;
-    if (depth > CHAT_LOOKUP_PARENT_DEPTH) continue;
-    const parents = [row.threadOf ?? null, row.parentChatId].filter(
-      (parent): parent is string =>
+    const depth = (reader.depths.get(row.chatId) ?? 0) + 1;
+    for (const parent of [row.threadOf ?? null, row.parentChatId]) {
+      if (
         parent !== null &&
         !Object.hasOwn(state.artifacts.byId, parent) &&
-        !Object.hasOwn(state.deletedArtifacts.byId, parent),
-    );
-    enqueue(reader, parents, depth);
+        !Object.hasOwn(state.deletedArtifacts.byId, parent)
+      ) {
+        parents.push([parent, depth]);
+      }
+    }
   }
+  enqueue(reader, parents);
 }
 
 /**
- * A failed read, or an answer that is not exactly one verdict per id asked:
- * the ids stay unknown, with no row and no fact. Asked again once the list
- * answers again; never split, and never answered by a read of the whole list.
+ * A read with no verdict for its ids: no row and no fact. A passing failure,
+ * or an answer that is not exactly one verdict per id asked, is asked again
+ * once the list next answers; a lasting one once the sender, the host or its
+ * version changes. Never split, and never answered by a read of the whole
+ * list.
  */
-function markFailed(reader: ChatLookupReader, sent: SentBatch): void {
+function markUnanswered(
+  reader: ChatLookupReader,
+  sent: SentBatch,
+  lasting: boolean,
+): void {
   const state = reader.store.getState();
-  for (const id of sent.ids) {
-    reader.settled.set(id, {
-      kind: "failed",
-      authority: sent.authority,
-      answerSequence: state.chatRecordListAnswerSequence,
+  const settlement: Settlement = lasting
+    ? {
+        kind: "refused",
+        authority: sent.authority,
+        sender: senderKeyOf(reader),
+      }
+    : {
+        kind: "failed",
+        authority: sent.authority,
+        answerSequence: state.chatRecordListAnswerSequence,
+      };
+  for (const id of sent.ids) reader.settled.set(id, settlement);
+}
+
+/**
+ * The read still out, when the session sending now is not one it may go on
+ * through: it is cancelled, and its ids are asked again through the session
+ * sending now, or wait in the queue for the next.
+ */
+function reconcileSender(reader: ChatLookupReader): void {
+  const out = reader.inFlight;
+  if (out !== null && !stillSending(reader, out.sent)) {
+    reader.inFlight = null;
+    void out.sent.sender.queryClient.cancelQueries({
+      queryKey: out.queryKey,
     });
+    requeue(reader, out.sent.ids);
   }
+  schedulePump(reader);
 }
 
 /**
  * Lets the task's reads by id leave through `transport` while it is attached.
- * The latest attached transport sends; when none is left, a read still out is
- * cancelled, and the queue waits for the next.
+ * The latest attached transport sends. A read out through a session that
+ * stops sending is cancelled and asked again through the next.
  */
 export function attachChatLookupTransport(
   store: StoreApi<OpenEpicState>,
@@ -421,22 +603,22 @@ export function attachChatLookupTransport(
 ): () => void {
   const reader = readerOf(store);
   reader.transports.push(transport);
-  schedulePump(reader);
+  reconcileSender(reader);
   return () => {
     const index = reader.transports.indexOf(transport);
     if (index !== -1) reader.transports.splice(index, 1);
-    // A re-render detaches and attaches again in one commit: only a reader
-    // still without a transport after it lets its read go.
+    // A re-render detaches and attaches again in one commit: what sends is
+    // decided once both have run.
     queueMicrotask(() => {
-      const sent = reader.inFlight;
-      if (reader.transports.length > 0 || sent === null) return;
-      reader.inFlight = null;
-      void transport.queryClient.cancelQueries({ queryKey: sent.queryKey });
+      reconcileSender(reader);
     });
   };
 }
 
-/** Asks the task's reader to send what it holds, for a change it cannot see. */
+/**
+ * Asks the task's reader to send what it holds and to re-check the read
+ * still out, for a change it cannot see.
+ */
 export function resumeChatLookups(store: StoreApi<OpenEpicState>): void {
-  schedulePump(readerOf(store));
+  reconcileSender(readerOf(store));
 }
