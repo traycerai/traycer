@@ -55,6 +55,7 @@ import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import type { DeletedArtifactsTileRef } from "@/stores/epics/canvas/types";
 import type { DeletedArtifactsSlice } from "@/stores/epics/open-epic/types";
 import { useIndexDeletionsChanged } from "@/stores/epics/artifact-index/use-index-deletions-changed";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 const DELETED_AT_FORMATTER = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -320,6 +321,7 @@ function DeletedArtifactsTileContent(props: {
   const refreshDeleted = useCallback(() => {
     void refetchDeleted();
   }, [refetchDeleted]);
+  const listPages = useDeletedListPages(props.node.epicId, refreshDeleted);
   const revive = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: epicMutationKeys.reviveDeletedArtifact(),
@@ -372,6 +374,9 @@ function DeletedArtifactsTileContent(props: {
         firstPageFetching={deleted.isFetching}
         canRestore={canRestore}
         onRefresh={refreshDeleted}
+        cursors={listPages.cursors}
+        onLoadMore={listPages.loadMore}
+        onListAgain={listPages.listAgain}
       />
     );
   const selected =
@@ -485,41 +490,31 @@ function sameDeletions(
   );
 }
 
-/** The records list is paged in the order the host supplies. */
-function RecordsDeletedArtifactsTile(props: {
-  readonly epicId: string;
-  readonly firstPage: RecordsDeletedPage;
-  readonly firstPageFailed: boolean;
-  readonly firstPageFetching: boolean;
-  readonly canRestore: boolean;
-  readonly onRefresh: () => void;
-}): ReactNode {
+/**
+ * The Deleted list's later pages, and listing it again from its first page.
+ * Listing again first discards every page of the task's list still in
+ * flight: a first read pending with nothing cached would otherwise be
+ * reused, and its answer, read before the change, shown. Held where the
+ * first page is read, so a change the index lane cues while that read is in
+ * flight lists it again too.
+ */
+function useDeletedListPages(
+  epicId: string,
+  refetchFirst: () => void,
+): {
+  readonly cursors: readonly string[];
+  readonly loadMore: (cursor: string) => void;
+  readonly listAgain: () => void;
+} {
   const client = useTabHostClient();
   const queryClient = useQueryClient();
-  const { hostId: queryHostId } = useReactiveHostReadiness(client);
-  const { onRefresh, epicId } = props;
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const snapshotLoaded = useEpicStore((state) => state.snapshotLoaded);
-  const previousDeletedArtifacts = useRef<DeletedArtifactsSlice | null>(
-    snapshotLoaded ? deletedArtifacts : null,
-  );
-  const [cursors, setCursors] = useState<string[]>([]);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [requested, setRequested] = useState<ReadonlySet<string>>(new Set());
-  const pages = useHostQueries({
-    client,
-    requests: cursors.map((cursor) => ({
-      method: "epic.deletedArtifacts.list" as const,
-      params: { epicId: props.epicId, cursor, limit: 50 },
-    })),
-    cacheKeyIdentity: undefined,
-    options: null,
-  });
+  const { hostId } = useReactiveHostReadiness(client);
+  const [cursors, setCursors] = useState<readonly string[]>([]);
   const listAgain = useCallback((): void => {
+    const method = "epic.deletedArtifacts.list";
     const matchesPage = (query: {
       readonly queryKey: readonly unknown[];
     }): boolean => {
-      const method = "epic.deletedArtifacts.list";
       if (!hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method))
         return false;
       const params = query.queryKey[query.queryKey.indexOf(method) + 1];
@@ -530,10 +525,7 @@ function RecordsDeletedArtifactsTile(props: {
         params.epicId === epicId
       );
     };
-    const queryKey = hostQueryKeys.methodScope(
-      queryHostId,
-      "epic.deletedArtifacts.list",
-    );
+    const queryKey = hostQueryKeys.methodScope(hostId, method);
     void queryClient.cancelQueries({ queryKey, predicate: matchesPage });
     void queryClient.invalidateQueries({
       queryKey,
@@ -541,16 +533,59 @@ function RecordsDeletedArtifactsTile(props: {
       refetchType: "none",
     });
     setCursors([]);
-    onRefresh();
-  }, [onRefresh, epicId, queryClient, queryHostId]);
+    refetchFirst();
+  }, [refetchFirst, epicId, queryClient, hostId]);
+  useIndexDeletionsChanged(listAgain);
+  const loadMore = useCallback((cursor: string): void => {
+    setCursors((prior) =>
+      prior.includes(cursor) ? prior : [...prior, cursor],
+    );
+  }, []);
+  return { cursors, loadMore, listAgain };
+}
+
+/** The records list is paged in the order the host supplies. */
+function RecordsDeletedArtifactsTile(props: {
+  readonly epicId: string;
+  readonly firstPage: RecordsDeletedPage;
+  readonly firstPageFailed: boolean;
+  readonly firstPageFetching: boolean;
+  readonly canRestore: boolean;
+  readonly onRefresh: () => void;
+  readonly cursors: readonly string[];
+  readonly onLoadMore: (cursor: string) => void;
+  readonly onListAgain: () => void;
+}): ReactNode {
+  const client = useTabHostClient();
+  const { hostId: queryHostId } = useReactiveHostReadiness(client);
+  const { onRefresh, onListAgain, epicId } = props;
+  const session = useArtifactIndexSession();
+  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const snapshotLoaded = useEpicStore((state) => state.snapshotLoaded);
+  const previousDeletedArtifacts = useRef<DeletedArtifactsSlice | null>(
+    snapshotLoaded ? deletedArtifacts : null,
+  );
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [requested, setRequested] = useState<ReadonlySet<string>>(new Set());
+  const pages = useHostQueries({
+    client,
+    requests: props.cursors.map((cursor) => ({
+      method: "epic.deletedArtifacts.list" as const,
+      params: { epicId: props.epicId, cursor, limit: 50 },
+    })),
+    cacheKeyIdentity: undefined,
+    options: null,
+  });
+  // Off the lane, the projection's deleted set says the list changed; on
+  // it, the lane's deletions cue does, where the first page is read.
   useEffect(() => {
     if (!snapshotLoaded) return;
     const previous = previousDeletedArtifacts.current;
     previousDeletedArtifacts.current = deletedArtifacts;
+    if (session !== null) return;
     if (previous !== null && sameDeletions(previous, deletedArtifacts)) return;
-    listAgain();
-  }, [deletedArtifacts, snapshotLoaded, listAgain]);
-  useIndexDeletionsChanged(listAgain);
+    onListAgain();
+  }, [deletedArtifacts, snapshotLoaded, session, onListAgain]);
   const restoreMutationKey = [
     ...epicMutationKeys.reviveDeletedArtifact(),
     queryHostId,
@@ -714,11 +749,7 @@ function RecordsDeletedArtifactsTile(props: {
               variant="outline"
               size="sm"
               disabled={loadingNext}
-              onClick={() =>
-                setCursors((prior) =>
-                  prior.includes(nextCursor) ? prior : [...prior, nextCursor],
-                )
-              }
+              onClick={() => props.onLoadMore(nextCursor)}
             >
               {loadingNext ? (
                 <AgentSpinningDots

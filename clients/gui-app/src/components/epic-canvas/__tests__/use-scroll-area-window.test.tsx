@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useScrollAreaWindow } from "../use-scroll-area-window";
 import {
   installResizeObserverDouble,
+  rectAt,
   type ResizeObserverDouble,
 } from "./resize-observer-double";
 
@@ -34,10 +35,6 @@ afterEach(() => {
   observers.restore();
 });
 
-function rect(top: number, height: number): DOMRect {
-  return { top, height, bottom: top + height } as DOMRect;
-}
-
 /** A scroll area holding a content element that holds the list, with stubbed layout. */
 function sceneOf(layout: Layout): Scene {
   const area = document.createElement("div");
@@ -49,8 +46,8 @@ function sceneOf(layout: Layout): Scene {
   Object.defineProperty(area, "clientHeight", {
     get: () => layout.areaHeight,
   });
-  area.getBoundingClientRect = () => rect(layout.areaTop, layout.areaHeight);
-  list.getBoundingClientRect = () => rect(layout.listTop, layout.listHeight);
+  area.getBoundingClientRect = () => rectAt(layout.areaTop, layout.areaHeight);
+  list.getBoundingClientRect = () => rectAt(layout.listTop, layout.listHeight);
   return { area, content, list, layout };
 }
 

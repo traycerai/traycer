@@ -8,8 +8,15 @@ import {
   STATUS_DOT_CLASSES,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { useArtifactDragSource } from "@/components/epic-canvas/dnd/use-artifact-drag-source";
-import { useArtifactIndexViewportRows } from "@/components/epic-canvas/use-artifact-index-viewport";
+import {
+  useArtifactIndexViewportRow,
+  useArtifactIndexViewportRows,
+} from "@/components/epic-canvas/use-artifact-index-viewport";
 import { useScrollAreaWindow } from "@/components/epic-canvas/use-scroll-area-window";
+import {
+  OverlayAnchorHoldContext,
+  useOverlayAnchorHold,
+} from "@/components/ui/overlay-anchor-hold";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -29,7 +36,10 @@ import type {
   ArtifactIndexTreeStart,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { indexArtifactStatus } from "@/stores/epics/artifact-index/pinned-artifact";
-import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
+import {
+  useArtifactIndexTree,
+  type ArtifactIndexTree,
+} from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 interface ArtifactChildIndexProps {
@@ -177,7 +187,7 @@ function IndexedChildIndex(
   );
   const list = useRef<HTMLDivElement>(null);
   const window = useScrollAreaWindow(list, tree.count, BODY_SCROLL_SELECTOR);
-  const { offsets } = useArtifactIndexViewportRows(tree, window);
+  const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
   const toggle = useCallback((row: ChildFolderTreeRow): void => {
     setExpanded((previous) => {
       const next = new Set(previous);
@@ -201,20 +211,58 @@ function IndexedChildIndex(
         {offsets.map((offset) => {
           const row = tree.rowAt(offset);
           return row === null ? null : (
-            <div
+            <IndexedChildViewportRow
               key={row.key}
-              className="absolute inset-x-0 h-8"
-              style={{
-                top: `${offset * ROW_REM}rem`,
-                paddingInlineStart: `${row.depth}rem`,
-              }}
-            >
-              <IndexedChildRow {...props} row={row} onToggle={toggle} />
-            </div>
+              {...props}
+              tree={tree}
+              row={row}
+              offset={offset}
+              pinMount={pinMount}
+              onToggle={toggle}
+            />
           );
         })}
       </div>
     </nav>
+  );
+}
+
+/**
+ * A drawn row, kept drawn while it holds focus or anything holds it through
+ * {@link OverlayAnchorHoldContext}, though it leaves the window.
+ */
+function IndexedChildViewportRow(
+  props: ArtifactChildIndexProps & {
+    readonly session: ArtifactIndexSession;
+    readonly tree: ArtifactIndexTree;
+    readonly row: ArtifactIndexTreeRow;
+    readonly offset: number;
+    readonly pinMount: (rowKey: string) => () => void;
+    readonly onToggle: (row: ChildFolderTreeRow) => void;
+  },
+) {
+  const { row, offset } = props;
+  const { ref, hold, onFocus, onBlur } = useArtifactIndexViewportRow({
+    session: props.session,
+    layout: props.tree.layout,
+    rowKey: row.key,
+    pinMount: props.pinMount,
+  });
+  return (
+    <div
+      ref={ref}
+      onFocus={onFocus}
+      onBlur={onBlur}
+      className="absolute inset-x-0 h-8"
+      style={{
+        top: `${offset * ROW_REM}rem`,
+        paddingInlineStart: `${row.depth}rem`,
+      }}
+    >
+      <OverlayAnchorHoldContext.Provider value={hold}>
+        <IndexedChildRow {...props} />
+      </OverlayAnchorHoldContext.Provider>
+    </div>
   );
 }
 
@@ -302,6 +350,9 @@ function ChildArtifactLink(props: {
       title.length === 0 ? null : { id, type: kind, name: title, hostId },
     enabled: title.length > 0,
   });
+  // dnd-kit reads a drag's data from its mounted source at the drop, so a
+  // dragged row stays drawn for the gesture though it scrolls out of view.
+  useOverlayAnchorHold(isDragging);
 
   const open = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {

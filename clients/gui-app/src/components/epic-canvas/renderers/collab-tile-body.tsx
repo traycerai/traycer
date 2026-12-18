@@ -58,7 +58,6 @@ import {
 } from "@/lib/comments/draft-body-projection";
 import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import {
-  useChildIdsOf,
   useEpicArtifactBodyAvailability,
   useEpicArtifactBodySubscribeAnswered,
   useEpicArtifactBodySyncing,
@@ -637,18 +636,25 @@ function useOwnedDraftForBody(args: {
 }
 
 /**
- * Whether the artifact has children: from its pinned row's count where the
- * task is read through the index lane, with the moves in flight from this
- * device that no answer shows yet; else from the projection.
+ * Whether the artifact has children. Where the task is read through the
+ * index lane: while its pinned row counts any, or a move into it from this
+ * device is in flight. A move out never empties it before an answer does:
+ * the row counts a folder once, however many of its artifacts move. Else
+ * from the projection.
  */
 function useArtifactHasChildren(artifactId: string): boolean {
   const view = useArtifactPin(artifactId, "row");
-  const projected = useChildIdsOf(artifactId).length > 0;
-  const movedIn = useEpicStore(
-    (state) => state.indexWrites.childDeltas.get(artifactId) ?? 0,
-  );
-  if (view === null) return projected;
-  return view.state === "live" && view.row.childCount + movedIn > 0;
+  return useEpicStore((state) => {
+    if (view === null) {
+      return (
+        Object.hasOwn(state.tree.childrenByParent, artifactId) &&
+        state.tree.childrenByParent[artifactId].length > 0
+      );
+    }
+    if (view.state !== "live") return false;
+    const movedIn = state.indexWrites.childDeltas.get(artifactId) ?? 0;
+    return view.row.childCount > 0 || movedIn > 0;
+  });
 }
 
 /**

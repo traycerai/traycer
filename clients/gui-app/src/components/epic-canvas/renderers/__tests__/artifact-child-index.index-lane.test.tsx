@@ -18,6 +18,14 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { useDroppable } from "@dnd-kit/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EpicIndexSort } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -25,9 +33,19 @@ import {
   levelKey,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import {
+  getArtifactTabGroupBodyDropId,
+  type EpicCanvasDropTargetData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { ArtifactChildIndex } from "@/components/epic-canvas/renderers/artifact-child-index";
-import { installResizeObserverDouble } from "@/components/epic-canvas/__tests__/resize-observer-double";
-import type { ResizeObserverDouble } from "@/components/epic-canvas/__tests__/resize-observer-double";
+import {
+  installResizeObserverDouble,
+  rectAt,
+  type ResizeObserverDouble,
+} from "@/components/epic-canvas/__tests__/resize-observer-double";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
@@ -38,9 +56,16 @@ import {
   type LaneSeam,
 } from "@/stores/epics/open-epic/__tests__/lane-seam-rig";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 
 const navigation = vi.hoisted(() => ({
-  openTile: vi.fn((_intent: unknown, _provenance: unknown): null => null),
+  openTile: vi.fn(
+    (
+      _intent: TileOpenIntent,
+      _provenance: NestedFocusProvenance,
+    ): NestedFocusTarget | null => null,
+  ),
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -69,21 +94,6 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   };
 });
 
-// The row buttons are draggable through the real source; the double marks the
-// ones it was given, so a button without the mark was never made draggable.
-vi.mock("@dnd-kit/core", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@dnd-kit/core")>();
-  return {
-    ...actual,
-    useDraggable: () => ({
-      attributes: { "data-dnd-attached": "true" },
-      listeners: {},
-      setNodeRef: () => undefined,
-      isDragging: false,
-    }),
-  };
-});
-
 const PARENT = "parent";
 const EPIC_ID = "epic-lane-writes";
 const UPDATED_DESC: EpicIndexSort = { field: "updated", direction: "desc" };
@@ -91,10 +101,30 @@ const ROW_PX = 32;
 
 const seams: LaneSeam[] = [];
 let observers: ResizeObserverDouble;
+/** The canvas tab and pane the index is drawn in and a drop opens a tile in. */
+const canvas = { tabId: "", paneId: "" };
 
 beforeEach(() => {
   observers = installResizeObserverDouble();
   navigation.openTile.mockClear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  const store = useEpicCanvasStore.getState();
+  canvas.tabId = store.openEpicTab(EPIC_ID, "Task");
+  store.openTileInTab(canvas.tabId, {
+    id: "anchor",
+    instanceId: "instance-anchor",
+    type: "spec",
+    name: "anchor",
+    hostId: "host-1",
+  });
+  const pane = collectPanes(
+    useEpicCanvasStore.getState().canvasByTabId[canvas.tabId]?.root ??
+      (() => {
+        throw new Error("no canvas");
+      })(),
+  ).at(0);
+  if (pane === undefined) throw new Error("no pane");
+  canvas.paneId = pane.id;
 });
 
 afterEach(() => {
@@ -123,23 +153,53 @@ async function eventually(seam: LaneSeam, check: () => void): Promise<void> {
   });
 }
 
-function mountIndex(seam: LaneSeam) {
-  return render(
-    <ArtifactIndexSessionContext.Provider value={seam.records.session}>
-      <EpicSessionContext.Provider value={seam.handle}>
-        <div data-artifact-body-scroll="" data-testid="area">
-          <div data-testid="content">
-            <ArtifactChildIndex
-              epicId={EPIC_ID}
-              parentId={PARENT}
-              viewTabId="tab-1"
-              hostId="host-1"
-            />
-          </div>
-        </div>
-      </EpicSessionContext.Provider>
-    </ArtifactIndexSessionContext.Provider>,
-  );
+const DROP_TARGET = "drop-target";
+
+/** The pane's body, where a dropped artifact opens as a tile. */
+function CanvasTarget() {
+  const data: EpicCanvasDropTargetData = {
+    kind: "artifact-tab-group-body",
+    viewTabId: canvas.tabId,
+    groupId: canvas.paneId,
+    tabCount: 1,
+  };
+  const { setNodeRef } = useDroppable({
+    id: getArtifactTabGroupBodyDropId(canvas.paneId),
+    data,
+  });
+  return <div ref={setNodeRef} data-testid={DROP_TARGET} />;
+}
+
+/** The index under the real drag provider, beside the canvas pane's body. */
+async function mountIndex(seam: LaneSeam): Promise<void> {
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => (
+        <ArtifactIndexSessionContext.Provider value={seam.records.session}>
+          <EpicSessionContext.Provider value={seam.handle}>
+            <QueryClientProvider client={new QueryClient()}>
+              <RootDndProvider>
+                <div data-artifact-body-scroll="" data-testid="area">
+                  <div data-testid="content">
+                    <ArtifactChildIndex
+                      epicId={EPIC_ID}
+                      parentId={PARENT}
+                      viewTabId={canvas.tabId}
+                      hostId="host-1"
+                    />
+                  </div>
+                </div>
+                <CanvasTarget />
+              </RootDndProvider>
+            </QueryClientProvider>
+          </EpicSessionContext.Provider>
+        </ArtifactIndexSessionContext.Provider>
+      ),
+    }).addChildren([]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />);
+  await screen.findByTestId("area");
 }
 
 /** The levels the lane has been asked to watch, by canonical key, with their ranges. */
@@ -212,10 +272,6 @@ interface Layout {
   listHeight: number;
 }
 
-function rect(top: number, height: number): DOMRect {
-  return { top, height, bottom: top + height } as DOMRect;
-}
-
 /** Gives the mounted scroll area and list the layout jsdom lacks, and has the area measured. */
 function layOut(layout: Layout): {
   readonly area: HTMLElement;
@@ -230,8 +286,8 @@ function layOut(layout: Layout): {
     configurable: true,
     get: () => layout.areaHeight,
   });
-  area.getBoundingClientRect = () => rect(layout.areaTop, layout.areaHeight);
-  list.getBoundingClientRect = () => rect(layout.listTop, layout.listHeight);
+  area.getBoundingClientRect = () => rectAt(layout.areaTop, layout.areaHeight);
+  list.getBoundingClientRect = () => rectAt(layout.listTop, layout.listHeight);
   return {
     area,
     content,
@@ -253,7 +309,7 @@ describe("the child index on the index lane: folders", () => {
   async function openNested(): Promise<LaneSeam> {
     const seam = await openTask(NESTED);
     seam.records.pin(PARENT);
-    mountIndex(seam);
+    await mountIndex(seam);
     await eventually(seam, () =>
       expect(
         screen.getByTestId("artifact-child-index-folder-docs"),
@@ -300,15 +356,16 @@ describe("the child index on the index lane: folders", () => {
 
     fireEvent.click(screen.getByTestId("artifact-child-index-row-x"));
     expect(navigation.openTile).toHaveBeenCalledTimes(1);
-    const intent = navigation.openTile.mock.calls[0]?.[0] as TileOpenIntent;
-    expect(intent.node.id).toBe("x");
+    expect(navigation.openTile.mock.lastCall?.[0].node.id).toBe("x");
+    expect(navigation.openTile.mock.lastCall?.[1]).toBe("user");
 
     // A folder only toggles: clicking one opens nothing and it is no drag source.
     fireEvent.click(deep);
     fireEvent.click(docs);
     expect(navigation.openTile).toHaveBeenCalledTimes(1);
-    expect(docs.hasAttribute("data-dnd-attached")).toBe(false);
-    expect(deep.hasAttribute("data-dnd-attached")).toBe(false);
+    expect(docs.hasAttribute("aria-roledescription")).toBe(false);
+    expect(deep.hasAttribute("aria-roledescription")).toBe(false);
+    expect(row?.hasAttribute("aria-roledescription")).toBe(true);
   });
 
   it("releases the level of a folder, and of the folders inside it, when it collapses, and every level it held when it unmounts", async () => {
@@ -353,7 +410,7 @@ describe("the child index on the index lane: a long level", () => {
       sort: UPDATED_DESC,
     });
     sidebar.setWindow(SIDEBAR_WINDOW);
-    mountIndex(seam);
+    await mountIndex(seam);
     await eventually(seam, () =>
       expect(screen.getByTestId("artifact-child-index")).toBeTruthy(),
     );
@@ -373,17 +430,17 @@ describe("the child index on the index lane: a long level", () => {
     });
     // Offset 610 of 1000, newest first: the artifact updated at 1000 - 610.
     await eventually(seam, () => expect(rowOf("c-0389")).not.toBeNull());
-    fireEvent.click(rowOf("c-0389") ?? document.body);
+    fireEvent.click(screen.getByTestId("artifact-child-index-row-c-0389"));
     expect(navigation.openTile).toHaveBeenCalledTimes(1);
-    const intent = navigation.openTile.mock.calls[0]?.[0] as TileOpenIntent;
-    expect(intent.node.id).toBe("c-0389");
+    expect(navigation.openTile.mock.lastCall?.[0].node.id).toBe("c-0389");
+    expect(navigation.openTile.mock.lastCall?.[1]).toBe("user");
     sidebar.release();
   });
 
   it("shows a row not read yet as loading, not as an empty index, until the lane answers it", async () => {
     const seam = await openTask(parentWithChildren(1000));
     seam.records.pin(PARENT);
-    mountIndex(seam);
+    await mountIndex(seam);
     await eventually(seam, () =>
       expect(screen.getByTestId("artifact-child-index")).toBeTruthy(),
     );
@@ -414,7 +471,7 @@ describe("the child index on the index lane: the body's content changes under it
   it("measures again when only the content the area scrolls resizes, with no scroll and no resize of the area or the list", async () => {
     const seam = await openTask(parentWithChildren(20));
     seam.records.pin(PARENT);
-    mountIndex(seam);
+    await mountIndex(seam);
     await eventually(seam, () =>
       expect(screen.getByTestId("artifact-child-index")).toBeTruthy(),
     );
@@ -444,7 +501,7 @@ describe("the child index on the index lane: gaps and empties", () => {
     const seam = await openTask(parentWithChildren(2));
     seam.records.pin(PARENT);
     seam.records.lane.mode = "queued";
-    mountIndex(seam);
+    await mountIndex(seam);
     settle(seam);
 
     expect(screen.getByTestId("artifact-child-index")).toBeTruthy();
@@ -461,7 +518,7 @@ describe("the child index on the index lane: gaps and empties", () => {
     const seam = await openTask([entryOf(PARENT, { kind: "spec" })]);
     seam.records.pin(PARENT);
 
-    mountIndex(seam);
+    await mountIndex(seam);
     await eventually(seam, () =>
       expect(seam.records.session.store.getState().pins[PARENT]).toBeDefined(),
     );
@@ -476,7 +533,7 @@ describe("the child index on the index lane: order and writes in flight", () => 
     useLeftPanelStore.getState().setArtifactSortField(EPIC_ID, "name");
     const seam = await openTask(parentWithChildren(3));
     seam.records.pin(PARENT);
-    mountIndex(seam);
+    await mountIndex(seam);
     await eventually(seam, () => expect(drawnRows()).toHaveLength(3));
 
     const watched = [
@@ -500,7 +557,7 @@ describe("the child index on the index lane: order and writes in flight", () => 
     ]);
     seam.records.pin(PARENT);
     seam.records.pin("moved");
-    mountIndex(seam);
+    await mountIndex(seam);
     await eventually(seam, () =>
       expect(seam.records.session.store.getState().pins[PARENT]).toBeDefined(),
     );
@@ -523,5 +580,103 @@ describe("the child index on the index lane: order and writes in flight", () => 
     } finally {
       seam.releaseEvidence();
     }
+  });
+});
+
+describe("the child index on the index lane: focus", () => {
+  it("keeps a focused row drawn, and focused, once it leaves the window, and lets it go when it loses focus", async () => {
+    const seam = await openTask(parentWithChildren(1000));
+    seam.records.pin(PARENT);
+    await mountIndex(seam);
+    await eventually(seam, () => expect(rowOf("c-0999")).not.toBeNull());
+    const layout = {
+      areaTop: 0,
+      areaHeight: 10 * ROW_PX,
+      listTop: 0,
+      listHeight: 1000 * ROW_PX,
+    };
+    const { measure } = layOut(layout);
+    const focused = rowOf("c-0999");
+    if (focused === null) throw new Error("the first row is not drawn");
+    act(() => focused.focus());
+    expect(document.activeElement).toBe(focused);
+
+    layout.listTop = -600 * ROW_PX;
+    measure();
+    await eventually(seam, () =>
+      expect(covers(demand(seam).get(PARENT_LEVEL), 592, 618)).toBe(true),
+    );
+
+    expect(rowOf("c-0999")).toBe(focused);
+    expect(document.activeElement).toBe(focused);
+
+    act(() => focused.blur());
+    layout.listTop = -601 * ROW_PX;
+    measure();
+    await eventually(seam, () => expect(rowOf("c-0999")).toBeNull());
+  });
+});
+
+describe("the child index on the index lane: a drag through a real gesture", () => {
+  function pointer(
+    row: HTMLElement,
+    type: "pointerDown" | "pointerMove" | "pointerUp",
+    x: number,
+  ): void {
+    act(() => {
+      fireEvent[type](row, {
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        clientX: x,
+        clientY: 10,
+      });
+    });
+  }
+
+  it("keeps the dragged row drawn after it scrolls out of the window, and the real provider opens that child in the pane on the drop", async () => {
+    const seam = await openTask(parentWithChildren(1000));
+    seam.records.pin(PARENT);
+    await mountIndex(seam);
+    await eventually(seam, () => expect(rowOf("c-0999")).not.toBeNull());
+    const layout = {
+      areaTop: 0,
+      areaHeight: 10 * ROW_PX,
+      listTop: 0,
+      listHeight: 1000 * ROW_PX,
+    };
+    const { measure } = layOut(layout);
+    vi.spyOn(
+      screen.getByTestId(DROP_TARGET),
+      "getBoundingClientRect",
+    ).mockReturnValue({
+      ...rectAt(0, 50),
+      x: 200,
+      left: 200,
+      right: 400,
+      width: 200,
+    });
+    const row = rowOf("c-0999");
+    if (row === null) throw new Error("the first row is not drawn");
+    const opened = (): string[] =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[canvas.tabId]
+          ?.tilesByInstanceId ?? {},
+      ).flatMap((ref) => (ref === undefined ? [] : [ref.id]));
+    expect(opened()).toEqual(["anchor"]);
+
+    pointer(row, "pointerDown", 10);
+    pointer(row, "pointerMove", 30);
+    layout.listTop = -600 * ROW_PX;
+    measure();
+    await eventually(seam, () =>
+      expect(covers(demand(seam).get(PARENT_LEVEL), 592, 618)).toBe(true),
+    );
+    expect(rowOf("c-0999")).toBe(row);
+
+    pointer(row, "pointerMove", 300);
+    pointer(row, "pointerUp", 300);
+
+    expect(opened()).toEqual(["anchor", "c-0999"]);
   });
 });

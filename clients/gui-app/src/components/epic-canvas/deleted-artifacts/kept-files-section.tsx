@@ -31,6 +31,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useIndexDeletionsChanged } from "@/stores/epics/artifact-index/use-index-deletions-changed";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 
 /** The same page size the tile asks of the Deleted list. */
@@ -130,14 +131,22 @@ function useKeptFilePages(epicId: string) {
     cacheKeyIdentity: undefined,
     options: null,
   });
+  // A read still in flight is discarded first: one pending with nothing
+  // cached would otherwise be reused, and its answer, read before the
+  // change, shown.
   const relist = useCallback((): void => {
     setCursors([]);
-    void queryClient.invalidateQueries({
-      queryKey: hostQueryKeys.methodScope(hostId, "epic.keptFiles.list"),
-    });
+    const queryKey = hostQueryKeys.methodScope(hostId, "epic.keptFiles.list");
+    void queryClient.cancelQueries({ queryKey });
+    void queryClient.invalidateQueries({ queryKey });
   }, [queryClient, hostId]);
-  // A deletion is what keeps files: list again whenever the deleted set changes.
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  // A deletion is what keeps files: list again whenever the deleted set
+  // changes, as the projection says it off the lane and the lane's deletions
+  // cue says it on it. The projection is not read on the lane.
+  const session = useArtifactIndexSession();
+  const deletedArtifacts = useEpicStore((state) =>
+    session === null ? state.deletedArtifacts : null,
+  );
   const seenDeletions = useRef(deletedArtifacts);
   useEffect(() => {
     if (seenDeletions.current === deletedArtifacts) return;

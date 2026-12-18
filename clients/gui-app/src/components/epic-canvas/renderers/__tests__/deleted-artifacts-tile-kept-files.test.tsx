@@ -50,6 +50,8 @@ type HostState = {
   kept: KeptCall[];
   /** The deleted list's answer. */
   deletedSource: "records" | "legacy";
+  /** While set, a kept-file list read is answered once it settles; the answer is the one read when it was sent. */
+  holdList: Promise<void> | null;
 };
 
 const state = vi.hoisted((): HostState => ({
@@ -60,6 +62,7 @@ const state = vi.hoisted((): HostState => ({
   remove: null,
   kept: [],
   deletedSource: "records",
+  holdList: null,
 }));
 
 const hostClient = vi.hoisted(() => {
@@ -71,8 +74,10 @@ const hostClient = vi.hoisted(() => {
       state.kept.push({ method, params });
       const keptId = params.keptId ?? "";
       const cursor = params.cursor ?? null;
-      if (method === "epic.keptFiles.list")
-        return Promise.resolve(state.lists.get(cursor));
+      if (method === "epic.keptFiles.list") {
+        const sentWith = state.lists.get(cursor);
+        return (state.holdList ?? Promise.resolve()).then(() => sentWith);
+      }
       if (method === "epic.keptFiles.read")
         return Promise.resolve(state.reads.get(keptId));
       if (method === "epic.keptFiles.restore")
@@ -183,6 +188,7 @@ beforeEach(() => {
   state.remove = null;
   state.kept = [];
   state.deletedSource = "records";
+  state.holdList = null;
   queryClient = createAppQueryClient();
   resetNegotiatedManifests();
   recordNegotiatedHostManifest("host-a", {
@@ -664,5 +670,57 @@ describe("the Kept files section of the Deleted tile", () => {
 
     act(() => lane.touchDeletions());
     await waitFor(() => expect(listCursors()).toEqual([null, null, null]));
+  });
+
+  it("shows only the read made after a cue that came before the first list answered: the first read's answer is never shown", async () => {
+    const { lane, session } = await connectedIndexSession(EPIC_ID);
+    indexSession = session;
+    indexSessions.push(session);
+    state.lists.set(null, listed([NOTES], null, null));
+    const release = Promise.withResolvers<void>();
+    state.holdList = release.promise;
+    await renderTile();
+    await waitFor(() => expect(listCursors()).toEqual([null]));
+
+    state.holdList = null;
+    state.lists.set(null, listed([PLAN], null, null));
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(listCursors()).toEqual([null, null]));
+    await waitFor(() =>
+      expect(
+        openCopyLabels(screen.getByRole("region", { name: "Kept files" })),
+      ).toEqual(["Open copy of Plan.md"]),
+    );
+
+    release.resolve();
+    await act(async () => {
+      await handle?.flush();
+    });
+    expect(
+      openCopyLabels(screen.getByRole("region", { name: "Kept files" })),
+    ).toEqual(["Open copy of Plan.md"]);
+    expect(listCursors()).toEqual([null, null]);
+  });
+
+  it("does not list kept files again when the projection's deleted set changes while the task is read through the lane", async () => {
+    const { session } = await connectedIndexSession(EPIC_ID);
+    indexSession = session;
+    indexSessions.push(session);
+    state.lists.set(null, listed([NOTES], null, null));
+    await renderTile();
+    await findRegion();
+    expect(listCursors()).toEqual([null]);
+
+    state.lists.set(null, listed([NOTES, PLAN], null, null));
+    if (deliverDeletion === null) throw new Error("the tile is not rendered");
+    await deliverDeletion();
+    await act(async () => {
+      await handle?.flush();
+    });
+
+    expect(listCursors()).toEqual([null]);
+    expect(
+      openCopyLabels(screen.getByRole("region", { name: "Kept files" })),
+    ).toEqual(["Open copy of Notes.md"]);
   });
 });

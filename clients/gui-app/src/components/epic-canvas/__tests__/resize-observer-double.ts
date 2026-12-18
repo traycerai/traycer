@@ -9,27 +9,48 @@ export interface ResizeObserverDouble {
   restore(): void;
 }
 
+/** The rectangle an element at `top`, `height` tall, reports; width and left are 0. */
+export function rectAt(top: number, height: number): DOMRect {
+  return {
+    x: 0,
+    y: top,
+    width: 0,
+    height,
+    top,
+    right: 0,
+    bottom: top + height,
+    left: 0,
+    toJSON: () => ({}),
+  };
+}
+
+function entryFor(target: Element): ResizeObserverEntry {
+  const size: ResizeObserverSize = { inlineSize: 0, blockSize: 0 };
+  return {
+    target,
+    contentRect: rectAt(0, 0),
+    borderBoxSize: [size],
+    contentBoxSize: [size],
+    devicePixelContentBoxSize: [size],
+  };
+}
+
 export function installResizeObserverDouble(): ResizeObserverDouble {
-  interface Live {
-    readonly callback: ResizeObserverCallback;
-    readonly watched: Element[];
-  }
-  const live = new Set<Live>();
-  class DoubleObserver {
-    private readonly self: Live;
-    constructor(callback: ResizeObserverCallback) {
-      this.self = { callback, watched: [] };
-      live.add(this.self);
+  const live = new Set<DoubleObserver>();
+  class DoubleObserver implements ResizeObserver {
+    readonly watched: Element[] = [];
+    constructor(readonly callback: ResizeObserverCallback) {
+      live.add(this);
     }
     observe(element: Element): void {
-      this.self.watched.push(element);
+      this.watched.push(element);
     }
     unobserve(element: Element): void {
-      const index = this.self.watched.indexOf(element);
-      if (index >= 0) this.self.watched.splice(index, 1);
+      const index = this.watched.indexOf(element);
+      if (index >= 0) this.watched.splice(index, 1);
     }
     disconnect(): void {
-      live.delete(this.self);
+      live.delete(this);
     }
   }
   vi.stubGlobal("ResizeObserver", DoubleObserver);
@@ -38,8 +59,7 @@ export function installResizeObserverDouble(): ResizeObserverDouble {
     fire: (element) => {
       for (const observer of live) {
         if (!observer.watched.includes(element)) continue;
-        const entry: Pick<ResizeObserverEntry, "target"> = { target: element };
-        observer.callback([entry as ResizeObserverEntry], observer as never);
+        observer.callback([entryFor(element)], observer);
       }
     },
     restore: () => {

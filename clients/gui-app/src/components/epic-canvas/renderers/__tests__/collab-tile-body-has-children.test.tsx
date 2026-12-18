@@ -297,6 +297,56 @@ describe("the tile body's empty-body placeholder on a task read through the inde
   });
 });
 
+describe("the tile body's empty-body placeholder when an artifact moves out of a folder on the lane", () => {
+  it("stays empty while a move out of the folder is in flight, the pinned row still counting the folder once", async () => {
+    const seam = await openLaneSeam([
+      entryOf(PARENT, { kind: "spec" }),
+      entryOf("a", {
+        kind: "spec",
+        parentId: PARENT,
+        relativePath: "docs/a.md",
+      }),
+      entryOf("b", {
+        kind: "spec",
+        parentId: PARENT,
+        relativePath: "docs/b.md",
+      }),
+      entryOf("elsewhere", { kind: "spec" }),
+    ]);
+    seams.push(seam);
+    seam.records.pin("a");
+    seam.records.pin("elsewhere");
+    mountTile(seam, true);
+    await pinLive(seam);
+    const before = readArtifactPin(seam.records.session, PARENT, "row");
+    expect(before.state === "live" && before.row.childCount).toBe(1);
+    expect(placeholder()).toBe("");
+
+    // No answer carries the move, so only the overlay shows it.
+    seam.holdEvidence();
+    try {
+      await act(async () => {
+        await seam.handle.store.getState().enqueueWriteCommand({
+          kind: "reparent-artifact",
+          artifactId: "a",
+          parentId: "elsewhere",
+        });
+      });
+
+      await waitFor(() =>
+        expect(
+          seam.handle.store.getState().indexWrites.childDeltas.get(PARENT),
+        ).toBe(-1),
+      );
+      expect(placeholder()).toBe("");
+      const after = readArtifactPin(seam.records.session, PARENT, "row");
+      expect(after.state === "live" && after.row.childCount).toBe(1);
+    } finally {
+      seam.releaseEvidence();
+    }
+  });
+});
+
 describe("the tile body's empty-body placeholder off the lane", () => {
   it("is empty when the projection lists children", async () => {
     const seam = await openTask(0);

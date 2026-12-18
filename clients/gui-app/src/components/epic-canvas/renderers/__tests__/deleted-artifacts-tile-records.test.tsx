@@ -57,6 +57,8 @@ const state = vi.hoisted(() => ({
   failingCursors: new Set<string | null>(),
   holdPage: null as Promise<void> | null,
   holdFirstPage: null as Promise<void> | null,
+  /** While set, a list read answers with the pages as they stand when it is sent, not when it is released. */
+  answerAtCall: false,
   revives: [] as unknown[],
   /** Every method the tile sent the host, in order. */
   methods: [] as string[],
@@ -88,14 +90,20 @@ const hostClient = vi.hoisted(() => {
       state.listCursors.push(cursor);
       if (state.failingCursors.has(cursor))
         return Promise.reject(listFailure());
+      const sentWith = state.answerAtCall
+        ? { source: "records", ...state.pages.get(cursor) }
+        : null;
       return (
         cursor === null
           ? (state.holdFirstPage ?? Promise.resolve())
           : (state.holdPage ?? Promise.resolve())
-      ).then(() => ({
-        source: "records",
-        ...state.pages.get(cursor),
-      }));
+      ).then(
+        () =>
+          sentWith ?? {
+            source: "records",
+            ...state.pages.get(cursor),
+          },
+      );
     }
     if (method === "epic.deletedArtifacts.read") {
       state.previewReads.push(params);
@@ -171,6 +179,8 @@ type OpenTask = {
   readonly replaced: () => Promise<void>;
   /** A commit that changes only the task's title. */
   readonly retitled: (title: string) => Promise<void>;
+  /** The task's first snapshot, when the case opened it without one. */
+  readonly loadSnapshot: () => Promise<void>;
 };
 
 /**
@@ -230,9 +240,10 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
     rig.deliverStateDelta(`epoch-${String(epoch)}`, seq, changes);
   };
   rig.openLaneSockets();
-  await deliver(() => snapshot("cold"));
+  if (!deferSnapshot) await deliver(() => snapshot("cold"));
   return {
     handle: rig.handle,
+    loadSnapshot: () => deliver(() => snapshot("cold")),
     deleted: (gone) =>
       deliver(() => {
         tombstones.set(gone.artifactId, gone);
@@ -262,6 +273,8 @@ let queryClient = createAppQueryClient();
 let task: OpenTask;
 /** The task's index session while it is read through the lane; `null` reads the projection. */
 let indexSession: ArtifactIndexSession | null = null;
+/** Whether the next task opens before its first snapshot arrives. */
+let deferSnapshot = false;
 const indexSessions: ArtifactIndexSession[] = [];
 
 beforeEach(() => {
@@ -272,6 +285,7 @@ beforeEach(() => {
   state.failingCursors = new Set();
   state.holdPage = null;
   state.holdFirstPage = null;
+  state.answerAtCall = false;
   state.revives = [];
   state.methods = [];
   state.previews = new Map();
@@ -296,6 +310,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   indexSession = null;
+  deferSnapshot = false;
   for (const session of indexSessions.splice(0)) session.dispose();
   task.handle.dispose();
   queryClient.clear();
@@ -1034,5 +1049,44 @@ describe("the Deleted tile on a task whose deletions the index lane reports", ()
     );
     await idle();
     expect(state.listCursors).toEqual([null, null]);
+  });
+
+  it("shows only the read made after a cue that came before the first page answered: the first read's answer is never shown", async () => {
+    const { lane } = await openOnLane();
+    const stale = entry("Stale", 1, "spec");
+    const fresh = entry("Fresh", 2, "spec");
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [stale], nextCursor: null });
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    await renderTile([]);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    state.holdFirstPage = null;
+    state.pages.set(null, { entries: [fresh], nextCursor: null });
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(state.listCursors).toEqual([null, null]));
+    await find("Fresh");
+
+    release.resolve();
+    await idle();
+    expect(listedTitles()).toEqual(["Fresh"]);
+    expect(state.listCursors).toEqual([null, null]);
+  });
+
+  it("lists nothing again when the projection's snapshot first loads", async () => {
+    await openOnLane();
+    deferSnapshot = true;
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    await renderTile([]);
+    await find("Plan");
+    expect(state.listCursors).toEqual([null]);
+
+    await task.loadSnapshot();
+    await idle();
+
+    expect(state.listCursors).toEqual([null]);
+    expect(listedTitles()).toEqual(["Plan"]);
   });
 });
