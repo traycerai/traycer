@@ -1,4 +1,5 @@
 import { taskKindFactsSchema } from "./task-kind";
+import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
@@ -3728,3 +3729,271 @@ export const createChatResponseSchemaV18 = lazySchema(() =>
   }),
 );
 export type CreateChatResponseV18 = z.infer<typeof createChatResponseSchemaV18>;
+export const epicCreateIntentRetryReasonSchema = lazySchema(() =>
+  z.enum([
+    "service-unavailable",
+    "transport",
+    "server",
+    "unexpected-response",
+    "not-found-or-not-permitted",
+    "permission-pending",
+  ]),
+);
+export type EpicCreateIntentRetryReason = z.infer<
+  typeof epicCreateIntentRetryReasonSchema
+>;
+
+export const epicCreateIntentRetrySchema = lazySchema(() =>
+  z.object({
+    reason: epicCreateIntentRetryReasonSchema,
+    message: z.string().min(1),
+  }),
+);
+export type EpicCreateIntentRetry = z.infer<typeof epicCreateIntentRetrySchema>;
+
+/**
+ * Opening draft payload carried on terminal non-delivered outcomes so the
+ * submitting caller can restore its opening intact without a task or chat.
+ * Null for agent-authored openings. The task, chat and message IDs live on the
+ * enclosing {@link EpicCreateIntentSummary}.
+ */
+export const epicCreateIntentDraftRecoverySchema = lazySchema(() =>
+  z.object({
+    content: getRecordSchema(commonRecordRegistry, "json-content", "latest"),
+    browserAnnotations: z.array(browserAnnotationRecordSchema),
+    settings: chatRunSettingsSchema,
+    accountContext: accountContextSchema,
+    worktreeIntent: worktreeIntentSchema.nullable(),
+    workspaces: z.array(createEpicWorkspaceIdentifierSchema),
+    repoIdentifiers: z.array(taskRepoIdentifierSchema),
+    owner: epicCreateOwnerSchema.nullable(),
+    missingHashes: z.array(z.string()),
+  }),
+);
+export type EpicCreateIntentDraftRecovery = z.infer<
+  typeof epicCreateIntentDraftRecoverySchema
+>;
+
+export const epicCreateIntentBackendKindSchema = lazySchema(() =>
+  z.enum(["records", "legacy-team", "legacy-local"]),
+);
+export type EpicCreateIntentBackendKind = z.infer<
+  typeof epicCreateIntentBackendKindSchema
+>;
+
+export const epicCreateTaskRefusedCodeSchema = lazySchema(() =>
+  z.enum([
+    "denied",
+    "conflict",
+    "local-store-unavailable",
+    "worktree-create-failed",
+    "invalid-argument",
+  ]),
+);
+export type EpicCreateTaskRefusedCode = z.infer<
+  typeof epicCreateTaskRefusedCodeSchema
+>;
+
+export const epicCreateStoppedReasonSchema = lazySchema(() =>
+  z.enum(["user-stopped"]),
+);
+export type EpicCreateStoppedReason = z.infer<
+  typeof epicCreateStoppedReasonSchema
+>;
+
+export const epicCreateOpeningRefusedCodeSchema = lazySchema(() =>
+  z.enum([
+    "PERMISSION_DENIED",
+    "PUBLICATION_CONFLICT",
+    "AGENT_CHAT_READ_ONLY",
+    "CHAT_BEING_UPDATED",
+    "CHAT_NOT_CHECKED",
+    "PROFILE_ELIGIBILITY_PROFILE_DISABLED",
+    "PROFILE_NOT_FOUND",
+    "MISSING_ATTACHMENT_BYTES",
+    "UNSUPPORTED_IMAGES",
+    "TOO_MANY_ATTACHMENTS",
+    "SESSION_RESET_COMMAND_UNSUPPORTED",
+  ]),
+);
+export type EpicCreateOpeningRefusedCode = z.infer<
+  typeof epicCreateOpeningRefusedCodeSchema
+>;
+
+export const epicCreatePreparationFailedCodeSchema = lazySchema(() =>
+  z.enum([
+    "ARTIFACT_MENTION_RESOLUTION_FAILED",
+    "WORKSPACE_BINDING_REQUIRED",
+    "WORKTREE_BINDING_REFRESH_FAILED",
+    "WORKTREE_MISSING",
+    "WORKTREE_CREATE_FAILED",
+    "QUEUED_PROMPT_PREPARATION_FAILED",
+    "MESSAGE_START_FAILED",
+    "MESSAGE_PREPARATION_INTERRUPTED",
+  ]),
+);
+export type EpicCreatePreparationFailedCode = z.infer<
+  typeof epicCreatePreparationFailedCodeSchema
+>;
+
+export const epicCreateAbandonedReasonSchema = lazySchema(() =>
+  z.enum(["epoch-replaced", "create-failed"]),
+);
+export type EpicCreateAbandonedReason = z.infer<
+  typeof epicCreateAbandonedReasonSchema
+>;
+
+export const epicCreateIntentPermissionStateSchema = lazySchema(() =>
+  z.enum(["pending", "verified"]),
+);
+export type EpicCreateIntentPermissionState = z.infer<
+  typeof epicCreateIntentPermissionStateSchema
+>;
+
+export const epicCreateIntentStepSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("creating-task"),
+      backend: epicCreateIntentBackendKindSchema,
+      retry: epicCreateIntentRetrySchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("committing-chat"),
+      backend: epicCreateIntentBackendKindSchema,
+      task: taskLightSchemaPreHtml,
+      retry: epicCreateIntentRetrySchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("awaiting-sign-in"),
+      chatKind: chatKindSchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("task-refused"),
+      code: epicCreateTaskRefusedCodeSchema,
+      message: z.string().min(1),
+      remedy: z.string().min(1).nullable(),
+      reportable: z.boolean(),
+      draftRecovery: epicCreateIntentDraftRecoverySchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("chat-committed"),
+      chatKind: chatKindSchema,
+      task: taskLightSchemaPreHtml,
+      permissionState: epicCreateIntentPermissionStateSchema,
+      retry: epicCreateIntentRetrySchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("delivered"),
+      chatKind: chatKindSchema,
+      turnId: z.string().min(1),
+      assistantMessageId: z.string().min(1),
+      task: taskLightSchemaPreHtml,
+    }),
+    z.object({
+      kind: z.literal("stopped"),
+      chatKind: chatKindSchema,
+      reason: epicCreateStoppedReasonSchema,
+      message: z.string().min(1),
+      draftRecovery: epicCreateIntentDraftRecoverySchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("refused"),
+      chatKind: chatKindSchema,
+      code: epicCreateOpeningRefusedCodeSchema,
+      reason: z.string().min(1),
+      draftRecovery: epicCreateIntentDraftRecoverySchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("preparation-failed"),
+      chatKind: chatKindSchema,
+      code: epicCreatePreparationFailedCodeSchema,
+      reason: z.string().min(1),
+      draftRecovery: epicCreateIntentDraftRecoverySchema.nullable(),
+    }),
+    z.object({
+      kind: z.literal("abandoned"),
+      reason: epicCreateAbandonedReasonSchema,
+      message: z.string().min(1),
+      draftRecovery: epicCreateIntentDraftRecoverySchema.nullable(),
+    }),
+  ]),
+);
+export type EpicCreateIntentStep = z.infer<typeof epicCreateIntentStepSchema>;
+
+/**
+ * Shared single-source-of-truth classifier for whether a durable create-intent
+ * step means a task and initial conversation have already been committed.
+ * `awaiting-sign-in` with `chatKind !== null` was parked after chat commit.
+ */
+export function isEpicCreateIntentChatCommitted(
+  step: EpicCreateIntentStep,
+): boolean {
+  switch (step.kind) {
+    case "chat-committed":
+    case "delivered":
+    case "stopped":
+    case "refused":
+    case "preparation-failed":
+      return true;
+    case "awaiting-sign-in":
+      return step.chatKind !== null;
+    case "creating-task":
+    case "committing-chat":
+    case "task-refused":
+    case "abandoned":
+      return false;
+  }
+}
+
+export type EpicCreateIntentPreChatPendingStep =
+  | Extract<
+      EpicCreateIntentStep,
+      { readonly kind: "creating-task" | "committing-chat" }
+    >
+  | (Extract<EpicCreateIntentStep, { readonly kind: "awaiting-sign-in" }> & {
+      readonly chatKind: null;
+    });
+
+/**
+ * True only for non-terminal pre-chat steps (no conversation committed yet).
+ */
+export function isEpicCreateIntentPreChatPending(
+  step: EpicCreateIntentStep,
+): step is EpicCreateIntentPreChatPendingStep {
+  return (
+    step.kind === "creating-task" ||
+    step.kind === "committing-chat" ||
+    (step.kind === "awaiting-sign-in" && step.chatKind === null)
+  );
+}
+
+export const epicCreateIntentSummarySchema = lazySchema(() =>
+  z.object({
+    intentId: z.string().min(1),
+    epicId: z.string().min(1),
+    chatId: z.string().min(1),
+    messageId: z.string().min(1),
+    revision: z.number().int().positive(),
+    step: epicCreateIntentStepSchema,
+  }),
+);
+export type EpicCreateIntentSummary = z.infer<
+  typeof epicCreateIntentSummarySchema
+>;
+
+/**
+ * `epic.create@1.7` response contract:
+ * - `intent` is present for every opening-bearing create (`chat.initialMessage`
+ *   non-null) once pre-intent checks pass (`refusal` is absent), and
+ *   `intent.step` is the single source of truth for its progress or outcome.
+ * - `intent` is absent on task-only / message-free creates, on pre-intent
+ *   refusals (`refusal` is present: `mismatch`, `missing-attachment-bytes`, or
+ *   `local-store-unavailable`), and when talking to a host below `@1.7`.
+ * `refusal` and `intent` are never both present.
+ */
+export const createEpicResponseSchemaV17 = lazySchema(() =>
+  createEpicResponseSchemaV16.extend({
+    intent: epicCreateIntentSummarySchema.optional(),
+  }),
+);
+export type CreateEpicResponseV17 = z.infer<typeof createEpicResponseSchemaV17>;

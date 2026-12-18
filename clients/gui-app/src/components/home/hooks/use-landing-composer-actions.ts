@@ -18,12 +18,13 @@ import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
-import type {
-  CreateEpicChatSeedV14,
-  CreateEpicResponseV16,
-  CreateEpicWorkspaceIdentifier,
-  EpicCreateOwner,
-  TaskRepoIdentifier,
+import {
+  isEpicCreateIntentChatCommitted,
+  type CreateEpicChatSeedV14,
+  type CreateEpicResponseV17,
+  type CreateEpicWorkspaceIdentifier,
+  type EpicCreateOwner,
+  type TaskRepoIdentifier,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -47,6 +48,11 @@ import {
   toastCreateOutcomeUnknown,
   useEpicCreateForClient,
 } from "@/hooks/epic/use-epic-create-mutation";
+import {
+  epicCreatePendingIntentMessage,
+  isEpicCreatePendingIntentStep,
+  isEpicCreateTerminalPreChatStep,
+} from "@/lib/epics/report-epic-create-refusal";
 import {
   ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
   isAttachEnvironmentUnsupported,
@@ -438,9 +444,145 @@ export interface LandingPlacementRefusal {
   readonly message: string;
 }
 
-type LandingEpicCreateResult = CreateEpicResponseV16 & {
+type LandingEpicCreateResult = CreateEpicResponseV17 & {
   readonly createdOwner: EpicCreateOwner | null;
 };
+
+function epicCreateResponseUncommitted(
+  response: CreateEpicResponseV17,
+): boolean {
+  if (response.refusal !== undefined) return true;
+  if (response.intent === undefined) return false;
+  return !isEpicCreateIntentChatCommitted(response.intent.step);
+}
+
+function settleRetiredCreateResponse(input: {
+  readonly response: CreateEpicResponseV17;
+  readonly runtime: DraftRuntime;
+  readonly attempt: DraftSubmissionAttempt;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly clearPassed: boolean;
+  readonly recordConfirmedDelivery: () => void;
+}): void {
+  const { response, runtime, attempt, epicId, chatId } = input;
+  const intentStep = response.intent?.step;
+  if (!epicCreateResponseUncommitted(response) && input.clearPassed) {
+    input.recordConfirmedDelivery();
+  }
+  if (response.refusal !== undefined) {
+    runtime.pendingTask.refused(attempt, response.refusal.kind);
+  } else if (
+    intentStep !== undefined &&
+    isEpicCreateTerminalPreChatStep(intentStep)
+  ) {
+    runtime.pendingTask.terminalIntentFailure(attempt, intentStep);
+  }
+  discardRetiredLandingEpic({ epicId, chatId });
+  draftRuntimeRegistry.complete(attempt);
+}
+
+function settleUncommittedLiveCreateResponse(input: {
+  readonly response: CreateEpicResponseV17;
+  readonly runtime: DraftRuntime;
+  readonly attempt: DraftSubmissionAttempt;
+  readonly press: WritePress;
+  readonly activeHostId: string;
+  readonly userId: string | null;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly clientActionId: string;
+}): boolean {
+  const {
+    response,
+    runtime,
+    attempt,
+    press,
+    activeHostId,
+    userId,
+    epicId,
+    chatId,
+    clientActionId,
+  } = input;
+  if (response.refusal !== undefined) {
+    if (response.refusal.kind === "mismatch") {
+      useInitialChatHandoffStore
+        .getState()
+        .markFailedByAction(
+          { hostId: activeHostId, userId, epicId },
+          chatId,
+          clientActionId,
+          response.refusal.message,
+        );
+      runtime.pendingTask.refused(attempt, response.refusal.kind);
+      draftRuntimeRegistry.complete(attempt);
+      return true;
+    }
+    runtime.pendingTask.refused(attempt, response.refusal.kind);
+    if (writePressEnded(press)) {
+      discardRetiredLandingEpic({ epicId, chatId });
+      draftRuntimeRegistry.complete(attempt);
+      return true;
+    }
+    settleUnlandedLandingEpic({ epicId, chatId, hostId: activeHostId, userId });
+    draftRuntimeRegistry.complete(attempt);
+    return true;
+  }
+  const intentStep = response.intent?.step;
+  if (intentStep === undefined) return false;
+  if (isEpicCreatePendingIntentStep(intentStep)) {
+    runtime.pendingTask.pendingIntent(
+      attempt,
+      epicCreatePendingIntentMessage(intentStep),
+    );
+    discardRetiredLandingEpic({ epicId, chatId });
+    draftRuntimeRegistry.complete(attempt);
+    return true;
+  }
+  if (isEpicCreateTerminalPreChatStep(intentStep)) {
+    runtime.pendingTask.terminalIntentFailure(attempt, intentStep);
+    if (writePressEnded(press)) {
+      discardRetiredLandingEpic({ epicId, chatId });
+      draftRuntimeRegistry.complete(attempt);
+      return true;
+    }
+    settleUnlandedLandingEpic({ epicId, chatId, hostId: activeHostId, userId });
+    draftRuntimeRegistry.complete(attempt);
+    return true;
+  }
+  return false;
+}
+
+function syncLandedHandoffFromCreateResponse(input: {
+  readonly response: CreateEpicResponseV17;
+  readonly activeHostId: string;
+  readonly userId: string | null;
+  readonly epicId: string;
+  readonly chatId: string;
+}): void {
+  const { response, activeHostId, userId, epicId, chatId } = input;
+  const intentStep = response.intent?.step;
+  if (
+    intentStep?.kind === "stopped" ||
+    intentStep?.kind === "refused" ||
+    intentStep?.kind === "preparation-failed"
+  ) {
+    useInitialChatHandoffStore
+      .getState()
+      .consume({ hostId: activeHostId, userId, epicId });
+    return;
+  }
+  if (
+    response.initialTurnStarted === true ||
+    intentStep?.kind === "chat-committed" ||
+    intentStep?.kind === "delivered" ||
+    (intentStep?.kind === "awaiting-sign-in" && intentStep.chatKind !== null)
+  ) {
+    useInitialChatHandoffStore
+      .getState()
+      .markInitialTurnStarted({ hostId: activeHostId, userId, epicId }, chatId);
+  }
+}
 
 function confirmedLandingSendAccount(
   hasFirstMessage: boolean,
@@ -935,7 +1077,7 @@ export function useLandingComposerActions(
           // and turning this into a rejection would route a refused create
           // into `onError`'s generic "Couldn't create task." toast, discarding
           // the host's message and the repair the typed arm exists to offer.
-          if (response.refusal !== undefined) {
+          if (epicCreateResponseUncommitted(response)) {
             // UNCONDITIONAL, and it has to be: `onSuccess` returned at the
             // refusal before any hold or timer, and `onError` never touches the
             // marker, so nothing else would ever remove this entry.
@@ -1726,60 +1868,30 @@ export function useLandingComposerActions(
                   !sameSendingAccount() ||
                   settlement.kind === "retired"
                 ) {
-                  if (response.refusal === undefined && clearPassed())
-                    recordConfirmedDelivery();
-                  // A mismatch drops the conflicting ids; every other refusal
-                  // made nothing, whoever is signed in now.
-                  if (response.refusal !== undefined)
-                    runtime.pendingTask.refused(attempt, response.refusal.kind);
-                  discardRetiredLandingEpic({ epicId, chatId });
-                  draftRuntimeRegistry.complete(attempt);
-                  return;
-                }
-                // A REFUSAL resolves this promise rather than rejecting it -
-                // `epic.create@1.1` carries it as an optional key on the ordinary
-                // response - so every line below has to be skipped explicitly. None
-                // of it is harmless on a create that did not happen: it would open a
-                // tab and navigate into an epic the host never made, then leave the
-                // user on a route whose `epic.subscribe` fails with a second,
-                // unrelated-looking error. The host also rejects the pending-create
-                // gates on refusal, so those racing opens WILL fail; that is correct
-                // and must not be narrated twice.
-                //
-                // Settled exactly like the rejection arm below, which is the same
-                // fact from the other side: local state was staged for an epic that
-                // will not exist, and that includes the handoff registered above -
-                // left `pending` it would outlive the epic it names. The draft and
-                // the staged worktree intent survive on purpose, so a repaired store
-                // makes resubmitting work. `useEpicCreateForClient.onSuccess` owns
-                // the user-facing message.
-                if (response.refusal !== undefined) {
-                  if (response.refusal.kind === "mismatch") {
-                    useInitialChatHandoffStore
-                      .getState()
-                      .markFailedByAction(
-                        { hostId: activeHostId, userId, epicId },
-                        chatId,
-                        clientActionId,
-                        response.refusal.message,
-                      );
-                    runtime.pendingTask.refused(attempt, response.refusal.kind);
-                    draftRuntimeRegistry.complete(attempt);
-                    return;
-                  }
-                  runtime.pendingTask.refused(attempt, response.refusal.kind);
-                  if (writePressEnded(input.press)) {
-                    discardRetiredLandingEpic({ epicId, chatId });
-                    draftRuntimeRegistry.complete(attempt);
-                    return;
-                  }
-                  settleUnlandedLandingEpic({
+                  settleRetiredCreateResponse({
+                    response,
+                    runtime,
+                    attempt,
                     epicId,
                     chatId,
-                    hostId: activeHostId,
-                    userId,
+                    clearPassed: clearPassed(),
+                    recordConfirmedDelivery,
                   });
-                  draftRuntimeRegistry.complete(attempt);
+                  return;
+                }
+                if (
+                  settleUncommittedLiveCreateResponse({
+                    response,
+                    runtime,
+                    attempt,
+                    press: input.press,
+                    activeHostId,
+                    userId,
+                    epicId,
+                    chatId,
+                    clientActionId,
+                  })
+                ) {
                   return;
                 }
                 // The server accepted the exact staged worktree intent. Failed
@@ -1802,18 +1914,13 @@ export function useLandingComposerActions(
                 if (!hostRunsOlderTraycer(activeHostId)) {
                   noteNewTaskBot(activeHostId, epicId, chatId);
                 }
-                // The host already kicked the provider turn from `initialMessage`;
-                // jump the handoff straight to `sending` so the driver does not
-                // re-send. (Re-sends are harmless - the host dedupes on
-                // `messageId` - but skipping the round-trip is cheaper.)
-                if (response.initialTurnStarted === true) {
-                  useInitialChatHandoffStore
-                    .getState()
-                    .markInitialTurnStarted(
-                      { hostId: activeHostId, userId, epicId },
-                      chatId,
-                    );
-                }
+                syncLandedHandoffFromCreateResponse({
+                  response,
+                  activeHostId,
+                  userId,
+                  epicId,
+                  chatId,
+                });
                 try {
                   placeLandedEpic(settlement);
                 } finally {
@@ -3107,7 +3214,7 @@ export function useLandingComposerActions(
         }).then(
           async (response) => {
             if (!sameAccount()) return;
-            if (response.refusal !== undefined) {
+            if (epicCreateResponseUncommitted(response)) {
               logLandingSendStop("create-refused", {
                 desktop: desktop !== undefined,
               });
