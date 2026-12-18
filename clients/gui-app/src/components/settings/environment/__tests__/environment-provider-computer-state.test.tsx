@@ -277,22 +277,45 @@ async function openTab(name: string): Promise<HTMLElement> {
 }
 
 describe("an environment's Providers page shows the viewed computer's state", () => {
-  it("offers the environment's pack setting and no version menu from the computer", async () => {
-    await mountEnvironment([claudeWithPack(true)], "editor");
+  it("shows the Managed row version menu and header Refresh control, with no separate pack-policy input box", async () => {
+    const harness = await mountEnvironment([claudeWithPack(true)], "editor");
+
+    expect(
+      await screen.findByRole("button", { name: "Refresh all providers" }),
+    ).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Refresh all providers" }),
+    );
+    await waitFor(() => {
+      const listCalls = harness.paramsOf("providers.list");
+      const matchesRefresh = (params: unknown, forced: boolean): boolean =>
+        typeof params === "object" &&
+        params !== null &&
+        "expectedEnvironmentId" in params &&
+        params.expectedEnvironmentId === "env-a" &&
+        ("forceAuthRefresh" in params && params.forceAuthRefresh === true) ===
+          forced;
+      const forcedIndex = listCalls.findIndex((params) =>
+        matchesRefresh(params, true),
+      );
+      expect(forcedIndex).toBeGreaterThanOrEqual(0);
+      expect(
+        listCalls
+          .slice(forcedIndex + 1)
+          .some((params) => matchesRefresh(params, false)),
+      ).toBe(true);
+    });
 
     await openTab("CLI & Args");
 
+    expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
     expect(
-      await screen.findByLabelText("claude-pack pinned version"),
+      await screen.findByRole("button", { name: "claude-pack CLI version" }),
     ).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "claude-pack CLI version" }),
-    ).toBeNull();
-    expect(screen.queryByText("Use version")).toBeNull();
   });
 
   describe("when the computer reports the provider off", () => {
-    const COMPUTER_TABS = ["Permissions", "Plugins", "Skills"];
+    const COMPUTER_TABS = ["CLI & Args", "Permissions", "Plugins", "Skills"];
     const ENVIRONMENT_TABS = ["Profiles & Limits", "Env", "MCP"];
 
     it("reads off on the rail and dims the computer's own sections", async () => {
@@ -319,26 +342,6 @@ describe("an environment's Providers page shows the viewed computer's state", ()
         const pane = await openTab(name);
         expect(pane.hasAttribute("inert"), name).toBe(false);
       }
-    });
-
-    it("keeps the environment's pack setting live in CLI & Args and dims only the computer's part", async () => {
-      await mountEnvironment([claudeWithPack(false)], "editor");
-
-      const pane = await openTab("CLI & Args");
-      const packField = await screen.findByLabelText(
-        "claude-pack pinned version",
-      );
-
-      expect(pane.hasAttribute("inert")).toBe(false);
-      expect(packField.closest("[inert]")).toBeNull();
-      expect(packField.hasAttribute("disabled")).toBe(false);
-      expect(
-        screen.getByText(
-          "Claude Code is off. Turn it on to change its settings.",
-        ),
-      ).toBeTruthy();
-      const computerPart = pane.querySelector("fieldset");
-      expect(computerPart?.hasAttribute("inert")).toBe(true);
     });
 
     it("keeps Account live", async () => {
@@ -403,9 +406,6 @@ describe("an environment's Providers page shows the viewed computer's state", ()
 
       const cliPane = await openTab("CLI & Args");
       expect(cliPane.hasAttribute("inert")).toBe(false);
-      expect(cliPane.querySelector("fieldset")?.hasAttribute("inert")).toBe(
-        false,
-      );
       const radios = screen.getAllByRole("radio");
       expect(radios.length).toBeGreaterThan(0);
       for (const radio of radios) {
@@ -417,6 +417,9 @@ describe("an environment's Providers page shows the viewed computer's state", ()
       expect(
         screen.queryByRole("button", { name: "Remove custom path" }),
       ).toBeNull();
+      expect(
+        await screen.findByRole("button", { name: "claude-pack CLI version" }),
+      ).toBeTruthy();
 
       const skillsPane = await openTab("Skills");
       expect(skillsPane.hasAttribute("inert")).toBe(false);

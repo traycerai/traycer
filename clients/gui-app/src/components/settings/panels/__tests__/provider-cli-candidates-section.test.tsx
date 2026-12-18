@@ -337,7 +337,6 @@ function renderSectionWith(
         state={state}
         providers={providers}
         hostId={hostId}
-        packVersionMenu
       />
     </TooltipProvider>,
   );

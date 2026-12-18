@@ -197,7 +197,7 @@ describe("ProviderRateLimitForProvider", () => {
     useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   });
 
-  it("renders the embedded variant as an integrated section without a nested card border", () => {
+  it("renders the embedded variant as an integrated section with its Refresh usage limits control", () => {
     const { container } = render(
       <EmbeddedProviderRateLimitForProvider
         providerId="codex"
@@ -210,9 +210,20 @@ describe("ProviderRateLimitForProvider", () => {
 
     expect(container.firstElementChild?.className).toContain("border-t");
     expect(container.firstElementChild?.className).not.toContain("rounded-lg");
-    expect(
-      screen.queryByRole("button", { name: "Refresh usage limits" }),
-    ).toBeNull();
+    const refreshButton = screen.getByRole("button", {
+      name: "Refresh usage limits",
+    });
+    expect(refreshButton).toBeTruthy();
+    fireEvent.click(refreshButton);
+    expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
+      mocks.fetchScope,
+      {
+        providerId: "codex",
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        profileId: "work-profile",
+      },
+      { force: true },
+    );
     expect(mocks.refreshOnMount).toHaveBeenCalledWith({
       providerId: "codex",
       profileId: "work-profile",

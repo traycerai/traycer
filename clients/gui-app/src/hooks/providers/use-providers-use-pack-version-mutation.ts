@@ -91,11 +91,20 @@ export function useProvidersUsePackVersionForClient(
         const { providers } = await savedOn.request("providers.list", {
           native: null,
         });
-        const managed =
+        const direct =
           providers.find(
             (row) =>
               row.packId === request.packId && row.managedVersions !== null,
           )?.managedVersions ?? null;
+        const managed =
+          direct ??
+          providers
+            .flatMap((row) => row.managedLines ?? [])
+            .find(
+              (line) =>
+                line.packId === request.packId && line.managedVersions !== null,
+            )?.managedVersions ??
+          null;
         return {
           result:
             managed !== null && managed.pinnedVersion === request.version

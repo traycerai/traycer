@@ -586,8 +586,16 @@ describe("Provider settings for an environment", () => {
     expect(subtitle.textContent).toBe("Variables for the selected provider.");
   });
 
-  it("edits a pack policy against its revision for an editor and shows a viewer the text", async () => {
+  it("shows the Managed CLI table without a separate pack-policy input box, and locks viewer enablement", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
+    const claudeWithCli = {
+      ...providerState("claude-code", null),
+      packId: "claude-pack",
+      nativeCapabilities: {
+        ...providerState("claude-code", null).nativeCapabilities,
+        supportedTabs: ["general" as const],
+      },
+    };
     const providerHandlers = {
       ...handlers(() => [
         pack("1.2.0", 3),
@@ -595,21 +603,13 @@ describe("Provider settings for an environment", () => {
       ]),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
-        providers: [
-          { ...providerState("claude-code", null), packId: "claude-pack" },
-        ],
+        providers: [claudeWithCli],
         native: null,
       }),
     };
     const editor = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
-      {
-        ...providerHandlers,
-        "environment.configuration.items.put": () => ({
-          outcome: "saved",
-          revision: 4,
-        }),
-      },
+      providerHandlers,
       { "providers.list": { major: 10, minor: 20 } },
     );
     const { unmount } = render(<EnvironmentProviderSource />, {
@@ -619,25 +619,11 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    const field = await screen.findByLabelText("claude-pack pinned version");
+    expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
     expect(
       screen.queryByLabelText("unreported-pack pinned version"),
     ).toBeNull();
-    await userEvent.clear(field);
-    await userEvent.type(field, "1.3.0");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(editor.paramsOf("environment.configuration.items.put")).toEqual([
-      {
-        environmentId: "env-a",
-        kind: "pack_policy",
-        key: "claude-pack",
-        os: null,
-        value: { pinnedVersion: "1.3.0", autoDownload: true },
-        revision: 3,
-        from: null,
-      },
-    ]);
 
     unmount();
     cleanup();
@@ -651,11 +637,8 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    expect(
-      await screen.findByText("claude-pack: 1.2.0 · Downloads automatically"),
-    ).toBeTruthy();
-    expect(screen.queryByText(/unreported-pack/)).toBeNull();
     expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
+    expect(screen.queryByText(/unreported-pack/)).toBeNull();
     const enable = screen.getByRole("switch", { name: "Enabled" });
     expect(enable.hasAttribute("disabled")).toBe(true);
     await userEvent.click(enable);
@@ -668,19 +651,21 @@ describe("Provider settings for an environment", () => {
 
   it("starts a newly selected provider on Profiles & Limits when the previous provider's CLI & Args tab is gone", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
+    const claudeWithGeneral = {
+      ...providerState("claude-code", null),
+      packId: "claude-pack",
+      nativeCapabilities: {
+        ...providerState("claude-code", null).nativeCapabilities,
+        supportedTabs: ["general" as const],
+      },
+    };
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       {
         ...handlers(() => []),
         "environment.host.list": () => ({ hosts: [reachableHost] }),
         "providers.list": () => ({
-          providers: [
-            {
-              ...providerState("claude-code", null),
-              packId: "claude-pack",
-            },
-            providerState("codex", null),
-          ],
+          providers: [claudeWithGeneral, providerState("codex", null)],
           native: null,
         }),
       },

@@ -23,6 +23,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import { SettingsSaveEditorProvider } from "@/providers/settings-save-editor-provider";
 import { useProviderPackVersionManagerSupport } from "./provider-pack-version-manager-capability";
 import {
   createVersionManagerPanelToken,
@@ -250,7 +252,21 @@ type ScopedCheckNotice = {
 export function ProviderPackVersionManagerPanel(
   props: ProviderPackVersionManagerPanelProps,
 ): JSX.Element {
+  // Share one save-editor session across `useProvidersUsePackVersion` and
+  // `useProvidersSetPackPolicy` so pinning a version and toggling auto-download
+  // in the same open popover advance the same `pack_policy` revision.
+  return (
+    <SettingsSaveEditorProvider>
+      <ProviderPackVersionManagerPanelInner {...props} />
+    </SettingsSaveEditorProvider>
+  );
+}
+
+function ProviderPackVersionManagerPanelInner(
+  props: ProviderPackVersionManagerPanelProps,
+): JSX.Element {
   const { hostId, packId, packDisplayName, managedVersions } = props;
+  const canEdit = useCanEditConfiguration();
   // Gate against the settings-scoped host only. The hook already returns null
   // when hostId is null (no handshake possible yet).
   const methodSupport = useProviderPackVersionManagerSupport(hostId);
@@ -308,6 +324,23 @@ export function ProviderPackVersionManagerPanel(
     null,
   );
   const [pendingVersion, setPendingVersion] = useState<string | null>(null);
+  const [committedPin, setCommittedPin] = useState<CommittedPolicyValue<
+    string | null
+  > | null>(null);
+  const [committedAutoDownload, setCommittedAutoDownload] =
+    useState<CommittedPolicyValue<boolean> | null>(null);
+  const effectivePinnedVersion = resolveCommittedPolicyValue(
+    committedPin,
+    hostId,
+    packId,
+    managedVersions.pinnedVersion,
+  );
+  const effectiveAutoDownload = resolveCommittedPolicyValue(
+    committedAutoDownload,
+    hostId,
+    packId,
+    managedVersions.autoDownload,
+  );
   // The version whose Delete is ARMED — its icon has been clicked once and is
   // now showing a labelled "Delete?" awaiting the second click.
   //
@@ -378,17 +411,39 @@ export function ProviderPackVersionManagerPanel(
 
   const onToggleAutoDownload = useCallback(
     (next: boolean) => {
+      if (!canEdit) return;
       clearNotice();
-      setPolicy.mutate({
-        packId,
-        autoDownload: next,
-        policy: {
-          pinnedVersion: managedVersions.pinnedVersion,
+      const baseAutoDownload = managedVersions.autoDownload;
+      setPolicy.mutate(
+        {
+          packId,
           autoDownload: next,
+          policy: {
+            pinnedVersion: effectivePinnedVersion,
+            autoDownload: next,
+          },
         },
-      });
+        {
+          onSuccess: (response) => {
+            setCommittedAutoDownload({
+              hostId,
+              packId,
+              base: baseAutoDownload,
+              value: response.autoDownload,
+            });
+          },
+        },
+      );
     },
-    [clearNotice, managedVersions.pinnedVersion, packId, setPolicy],
+    [
+      canEdit,
+      clearNotice,
+      effectivePinnedVersion,
+      hostId,
+      managedVersions.autoDownload,
+      packId,
+      setPolicy,
+    ],
   );
 
   // No `pendingVersion`: a check is about the PACK, and `check.isPending` is
@@ -397,6 +452,7 @@ export function ProviderPackVersionManagerPanel(
   // successful check with nothing to say would otherwise look like a button
   // that did nothing.
   const onCheckForUpdates = useCallback(() => {
+    if (!canEdit) return;
     clearNotice();
     // Captured at DISPATCH, not read at delivery: by the time this answers,
     // `hostId` and `packId` may name a different panel (see `CheckIdentity`).
@@ -443,10 +499,11 @@ export function ProviderPackVersionManagerPanel(
         },
       },
     );
-  }, [check, clearNotice, hostId, packId]);
+  }, [canEdit, check, clearNotice, hostId, packId]);
 
   const onDownload = useCallback(
     (version: string) => {
+      if (!canEdit) return;
       clearNotice();
       setPendingVersion(version);
       const hasRow = managedVersions.available.some(
@@ -478,20 +535,29 @@ export function ProviderPackVersionManagerPanel(
         },
       );
     },
-    [clearNotice, install, managedVersions.available, packId, panelToken],
+    [
+      canEdit,
+      clearNotice,
+      install,
+      managedVersions.available,
+      packId,
+      panelToken,
+    ],
   );
 
   const onUse = useCallback(
     (version: string) => {
+      if (!canEdit) return;
       clearNotice();
       setPendingVersion(version);
+      const basePinned = managedVersions.pinnedVersion;
       useVersion.mutate(
         {
           packId,
           version,
           policy: {
             pinnedVersion: version,
-            autoDownload: managedVersions.autoDownload,
+            autoDownload: effectiveAutoDownload,
           },
         },
         {
@@ -499,8 +565,16 @@ export function ProviderPackVersionManagerPanel(
           // Refusal only. The success confirmation is owned by the hook, so it
           // still reaches the user when this popover closes mid-flight.
           onSuccess: (response) => {
-            if (response.result.ok || !versionManagerPanelIsMounted(panelToken))
+            if (response.result.ok) {
+              setCommittedPin({
+                hostId,
+                packId,
+                base: basePinned,
+                value: response.result.pinnedVersion,
+              });
               return;
+            }
+            if (!versionManagerPanelIsMounted(panelToken)) return;
             setRowNotice({
               panel: panelToken,
               version,
@@ -511,27 +585,46 @@ export function ProviderPackVersionManagerPanel(
         },
       );
     },
-    [clearNotice, managedVersions.autoDownload, packId, panelToken, useVersion],
+    [
+      canEdit,
+      clearNotice,
+      effectiveAutoDownload,
+      hostId,
+      managedVersions.pinnedVersion,
+      packId,
+      panelToken,
+      useVersion,
+    ],
   );
 
   const onClearPin = useCallback(() => {
+    if (!canEdit) return;
     clearNotice();
     setPendingVersion(CLEAR_PIN_PENDING_KEY);
+    const basePinned = managedVersions.pinnedVersion;
     useVersion.mutate(
       {
         packId,
         version: null,
         policy: {
           pinnedVersion: null,
-          autoDownload: managedVersions.autoDownload,
+          autoDownload: effectiveAutoDownload,
         },
       },
       {
         onSettled: () => setPendingVersion(null),
         // Refusal only; the hook owns the success confirmation.
         onSuccess: (response) => {
-          if (response.result.ok || !versionManagerPanelIsMounted(panelToken))
+          if (response.result.ok) {
+            setCommittedPin({
+              hostId,
+              packId,
+              base: basePinned,
+              value: response.result.pinnedVersion,
+            });
             return;
+          }
+          if (!versionManagerPanelIsMounted(panelToken)) return;
           // The PIN banner. Not a row notice: those render inside `VersionRow`
           // keyed by version, and the pinned version has no row exactly when a
           // user is most likely to be clearing the pin (a pin on a build the
@@ -548,8 +641,11 @@ export function ProviderPackVersionManagerPanel(
       },
     );
   }, [
+    canEdit,
     clearNotice,
-    managedVersions.autoDownload,
+    effectiveAutoDownload,
+    hostId,
+    managedVersions.pinnedVersion,
     packId,
     panelToken,
     useVersion,
@@ -559,14 +655,16 @@ export function ProviderPackVersionManagerPanel(
   // `clearNotice` disarms, so the set has to follow it rather than precede it.
   const onArmDelete = useCallback(
     (version: string) => {
+      if (!canEdit) return;
       clearNotice();
       setArmedDelete({ hostId, packId, version });
     },
-    [clearNotice, hostId, packId],
+    [canEdit, clearNotice, hostId, packId],
   );
 
   const onDelete = useCallback(
     (version: string) => {
+      if (!canEdit) return;
       clearNotice();
       setPendingVersion(version);
       remove.mutate(
@@ -588,39 +686,16 @@ export function ProviderPackVersionManagerPanel(
         },
       );
     },
-    [clearNotice, packId, panelToken, remove],
+    [canEdit, clearNotice, packId, panelToken, remove],
   );
 
-  // hostId null OR support null: absence of knowledge, not evidence of absence.
-  if (hostId === null || methodSupport === null) {
-    return (
-      <div
-        data-testid="provider-pack-version-manager-pending"
-        data-pack-id={packId}
-        className="flex w-full items-center gap-2 px-4 py-3 text-ui-sm text-muted-foreground"
-        aria-busy="true"
-        aria-label={`${packDisplayName} versions loading`}
-      >
-        <MutedAgentSpinner />
-        <span>Checking host support for version management…</span>
-      </div>
-    );
-  }
-
-  if (!methodSupport) {
-    return (
-      <div
-        data-testid="provider-pack-version-manager-unsupported"
-        data-pack-id={packId}
-        className="w-full px-4 py-3 text-ui-sm text-muted-foreground"
-        role="status"
-      >
-        Managing managed CLI versions requires a newer Traycer host. The
-        provider table still works; update this host to download, switch, or
-        delete individual versions.
-      </div>
-    );
-  }
+  const unavailable = versionManagerAvailabilityView(
+    hostId,
+    methodSupport,
+    packId,
+    packDisplayName,
+  );
+  if (unavailable !== null) return unavailable;
 
   const rows = [...managedVersions.available].sort((a, b) =>
     comparePackVersionsDescending(a.version, b.version),
@@ -638,6 +713,7 @@ export function ProviderPackVersionManagerPanel(
     remove.isPending ||
     useVersion.isPending ||
     setPolicy.isPending;
+  const actionsDisabled = !canEdit || anyPending;
 
   // Both scoped to the identity that DISPATCHED the check, so a request still
   // in flight for another host or pack neither speaks for this one nor holds
@@ -672,12 +748,12 @@ export function ProviderPackVersionManagerPanel(
     >
       <VersionManagerBanners
         sharedLine={sharedLine}
-        pinnedVersion={managedVersions.pinnedVersion}
+        pinnedVersion={effectivePinnedVersion}
         pinNotice={pinNoticeWithin(pinNotice, panelToken)}
         clearPinPending={
           pendingVersion === CLEAR_PIN_PENDING_KEY && useVersion.isPending
         }
-        actionsDisabled={anyPending}
+        actionsDisabled={actionsDisabled}
         onClearPin={onClearPin}
       />
 
@@ -690,7 +766,7 @@ export function ProviderPackVersionManagerPanel(
           downloadPending={
             pendingVersion === updateAvailable.version && install.isPending
           }
-          actionsDisabled={anyPending}
+          actionsDisabled={actionsDisabled}
           onDownload={onDownload}
         />
       ) : null}
@@ -731,7 +807,7 @@ export function ProviderPackVersionManagerPanel(
             }
             usePending={pendingVersion === row.version && useVersion.isPending}
             deletePending={pendingVersion === row.version && remove.isPending}
-            actionsDisabled={anyPending}
+            actionsDisabled={actionsDisabled}
             onDownload={onDownload}
             onUse={onUse}
             onArmDelete={onArmDelete}
@@ -746,17 +822,85 @@ export function ProviderPackVersionManagerPanel(
       </ul>
 
       <VersionManagerFooter
-        autoDownload={managedVersions.autoDownload}
+        autoDownload={effectiveAutoDownload}
         policyPending={setPolicy.isPending}
+        policyDisabled={actionsDisabled}
         canCheckForUpdates={canCheckForUpdates}
         checkPending={checkPendingHere}
-        checkDisabled={anyPending || checkPendingHere}
+        checkDisabled={actionsDisabled || checkPendingHere}
         checkNotice={visibleCheckNotice}
         onToggleAutoDownload={onToggleAutoDownload}
         onCheckForUpdates={onCheckForUpdates}
       />
     </section>
   );
+}
+
+interface CommittedPolicyValue<T> {
+  readonly hostId: string | null;
+  readonly packId: string;
+  readonly base: T;
+  readonly value: T;
+}
+
+/**
+ * Echoes the last committed half of `pack_policy` until `managedVersions`
+ * catches up after refetch, so back-to-back pin + auto-download saves in one
+ * open popover cannot clobber the first save with stale props.
+ */
+function resolveCommittedPolicyValue<T>(
+  committed: CommittedPolicyValue<T> | null,
+  hostId: string | null,
+  packId: string,
+  current: T,
+): T {
+  if (
+    committed !== null &&
+    committed.hostId === hostId &&
+    committed.packId === packId &&
+    committed.base === current
+  ) {
+    return committed.value;
+  }
+  return current;
+}
+
+function versionManagerAvailabilityView(
+  hostId: string | null,
+  methodSupport: boolean | null,
+  packId: string,
+  packDisplayName: string,
+): JSX.Element | null {
+  // hostId null OR support null: absence of knowledge, not evidence of absence.
+  if (hostId === null || methodSupport === null) {
+    return (
+      <div
+        data-testid="provider-pack-version-manager-pending"
+        data-pack-id={packId}
+        className="flex w-full items-center gap-2 px-4 py-3 text-ui-sm text-muted-foreground"
+        aria-busy="true"
+        aria-label={`${packDisplayName} versions loading`}
+      >
+        <MutedAgentSpinner />
+        <span>Checking host support for version management…</span>
+      </div>
+    );
+  }
+  if (!methodSupport) {
+    return (
+      <div
+        data-testid="provider-pack-version-manager-unsupported"
+        data-pack-id={packId}
+        className="w-full px-4 py-3 text-ui-sm text-muted-foreground"
+        role="status"
+      >
+        Managing managed CLI versions requires a newer Traycer host. The
+        provider table still works; update this host to download, switch, or
+        delete individual versions.
+      </div>
+    );
+  }
+  return null;
 }
 
 /**
@@ -856,6 +1000,7 @@ function VersionManagerBanners(props: {
 function VersionManagerFooter(props: {
   readonly autoDownload: boolean;
   readonly policyPending: boolean;
+  readonly policyDisabled: boolean;
   readonly canCheckForUpdates: boolean;
   readonly checkPending: boolean;
   readonly checkDisabled: boolean;
@@ -901,7 +1046,7 @@ function VersionManagerFooter(props: {
           <Switch
             checked={props.autoDownload}
             onCheckedChange={props.onToggleAutoDownload}
-            disabled={props.policyPending}
+            disabled={props.policyDisabled}
             aria-label="Auto-download updates"
           />
         </label>

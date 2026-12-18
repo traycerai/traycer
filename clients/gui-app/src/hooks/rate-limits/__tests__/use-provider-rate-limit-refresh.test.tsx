@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
-import { providersListQueryKey } from "@/lib/query-keys";
+import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
 
 const mocks = vi.hoisted(() => {
   const state: {
@@ -66,6 +66,26 @@ afterEach(() => {
 describe("useProviderRateLimitRefresh refresh routing", () => {
   it("routes an ephemeralProcess provider's refresh through a forced fetchProviderRateLimits, never a bare refetch, then refetches the list once", async () => {
     const refetch = vi.fn(() => Promise.resolve({}));
+    const localListKey = providersListQueryKey("host-b");
+    const envListKey = [
+      ...hostQueryKeys.methodScope("host-b", "providers.list"),
+      { native: null, expectedEnvironmentId: "env-a" },
+      '["viewer-1",1]',
+    ] as const;
+    const nativeListKey = [
+      ...hostQueryKeys.methodScope("host-b", "providers.list"),
+      {
+        native: {
+          kind: "skills",
+          providerId: "claude-code",
+          scope: "global",
+          workspaceRoot: null,
+        },
+      },
+    ] as const;
+    queryClient.setQueryData(localListKey, { providers: [], native: null });
+    queryClient.setQueryData(envListKey, { providers: [], native: null });
+    queryClient.setQueryData(nativeListKey, { providers: [], native: null });
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     const { result } = renderHook(() =>
       useProviderRateLimitRefresh({
@@ -92,10 +112,9 @@ describe("useProviderRateLimitRefresh refresh routing", () => {
     );
     expect(refetch).not.toHaveBeenCalled();
     expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith({
-      queryKey: providersListQueryKey("host-b"),
-      exact: true,
-    });
+    expect(queryClient.getQueryState(localListKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(envListKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(nativeListKey)?.isInvalidated).toBe(false);
   });
 
   it("routes an httpFetch provider's refresh through its own refetch, never fetchProviderRateLimits, then refetches the list once", async () => {
@@ -118,10 +137,9 @@ describe("useProviderRateLimitRefresh refresh routing", () => {
     expect(refetch).toHaveBeenCalledTimes(1);
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith({
-      queryKey: providersListQueryKey("host-b"),
-      exact: true,
-    });
+    expect(invalidate.mock.calls[0]?.[0]?.queryKey).toEqual(
+      hostQueryKeys.methodScope("host-b", "providers.list"),
+    );
   });
 
   it("does not report or perform a refresh when fetching is ineligible", async () => {
