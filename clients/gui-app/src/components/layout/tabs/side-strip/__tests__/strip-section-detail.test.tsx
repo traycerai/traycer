@@ -145,13 +145,15 @@ describe("PairToReviewDetail", () => {
     expect(line()).toBe("Failed9m");
   });
 
-  it("says done, from the later finish, when both halves are", () => {
+  it("shows only the later time when both halves are done", () => {
     render(
       <PairToReviewDetail
         halves={[toReview("done", 7), toReview("done", 3)]}
         className=""
       />,
     );
-    expect(line()).toBe("Done3m");
+    expect(line()).toBe("3m");
+    expect(screen.queryByText("Done")).toBeNull();
+    expect(document.querySelector("svg")).toBeNull();
   });
 });

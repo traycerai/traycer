@@ -36,12 +36,11 @@ import type {
   EnvironmentPlan,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
-  ProviderOffHint,
   ProvidersShell,
   ProvidersLayout,
   ProviderSections,
 } from "../panels/providers-layout";
-import { cn } from "@/lib/utils";
+import { EnvironmentProvidersGlobalStatus } from "../panels/providers-global-status";
 import {
   ProviderEnabledAction,
   ComputerProviderSection,
@@ -88,7 +87,6 @@ import {
 } from "./configuration-write-issue";
 import { ConfigurationVariableEditor } from "./configuration-variable-editor";
 import { useConfigurationItemWrites } from "./configuration-item-writes";
-import { TeamPackItem } from "./team-provider-items";
 import { EnvironmentProviderMcpTab } from "./environment-provider-mcp-tab";
 import {
   EnvironmentNoProfileRateLimits,
@@ -353,13 +351,11 @@ export function EnvironmentProviderSource(): ReactNode {
       viewingComputer,
       providerId,
       preferredTab,
-      items,
       canEdit,
       keyAvailable: keyQuery.data?.profileSyncEnabled !== false,
       hostPickerOpen,
       onHostPickerOpenChange: setHostPickerOpen,
       configurationName,
-      onOutcome,
     });
   const viewingProviderState = liveViewingProviderState(
     viewingComputer,
@@ -479,13 +475,20 @@ export function EnvironmentProviderSource(): ReactNode {
         return renderComputerSection(tab);
     }
   };
+  const headerAction = (
+    <EnvironmentHeaderGlobalStatus
+      viewingComputer={viewingComputer}
+      refetchItems={query.refetch}
+      refetchKeys={keyQuery.refetch}
+    />
+  );
   return (
     <TeamProviderRecordsContext.Provider value={records}>
       {/* Keep the viewing-host transport-error watcher mounted across initial
           providers.list loads, non-rate-limit providers, and non-usage tabs so
           a gone viewing host always triggers an immediate host-list refetch. */}
       <TeamViewingHostBinding unavailable={null}>{null}</TeamViewingHostBinding>
-      <ProvidersShell {...PROVIDERS_COPY} headerAction={null}>
+      <ProvidersShell {...PROVIDERS_COPY} headerAction={headerAction}>
         <div className="flex flex-col md:h-full md:min-h-0">
           <TeamProviderWriteFeedback issue={issue} />
           {read.pending || listing.waiting ? <MutedAgentSpinner /> : null}
@@ -548,6 +551,38 @@ export function EnvironmentProviderSource(): ReactNode {
   );
 }
 
+function EnvironmentHeaderGlobalStatus(props: {
+  readonly viewingComputer: EnvironmentProviderComputer | null;
+  readonly refetchItems: () => Promise<unknown>;
+  readonly refetchKeys: () => Promise<unknown>;
+}): ReactNode {
+  const { viewingComputer, refetchItems, refetchKeys } = props;
+  const source = useConfigurationSource();
+  const onAfterRefresh = useCallback(
+    () => Promise.all([refetchItems(), refetchKeys()]),
+    [refetchItems, refetchKeys],
+  );
+  if (
+    source.kind !== "pool" ||
+    viewingComputer === null ||
+    viewingComputer.offline ||
+    viewingComputer.query.isError
+  ) {
+    return null;
+  }
+  return (
+    <TeamViewingHostBinding unavailable={null}>
+      <EnvironmentProvidersGlobalStatus
+        expectedEnvironmentId={source.environmentId}
+        providers={viewingComputer.list?.providers ?? []}
+        isFetching={viewingComputer.query.isFetching}
+        refetchComputer={viewingComputer.query.refetch}
+        onAfterRefresh={onAfterRefresh}
+      />
+    </TeamViewingHostBinding>
+  );
+}
+
 interface SignInRequests {
   readonly canEditSignIns: boolean;
   readonly signInRequest: TeamSignInRequest | null;
@@ -603,18 +638,14 @@ function computerRailRows<
   });
 }
 
-/**
- * The viewed computer's own sections, inert while the provider is off there.
- * CLI & Args is left out: it also holds the environment's pack setting, and
- * dims only its computer part.
- */
+/** The viewed computer's own sections, inert while the provider is off there. */
 function offComputerTabs(
   computer: EnvironmentProviderComputer | null,
   providerId: ProviderId,
   tabs: readonly ProviderTabKey[],
 ): readonly ProviderTabKey[] {
   return computerProviderState(computer, providerId)?.enabled === false
-    ? tabs.filter((tab) => isComputerTab(tab) && tab !== "general")
+    ? tabs.filter(isComputerTab)
     : [];
 }
 
@@ -675,24 +706,13 @@ function useComputerSections(input: {
   readonly viewingComputer: EnvironmentProviderComputer | null;
   readonly providerId: ProviderId;
   readonly preferredTab: ProviderTabKey | null;
-  readonly items: readonly ConfigurationItem[];
   readonly canEdit: boolean;
   readonly keyAvailable: boolean;
   readonly hostPickerOpen: boolean;
   readonly onHostPickerOpenChange: (open: boolean) => void;
   readonly configurationName: string;
-  readonly onOutcome: (
-    result: EnvironmentConfigurationItemWriteResponse,
-  ) => void;
 }): ComputerSections {
-  const {
-    viewingComputer,
-    providerId,
-    items,
-    preferredTab,
-    canEdit,
-    onOutcome,
-  } = input;
+  const { viewingComputer, providerId, preferredTab, canEdit } = input;
   const report = computerProviderState(viewingComputer, providerId);
   const live = useNormalizedLiveProviderState(viewingComputer, report);
   const antigravityAccountContext = useAntigravityAccountContext(
@@ -700,10 +720,6 @@ function useComputerSections(input: {
     providerId,
     live,
   );
-  const packId = report?.packId ?? null;
-  const pack =
-    items.find((item) => item.kind === "pack_policy" && item.key === packId) ??
-    null;
   const permissionsLine = useHostMethodSchemaVersion(
     viewingComputer?.hostId ?? null,
     "agent.gui.listHarnesses",
@@ -717,7 +733,6 @@ function useComputerSections(input: {
   const tabs = environmentTabs({
     providerId,
     advertised,
-    packId,
     keyAvailable: input.keyAvailable,
   });
   const defaultTab = providerSupportsManagedProfiles(providerId)
@@ -730,51 +745,25 @@ function useComputerSections(input: {
   const renderComputerSection: ComputerSections["renderComputerSection"] = (
     tab,
   ) => {
+    if (
+      live === undefined ||
+      viewingComputer?.list === undefined ||
+      (tab === "general" &&
+        !live.nativeCapabilities.supportedTabs.includes("general"))
+    ) {
+      return null;
+    }
     return (
-      <div className="flex flex-col gap-3">
-        {tab === "general" && packId !== null ? (
-          <TeamPackItem
-            key={`${packId}:${pack?.revision ?? "new"}`}
-            packId={packId}
-            item={pack}
-            onOutcome={onOutcome}
-          />
-        ) : null}
-        {live !== undefined &&
-        viewingComputer?.list !== undefined &&
-        (tab !== "general" ||
-          live.nativeCapabilities.supportedTabs.includes("general")) ? (
-          <TeamViewingHostBinding unavailable={null}>
-            {/* CLI & Args also holds the environment's pack setting, which
-                stays live; only the computer's part dims while it is off. */}
-            {tab === "general" && !live.enabled ? (
-              <ProviderOffHint
-                providerId={providerId}
-                namesKey={false}
-                canEnable={canEdit}
-              />
-            ) : null}
-            <fieldset
-              key={viewingComputer.hostId}
-              disabled={!live.enabled}
-              inert={!live.enabled}
-              className={cn(
-                "min-w-0",
-                !live.enabled && "pointer-events-none opacity-50",
-              )}
-            >
-              <ComputerProviderSection
-                tab={tab}
-                state={live}
-                providers={viewingComputer.list.providers}
-                hostId={viewingComputer.hostId}
-                accountContext={antigravityAccountContext}
-                packVersionMenu={false}
-              />
-            </fieldset>
-          </TeamViewingHostBinding>
-        ) : null}
-      </div>
+      <TeamViewingHostBinding unavailable={null}>
+        <ComputerProviderSection
+          key={viewingComputer.hostId}
+          tab={tab}
+          state={live}
+          providers={viewingComputer.list.providers}
+          hostId={viewingComputer.hostId}
+          accountContext={antigravityAccountContext}
+        />
+      </TeamViewingHostBinding>
     );
   };
   return {
@@ -1004,15 +993,13 @@ function useAntigravityAccountContext(
 function environmentTabs(input: {
   readonly providerId: ProviderId;
   readonly advertised: readonly ProviderTabKey[];
-  readonly packId: string | null;
   readonly keyAvailable: boolean;
 }): readonly ProviderTabKey[] {
-  const { providerId, advertised, packId, keyAvailable } = input;
+  const { providerId, advertised, keyAvailable } = input;
   const supported = new Set(advertised);
   supported.add("usage");
   supported.add("env");
   supported.add("mcp");
-  if (packId !== null) supported.add("general");
   if (keyAvailable && isProviderKeyProviderId(providerId))
     supported.add("account");
   else supported.delete("account");

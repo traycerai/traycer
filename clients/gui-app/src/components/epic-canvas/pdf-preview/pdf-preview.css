@@ -16,3 +16,39 @@
 .pdfViewer .page {
   box-sizing: content-box;
 }
+
+.pdfViewer .pdf-comment-mark {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+  border: 1px solid var(--primary);
+  background: color-mix(in srgb, var(--primary) 13%, transparent);
+}
+
+.pdfViewer .pdf-comment-mark[data-selected] {
+  border-width: 2px;
+}
+
+.pdfViewer .pdf-comment-pin {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  transform: translateY(-50%);
+  pointer-events: auto;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  cursor: pointer;
+}
+
+[data-pdf-comment-regions] {
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+[data-pdf-comment-regions] .textLayer {
+  user-select: none;
+}

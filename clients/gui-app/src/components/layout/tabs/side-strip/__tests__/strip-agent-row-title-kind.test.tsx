@@ -16,6 +16,7 @@ function agentOf(
     status: "turn",
     kind: "running",
     since: 0,
+    unread: false,
   };
 }
 

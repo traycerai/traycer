@@ -10,6 +10,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import {
+  OpeningBotContext,
+  type OpeningBot,
+} from "@/components/courier/chat-history-fact";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -584,6 +588,21 @@ export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
 ): { rerender: () => void } {
+  return renderChatTileIn(ownerUserId, session, null);
+}
+
+/** The tile drawn as a new task's opening chat. */
+export function renderChatTileOpening(opening: OpeningBot): {
+  rerender: () => void;
+} {
+  return renderChatTileIn(undefined, null, opening);
+}
+
+function renderChatTileIn(
+  ownerUserId: string | undefined,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+  opening: OpeningBot | null,
+): { rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -598,16 +617,18 @@ export function renderChatTileWithSession(
   });
   const tile = () => (
     <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
-      <ChatTile
-        node={
-          ownerUserId === undefined
-            ? CHAT_ARTIFACT
-            : { ...CHAT_ARTIFACT, ownerUserId }
-        }
-        viewTabId="tab-queue-edit-steer"
-        tileId="pane-queue-edit-steer"
-        isActive
-      />
+      <OpeningBotContext value={opening}>
+        <ChatTile
+          node={
+            ownerUserId === undefined
+              ? CHAT_ARTIFACT
+              : { ...CHAT_ARTIFACT, ownerUserId }
+          }
+          viewTabId="tab-queue-edit-steer"
+          tileId="pane-queue-edit-steer"
+          isActive
+        />
+      </OpeningBotContext>
     </TabHostProvider>
   );
   const tree = () => (

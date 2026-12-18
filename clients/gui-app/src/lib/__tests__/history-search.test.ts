@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_HISTORY_SEARCH,
   clearHistorySearchParams,
+  hasActiveHistoryFilters,
   historySearchToParams,
   normalizePersistedHistorySearch,
   parseHistorySearch,
@@ -23,6 +24,7 @@ describe("history search params", () => {
     });
 
     expect(search).toEqual({
+      taskKinds: [],
       labelNames: [],
       labelMode: "any",
       query: "  api  ",
@@ -50,7 +52,12 @@ describe("history search params", () => {
         sort: "recent",
         sortExplicit: false,
       }),
-    ).toMatchObject({ query: "api", chatHosts: [] });
+    ).toMatchObject({ query: "api", taskKinds: [], chatHosts: [] });
+    expect(
+      normalizePersistedHistorySearch({
+        taskKinds: ["task", "factory", "factory"],
+      }).taskKinds,
+    ).toEqual(["factory", "task"]);
   });
 
   it("preserves an explicit recent sort while a query is active", () => {
@@ -188,6 +195,55 @@ describe("history search params", () => {
 
     expect(search.labelNames).toEqual(["alpha"]);
     expect(historySearchToParams(search).historyLabelMode).toBeUndefined();
+  });
+
+  it("round-trips historyKinds, counts Factory as an active filter, and serializes label mode across Factory plus a custom label", () => {
+    expect(hasActiveHistoryFilters(DEFAULT_HISTORY_SEARCH)).toBe(false);
+
+    const factoryOnly = parseHistorySearch({
+      historyKinds: "factory",
+      historyLabelMode: "all",
+    });
+    expect(factoryOnly.taskKinds).toEqual(["factory"]);
+    expect(hasActiveHistoryFilters(factoryOnly)).toBe(true);
+    expect(historySearchToParams(factoryOnly)).toMatchObject({
+      historyKinds: ["factory"],
+      historyLabelMode: undefined,
+    });
+
+    const dedupedKinds = parseHistorySearch({
+      historyKinds: ["task", "factory", "factory"],
+    });
+    expect(dedupedKinds.taskKinds).toEqual(["factory", "task"]);
+
+    const combined = parseHistorySearch({
+      historyKinds: "factory",
+      historyLabels: "Ops",
+      historyLabelMode: "all",
+    });
+    const combinedParams = historySearchToParams(combined);
+    expect(combinedParams).toMatchObject({
+      historyKinds: ["factory"],
+      historyLabels: ["Ops"],
+      historyLabelMode: "all",
+    });
+    expect(parseHistorySearch(combinedParams)).toMatchObject({
+      taskKinds: ["factory"],
+      labelNames: ["Ops"],
+      labelMode: "all",
+    });
+
+    expect(
+      clearHistorySearchParams({
+        historyKinds: ["factory"],
+        historyLabels: ["Ops"],
+        historyLabelMode: "all",
+        keep: 1,
+      }),
+    ).toEqual({ keep: 1 });
+    expect(parseHistorySearch({ historyKinds: "invalid" })).toEqual(
+      DEFAULT_HISTORY_SEARCH,
+    );
   });
 
   it("collapses whitespace variants of one chat-host id to a single entry", () => {

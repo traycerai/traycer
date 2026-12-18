@@ -575,6 +575,7 @@ export function renderUpdatesHookWithWritable({
         checkDegrade: null,
         installDegrade: null,
         busy: false,
+        inFlight: false,
         writable,
         incarnation: "test-incarnation",
         foregroundUpdateLine: null,

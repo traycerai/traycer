@@ -2,6 +2,13 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture } from "./support/fixtures.ts";
 
+interface LayoutBounds {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
 declare global {
   interface Window {
     __exchangeProbe?: {
@@ -40,6 +47,26 @@ async function open(page: Page, caseName: string): Promise<Locator> {
     )
     .toBe(true);
   return line;
+}
+
+async function expectDestructiveFailureWords(line: Locator): Promise<void> {
+  const failure = line
+    .locator("span.text-destructive")
+    .filter({ hasText: "not delivered" });
+  await expect(failure).toBeVisible();
+  await expect(failure).toHaveAttribute("aria-hidden", "true");
+  const actualColor = await failure.evaluate(
+    (node) => getComputedStyle(node).color,
+  );
+  const destructiveColor = await line.evaluate((element) => {
+    const reference = document.createElement("span");
+    reference.className = "text-destructive";
+    element.append(reference);
+    const color = getComputedStyle(reference).color;
+    reference.remove();
+    return color;
+  });
+  expect(actualColor).toBe(destructiveColor);
 }
 
 async function textTopFrames(
@@ -186,6 +213,13 @@ test.describe("Focused bot exchange line layout", () => {
   test("clicking a peer name opens that peer chat", async ({ page }) => {
     const line = await open(page, "one");
     const name = line.getByRole("button", { name: "Changelog bot" });
+    const mascot = name.getByTestId("bot-mascot-exchange-hook-lab");
+    await expect(mascot).toBeVisible();
+    const mascotBounds = await boxOf(mascot);
+    const nameTextBounds = await boxOf(name.locator("span.truncate"));
+    expect(mascotBounds.x + mascotBounds.width).toBeLessThanOrEqual(
+      nameTextBounds.x,
+    );
     const bounds = await boxOf(name);
     await page.mouse.click(
       bounds.x + bounds.width / 2,
@@ -204,6 +238,18 @@ test.describe("Focused bot exchange line layout", () => {
         ),
       )
       .toBe(true);
+  });
+
+  test("the conversation caret appears on hover", async ({ page }) => {
+    const line = await open(page, "one");
+    const caret = line.locator("p > svg").last();
+    await expect
+      .poll(() => caret.evaluate((node) => getComputedStyle(node).opacity))
+      .toBe("0");
+    await line.locator("p").hover();
+    await expect
+      .poll(() => caret.evaluate((node) => getComputedStyle(node).opacity))
+      .toBe("1");
   });
 
   test("clicking the empty line opens its conversation at the message", async ({
@@ -231,16 +277,13 @@ test.describe("Focused bot exchange line layout", () => {
       .toBe(true);
   });
 
-  test("centres the line in the list between Today and the next bubble", async ({
+  test("aligns the line with the bot bubble between Today and the next bubble", async ({
     page,
   }) => {
     const line = await open(page, "one");
     const lineText = line.locator("p");
     const today = page.getByText("Today", { exact: true });
     const lineBox = await boxOf(lineText);
-    const columnBox = await boxOf(
-      line.locator("xpath=ancestor::*[@data-message-id][1]"),
-    );
     const todayBox = await boxOf(today);
     const bubbleBox = await boxOf(
       page
@@ -257,20 +300,10 @@ test.describe("Focused bot exchange line layout", () => {
       .locator("xpath=ancestor::*[@data-row-key][1]")
       .getAttribute("data-row-key");
 
-    expect(
-      Math.abs(
-        lineBox.x + lineBox.width / 2 - (columnBox.x + columnBox.width / 2),
-      ),
-    ).toBeLessThanOrEqual(2);
+    expect(Math.abs(lineBox.x - bubbleBox.x)).toBeLessThanOrEqual(2);
     expect(todayBox.y + todayBox.height).toBeLessThanOrEqual(lineBox.y);
     expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(bubbleBox.y);
     expect(lineRowKey).toBe(bubbleRowKey);
-    const newDivider = page.getByText("New", { exact: true });
-    if (await newDivider.isVisible().catch(() => false)) {
-      expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(
-        (await boxOf(newDivider)).y,
-      );
-    }
   });
 
   test("keeps both peer lines when a hidden queue notice separates them", async ({
@@ -299,7 +332,7 @@ test.describe("Focused bot exchange line layout", () => {
     expect(secondBox.y + secondBox.height).toBeLessThanOrEqual(bubbleBox.y);
   });
 
-  test("joins received bots into one centred line before the next bubble", async ({
+  test("joins received bots into one line before the next bubble", async ({
     page,
   }) => {
     await open(page, "received");
@@ -310,21 +343,15 @@ test.describe("Focused bot exchange line layout", () => {
     await expect(text).toContainText(/Heard from.*Changelog bot.*Feed watcher/);
     await expect(line).not.toContainText("Build checker");
     await expect(page.locator("body")).not.toContainText("Build checker");
-    const column = line.locator("xpath=ancestor::*[@data-message-id][1]");
     const today = page.getByText("Today", { exact: true });
     const bubble = page.locator("[data-courier-bubble]").filter({
       has: page.getByText("Both answers are in. Drafting the notes now."),
     });
     const lineBox = await boxOf(text);
-    const columnBox = await boxOf(column);
     const todayBox = await boxOf(today);
     const bubbleBox = await boxOf(bubble);
 
-    expect(
-      Math.abs(
-        lineBox.x + lineBox.width / 2 - (columnBox.x + columnBox.width / 2),
-      ),
-    ).toBeLessThanOrEqual(2);
+    expect(Math.abs(lineBox.x - bubbleBox.x)).toBeLessThanOrEqual(2);
     expect(todayBox.y + todayBox.height).toBeLessThanOrEqual(lineBox.y);
     expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(bubbleBox.y);
   });
@@ -387,6 +414,22 @@ test.describe("Focused bot exchange line layout", () => {
     await expect(line.locator("p")).toContainText(
       /Messaged.*Changelog bot.*3 times/,
     );
+  });
+
+  test("shows one message that was not delivered", async ({ page }) => {
+    const line = await open(page, "failed");
+    await expect(line.locator("p")).toContainText(
+      /Messaged.*Docs keeper.*not delivered/,
+    );
+    await expectDestructiveFailureWords(line);
+  });
+
+  test("counts a failed message in a three message run", async ({ page }) => {
+    const line = await open(page, "failed-in-three");
+    await expect(line.locator("p")).toContainText(
+      /Messaged.*Changelog bot.*3 times.*1 not delivered/,
+    );
+    await expectDestructiveFailureWords(line);
   });
 
   test("keeps the bubble anchored when paging joins one older message", async ({
@@ -464,28 +507,180 @@ test.describe("Focused bot exchange line on a narrow phone", () => {
     deviceScaleFactor: 1,
   });
 
-  test("four peers wrap to at most two lines without overflowing the viewport", async ({
+  test("keeps failure words, marks, and caret inside one phone-width line", async ({
+    page,
+  }) => {
+    for (const [caseName, expectedSuffix] of [
+      ["three-two-failed", "· 2 not delivered"],
+      ["three-one-failed", "· 1 not delivered"],
+      ["many-failed", "· 4 not delivered"],
+    ] as const) {
+      for (const width of [320, 360, 390]) {
+        await page.setViewportSize({ width, height: 800 });
+        const line = await open(page, caseName);
+        const session = await page.context().newCDPSession(page);
+        await session.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "pointer", value: "coarse" },
+            { name: "hover", value: "none" },
+          ],
+        });
+        await expectDestructiveFailureWords(line);
+
+        const layout = await line.evaluate((node) => {
+          const paragraph = node.querySelector("p");
+          if (paragraph === null) throw new Error("exchange line has no text");
+          const suffix = Array.from(
+            paragraph.querySelectorAll("span.text-destructive"),
+          ).find((span) => span.textContent.includes("not delivered"));
+          const caret = Array.from(
+            paragraph.querySelectorAll(":scope > svg"),
+          ).at(-1);
+          if (suffix === undefined || caret === undefined) {
+            throw new Error("failure suffix or caret is missing");
+          }
+          const rect = (element: Element): LayoutBounds => {
+            const bounds = element.getBoundingClientRect();
+            return {
+              left: bounds.left,
+              right: bounds.right,
+              top: bounds.top,
+              bottom: bounds.bottom,
+            };
+          };
+          const intersects = (first: LayoutBounds, second: LayoutBounds) =>
+            first.left < second.right &&
+            first.right > second.left &&
+            first.top < second.bottom &&
+            first.bottom > second.top;
+          const marks = Array.from(
+            paragraph.querySelectorAll('[data-testid^="bot-mascot-"]'),
+            rect,
+          );
+          const suffixRect = rect(suffix);
+          const caretRect = rect(caret);
+          const centres = Array.from(paragraph.children, (child) => {
+            const bounds = child.getBoundingClientRect();
+            return bounds.top + bounds.height / 2;
+          });
+          return {
+            line: rect(node),
+            suffix: suffixRect,
+            suffixText: suffix.textContent,
+            suffixFits: suffix.scrollWidth <= suffix.clientWidth,
+            caret: caretRect,
+            marks,
+            markPairOverlaps: marks.flatMap((mark, index) =>
+              marks
+                .slice(index + 1)
+                .map(
+                  (other) => mark.left < other.right && other.left < mark.right,
+                ),
+            ),
+            markSuffixOverlaps: marks.map((mark) =>
+              intersects(mark, suffixRect),
+            ),
+            markCaretOverlaps: marks.map((mark) => intersects(mark, caretRect)),
+            centres,
+            scrollWidthFits: paragraph.scrollWidth <= paragraph.clientWidth,
+          };
+        });
+
+        expect(layout.line.left).toBeGreaterThanOrEqual(0);
+        expect(layout.line.right).toBeLessThanOrEqual(width);
+        expect(layout.scrollWidthFits).toBe(true);
+        expect(layout.suffixText).toBe(expectedSuffix);
+        expect(layout.suffixFits).toBe(true);
+        expect(layout.suffix.right).toBeLessThanOrEqual(layout.caret.left);
+        expect(layout.markPairOverlaps).not.toContain(true);
+        expect(layout.markSuffixOverlaps).not.toContain(true);
+        expect(layout.markCaretOverlaps).not.toContain(true);
+        expect(layout.centres.length).toBeGreaterThan(0);
+        expect(
+          Math.max(...layout.centres) - Math.min(...layout.centres),
+        ).toBeLessThanOrEqual(2);
+        await session.detach();
+      }
+    }
+  });
+
+  test("four answered peers keep separate marks and open their own chats on touch", async ({
+    page,
+  }) => {
+    for (const width of [320, 360, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      const line = await open(page, "both-many");
+      const session = await page.context().newCDPSession(page);
+      await session.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "pointer", value: "coarse" },
+          { name: "hover", value: "none" },
+        ],
+      });
+
+      const marks = line.locator('[data-testid^="bot-mascot-"]');
+      await expect(marks).toHaveCount(2);
+      const [first, second] = await Promise.all((await marks.all()).map(boxOf));
+      expect(first.x + first.width).toBeLessThanOrEqual(second.x);
+
+      const row = await boxOf(line);
+      expect(row.x).toBeGreaterThanOrEqual(0);
+      expect(row.x + row.width).toBeLessThanOrEqual(width);
+      const content = await line.locator("p").textContent();
+      expect(content).toContain("Exchanged messages with");
+      expect(content).toContain("and 2 others");
+
+      for (const [mark, chatId] of [
+        [marks.nth(0), "exchange-hook-lab"],
+        [marks.nth(1), "exchange-feed-monitor"],
+      ] as const) {
+        const bounds = await boxOf(mark);
+        await page.touchscreen.tap(
+          bounds.x + bounds.width * 0.75,
+          bounds.y + bounds.height / 2,
+        );
+        await expect
+          .poll(() =>
+            page.evaluate(
+              (targetId) =>
+                window.__exchangeProbe
+                  ?.tiles()
+                  .some(
+                    (tile) => tile.type === "chat" && tile.id === targetId,
+                  ) ?? false,
+              chatId,
+            ),
+          )
+          .toBe(true);
+      }
+      await session.detach();
+    }
+  });
+
+  test("four peers stay on one line with their buttons and caret", async ({
     page,
   }) => {
     const line = await open(page, "many");
     const text = line.locator("p");
-    const lineCount = await text.evaluate((node) => {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      const lineHeight = Number.parseFloat(getComputedStyle(node).lineHeight);
-      const textLines = Array.from(range.getClientRects(), (rect) => rect.top);
-      const centers: number[] = [];
-      for (const top of textLines.sort((left, right) => left - right)) {
-        if (
-          centers.every((center) => Math.abs(center - top) > lineHeight / 2)
-        ) {
-          centers.push(top);
-        }
+    const centerOffsets = await text.evaluate((node) => {
+      const verb = node.querySelector(":scope > span");
+      const buttons = Array.from(node.querySelectorAll("button"));
+      const caret = node.querySelector(":scope > svg");
+      if (verb === null || caret === null || buttons.length === 0) {
+        throw new Error("exchange line is missing its verb, peers, or caret");
       }
-      return centers.length;
+      const centerY = (element: Element): number => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.top + bounds.height / 2;
+      };
+      const verbCenter = centerY(verb);
+      return [verbCenter, ...buttons.map(centerY), centerY(caret)].map(
+        (center) => Math.abs(center - verbCenter),
+      );
     });
     const bounds = await boxOf(line);
-    expect(lineCount).toBeLessThanOrEqual(2);
+    expect(centerOffsets).toHaveLength(4);
+    for (const offset of centerOffsets) expect(offset).toBeLessThanOrEqual(2);
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
     expect(
@@ -526,12 +721,22 @@ test.describe("Focused bot exchange line on a narrow phone", () => {
         ),
       )
       .toBeGreaterThanOrEqual(44);
-    const singleVisualLine = await line.locator("p").evaluate((node) => {
-      const bounds = node.getBoundingClientRect();
-      const fontSize = Number.parseFloat(getComputedStyle(node).fontSize);
-      return bounds.height <= fontSize * 1.5;
+    // One line: the verb, every name and the caret share a centre.
+    const centreOffsets = await line.locator("p").evaluate((node) => {
+      const centreY = (element: Element): number => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.top + bounds.height / 2;
+      };
+      const parts = [
+        ...node.querySelectorAll(":scope > span"),
+        ...node.querySelectorAll("button"),
+        ...node.querySelectorAll(":scope > svg"),
+      ];
+      const first = centreY(parts[0]);
+      return parts.map((part) => Math.abs(centreY(part) - first));
     });
-    expect(singleVisualLine).toBe(true);
+    expect(centreOffsets.length).toBeGreaterThan(2);
+    for (const offset of centreOffsets) expect(offset).toBeLessThanOrEqual(2);
     expect((await boxOf(line)).height).toBe(fineHeight);
     for (const button of await names.all()) {
       const bounds = await boxOf(button);
@@ -659,6 +864,13 @@ test.describe("Focused bot exchange line on a narrow phone", () => {
     await expect(entries).toHaveCount(2);
     await expect(entries.nth(0)).toContainText("Changelog bot");
     await expect(entries.nth(1)).toContainText("Feed watcher");
+    for (const entry of await entries.all()) {
+      await expect(
+        entry.locator(
+          '[data-testid^="bot-mascot-"], [data-testid="thread-mark"]',
+        ),
+      ).toHaveCount(2);
+    }
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= window.innerWidth,

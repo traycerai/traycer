@@ -1,6 +1,10 @@
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { organizationVersionSchema } from "./version-schema";
 import {
+  taskKindFactsSchema,
+  taskKindSchema,
+} from "@traycer/protocol/host/epic/task-kind";
+import {
   taskFiltersSchema,
   listTasksRequestSchema,
   listTasksRequestSchemaPre110,
@@ -258,7 +262,8 @@ export const taskLabelStateSchema = lazySchema(() =>
 );
 export type TaskLabelState = z.infer<typeof taskLabelStateSchema>;
 
-export const cloudTaskFiltersSchema = lazySchema(() =>
+// `organization.history@1.0`–`@1.2` filters, frozen before `taskKinds` (`@1.3`).
+export const cloudTaskFiltersSchemaPre13 = lazySchema(() =>
   taskFiltersSchema.extend({
     labelNames: z.array(labelNameSchema).max(50).optional(),
     labelMatchMode: z.enum(["any", "all"]).optional(),
@@ -266,12 +271,23 @@ export const cloudTaskFiltersSchema = lazySchema(() =>
     includeUngrouped: z.boolean().optional(),
   }),
 );
+export const cloudTaskFiltersSchema = lazySchema(() =>
+  cloudTaskFiltersSchemaPre13.extend({
+    taskKinds: z.array(taskKindSchema).max(10).optional(),
+  }),
+);
 export type CloudTaskFilters = z.infer<typeof cloudTaskFiltersSchema>;
 // `organization.history@1.0`/`@1.1` requests, frozen before the
 // `created-desc` sort (`@1.2`, with `epic.listTasks@1.10`).
 export const cloudListTasksRequestSchemaPre12 = lazySchema(() =>
   listTasksRequestSchemaPre110.extend({
-    filters: cloudTaskFiltersSchema.nullable(),
+    filters: cloudTaskFiltersSchemaPre13.nullable(),
+  }),
+);
+// `organization.history@1.2` requests, frozen before `taskKinds` (`@1.3`).
+export const cloudListTasksRequestSchemaPre13 = lazySchema(() =>
+  listTasksRequestSchema.extend({
+    filters: cloudTaskFiltersSchemaPre13.nullable(),
   }),
 );
 export const cloudListTasksRequestSchema = lazySchema(() =>
@@ -310,13 +326,27 @@ export const cloudListTasksResponseSchemaV10 = lazySchema(() =>
   }),
 );
 
-// The current cloud row is also the `organization.history@1.1` response,
-// pinned to the `epic.listTasks@1.7` row: a released response must not follow
-// the moving `listTaskLightSchema`.
-export const cloudListTaskLightSchema = lazySchema(() =>
+// `organization.history@1.1`/`@1.2` rows, pinned to the `epic.listTasks@1.7`
+// row and frozen before `kind` and `appearance` (`@1.3`): a released response
+// must not follow the moving `listTaskLightSchema`.
+export const cloudListTaskLightSchemaPre13 = lazySchema(() =>
   listTaskLightSchemaPre18.extend({
     organization: taskOrganizationSchema.optional(),
   }),
+);
+export const cloudListTasksResponseSchemaPre13 = lazySchema(() =>
+  listTasksResponseSchemaPre18.extend({
+    tasks: z.array(cloudListTaskLightSchemaPre13),
+    organizationFacets: z
+      .object({ labelNames: z.array(labelNameSchema) })
+      .optional(),
+  }),
+);
+
+// `organization.history@1.3`: carries optional `kind` and `appearance` so
+// filtered history rows retain their Factory badge.
+export const cloudListTaskLightSchema = lazySchema(() =>
+  cloudListTaskLightSchemaPre13.extend(taskKindFactsSchema.partial().shape),
 );
 export const cloudListTasksResponseSchema = lazySchema(() =>
   listTasksResponseSchemaPre18.extend({

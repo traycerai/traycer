@@ -261,15 +261,3 @@ export function useThreadReads(
     }),
   );
 }
-
-/**
- * Whether a thread moved since the person last saw it. A thread this device
- * has not met yet is read: `meetThreads` gives it its starting point.
- */
-export function isThreadUnread(
-  state: Pick<ThreadReadState, "byChatId">,
-  chat: ThreadReadSubject,
-): boolean {
-  const entry = entryOf(state.byChatId, chat.id);
-  return entry !== null && chat.updatedAt > entry.lastSeenAt;
-}

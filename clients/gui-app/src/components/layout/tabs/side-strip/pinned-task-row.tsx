@@ -13,6 +13,7 @@ import { Pin } from "lucide-react";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   ContextMenu,
@@ -104,10 +105,13 @@ export function SortablePinnedTaskRow(
 /**
  * A row in the task list's Pinned block for a task that is not open as a lone
  * tab here (either closed, or open only inside a split pair). Painted with
- * `TaskListRow` without live marks, Alt-digit badge or close cross.
+ * `TaskListRow` without live marks, Alt-digit badge or close cross. Its name
+ * is bold as the split's row is, from the task's unread reply the strip reads
+ * for every open task; a closed task's is not read, so it stays regular.
  */
 export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
   const { task, row, dragSlot } = props;
+  const unread = useUnreadReply({ epicId: row.id }, null);
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const colors = useTaskLabelColors(row.id);
@@ -169,6 +173,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
               title={row.title}
               selected={false}
               draft={false}
+              unread={unread}
               peopleMark={props.peopleMark}
               needsYouCount={0}
               agents={NO_LIVE_AGENTS}

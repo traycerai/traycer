@@ -1118,6 +1118,7 @@ export function HostOverviewPanel(props: {
       ? "externally-managed"
       : updateInstallDegrade,
     busy: updateGatePending,
+    inFlight: inFlightUpdateKind(operationView) !== null,
     writable: policyWritable,
     foregroundUpdateLine: localForegroundUpdateLine,
     incarnation,

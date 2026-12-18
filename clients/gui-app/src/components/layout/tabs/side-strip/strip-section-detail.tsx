@@ -84,9 +84,10 @@ export function PairNeedsYouDetail(props: {
 }
 
 /**
- * A finished split pair's second line, as a single To review row's: "Done" or
- * "Failed" and when. A failure leads, since it is the one to look at first:
- * with one half failed and the other done, the line is the failure's.
+ * A finished split pair's second line: "Failed" and when, as a single To
+ * review row's, or, when neither half failed, only when: the halves' bold
+ * titles say an unread reply. A failure leads, since it is the one to look at
+ * first: with one half failed and the other done, the line is the failure's.
  */
 export function PairToReviewDetail(props: {
   readonly halves: ReadonlyArray<ToReviewRow>;
@@ -97,12 +98,25 @@ export function PairToReviewDetail(props: {
   const first = leading.at(0);
   if (first === undefined) return null;
   const times = leading.flatMap((row) => (row.at === null ? [] : [row.at]));
+  const time = (
+    <PairDetailTime
+      since={times.length === 0 ? null : Math.max(...times)}
+      needsYou={false}
+    />
+  );
+  if (first.outcome === "done") {
+    return times.length === 0 ? null : (
+      <span
+        data-testid="side-tab-section-detail"
+        className={cn(DETAIL_CLASS, "text-muted-foreground", props.className)}
+      >
+        {time}
+      </span>
+    );
+  }
   return (
     <ToReviewLine outcome={first.outcome} className={props.className}>
-      <PairDetailTime
-        since={times.length === 0 ? null : Math.max(...times)}
-        needsYou={false}
-      />
+      {time}
     </ToReviewLine>
   );
 }

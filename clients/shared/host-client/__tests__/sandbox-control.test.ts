@@ -1643,6 +1643,130 @@ describe("the other sandbox routes parse or fail the same way", () => {
   });
 });
 
+describe("a row's setupBuild through every call that answers a row", () => {
+  const rowBody = (sandbox: object): object => ({ sandbox });
+  const calls: ReadonlyArray<{
+    readonly name: string;
+    readonly body: (sandbox: object) => object;
+    readonly read: () => Promise<object | undefined>;
+  }> = [
+    {
+      name: "list",
+      body: (sandbox) => ({ sandboxes: [sandbox] }),
+      read: async () => {
+        const result = await listSandboxesViaHttp(BASE, BEARER, null);
+        return result.kind === "ok" ? result.response.sandboxes[0] : undefined;
+      },
+    },
+    {
+      name: "get",
+      body: rowBody,
+      read: async () => {
+        const result = await fetchSandboxViaHttp(BASE, BEARER, null, ULID);
+        return result.kind === "ok" ? result.sandbox : undefined;
+      },
+    },
+    {
+      name: "lifecycle verb",
+      body: rowBody,
+      read: async () => {
+        const result = await runSandboxVerbViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          "suspend",
+          null,
+          VERB_TIMEOUT_MS,
+        );
+        return result.kind === "ok" ? result.sandbox : undefined;
+      },
+    },
+    {
+      name: "destroy",
+      body: rowBody,
+      read: async () => {
+        const result = await destroySandboxViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          false,
+          true,
+        );
+        return result.kind === "ok" ? result.sandbox : undefined;
+      },
+    },
+    {
+      name: "create",
+      body: (sandbox) => ({ sandboxId: ULID, hostId: SUMMARY.hostId, sandbox }),
+      read: async () => {
+        const result = await createSandboxViaHttp(BASE, BEARER, null, {
+          os: "linux",
+          cpus: 2,
+          memoryMb: 4096,
+          diskMb: null,
+          region: null,
+          displayName: "build-box",
+          idleMinutes: null,
+          burst: true,
+          createdByHostId: null,
+          createdByAgentId: null,
+          environmentId: null,
+          destroyAfterRestingMinutes: null,
+          createdByTaskId: null,
+          clientRequestId: null,
+        });
+        return result.kind === "ok" ? result.accepted.sandbox : undefined;
+      },
+    },
+    {
+      name: "Automations read",
+      body: (sandbox) => ({ available: true, sandbox }),
+      read: async () => {
+        const result = await getSandboxAutomationViaHttp(
+          BASE,
+          BEARER,
+          null,
+          null,
+        );
+        return result.kind === "ok"
+          ? (result.automation.sandbox ?? undefined)
+          : undefined;
+      },
+    },
+    {
+      name: "Automations open",
+      body: rowBody,
+      read: async () => {
+        const result = await openSandboxAutomationViaHttp(
+          BASE,
+          BEARER,
+          null,
+          null,
+        );
+        return result.kind === "ok" ? result.sandbox : undefined;
+      },
+    },
+  ];
+
+  it.each(calls)(
+    "$name keeps true and false and leaves an unsent field absent",
+    async ({ name, body, read }) => {
+      const seen: unknown[] = [];
+      for (const sent of [{ setupBuild: true }, { setupBuild: false }, {}]) {
+        stubFetch(async () =>
+          jsonResponse(200, body({ ...SUMMARY, id: ULID, ...sent })),
+        );
+        const sandbox = await read();
+        if (sandbox === undefined) throw new Error(`${name} answered no row`);
+        seen.push("setupBuild" in sandbox ? sandbox.setupBuild : "absent");
+      }
+      expect(seen).toEqual([true, false, "absent"]);
+    },
+  );
+});
+
 describe("getSandboxAutomationViaHttp", () => {
   it("GETs the automation route with the user bearer and parses the body", async () => {
     const automationRow = { ...SUMMARY, kind: "automation" };
