@@ -92,6 +92,7 @@ export function SkillListTab(props: {
           lines={listing.list.waiting}
           environmentName={props.pick.environment.name}
           newSkillsFrozen={list.data.newSkillsFrozen}
+          newSkillsDisabled={list.isError}
           reviewer={list.data.reviewer}
           onChangeNewSkills={props.onChangeNewSkills}
           onOpenSkill={props.onOpenSkill}
@@ -593,6 +594,7 @@ function NeedsApproval(props: {
   readonly lines: readonly WaitingLine[];
   readonly environmentName: string;
   readonly newSkillsFrozen: boolean;
+  readonly newSkillsDisabled: boolean;
   readonly reviewer: boolean;
   readonly onChangeNewSkills: () => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
@@ -626,6 +628,7 @@ function NeedsApproval(props: {
         <NeedsApprovalNewSkillsLine
           environmentName={props.environmentName}
           reviewer={props.reviewer}
+          disabled={props.newSkillsDisabled}
           onChange={props.onChangeNewSkills}
         />
       ) : null}
@@ -648,6 +651,7 @@ function NeedsApproval(props: {
 function NeedsApprovalNewSkillsLine(props: {
   readonly environmentName: string;
   readonly reviewer: boolean;
+  readonly disabled: boolean;
   readonly onChange: () => void;
 }): ReactNode {
   return (
@@ -662,6 +666,7 @@ function NeedsApprovalNewSkillsLine(props: {
               variant="plain-link"
               size="inline-xs"
               className="underline underline-offset-2"
+              disabled={props.disabled}
               onClick={props.onChange}
             >
               Change

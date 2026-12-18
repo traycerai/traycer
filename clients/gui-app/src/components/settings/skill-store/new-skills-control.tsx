@@ -1,6 +1,13 @@
-import { useId, type ReactNode, type RefObject } from "react";
+import {
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { ChevronDown } from "lucide-react";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -19,6 +26,10 @@ import { skillStoreMutationKeys } from "@/lib/query-keys";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { InfoTip } from "./info-tip";
 
+export interface NewSkillsControlHandle {
+  readonly open: () => void;
+}
+
 /**
  * How a new skill starts in the picked environment, shown on the picker row.
  * Always names the environment even when a task or bot inside it is picked,
@@ -26,18 +37,16 @@ import { InfoTip } from "./info-tip";
  */
 export function NewSkillsControl({
   environment,
-  open,
-  onOpenChange,
-  triggerRef,
+  controlRef,
 }: {
   readonly environment: SkillsPickEnvironment;
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly triggerRef: RefObject<HTMLButtonElement | null>;
+  readonly controlRef: RefObject<NewSkillsControlHandle | null>;
 }): ReactNode {
   const { environmentId, name, personal } = environment;
   const labelId = useId();
   const valueId = useId();
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const change = useNewSkillsSettingChange(environmentId);
   const { userId } = useSkillStoreViewer();
   // Counted by key so an in-flight write stays locked across pick switches.
@@ -46,6 +55,28 @@ export function NewSkillsControl({
       mutationKey: skillStoreMutationKeys.newSkills(userId, environmentId),
     }) > 0;
   const list = useSkillListQuery(environmentId);
+  const disabled = changing || list.isError;
+  const canOpen =
+    list.data !== undefined &&
+    list.data !== null &&
+    list.data.reviewer &&
+    !disabled;
+  // Clear open state whenever the control can no longer stay open, so a later
+  // recovery (such as Retry after a failed re-read) never pops it back open.
+  if (open && !canOpen) setOpen(false);
+  useImperativeHandle(
+    controlRef,
+    () => ({
+      open: () => {
+        const trigger = triggerRef.current;
+        if (!canOpen || trigger === null || trigger.disabled) return;
+        trigger.scrollIntoView({ block: "nearest" });
+        trigger.focus();
+        setOpen(true);
+      },
+    }),
+    [canOpen],
+  );
   if (list.data === undefined || list.data === null) return null;
 
   const { newSkillsFrozen, reviewer } = list.data;
@@ -66,8 +97,7 @@ export function NewSkillsControl({
     );
   }
 
-  const disabled = changing || list.isError;
-  const menuOpen = !disabled && open;
+  const menuOpen = open && canOpen;
   const adminTip = personal
     ? `Chooses whether new skills created in ${name} wait for you or apply at once. Existing skills are unchanged.`
     : `Chooses whether new skills created in ${name} wait for an admin or apply at once. Existing skills are unchanged.`;
@@ -87,8 +117,8 @@ export function NewSkillsControl({
         <DropdownMenu
           open={menuOpen}
           onOpenChange={(next) => {
-            if (next && disabled) return;
-            onOpenChange(next);
+            if (next && !canOpen) return;
+            setOpen(next);
           }}
         >
           <DropdownMenuTrigger asChild>
@@ -102,12 +132,7 @@ export function NewSkillsControl({
             >
               <span id={valueId}>{valueLabel}</span>
               {changing ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId={undefined}
-                  variant={undefined}
-                  tone="muted"
-                />
+                <MutedAgentSpinner />
               ) : (
                 <ChevronDown
                   aria-hidden

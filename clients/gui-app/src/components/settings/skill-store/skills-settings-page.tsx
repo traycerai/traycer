@@ -32,7 +32,10 @@ import { CloudPageFrame } from "@/components/settings/personal/personal-page-fra
 import { AddSkillButton } from "./add-skill-button";
 import { AddSkillDialog } from "./add-skill-dialog";
 import { InfoTip } from "./info-tip";
-import { NewSkillsControl } from "./new-skills-control";
+import {
+  NewSkillsControl,
+  type NewSkillsControlHandle,
+} from "./new-skills-control";
 import { chooseSkillsPick, environmentPickFor } from "./open-skills-page";
 import { SkillsForPick } from "./skills-for-pick";
 import { SkillsPicker } from "./skills-picker";
@@ -104,17 +107,7 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
   const [addingIn, setAddingIn] = useState<string | null>(null);
   const adding = canAdd && addingIn === environmentId;
   if (addingIn !== null && !adding) setAddingIn(null);
-  const [newSkillsOpenIn, setNewSkillsOpenIn] = useState<string | null>(null);
-  const newSkillsOpen = canAdd && newSkillsOpenIn === environmentId;
-  if (newSkillsOpenIn !== null && !newSkillsOpen) setNewSkillsOpenIn(null);
-  const newSkillsTriggerRef = useRef<HTMLButtonElement>(null);
-  const openNewSkillsControl = (): void => {
-    const trigger = newSkillsTriggerRef.current;
-    if (trigger === null || trigger.disabled) return;
-    trigger.scrollIntoView({ block: "nearest" });
-    trigger.focus();
-    setNewSkillsOpenIn(environmentId);
-  };
+  const newSkillsControlRef = useRef<NewSkillsControlHandle>(null);
   return (
     <SkillsPageShell
       actions={
@@ -137,11 +130,7 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
           <NewSkillsControl
             key={environmentId}
             environment={environment}
-            open={newSkillsOpen}
-            onOpenChange={(open) =>
-              setNewSkillsOpenIn(open ? environmentId : null)
-            }
-            triggerRef={newSkillsTriggerRef}
+            controlRef={newSkillsControlRef}
           />
         ) : null}
       </div>
@@ -158,7 +147,7 @@ function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
         <SkillsForPick
           pick={props.pick}
           onPick={chooseSkillsPick}
-          onChangeNewSkills={openNewSkillsControl}
+          onChangeNewSkills={() => newSkillsControlRef.current?.open()}
         />
         {adding ? (
           <AddSkillDialog pick={props.pick} onClose={() => setAddingIn(null)} />
