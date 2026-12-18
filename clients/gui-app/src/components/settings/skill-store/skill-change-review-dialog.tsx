@@ -742,9 +742,7 @@ function ReviewerFooter(props: {
         />
       ) : null}
       <TooltipWrapper
-        label={
-          threeWaySourceUpdate ? "Replaces yours with Traycer's." : null
-        }
+        label={threeWaySourceUpdate ? "Replaces yours with Traycer's." : null}
         side="top"
         sideOffset={undefined}
         align="center"

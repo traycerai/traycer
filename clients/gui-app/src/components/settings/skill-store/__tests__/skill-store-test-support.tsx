@@ -570,7 +570,9 @@ export class SkillStoreShell {
    * Null when one shell serves more than one environment.
    */
   environmentId: string | null = null;
-  onWrite: (operation: Record<string, unknown>) => ShellAnswer = (operation) => {
+  onWrite: (operation: Record<string, unknown>) => ShellAnswer = (
+    operation,
+  ) => {
     if (operation.kind === "set_mode") {
       return answered({
         outcome: "mode_set",

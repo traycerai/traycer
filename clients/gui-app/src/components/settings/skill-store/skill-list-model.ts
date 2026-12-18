@@ -263,7 +263,10 @@ function givenAsAppFolder(places: readonly SkillPlace[]): boolean {
  */
 function followingOpens(skill: ListedSkill, name: string): OpenOverList {
   const waiting = skill.waiting.at(0);
-  if (waiting === undefined || (skill.mode === "frozen" && skill.shared !== null))
+  if (
+    waiting === undefined ||
+    (skill.mode === "frozen" && skill.shared !== null)
+  )
     return { kind: "built-in", name };
   return {
     kind: "built-in",

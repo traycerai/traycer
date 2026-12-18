@@ -77,7 +77,9 @@ describe("ordinary and derived skills offer two setting choices", () => {
     );
     shell.onWrite = (operation) => {
       const nextMode = operation.mode === "frozen" ? "frozen" : "self_evolving";
-      shell.skills = [{ ...skill, mode: nextMode, frozen: nextMode === "frozen" }];
+      shell.skills = [
+        { ...skill, mode: nextMode, frozen: nextMode === "frozen" },
+      ];
       return answered({
         outcome: "mode_set",
         skillId: "style-guide",
@@ -96,7 +98,9 @@ describe("ordinary and derived skills offer two setting choices", () => {
     expect(modeLabelOf(dialog)).toBe("Self-evolving");
 
     const listbox = openModeSelect(dialog);
-    expect(within(listbox).queryByTestId("skill-mode-option-follows")).toBeNull();
+    expect(
+      within(listbox).queryByTestId("skill-mode-option-follows"),
+    ).toBeNull();
     expectModeOptions(listbox, [
       {
         mode: "self_evolving",
@@ -187,7 +191,9 @@ describe("ordinary and derived skills offer two setting choices", () => {
       },
     ]);
     closeModeSelect();
-    await user.click(within(ordinaryDialog).getByRole("button", { name: "Close" }));
+    await user.click(
+      within(ordinaryDialog).getByRole("button", { name: "Close" }),
+    );
 
     await user.click(await findListRow("our-review"));
     const derivedDialog = await screen.findByRole("dialog", {
@@ -697,9 +703,7 @@ describe("restoring an earlier customized version from History onto a Follows sk
         shared: "traycer-v2",
         mode: "follows",
         inUse: null,
-        waiting: [
-          waitingChange({ version: "agent-w1", name: "traycer-new" }),
-        ],
+        waiting: [waitingChange({ version: "agent-w1", name: "traycer-new" })],
       }),
     ];
     await act(async () => {

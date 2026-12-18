@@ -250,12 +250,20 @@ function followingHistory(
 function storedVersionForFollowing(
   skill: ListedSkill | null,
   response: EnvironmentBuiltInSkillsReadResponse | undefined,
-): { readonly skillId: string; readonly version: string; readonly showFailure: boolean } | null {
+): {
+  readonly skillId: string;
+  readonly version: string;
+  readonly showFailure: boolean;
+} | null {
   if (skill === null) return null;
   // An uncustomized Frozen built-in pins its stored shared version rather than
   // showing a newer app folder from the local computer.
   if (skill.mode === "frozen" && skill.shared !== null)
-    return { skillId: skill.skillId, version: skill.shared, showFailure: false };
+    return {
+      skillId: skill.skillId,
+      version: skill.shared,
+      showFailure: false,
+    };
   if (
     response?.outcome === "not_found" &&
     skill.waiting.length > 0 &&

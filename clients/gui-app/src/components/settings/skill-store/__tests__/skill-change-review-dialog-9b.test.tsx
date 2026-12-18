@@ -1075,7 +1075,9 @@ describe("Traycer's update review", () => {
     });
 
     const accept = within(review).getByRole("button", { name: "Accept" });
-    expect(within(review).getByRole("button", { name: "Decline" })).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Decline" }),
+    ).toBeTruthy();
     await waitFor(() => expect(accept.hasAttribute("disabled")).toBe(false));
     await user.click(accept);
 
@@ -1256,68 +1258,61 @@ describe("accepting an agent or member change on a Follows skill", () => {
       text: "custom restored wording\n",
       expectsMovesNotice: true,
     },
-  ] as const)(
-    "$label",
-    async ({ version, text, expectsMovesNotice }) => {
-      const change = waitingChange({
-        version,
+  ] as const)("$label", async ({ version, text, expectsMovesNotice }) => {
+    const change = waitingChange({
+      version,
+      name: "traycer-review",
+      by: byBot("Scribe"),
+      changes: { text: true, places: false },
+    });
+    const shell = shellWith(
+      builtinSkill([change], {
+        mode: "follows",
+        frozen: true,
+        shared: "gone-v1",
+        inUse: null,
+      }),
+    );
+    shell.deleted = [
+      deletedSkill({
+        skillId: "traycer-review",
         name: "traycer-review",
-        by: byBot("Scribe"),
-        changes: { text: true, places: false },
-      });
-      const shell = shellWith(
-        builtinSkill([change], {
-          mode: "follows",
-          frozen: true,
-          shared: "gone-v1",
-          inUse: null,
-        }),
-      );
-      shell.deleted = [
-        deletedSkill({
-          skillId: "traycer-review",
-          name: "traycer-review",
-          deleted: {
-            version: "gone-v1",
-            by: byPerson("Dana"),
-            at: minutesAgo(30),
-          },
-          restore: "app-v0",
-          builtIn: true,
-        }),
-      ];
-      shell.addVersion("gone-v1", {}, { name: "traycer-review", gone: true });
-      shell.addVersion(
-        version,
-        { "SKILL.md": text },
-        { name: "traycer-review" },
-      );
-      const harness = mountReviewPage(shell);
-      const review = await openReview(userEvent.setup(), "traycer-review");
+        deleted: {
+          version: "gone-v1",
+          by: byPerson("Dana"),
+          at: minutesAgo(30),
+        },
+        restore: "app-v0",
+        builtIn: true,
+      }),
+    ];
+    shell.addVersion("gone-v1", {}, { name: "traycer-review", gone: true });
+    shell.addVersion(version, { "SKILL.md": text }, { name: "traycer-review" });
+    const harness = mountReviewPage(shell);
+    const review = await openReview(userEvent.setup(), "traycer-review");
 
+    expect(
+      await within(review).findByText("Accepting restores this skill."),
+    ).toBeTruthy();
+    await waitFor(() => {
       expect(
-        await within(review).findByText("Accepting restores this skill."),
-      ).toBeTruthy();
-      await waitFor(() => {
-        expect(
-          harness.queryClient.getQueryState(
-            skillStoreQueryKeys.version(
-              SIGNED_IN_USER,
-              ENVIRONMENT_ID,
-              "traycer-review",
-              "app-v0",
-            ),
-          )?.status,
-        ).toBe("success");
-        expect(diffLines().added).toEqual([text.trim()]);
-      });
-      if (expectsMovesNotice) {
-        expect(await within(review).findByText(TEAM_NOTICE)).toBeTruthy();
-      } else {
-        expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
-      }
-    },
-  );
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.version(
+            SIGNED_IN_USER,
+            ENVIRONMENT_ID,
+            "traycer-review",
+            "app-v0",
+          ),
+        )?.status,
+      ).toBe("success");
+      expect(diffLines().added).toEqual([text.trim()]);
+    });
+    if (expectsMovesNotice) {
+      expect(await within(review).findByText(TEAM_NOTICE)).toBeTruthy();
+    } else {
+      expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
+    }
+  });
 });
 
 describe("the move line on a built-in's own copy", () => {
