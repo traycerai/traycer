@@ -14,7 +14,7 @@
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatQueuedManagedCommandItem,
@@ -436,23 +436,6 @@ function retrySettled(
   return !Object.hasOwn(state.pendingActions, retry.clientActionId);
 }
 
-/** Resolves once the store no longer holds `retry` as pending. */
-function retrySettles(
-  handle: ChatSessionStoreHandle,
-  retry: Extract<ChatSubscribeClientFrame, { kind: "send" }>,
-): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  if (retrySettled(handle.store.getState(), retry)) resolve();
-  else {
-    const unsubscribe = handle.store.subscribe((state) => {
-      if (!retrySettled(state, retry)) return;
-      unsubscribe();
-      resolve();
-    });
-  }
-  return promise;
-}
-
 it("does not keep a retry pending as sent when the transport drops it at its first pull after another window's Clear", async () => {
   const opened = await openChat([]);
   const content = hashOnlyContent(await seedConfirmedImage());
@@ -468,7 +451,6 @@ it("does not keep a retry pending as sent when the transport drops it at its fir
   expect(opened.transport.scheduler.queuedCount()).toBe(0);
   // The host was never sent it and no answer will come: no pending action and
   // no echo stays behind.
-  await retrySettles(opened.handle, retry);
   expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
   expect(
     opened.handle.store
@@ -503,7 +485,6 @@ it("removes a queued retry's row and settles desktop main's draft take as not de
   await clearThenPull(opened);
 
   expect(wasWritten(opened.transport, retry)).toBe(false);
-  await retrySettles(opened.handle, retry);
   expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
   expect(
     opened.handle.store.getState().queue.items.map((item) => item.queueItemId),
@@ -530,7 +511,6 @@ it("settles the chat's memory budget to its state once the transport drops a que
   ).toContain(retryRow);
 
   await clearThenPull(opened);
-  await retrySettles(opened.handle, retry);
   expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
 
   const state = opened.handle.store.getState();
@@ -617,12 +597,12 @@ it("retires the retry's sweep evidence when the transport drops it", async () =>
         retiredEvidence.push(this.get(key));
       return originalDelete.call(this, key);
     });
-  try {
-    await clearThenPull(opened);
-    await retrySettles(opened.handle, retry);
-  } finally {
+  onTestFinished(() => {
     deleteSpy.mockRestore();
-  }
+  });
+
+  await clearThenPull(opened);
+
   expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
 
   expect(wasWritten(opened.transport, retry)).toBe(false);
@@ -640,28 +620,29 @@ it("keeps the remote connection when a store subscriber throws while the dropped
     browserAnnotations: [],
   });
   const fault = new Error("subscriber failed");
-  const thrown = Promise.withResolvers<void>();
-  const surfaced = Promise.withResolvers<unknown>();
+  // Only the fault itself is recorded: another uncaught error is not taken
+  // for it.
+  const surfaced: unknown[] = [];
   const onUncaught = (error: unknown): void => {
-    surfaced.resolve(error);
+    if (error === fault) surfaced.push(error);
   };
   process.on("uncaughtException", onUncaught);
-  // The store stops telling its subscribers at a throw, so this subscriber's
-  // own throw is the checkpoint, not a later subscription.
+  // It throws once, at the settle, and not again at the store's teardown.
   const unsubscribe = opened.handle.store.subscribe((state) => {
     if (!retrySettled(state, retry)) return;
-    thrown.resolve();
+    unsubscribe();
     throw fault;
   });
-  try {
-    await clearThenPull(opened);
-    await thrown.promise;
-    expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
-    expect(opened.transport.connectionErrors).toEqual([]);
-    // The fault still surfaces, outside the scheduler.
-    expect(await surfaced.promise).toBe(fault);
-  } finally {
+  onTestFinished(() => {
     unsubscribe();
     process.off("uncaughtException", onUncaught);
-  }
+  });
+
+  // The settle, and the throw inside it, run during the pull this awaits.
+  await clearThenPull(opened);
+
+  expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
+  expect(opened.transport.connectionErrors).toEqual([]);
+  // The fault still surfaces, once, outside the scheduler.
+  expect(surfaced).toEqual([fault]);
 });
