@@ -546,32 +546,16 @@ export class DesktopStateStore {
     this.accountEvidenceReady = ready;
   }
 
+  /**
+   * Seal the departing account's section, its task tabs and landing drafts
+   * alike, until it signs in again. Only a Clear removes them.
+   */
   async retireAccount(hash: string): Promise<void> {
     this.retiredAccounts.add(hash);
-    let changed = false;
-    if (this.landingOwner === hash) {
-      this.sealLandingAccount();
-      changed = true;
-    }
-    const section = this.payload.landingByAccount?.[hash];
-    if (section !== undefined) {
-      const sections = { ...this.payload.landingByAccount };
-      const kept = accountSectionTasks(section);
-      if (kept === undefined) delete sections[hash];
-      else sections[hash] = kept;
-      this.payload = { ...this.payload, landingByAccount: sections };
-      changed = true;
-    }
-    const pending = this.pendingLandingClaims.filter(
-      (claim) => claim.owner !== hash,
-    );
-    if (pending.length !== this.pendingLandingClaims.length) {
-      this.pendingLandingClaims = pending;
-      changed = true;
-    }
-    if (changed || this.unread !== null) {
-      // A late read strips retired accounts' landing drafts before they are
-      // written or served, while keeping their task windows.
+    if (this.landingOwner === hash) this.sealLandingAccount();
+    // A section sealed by an earlier unmount may still be in memory only, its
+    // tasks still pre-account rows on disk that the next account would take.
+    if (this.payload.landingByAccount?.[hash] !== undefined) {
       this.dirty = true;
       this.changes += 1;
     }
@@ -633,16 +617,11 @@ export class DesktopStateStore {
         throw error;
       }
       const payload = recoverWindowArchive(raw);
-      const landingByAccount: Record<string, AccountLandingSection> = {};
-      for (const [hash, section] of Object.entries(
-        payload.landingByAccount ?? {},
-      )) {
-        const kept = this.retiredAccounts.has(hash)
-          ? accountSectionTasks(section)
-          : section;
-        if (kept !== undefined) landingByAccount[hash] = kept;
-      }
-      const text = JSON.stringify({ ...payload, landingByAccount }, null, 2);
+      const text = JSON.stringify(
+        { ...payload, landingByAccount: payload.landingByAccount ?? {} },
+        null,
+        2,
+      );
       if (!savedJsonEquals(raw, text)) await this.writeWindowFile(path, text);
     }
     await syncDirectory(directory);
@@ -2294,9 +2273,7 @@ export class DesktopStateStore {
         const inDiskSection = Object.entries(disk.landingByAccount ?? {}).some(
           ([owner, section]) =>
             owner !== this.landingOwner &&
-            (this.retiredAccounts.has(owner)
-              ? showsTasks(section.windows[windowId]?.tasks)
-              : hasStoredLandingWindow(section.windows[windowId])),
+            hasStoredLandingWindow(section.windows[windowId]),
         );
         if (
           this.landingIsolated &&
@@ -2373,13 +2350,6 @@ export class DesktopStateStore {
           ? {}
           : { pendingLineageWrites }),
       };
-    }
-    for (const hash of this.retiredAccounts) {
-      const section = sections[hash];
-      if (section === undefined) continue;
-      const kept = accountSectionTasks(section);
-      if (kept === undefined) delete sections[hash];
-      else sections[hash] = kept;
     }
     const { pendingLandingWrites: diskPending, ...diskWithoutPending } = disk;
     const pendingLandingWrites = {
@@ -3315,7 +3285,7 @@ function keptLandingRows(
   return saved !== undefined && saved.landingDrafts.length > 0 ? saved : null;
 }
 
-/** What a Clear or account retirement leaves of a section: its task tabs, no drafts. */
+/** What a Clear leaves of a section: its task tabs, no drafts. */
 function accountSectionTasks(
   section: AccountLandingSection,
 ): AccountLandingSection | undefined {

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -13,6 +13,7 @@ import {
   nodeDesktopStateFs,
 } from "../desktop-state-service";
 import {
+  LANDING_SENDS_FILE_NAME,
   LandingSendStore,
   type LandingDraftCopies,
 } from "../landing-send-store";
@@ -139,6 +140,59 @@ async function startProcessSeeded(
 
 function startProcess(): Promise<Process> {
   return startProcessSeeded(() => undefined);
+}
+
+/** A process start whose store has not read its file yet. */
+async function startProcessUnloaded(): Promise<Process> {
+  const clock = new FakeClock(10_000);
+  const service = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger: quiet,
+  });
+  await service.load();
+  const store = new LandingSendStore({
+    directory,
+    fs,
+    clock,
+    logger: quiet,
+    ledger: service,
+  });
+  const started = { service, store };
+  processes.push(started);
+  return started;
+}
+
+function chatSendOf(
+  messageId: string,
+  sandboxReservation: string | undefined,
+): LandingSendsRequest {
+  return {
+    kind: "track-chat-draft-send",
+    send: {
+      hostId: "host",
+      accountId: ACCOUNT,
+      epicId: "epic",
+      chatId: "chat",
+      messageId,
+      ...(sandboxReservation === undefined ? {} : { sandboxReservation }),
+      drafts: [
+        {
+          draftId: `draft-${messageId}`,
+          target: { hostId: "host", accountId: ACCOUNT },
+        },
+      ],
+    },
+  };
+}
+
+async function savedChatSendIds(): Promise<string[]> {
+  const saved: { body: { chatSends: { messageId: string }[] } } = JSON.parse(
+    await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
+  );
+  return saved.body.chatSends.map(({ messageId }) => messageId).sort();
 }
 
 function allocateDraft(store: LandingSendStore): string {
@@ -365,7 +419,7 @@ it("keeps a sibling's later edit of the row over the saved restores at restart",
   });
 });
 
-it("drops a retired account's receipts and keeps another account's", async () => {
+it("keeps a retired account's restore receipts and drops its non-sandbox chat sends, held ones too", async () => {
   const other = "account-b";
   const otherClaim: ChatDraftRestoreClaim = {
     ...CLAIM,
@@ -385,21 +439,48 @@ it("drops a retired account's receipts and keeps another account's", async () =>
   const first = await startProcess();
   answer(first.store, restoreRequest(first.store, CLAIM));
   answer(first.store, otherRestore(allocateDraft(first.store)));
+  answer(first.store, chatSendOf("active", undefined));
+  answer(first.store, chatSendOf("sandbox", "sandbox-1"));
+  fs.denied = true;
+  answer(first.store, chatSendOf("held", undefined));
+  fs.denied = false;
   const fence = first.service.clearFence();
   if (fence === null) throw new Error("expected a readable Clear fence");
 
   first.store.retireAccount(credentialAccountHash(ACCOUNT), fence);
+  first.store.flushHeldChatSends();
+  expect(await savedChatSendIds()).toEqual(["sandbox"]);
   first.store.dispose();
   await first.service.flush();
   const second = await startProcess();
 
   expect(answer(second.store, restoreRequest(second.store, CLAIM))).toEqual({
-    kind: "unavailable",
-    reason: "draft restore refused",
+    kind: "draft-restore-claimed",
+    acknowledged: false,
   });
   expect(
     answer(second.store, otherRestore(allocateDraft(second.store))),
   ).toMatchObject({ kind: "draft-restore-claimed" });
+});
+
+it("keeps a retired account's restore receipts when its retirement is the store's first read", async () => {
+  const first = await startProcess();
+  answer(first.store, restoreRequest(first.store, CLAIM));
+  first.store.dispose();
+  await first.service.flush();
+
+  const second = await startProcessUnloaded();
+  const fence = second.service.clearFence();
+  if (fence === null) throw new Error("expected a readable Clear fence");
+  second.store.retireAccount(credentialAccountHash(ACCOUNT), fence);
+  second.store.dispose();
+  await second.service.flush();
+  const third = await startProcess();
+
+  expect(answer(third.store, restoreRequest(third.store, CLAIM))).toEqual({
+    kind: "draft-restore-claimed",
+    acknowledged: false,
+  });
 });
 
 it.each(["refused-send", "handoff-follow-ups"] as const)(
