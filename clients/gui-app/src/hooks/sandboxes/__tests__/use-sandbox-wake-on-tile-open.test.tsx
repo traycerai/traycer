@@ -4,7 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import { ACQUISITION_TIMEOUT_MS } from "@traycer-clients/shared/auth/google-token-exchange";
+import {
+  SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+  type SandboxListFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
@@ -649,20 +653,28 @@ describe("useSandboxWakeForOpenedTile", () => {
       expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     }
 
-    it("reports a timeout once when the read still out at its end fails at its own limit", async () => {
-      await endWithReadOut(
-        { kind: "network-error", detail: "offline" },
-        10_000,
-        () => undefined,
-      );
+    // A tab open's wake belongs to the sandbox, not to its tile.
+    it.each(["stays mounted", "unmounts"])(
+      "reports a timeout once when the read still out at its end fails at its own limit, while its tile %s",
+      async (tile) => {
+        await endWithReadOut(
+          { kind: "network-error", detail: "offline" },
+          10_000,
+          (unmount) => {
+            // The end waits on that read, so nothing is shown yet.
+            expect(mocks.toastError).not.toHaveBeenCalled();
+            if (tile === "unmounts") unmount();
+          },
+        );
 
-      expect(mocks.toastError.mock.calls).toEqual([
-        [
-          "Couldn't wake this sandbox",
-          { description: "Try again in a moment." },
-        ],
-      ]);
-    });
+        expect(mocks.toastError.mock.calls).toEqual([
+          [
+            "Couldn't wake this sandbox",
+            { description: "Try again in a moment." },
+          ],
+        ]);
+      },
+    );
 
     it("says nothing when the read still out at its end then answers with the wait", async () => {
       await endWithReadOut(listed(waiting), 9_000, () => undefined);
@@ -681,17 +693,31 @@ describe("useSandboxWakeForOpenedTile", () => {
       ]);
     });
 
-    // A tab open's wake belongs to the sandbox, not to its tile.
-    it("reports a timeout once whether or not its tile stays mounted while the end waits on a read that then fails", async () => {
-      await endWithReadOut(
-        { kind: "network-error", detail: "offline" },
-        10_000,
-        (unmount) => {
-          expect(mocks.toastError).not.toHaveBeenCalled();
-          unmount();
-        },
+    it("reports a timeout once, at the longest a list read can take, when the read still out at its end never answers", async () => {
+      const list = { answer: listed(resting) };
+      const { auth } = await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(113_000);
+      });
+      auth.listSandboxes.mockImplementation(
+        () => new Promise<SandboxListFetchResult>(() => undefined),
       );
+      // The wake's time ends at 120 s with that read out.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_000);
+      });
+      const readLimitMs =
+        ACQUISITION_TIMEOUT_MS + SANDBOX_CONTROL_FETCH_TIMEOUT_MS;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(readLimitMs - 1);
+      });
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
 
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
       expect(mocks.toastError.mock.calls).toEqual([
         [
           "Couldn't wake this sandbox",
