@@ -58,6 +58,14 @@ export interface LaneSeam {
   readonly adoptions: unknown[];
   /** Every attempt main's last check refused, in order. */
   readonly refused: { readonly commandId: string; readonly attempt: number }[];
+  /**
+   * Holds each `command/enqueue` request from now on before it reaches the
+   * worker: main has reserved the write's field, but the worker has not
+   * named the command, so nothing is stamped over the pin yet.
+   */
+  holdEnqueue(): void;
+  /** Forwards the enqueue requests held, in order, and stops holding. */
+  releaseEnqueue(): void;
   /** Holds main's evidence back from the worker until released. */
   holdEvidence(): void;
   releaseEvidence(): void;
@@ -169,6 +177,16 @@ async function openSeamAt(
   );
   const held: RuntimeCommand[] = [];
   const holding = { on: false };
+  const enqueueHold: { on: boolean; readonly waiting: (() => void)[] } = {
+    on: false,
+    waiting: [],
+  };
+  const whenReleased = <T>(run: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      enqueueHold.waiting.push(() => {
+        run().then(resolve, reject);
+      });
+    });
   const handle = createOpenEpicStore({
     epicId: "epic-lane-writes",
     userId: place.viewer,
@@ -179,6 +197,10 @@ async function openSeamAt(
         call: (kind, request, transfer) => {
           if (kind === "command/enqueue") enqueued.push(request);
           if (kind === "command/adopt-replacement") adoptions.push(request);
+          if (kind === "command/enqueue" && enqueueHold.on)
+            return whenReleased(() =>
+              worker.handle.port.call(kind, request, transfer),
+            );
           return worker.handle.port.call(kind, request, transfer);
         },
       },
@@ -223,6 +245,13 @@ async function openSeamAt(
     enqueued,
     adoptions,
     refused,
+    holdEnqueue: () => {
+      enqueueHold.on = true;
+    },
+    releaseEnqueue: () => {
+      enqueueHold.on = false;
+      for (const release of enqueueHold.waiting.splice(0)) release();
+    },
     holdEvidence: () => {
       holding.on = true;
     },
