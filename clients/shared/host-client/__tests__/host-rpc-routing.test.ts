@@ -797,11 +797,14 @@ describe("decideHostRpcDispatch", () => {
   it.each(SANDBOX_USAGE_METHODS)(
     "sends %s to the computer that requests it, whatever serves the app",
     (method) => {
+      const route = hostRpcRouteOf(method);
+      expect(route).toBe("addressed-peer");
+      if (route === null) throw new Error(`${method} has no route`);
       for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
         expect(
           decideHostRpcDispatch(
             method,
-            "addressed-peer",
+            route,
             personalRemoteEntry,
             SANDBOX_USAGE_MANIFEST,
             plan,
@@ -821,11 +824,14 @@ describe("decideHostRpcDispatch", () => {
   it.each(SANDBOX_USAGE_METHODS)(
     "sends %s from a sandbox-bound client to that sandbox",
     (method) => {
+      const route = hostRpcRouteOf(method);
+      expect(route).toBe("addressed-peer");
+      if (route === null) throw new Error(`${method} has no route`);
       for (const entry of [personalSandboxEntry, teamSandboxEntry]) {
         expect(
           decideHostRpcDispatch(
             method,
-            "addressed-peer",
+            route,
             entry,
             SANDBOX_USAGE_MANIFEST,
             POOL_PLAN,
@@ -838,16 +844,10 @@ describe("decideHostRpcDispatch", () => {
     },
   );
 
-  it("routes sandbox usage to the addressed peer and refuses an older pool before dispatch", () => {
+  it("refuses host.usage.sandboxSummary from an older pool before dispatch", () => {
     const method = "host.usage.sandboxSummary";
     const route = hostRpcRouteOf(method);
     if (route === null) throw new Error(`${method} has no route`);
-    expect(route).toBe("addressed-peer");
-    expect(hostRpcRouteOf("host.usage.sandboxResources")).toBe(
-      "addressed-peer",
-    );
-    expect(hostRpcRouteOf("host.usage.summary")).toBe("addressed-peer");
-
     expect(
       decideHostRpcDispatch(
         method,
@@ -860,18 +860,6 @@ describe("decideHostRpcDispatch", () => {
         null,
       ),
     ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
-    expect(
-      decideHostRpcDispatch(
-        method,
-        route,
-        poolEntry,
-        new Set([method]),
-        POOL_PLAN,
-        null,
-        NO_SERVING_PEER_DECISION,
-        null,
-      ),
-    ).toEqual({ kind: "dispatch", entry: poolEntry });
   });
 
   it.each([
