@@ -164,7 +164,7 @@ interface CarriedTitleFollow extends FollowScope {
   readonly owed: OwedFollow;
 }
 
-/** The artifact a run of the follow bound the tile's body to. */
+/** The artifact the tile's body is bound to: see `bindOnce`. */
 interface BoundArtifact extends FollowScope {
   readonly identity: LaneArtifactIdentity;
 }
@@ -179,6 +179,22 @@ function knownIdentity(
   scope: FollowScope,
 ): LaneArtifactIdentity | null {
   return known !== null && sameScope(known, scope) ? known.identity : null;
+}
+
+/**
+ * The artifact `bound` holds for `scope`, binding `identity` where it holds
+ * none: the tile follows the first artifact the task shows it live, and a
+ * row naming another under the same id is not that artifact.
+ */
+function bindOnce(
+  bound: { current: BoundArtifact | null },
+  scope: FollowScope,
+  identity: LaneArtifactIdentity,
+): LaneArtifactIdentity {
+  const known = knownIdentity(bound.current, scope);
+  if (known !== null) return known;
+  bound.current = { ...scope, identity };
+  return identity;
 }
 
 /**
@@ -225,7 +241,8 @@ function owedAtStart(
  * fragment - so it cannot re-trigger the editor update this hook listens to.
  *
  * The tile follows one artifact: the first the task shows it live, through
- * the projection or the index lane, kept across runs in either mode. A row
+ * the projection or the index lane, whether or not anyone types, kept
+ * across runs in either mode. A row
  * naming another artifact under the same id reads as no artifact, so a
  * heading is never sent to a replacement, and a heading typed before any
  * artifact was shown is not sent to the first that is. Nothing on the
@@ -277,8 +294,32 @@ export function useArtifactDocTitleFollow(params: {
   const renameArtifact = useEpicRenameArtifact(null, false);
   const persistRename = renameArtifact.mutateAsync;
   const carriedFollow = useRef<CarriedTitleFollow | null>(null);
-  /** The last run's binding, for every run after it, in either mode. */
+  /** The tile's binding: see `bindOnce`. */
   const boundArtifact = useRef<BoundArtifact | null>(null);
+
+  // Binds the tile as the task's records change, whether or not it can edit
+  // or owes a rename: a replacement shown before anyone types is not taken
+  // for the artifact the body was opened on.
+  useEffect(() => {
+    const scope: FollowScope = { epicId, artifactId };
+    const bind = (): void => {
+      if (knownIdentity(boundArtifact.current, scope) !== null) return;
+      const artifact = readArtifact(
+        handle.store.getState(),
+        indexSession,
+        artifactId,
+      );
+      if (artifact !== null) bindOnce(boundArtifact, scope, artifact.identity);
+    };
+    bind();
+    const unsubscribeTask = handle.store.subscribe(bind);
+    const unsubscribeIndex =
+      indexSession === null ? null : indexSession.store.subscribe(bind);
+    return () => {
+      unsubscribeTask();
+      unsubscribeIndex?.();
+    };
+  }, [handle, indexSession, epicId, artifactId]);
 
   useEffect(() => {
     // A change of record mode drops what a run owed, whether or not this run
@@ -296,9 +337,9 @@ export function useArtifactDocTitleFollow(params: {
     let pendingPersistTitle = owed.pendingTitle;
     /**
      * The artifact's title as the follow rule last took a heading for the
-     * pending rename. While the artifact still reads it, later headings move
-     * the rename on, and the flush sends it. Read only while a rename is
-     * pending.
+     * rename this run owes, pending or deferred; `null` while it owes none
+     * the rule took. While the artifact still reads it, later headings move
+     * the rename on and it is sent; a read of any other title retires it.
      */
     let acceptedTitle = owed.acceptedTitle;
     let persistTimer: number | null = null;
@@ -311,24 +352,11 @@ export function useArtifactDocTitleFollow(params: {
       serverReadyRef.current && isServerReadyRef.current();
 
     /**
-     * The last title this hook actually asked the authority for.
-     *
-     * The re-check below needs to tell "the title is where I last put it" from
-     * "somebody else renamed this", and after the optimistic local write was
-     * removed those two are no longer distinguishable from `artifact.title`
-     * alone. Re-running `nextTitleFollow`'s own `titleFollowsDoc` at flush time
-     * does not work either: `lastDocTitle` has already advanced to the newest
-     * heading, so typing "A" then "B" leaves the artifact reading "A" against a
-     * tracked "B" and the check would discard a perfectly ordinary rename.
+     * The last title this hook actually asked the authority for: a heading
+     * judged only once the artifact can be read again follows from it.
      */
     let lastRequestedTitle = owed.lastRequestedTitle;
 
-    /**
-     * The artifact this run follows the body of: the one an earlier run on
-     * this tile bound it to, in either mode, else the first the task shows it
-     * live.
-     */
-    let boundIdentity = knownIdentity(boundArtifact.current, scope);
     /**
      * A heading this run saw with no artifact bound, until it changes: see
      * `unfollowedEdit`.
@@ -343,14 +371,9 @@ export function useArtifactDocTitleFollow(params: {
       if ((indexSessionRef.current !== null) !== onLane) return null;
       const artifact = readArtifact(state, indexSessionRef.current, artifactId);
       if (artifact === null) return null;
-      boundIdentity ??= artifact.identity;
-      return sameLaneIdentity(boundIdentity, artifact.identity)
-        ? artifact
-        : null;
+      const bound = bindOnce(boundArtifact, scope, artifact.identity);
+      return sameLaneIdentity(bound, artifact.identity) ? artifact : null;
     };
-    // Binds to the artifact the task shows as the run starts, where it shows
-    // one.
-    followed(handle.store.getState());
 
     // A rename already admitted settles on its original session. New heading
     // changes stay deferred until the current session can accept them.
@@ -375,14 +398,29 @@ export function useArtifactDocTitleFollow(params: {
       );
     }
 
-    function checkDeferredHeading(): void {
-      if (disposed || settling || !deferredHeading || busy() || !canFollow())
-        return;
-      const state = handle.store.getState();
-      if (state.writeSessionEnded) return;
-      deferredHeading = false;
-      const artifact = followed(state);
-      if (artifact === null || artifact.kind !== nodeType) return;
+    /**
+     * The heading a deferred rename the rule took sends, where `artifact`
+     * still reads `accepted`, the title it was taken on.
+     */
+    function acceptedRename(
+      artifact: FollowedArtifact,
+      accepted: string,
+    ): string | null {
+      const heading = leadingDocTitle(activeEditor);
+      if (
+        heading === null ||
+        !artifact.createdManually ||
+        artifact.title !== accepted
+      )
+        return null;
+      return heading === artifact.title ? null : heading;
+    }
+
+    /**
+     * The rename a heading typed while the artifact could not be read asks
+     * for, judged by the rule now that it can.
+     */
+    function judgedRename(artifact: FollowedArtifact): string | null {
       const result = nextTitleFollow({
         nextDocTitle: leadingDocTitle(activeEditor),
         lastDocTitle: lastRequestedTitle ?? lastFollowBasis,
@@ -391,7 +429,24 @@ export function useArtifactDocTitleFollow(params: {
         createdManually: artifact.createdManually,
       });
       lastDocTitle = result.lastDocTitle ?? lastDocTitle;
-      if (result.renameTo !== null) persist(result.renameTo);
+      return result.renameTo;
+    }
+
+    function checkDeferredHeading(): void {
+      if (disposed || settling || !deferredHeading || busy() || !canFollow())
+        return;
+      const state = handle.store.getState();
+      if (state.writeSessionEnded) return;
+      deferredHeading = false;
+      const accepted = acceptedTitle;
+      acceptedTitle = null;
+      const artifact = followed(state);
+      if (artifact === null || artifact.kind !== nodeType) return;
+      const renameTo =
+        accepted === null
+          ? judgedRename(artifact)
+          : acceptedRename(artifact, accepted);
+      if (renameTo !== null) persist(renameTo);
     }
 
     const flushPersist = (): void => {
@@ -414,29 +469,19 @@ export function useArtifactDocTitleFollow(params: {
       // RE-READ before sending. A sidebar or remote rename can land inside the
       // 800 ms debounce window, and write commands carry no expected entity
       // version — so a delayed request executes after the newer explicit rename
-      // and silently overwrites it. This is the guard the optimistic-write
-      // removal took with it: the old `artifact.title !== title` test relied on
-      // this hook having already written the title locally, so keeping it as-is
-      // would now discard EVERY rename rather than only superseded ones.
+      // and silently overwrites it. The rename goes only while the artifact
+      // still reads the title the rule took it on; any other title, even the
+      // default, is somebody else's, and wins.
+      const accepted = acceptedTitle;
+      acceptedTitle = null;
       const artifact = followed(handle.store.getState());
       if (
         artifact === null ||
         artifact.kind !== nodeType ||
-        !artifact.createdManually
+        !artifact.createdManually ||
+        artifact.title !== accepted
       )
         return;
-      const currentTitle = artifact.title;
-      const stillFollowing =
-        currentTitle.length === 0 ||
-        currentTitle === defaultTitle ||
-        currentTitle === lastRequestedTitle ||
-        currentTitle === acceptedTitle;
-      if (!stillFollowing) {
-        // Following is broken, which is the documented meaning of an explicit
-        // rename. Abandon the pending value rather than racing it — the
-        // deliberate title wins, exactly as it does at enqueue time.
-        return;
-      }
       persist(title);
     };
 
@@ -448,7 +493,7 @@ export function useArtifactDocTitleFollow(params: {
      * shown does not take it.
      */
     function unfollowedEdit(nextDocTitle: string | null): boolean {
-      if (boundIdentity === null) {
+      if (knownIdentity(boundArtifact.current, scope) === null) {
         unboundHeading = nextDocTitle;
         return true;
       }
@@ -458,56 +503,71 @@ export function useArtifactDocTitleFollow(params: {
       return false;
     }
 
+    /** Drops the rename this run owes, pending or deferred. */
+    function retireOwed(): void {
+      if (persistTimer !== null) window.clearTimeout(persistTimer);
+      persistTimer = null;
+      pendingPersistTitle = null;
+      deferredHeading = false;
+      acceptedTitle = null;
+    }
+
     /**
-     * The rename an edit showing `nextDocTitle` leaves pending, read against
-     * `artifact`: the follow rule's; else, while a rename is pending and the
-     * artifact still reads `acceptedTitle`, the heading where it changed,
-     * since the rule's `lastDocTitle` has moved past the title; else `null`,
-     * leaving any pending rename as it is. A pending rename whose artifact
-     * reads another title is retired: somebody renamed it.
+     * The rename an edit showing `nextDocTitle` owes, judged on `artifact` as
+     * it reads now: the follow rule's; else, while the run owes a rename the
+     * rule took and the artifact still reads `acceptedTitle`, the heading
+     * where it changed, since the rule's `lastDocTitle` has moved past the
+     * title; else nothing. Then the run owes nothing: a rename the rule took
+     * on another title is retired, since somebody renamed the artifact, and
+     * a heading deferred unjudged has now been judged.
      */
     function headingRename(
       nextDocTitle: string | null,
-      artifact: FollowedArtifact | null,
+      artifact: FollowedArtifact,
     ): string | null {
       const shownHeading = lastDocTitle;
       const result = nextTitleFollow({
         nextDocTitle,
         lastDocTitle: shownHeading,
-        artifactTitle: artifact?.title ?? "",
+        artifactTitle: artifact.title,
         defaultTitle,
-        createdManually: artifact?.createdManually ?? false,
+        createdManually: artifact.createdManually,
       });
       lastDocTitle = result.lastDocTitle;
       if (result.renameTo !== null) {
-        if (pendingPersistTitle === null) lastFollowBasis = shownHeading;
-        acceptedTitle = artifact?.title ?? null;
+        if (acceptedTitle === null) lastFollowBasis = shownHeading;
+        acceptedTitle = artifact.title;
         return result.renameTo;
       }
-      if (pendingPersistTitle === null || artifact === null) return null;
-      if (artifact.title !== acceptedTitle) {
-        if (persistTimer !== null) window.clearTimeout(persistTimer);
-        persistTimer = null;
-        pendingPersistTitle = null;
-        return null;
-      }
-      return nextDocTitle === shownHeading ? null : nextDocTitle;
+      if (acceptedTitle !== null && artifact.title === acceptedTitle)
+        return nextDocTitle === shownHeading ? null : nextDocTitle;
+      retireOwed();
+      return null;
     }
 
     const onUpdate = ({ transaction }: EditorEvents["update"]): void => {
       if (!transaction.docChanged) return;
       const nextDocTitle = leadingDocTitle(editor);
-      // Read first: a deferred heading binds the run as a followed one does.
       const artifact = followed(handle.store.getState());
       if (unfollowedEdit(nextDocTitle)) return;
-      if (!canFollow() || busy()) {
-        if (nextDocTitle !== lastDocTitle) deferredHeading = true;
+      const sendable = canFollow() && !busy();
+      if (artifact === null) {
+        // Nothing to judge the heading on: while nothing can be sent, it is
+        // judged once the artifact can be read again.
+        if (!sendable && nextDocTitle !== lastDocTitle) deferredHeading = true;
+        else lastDocTitle = nextDocTitle ?? lastDocTitle;
         return;
       }
       const renameTo = headingRename(nextDocTitle, artifact);
       if (renameTo === null) return;
-      pendingPersistTitle = renameTo;
       if (persistTimer !== null) window.clearTimeout(persistTimer);
+      persistTimer = null;
+      if (!sendable) {
+        pendingPersistTitle = null;
+        deferredHeading = true;
+        return;
+      }
+      pendingPersistTitle = renameTo;
       persistTimer = window.setTimeout(
         flushPersist,
         RENAME_PERSIST_DEBOUNCE_MS,
@@ -553,9 +613,6 @@ export function useArtifactDocTitleFollow(params: {
       unsubscribeReadiness();
       editor.off("update", onUpdate);
       if (persistTimer !== null) window.clearTimeout(persistTimer);
-      if (boundIdentity !== null) {
-        boundArtifact.current = { epicId, artifactId, identity: boundIdentity };
-      }
       if (!editableRef.current && !handle.store.getState().writeSessionEnded) {
         carriedFollow.current = null;
         return;

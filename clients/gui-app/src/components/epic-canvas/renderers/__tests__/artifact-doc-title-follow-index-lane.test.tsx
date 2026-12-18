@@ -1398,4 +1398,145 @@ describe("a reopened tile whose title already matches its heading", () => {
     await seam.worker.settle();
     expect(seam.requests).toHaveLength(1);
   });
+
+  /** The lane's entry for `t` as a later artifact under the id: hand-created, made at createdAt 2. */
+  function laterEntry(title: string): FakeIndexEntry {
+    const entry = entryOf("t", { kind: "spec", title, createdAt: 2 });
+    return { ...entry, artifact: { ...entry.artifact, createdManually: true } };
+  }
+
+  it.each(MODES)(
+    "stays bound to the artifact shown while idle when a replacement is shown before any edit, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+      seams.push(seam);
+      const mount = mountFollow(seam, { ready: true, listeners: [] }, "");
+      if (onLane) {
+        act(() => {
+          seam.records.pin("t");
+        });
+        act(() => {
+          seam.records.lane.upsert([laterEntry(DEFAULT_TITLE)]);
+          seam.records.settle();
+        });
+      } else {
+        act(() => {
+          mount.session.current = null;
+          mount.redraw();
+        });
+        seedProjection(seam, 1, DEFAULT_TITLE);
+        seedProjection(seam, 2, DEFAULT_TITLE);
+      }
+
+      await typeHeading(mount.editor, "Hello");
+      await nothingSent(seam);
+      await typeHeading(mount.editor, "Hello world");
+      await nothingSent(seam);
+    },
+  );
+
+  it("stays bound to the artifact shown while the tile cannot edit when a replacement is shown before it can", async () => {
+    const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+    seams.push(seam);
+    const mount = mountFollow(seam, { ready: true, listeners: [] }, "");
+    act(() => {
+      mount.session.current = null;
+      mount.setEditable(false);
+    });
+    seedProjection(seam, 1, DEFAULT_TITLE);
+    seedProjection(seam, 2, DEFAULT_TITLE);
+    act(() => mount.setEditable(true));
+
+    await typeHeading(mount.editor, "Hello");
+
+    await nothingSent(seam);
+  });
+
+  it.each(MODES)(
+    "retires a rename deferred while paused once a competing title is seen, though the title is restored, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor, readiness } = await openAlpha(onLane, true);
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha t</h1>");
+        await clock.wait(100);
+        setReady(readiness, false);
+        showTitle(seam, onLane, "Foo");
+        clock.type("<h1>Alpha two</h1>");
+        await clock.wait(100);
+        showTitle(seam, onLane, "Alpha");
+        setReady(readiness, true);
+        await clock.wait(1000);
+      });
+
+      await nothingSent(seam);
+    },
+  );
+
+  it.each(MODES)(
+    "sends nothing when a peer sets the default title before the flush, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor } = await openAlpha(onLane, true);
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha t</h1>");
+        await clock.wait(100);
+        showTitle(seam, onLane, DEFAULT_TITLE);
+        await clock.wait(1000);
+      });
+
+      await nothingSent(seam);
+    },
+  );
+
+  it.each(MODES)(
+    "keeps a rename accepted on the title the row read across a pause, and sends it once, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor, readiness } = await openAlpha(onLane, true);
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha t</h1>");
+        await clock.wait(100);
+        showTitle(seam, onLane, "Alpha t");
+        clock.type("<h1>Alpha two</h1>");
+        await clock.wait(100);
+        setReady(readiness, false);
+        setReady(readiness, true);
+        await clock.wait(1000);
+      });
+
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha two"));
+      await seam.worker.settle();
+      expect(seam.requests).toHaveLength(1);
+    },
+  );
+
+  it("judges an edit made while paused when it is made: a competing title seen then is not forgotten at resume", async () => {
+    const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+    seams.push(seam);
+    seam.records.pin("t");
+    const readiness: Readiness = { ready: false, listeners: [] };
+    const mount = mountFollow(seam, readiness, "");
+    act(() => {
+      seam.records.lane.upsert([specEntry("Foo", true, "spec")]);
+      seam.records.settle();
+    });
+    await typeHeading(mount.editor, "Hello");
+
+    act(() => {
+      seam.records.lane.upsert([specEntry(DEFAULT_TITLE, true, "spec")]);
+      seam.records.settle();
+    });
+    setReady(readiness, true);
+    await nothingSent(seam);
+
+    await typeHeading(mount.editor, "Hello world");
+    await sentCount(seam, 1);
+    expect(seam.requests[0].intent).toMatchObject(renameOf("Hello world"));
+  });
 });
