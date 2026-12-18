@@ -52,6 +52,12 @@ export interface StripAgent {
    * carries no time for when the agent entered its current state.
    */
   readonly since: number;
+  /**
+   * A bot sent the person a message in this chat that they have not read: its
+   * `unreadDone`, read as the row's waiting and failed states are. The name is
+   * bold; it never moves the row or changes its status.
+   */
+  readonly unread: boolean;
 }
 
 export interface StripTaskAgents {
@@ -168,6 +174,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
       readonly kind: ChatDescendantStatusKind;
       /** When the prompt that names the agent was filed. */
       readonly askedAt: number | null;
+      readonly unread: boolean;
     }> = [];
     if (epicId === null || liveAgentIdList === null) return found;
     const asked = new Map<string, NeedsYouItem>();
@@ -189,7 +196,13 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
       if (kind === null || kind === "unknown") continue;
       const status = STATUS_OF_KIND[kind];
       if (status !== null) {
-        found.push({ id, status, kind, askedAt: prompt?.createdAt ?? null });
+        found.push({
+          id,
+          status,
+          kind,
+          askedAt: prompt?.createdAt ?? null,
+          unread: agentStates.at(index)?.unreadDone ?? false,
+        });
       }
     }
     return found;
@@ -205,14 +218,16 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
   const agents = useMemo(
     () =>
       orderStripAgents(
-        statuses.flatMap(({ id, status, kind, askedAt }, index) => {
+        statuses.flatMap(({ id, status, kind, askedAt, unread }, index) => {
           const agent = named[index] ?? null;
           // A waiting agent's time is its prompt's; with none loaded, it has none.
           const since =
             status === "waiting" ? (askedAt ?? 0) : (updatedAts.at(index) ?? 0);
           if (agent === null || epicId === null) return [];
           const titleKind = chatTitleKindForTask(epicId, id);
-          return [{ id, title: agent.title, titleKind, status, kind, since }];
+          return [
+            { id, title: agent.title, titleKind, status, kind, since, unread },
+          ];
         }),
       ),
     [epicId, statuses, named, updatedAts],
