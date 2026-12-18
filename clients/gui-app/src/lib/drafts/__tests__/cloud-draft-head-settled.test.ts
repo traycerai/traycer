@@ -105,7 +105,9 @@ function cloudDocument(
 ): DraftDocument {
   return {
     draftId,
-    kind,
+    ...(kind === "chat-composer"
+      ? { kind: kind, opening: null }
+      : { kind: kind }),
     target:
       kind === "landing"
         ? { epicId: null, chatId: null, blockId: null }

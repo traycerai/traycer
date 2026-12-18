@@ -15,9 +15,14 @@ import {
   SETTINGS,
   THREAD_TARGET,
   USER,
+  bodyAddress,
+  bodyText,
   created,
   doc,
+  editBody,
   held,
+  opened,
+  pick,
   restart,
   rig,
   rpcError,
@@ -118,7 +123,7 @@ describe("the first Send of a thread draft", () => {
   it("sends only the settings the person set, and the mask that says which", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
-    await r.store.editChatDraft(draft, {
+    await pick(r, draft, {
       overrides: { model: "claude-opus" },
       overrideMask: { ...draft.overrideMask, model: true },
     });
@@ -151,7 +156,8 @@ describe("the first Send of a thread draft", () => {
   it("freezes nothing and sends nothing while a chosen setting has no value", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
-    await r.store.editChatDraft(draft, {
+    await pick(r, draft, {
+      overrides: draft.overrides,
       overrideMask: { ...draft.overrideMask, model: true },
     });
     const dispatch = vi.fn<Dispatch>(created(draft));
@@ -178,11 +184,7 @@ describe("the first Send of a thread draft", () => {
       worktreeIntent: null,
       titlePrefix: null,
     };
-    const created1 = await r.store.createChatDraft(
-      { ...THREAD_TARGET, fork },
-      null,
-    );
-    const draft = await stored(r, created1);
+    const draft = await stored(r, await opened(r, { ...THREAD_TARGET, fork }));
     const dispatch = vi.fn<Dispatch>(created(draft));
 
     await sendOf(r, draft, dispatch);
@@ -193,24 +195,21 @@ describe("the first Send of a thread draft", () => {
   it("keeps the worktree intent an explicit sibling fork chose", async () => {
     const r = await rig();
     const worktreeIntent = { entries: [] };
-    const created1 = await r.store.createChatDraft(
-      {
-        ...THREAD_TARGET,
-        fork: {
-          forkSource: {
-            boundary: "assistantMessage" as const,
-            sourceChatId: BOT,
-            assistantMessageId: "a-1",
-            interviewBlockId: "b-1",
-            carriedInterviews: "settled" as const,
-            sourceOwnerUserId: null,
-          },
-          worktreeIntent,
-          titlePrefix: null,
+    const created1 = await opened(r, {
+      ...THREAD_TARGET,
+      fork: {
+        forkSource: {
+          boundary: "assistantMessage" as const,
+          sourceChatId: BOT,
+          assistantMessageId: "a-1",
+          interviewBlockId: "b-1",
+          carriedInterviews: "settled" as const,
+          sourceOwnerUserId: null,
         },
+        worktreeIntent,
+        titlePrefix: null,
       },
-      null,
-    );
+    });
     const draft = await stored(r, created1);
     const dispatch = vi.fn<Dispatch>(created(draft));
 
@@ -242,20 +241,18 @@ describe("the first Send of a thread draft", () => {
         },
       ],
     };
-    const withQuote = await stored(
-      r,
-      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, quote),
-    );
+    const quoted = await opened(r, { ...THREAD_TARGET, fork });
+    r.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(bodyAddress(quoted), quote, null);
+    const withQuote = await stored(r, quoted);
     const dispatchQuoted = vi.fn<Dispatch>(created(withQuote));
     await sendOf(r, withQuote, dispatchQuoted);
     expect(dispatchQuoted.mock.calls[0][0].title).toBe(
       "Cross Question - Staging: Enable caching?",
     );
 
-    const blank = await stored(
-      r,
-      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, null),
-    );
+    const blank = await stored(r, await opened(r, { ...THREAD_TARGET, fork }));
     const dispatchBlank = vi.fn<Dispatch>(created(blank));
     await sendOf(r, blank, dispatchBlank);
     expect(dispatchBlank.mock.calls[0][0].title).toBe("Cross Question");
@@ -272,9 +269,7 @@ describe("the first Send of a bot draft", () => {
       r.send.sendChatDraft(draft, {
         settings: null,
         workspaceMode: null,
-        flushLocalDraft: null,
-        readPendingEdit: null,
-        onFlushError: null,
+        content: bodyText(r, draft),
         dispatch,
       }),
     ).rejects.toThrow(
@@ -317,9 +312,7 @@ describe("the first Send of a bot draft", () => {
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
         workspaceMode: deriveWorkspaceMode(folders, null),
-        flushLocalDraft: null,
-        readPendingEdit: null,
-        onFlushError: null,
+        content: bodyText(r, draft),
         dispatch,
       });
 
@@ -357,9 +350,7 @@ describe("Retry", () => {
   it("sends the first request, not a later edit, and keeps the edit for the person", async () => {
     const r = await rig();
     const { draft, request } = await failedOnce(r, "first words");
-    await r.store.editChatDraft(await stored(r, draft), {
-      content: doc("first words, and more"),
-    });
+    editBody(r, draft, "first words, and more");
     const retry = vi.fn<Dispatch>(created(draft));
 
     await sendOf(r, await stored(r, draft), retry);
@@ -369,8 +360,9 @@ describe("Retry", () => {
       doc("first words"),
     );
     const after = await stored(r, draft);
-    expect(after.content).toEqual(doc("first words, and more"));
-    expect(after.issue).toMatchObject({ code: "unsent", retryable: false });
+    expect(bodyText(r, draft)).toEqual(doc("first words, and more"));
+    expect(after.destination).toBe(draft.chatId);
+    expect(after.issue).toBeNull();
   });
 
   it("is refused for a draft the host refused for good", async () => {

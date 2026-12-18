@@ -38,6 +38,10 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { PendingHostDelete } from "@/lib/drafts/draft-mirror-session";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
+import {
+  draftOpeningSchema,
+  type DraftOpening,
+} from "@traycer/protocol/persistence/draft/opening";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
@@ -151,6 +155,12 @@ export interface DraftState {
    */
   readonly chatTitle: string | null;
   readonly epicTitle: string | null;
+  /**
+   * Frozen first-send facts for an unsent New bot or New thread. Null on an
+   * ordinary composer draft. Set when the row is seeded and kept when a later
+   * host document names none or a different value.
+   */
+  readonly opening: DraftOpening | null;
 }
 
 export interface PendingSubmittedDraftDelete {
@@ -318,6 +328,7 @@ export const EMPTY_COMPOSER_DRAFT: DraftState = {
   publication: null,
   chatTitle: null,
   epicTitle: null,
+  opening: null,
 };
 
 function ensureDraft(
@@ -1389,12 +1400,18 @@ function parsePersistedComposerDrafts(
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
+      opening: parsedOpening(value.opening),
       returnedDraftDeliveries: desktopDraftDeliverySchema
         .array()
         .safeParse(value.returnedDraftDeliveries).data,
     };
   }
   return drafts;
+}
+
+function parsedOpening(value: unknown): DraftOpening | null {
+  const parsed = draftOpeningSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 function normalizedLegacyResetEpoch(rawDraft: Record<string, unknown>): number {
@@ -1432,6 +1449,71 @@ export function readComposerDraftSnapshot(
     useComposerDraftStore.getState().drafts,
     chatDraftKey(address),
   );
+}
+
+/**
+ * Local row for a New bot or New thread before any host write. It carries
+ * `opening` and no `draftId`, so an empty "+" publishes nothing. The first
+ * `setSnapshot` mints the id. A row that already has an opening keeps it.
+ * A row that already has an id or real text keeps that text and only fills
+ * a missing opening.
+ */
+export function seedOpeningComposerDraft(
+  address: ChatDraftAddress,
+  opening: DraftOpening,
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  const title = opening.thread === null ? "New bot" : "New thread";
+  useComposerDraftStore.setState((state) => {
+    const current = ensureDraft(state.drafts, key);
+    if (current.opening !== null) return state;
+    return {
+      drafts: {
+        ...state.drafts,
+        [key]: {
+          ...current,
+          opening,
+          chatTitle: current.chatTitle ?? title,
+        },
+      },
+    };
+  });
+}
+
+/** Close of an empty, never-published New bot or New thread leaves no row. */
+export function dropEmptyOpeningSeed(address: ChatDraftAddress): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  useComposerDraftStore.setState((state) => {
+    const current = state.drafts[key];
+    if (
+      current === undefined ||
+      current.opening === null ||
+      current.draftId !== null ||
+      !isEmptyLandingDraftContent(current.content)
+    ) {
+      return state;
+    }
+    const { [key]: _dropped, ...rest } = state.drafts;
+    return { drafts: rest };
+  });
+}
+
+/**
+ * After the first Send, this row is the new chat's own draft. Later text the
+ * row gets is an ordinary draft, so it must not carry the opening.
+ */
+export function retireOpeningComposerDraft(address: ChatDraftAddress): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  useComposerDraftStore.setState((state) => {
+    const current = state.drafts[key];
+    if (current === undefined || current.opening === null) return state;
+    return {
+      drafts: { ...state.drafts, [key]: { ...current, opening: null } },
+    };
+  });
 }
 
 /** A mismatch is an edit, never a queued send. Leave an occupied slot alone,
@@ -1863,6 +1945,7 @@ function draftsWithHostDocument(
         origin: document.origin,
         publication: document.publication,
         lastTouchedAt: composerHostTouchedAt(current, document.lastTouchedAt),
+        opening: current.opening ?? document.opening,
       }),
     };
   }
@@ -1886,6 +1969,7 @@ function draftsWithHostDocument(
       ownerHostId: document.ownerHostId,
       origin: document.origin,
       publication: document.publication,
+      opening: current.opening ?? document.opening,
     }),
   };
 }
@@ -1948,6 +2032,7 @@ function clearComposerDraftLine(key: string, draftId: string): boolean {
       origin: null,
       supersedes: null,
       publication: null,
+      opening: null,
     }),
   });
   releaseDeletedDraftSlot({ kind: "chat-composer", key }, draftId);

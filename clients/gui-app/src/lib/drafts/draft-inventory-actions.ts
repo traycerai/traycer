@@ -12,6 +12,11 @@ import {
 } from "./draft-mirror-write-lifetime";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { v4 as uuidv4 } from "uuid";
+import { toast } from "sonner";
+import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
+import { displayTitle } from "@/lib/display-title";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { openChatDraftForOpening } from "@/stores/task-bots/chat-draft-store";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
@@ -197,6 +202,72 @@ export function openChatDraftRow(
     undefined,
   );
   return true;
+}
+
+/**
+ * Open an unsent New bot or New thread from the list: its tab on this
+ * device, with the ids its opening froze, so a Send here creates the same
+ * chat any other device would. Once that chat exists in an open task, the
+ * row is the chat's own draft and opens as the chat.
+ */
+export function openOpeningDraftRow(
+  navigate: NavigateFn,
+  row: {
+    readonly chatId: string;
+    readonly epicId: string;
+    readonly epicTitle: string | null;
+    readonly chatTitle: string | null;
+    readonly ownerHostId: string | null;
+    readonly opening: DraftOpening;
+  },
+): void {
+  const chats = getOpenEpicRegistry().peek(row.epicId)?.store.getState()
+    .chats.byId;
+  const userId = useAuthStore.getState().profile?.userId;
+  const hostId = row.ownerHostId;
+  if ((chats && Object.hasOwn(chats, row.chatId)) || !userId || !hostId) {
+    openChatDraftRow(navigate, row);
+    return;
+  }
+  void openChatDraftForOpening(
+    { userId, epicId: row.epicId, hostId },
+    row.chatId,
+    row.opening,
+  )
+    .then((draft) => {
+      if (useAuthStore.getState().profile?.userId !== userId) return;
+      activateTabIntent(
+        navigate,
+        resourceEpicTabIntent({
+          epicId: row.epicId,
+          tabId: null,
+          name: row.epicTitle ?? undefined,
+          focus: {
+            focusedAt: undefined,
+            focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
+            focusThreadId: undefined,
+            migrationSource: undefined,
+          },
+          preparation: {
+            kind: "open-tile",
+            gesture: "explicit",
+            node: {
+              type: "chat-draft",
+              id: draft.id,
+              instanceId: uuidv4(),
+              hostId,
+              name: displayTitle("", row.opening.thread ? "thread" : "bot"),
+            },
+          },
+          includeNestedFocus: true,
+        }),
+        undefined,
+      );
+    })
+    .catch(() =>
+      toast.error("Couldn't open the draft on this device. Try again."),
+    );
 }
 
 /**
@@ -664,6 +735,7 @@ function restoreComposerDraft(
       workspace: null,
       closed: false,
       supersedes: after.supersedes,
+      opening: after.opening ?? null,
     }),
     applyComposerHostDocument,
     () => composerBoundHostId(address) === null,
@@ -864,6 +936,7 @@ function restoreNewChatDraft(
       closed: false,
       // New-chat drafts live on the epic's host and are never forked.
       supersedes: null,
+      opening: null,
     }),
     applyNewChatHostDocument,
     () => newChatBoundHostId(epicId) === null,

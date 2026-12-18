@@ -243,10 +243,20 @@ describe("a thread quoted from a message", () => {
     const [tab] = await app.draftTabsOpen(1);
 
     const draft = await app.storedDraft(tab.ref.id);
-    expect(draft?.content.content).toEqual([
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    const row = readComposerDraftSnapshot({
+      epicId: draft?.epicId ?? "",
+      chatId: draft?.chatId ?? "",
+    });
+    expect(row.content.content).toEqual([
       quote,
       expect.objectContaining({ type: "paragraph" }),
     ]);
+    expect(row.opening).toMatchObject({
+      messageId: draft?.messageId,
+      thread: { anchorMessageId: "anchor" },
+    });
     expect(draft?.thread?.anchorMessageId).toBe("anchor");
     expect(app.taskChatIds()).toEqual([BOT_ID]);
   });
@@ -261,9 +271,18 @@ describe("a thread quoted from a message", () => {
     );
     const [tab] = await app.draftTabsOpen(1);
 
-    expect((await app.storedDraft(tab.ref.id))?.content.content).toEqual([
+    const draft = await app.storedDraft(tab.ref.id);
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    const row = readComposerDraftSnapshot({
+      epicId: draft?.epicId ?? "",
+      chatId: draft?.chatId ?? "",
+    });
+    expect(row.content.content).toEqual([
       expect.objectContaining({ type: "paragraph" }),
     ]);
+    expect(row.draftId).toBeNull();
+    expect(row.opening).not.toBeNull();
   });
 });
 

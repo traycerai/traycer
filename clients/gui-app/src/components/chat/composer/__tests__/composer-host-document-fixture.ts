@@ -12,6 +12,7 @@ export function composerHostDocument(input: {
   return {
     draftId: input.draftId,
     kind: "chat-composer",
+    opening: null,
     target: { epicId: "epic-1", chatId: input.chatId, blockId: null },
     revision: input.revision,
     lastTouchedAt: 1,

@@ -78,6 +78,7 @@ function chatRow(
 ): ChatRow {
   return {
     kind: "chat",
+    opening: null,
     preview: "a chat draft",
     content: typed("a chat draft"),
     lastTouchedAt: 2_000,

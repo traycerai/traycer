@@ -23,6 +23,7 @@ import {
   deleteNewChatDraftRow,
   openChatDraftRow,
   openNewChatDraftRow,
+  openOpeningDraftRow,
   type DraftRowDeleteOutcome,
 } from "@/lib/drafts/draft-inventory-actions";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
@@ -133,6 +134,10 @@ export function useDraftInventoryActions(
       }
       if (row.kind === "new-chat") {
         openNewChatDraftRow(navigate, row);
+        return;
+      }
+      if (row.opening !== null) {
+        openOpeningDraftRow(navigate, { ...row, opening: row.opening });
         return;
       }
       // No toast on `false`: that is only the unaddressable no-owner row the

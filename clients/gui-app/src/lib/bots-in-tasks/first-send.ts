@@ -17,7 +17,13 @@ import {
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { retainUnsentOpening } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  retainUnsentOpening,
+  retireOpeningComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { submitComposerDraft } from "@/lib/drafts/draft-mirror-coordinator";
 import { readChatPowers } from "./use-chat-powers";
 import {
   fileAttachmentIdentities,
@@ -44,25 +50,14 @@ export class FirstSendValidationError extends Error {
   }
 }
 
-export interface PendingLocalDraftEdit {
-  readonly content: JsonContent;
-  readonly selection: ChatDraft["selection"];
-  readonly markSaved: () => void;
-}
-
 export interface RecoverChatDraftOptions {
   readonly uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null;
-  readonly flushLocalDraft: (() => Promise<void> | void) | null;
-  readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
 }
 
 interface FirstSend {
   settings: ChatRunSettings | null;
   workspaceMode: WorktreeBindingWorkspaceMode | null;
   content?: JsonContent;
-  flushLocalDraft: (() => Promise<void> | void) | null;
-  readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
-  onFlushError: (() => void) | null;
   dispatch: (
     request: CreateChatRequestV18,
     files: ChatDraft["files"],
@@ -130,6 +125,7 @@ function freeze(
   );
   return {
     revision: draft.revision,
+    bodyRevision: readComposerDraftSnapshot(bodyAddress(draft)).revision,
     files: attachedFiles(draft, content),
     request: {
       epicId,
@@ -169,6 +165,44 @@ function attachedFiles(
   return draft.files.filter((file) =>
     attached.has(fileAttachmentIdentity(file)),
   );
+}
+
+function bodyAddress(draft: ChatDraft): ChatDraftAddress {
+  return { epicId: draft.epicId, chatId: draft.chatId };
+}
+
+/**
+ * Whether the synced composer row holds this draft's text. A draft claimed
+ * before the text moved there has no `bodyRevision` and keeps its text here.
+ */
+function bodyInComposer(draft: ChatDraft): boolean {
+  // A submission frozen before this field existed has none at all.
+  return typeof draft.submission?.bodyRevision === "number";
+}
+
+/** The text a transfer moves: the composer row's, or this record's own. */
+function draftText(draft: ChatDraft): JsonContent {
+  return bodyInComposer(draft)
+    ? readComposerDraftSnapshot(bodyAddress(draft)).content
+    : draft.content;
+}
+
+/** The row's text was sent or moved: delete it everywhere, then keep `later`. */
+function retireSentBody(
+  draft: ChatDraft,
+  later: {
+    readonly content: JsonContent;
+    readonly selection: ChatDraft["selection"];
+  } | null,
+): void {
+  const address = bodyAddress(draft);
+  retireOpeningComposerDraft(address);
+  void submitComposerDraft(address);
+  if (later !== null) {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(address, later.content, later.selection);
+  }
 }
 
 type Outcome = Pick<ChatDraft, "destination" | "issue">;
@@ -298,32 +332,6 @@ async function claim(draft: ChatDraft, input: FirstSend) {
   return pending?.token === token ? pending : null;
 }
 
-async function tryFlushLocalDraft(
-  flush: (() => Promise<void> | void) | null,
-): Promise<boolean> {
-  if (flush === null) return false;
-  try {
-    await flush();
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-function withFoldedEdit(
-  current: ChatDraft,
-  edit: PendingLocalDraftEdit | null,
-): ChatDraft {
-  return edit === null
-    ? current
-    : {
-        ...current,
-        content: edit.content,
-        selection: edit.selection,
-        revision: current.revision + 1,
-      };
-}
-
 /** The proposal remains the retry address, even after a claim redirects it. */
 export async function sendChatDraft(
   draft: ChatDraft,
@@ -347,27 +355,62 @@ export async function sendChatDraft(
   } catch (error) {
     outcome = failure(error);
   }
-  const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
-  const folded: { edit: PendingLocalDraftEdit | null } = { edit: null };
-  const saved = await changeChatDraft(pending, (current) => {
-    if (current.token !== pending.token) {
-      folded.edit = null;
-      return current;
-    }
-    folded.edit = input.readPendingEdit ? input.readPendingEdit() : null;
-    return recordOutcome(
-      withFoldedEdit(current, folded.edit),
-      outcome,
-      mismatch,
-    );
-  });
-  if (saved !== undefined && folded.edit !== null) {
-    folded.edit.markSaved();
-  } else if (flushFailed) {
-    input.onFlushError?.();
+  const body = sentBodyState(pending);
+  const saved = await changeChatDraft(pending, (current) =>
+    current.token === pending.token
+      ? recordOutcome(current, outcome, mismatch, body)
+      : current,
+  );
+  if (saved !== undefined && saved.token === pending.token && body !== null) {
+    settleSentBody(saved, body, mismatch);
   }
   if (canAutoRecover(saved)) {
     await recoverChatDraft(saved, null);
+  }
+}
+
+interface SentBodyState {
+  /** The row changed after the claim, on this device or another. */
+  readonly edited: boolean;
+  readonly later: {
+    readonly content: JsonContent;
+    readonly selection: ChatDraft["selection"];
+  };
+}
+
+function sentBodyState(pending: ChatDraft): SentBodyState | null {
+  const claimed = pending.submission?.bodyRevision;
+  if (typeof claimed !== "number") return null;
+  const row = readComposerDraftSnapshot(bodyAddress(pending));
+  return {
+    edited: row.revision !== claimed,
+    later: { content: row.content, selection: row.selection },
+  };
+}
+
+function sameChat(draft: ChatDraft, address: ChatDraftAddress): boolean {
+  return draft.epicId === address.epicId && draft.chatId === address.chatId;
+}
+
+/**
+ * Sent into this draft's own chat: the row is now that chat's message box.
+ * It keeps only text that was not sent (an edit after the claim, or another
+ * device's different text). Sent into another chat with nothing later: the
+ * row goes. A later edit for another chat stays until a transfer moves it.
+ */
+function settleSentBody(
+  saved: ChatDraft,
+  body: SentBodyState,
+  mismatch: ChatDraftAddress | null,
+): void {
+  if (saved.destination === saved.chatId) {
+    const unsent =
+      body.edited || (mismatch !== null && sameChat(saved, mismatch));
+    retireSentBody(saved, unsent ? body.later : null);
+    return;
+  }
+  if (saved.destination !== null && saved.issue === null) {
+    retireSentBody(saved, null);
   }
 }
 
@@ -384,7 +427,23 @@ function recordOutcome(
   current: ChatDraft,
   outcome: Outcome,
   mismatch: ChatDraftAddress | null,
+  body: SentBodyState | null,
 ): ChatDraft {
+  if (body !== null) {
+    // The row is the new chat's own message box, so text that was not sent
+    // is already where it belongs: no transfer, whoever sent first.
+    if (mismatch !== null && sameChat(current, mismatch)) {
+      return {
+        ...current,
+        destination: current.chatId,
+        transfer: null,
+        issue: null,
+      };
+    }
+    if (mismatch === null && outcome.destination === current.chatId) {
+      return { ...current, ...outcome };
+    }
+  }
   if (mismatch) {
     if (
       mismatch.epicId === current.epicId &&
@@ -403,10 +462,11 @@ function recordOutcome(
     }
     return { ...current, ...outcome, transfer: mismatch };
   }
-  if (
-    outcome.destination &&
-    current.revision !== current.submission?.revision
-  ) {
+  const edited =
+    body === null
+      ? current.revision !== current.submission?.revision
+      : body.edited;
+  if (outcome.destination && edited) {
     // The receipt is authoritative even when listChatRecords is still behind.
     return {
       ...current,
@@ -453,26 +513,25 @@ function pendingTransferAddress(draft: ChatDraft): ChatDraftAddress | null {
 interface RecoverCommitContext {
   readonly snapshotRevision: number;
   readonly address: ChatDraftAddress;
-  readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
-  edit: PendingLocalDraftEdit | null;
 }
 
 function commitRecoveredDraft(
   current: ChatDraft,
   context: RecoverCommitContext,
 ): ChatDraft {
-  const { snapshotRevision, address, readPendingEdit } = context;
+  const { snapshotRevision, address } = context;
   const target = pendingTransferAddress(current);
   if (target?.epicId !== address.epicId || target.chatId !== address.chatId) {
-    context.edit = null;
     return current;
   }
-  context.edit = readPendingEdit ? readPendingEdit() : null;
-  if (context.edit !== null) return withFoldedEdit(current, context.edit);
   if (
     current.revision !== snapshotRevision ||
     !canRecoverChatDraft(current, address) ||
-    !retainUnsentOpening(address, current.content, current.browserAnnotations)
+    !retainUnsentOpening(
+      address,
+      draftText(current),
+      current.browserAnnotations,
+    )
   )
     return current;
   return address.epicId === current.epicId
@@ -495,7 +554,7 @@ export async function recoverChatDraft(
   if (!address || !canRecoverChatDraft(draft, address)) return;
   const restore = draft.crops.length ? startImageRestore() : null;
   try {
-    const files = attachedFiles(draft, draft.content);
+    const files = attachedFiles(draft, draftText(draft));
     if (files.length) {
       if (!options?.uploadFiles) return;
       await options.uploadFiles(files);
@@ -508,17 +567,20 @@ export async function recoverChatDraft(
             throw new Error("Missing capture");
         }),
       );
-    await tryFlushLocalDraft(options ? options.flushLocalDraft : null);
     const context: RecoverCommitContext = {
       snapshotRevision: draft.revision,
       address,
-      readPendingEdit: options ? options.readPendingEdit : null,
-      edit: null,
     };
-    await changeChatDraft(draft, (current) =>
+    const moved = await changeChatDraft(draft, (current) =>
       commitRecoveredDraft(current, context),
     );
-    context.edit?.markSaved();
+    if (
+      moved !== undefined &&
+      bodyInComposer(moved) &&
+      pendingTransferAddress(moved) === null
+    ) {
+      retireSentBody(moved, null);
+    }
   } catch {
     // The durable unsent state offers another transfer, including after restart.
     return;

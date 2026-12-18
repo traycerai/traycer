@@ -26,6 +26,7 @@ import {
   draftsListRequestSchemaV21,
   draftsListResponseSchema,
   draftsListResponseSchemaV10,
+  draftsListResponseSchemaV21,
   draftDocumentSchemaV10,
   draftsPutBlobRequestSchema,
   draftsPutBlobRequestSchemaV11,
@@ -41,10 +42,18 @@ import {
   draftsSubscribeOpenRequestSchemaV10,
   draftsSubscribeServerFrameSchemaV10,
   draftsSubscribeServerFrameSchemaV11,
+  draftsSubscribeServerFrameSchemaV12,
   draftsUpsertRequestSchema,
+  draftsUpsertRequestSchemaV20,
   draftsUpsertResponseSchema,
   draftsUpsertResponseSchemaV10,
+  draftsUpsertResponseSchemaV20,
+  type DraftDocument,
+  type DraftDocumentV21,
+  type DraftWrite,
+  type DraftWriteV20,
 } from "./schemas";
+import { OPENING_REQUIRES_NEWER_CLIENT } from "./opening-downgrade";
 
 /**
  * Live draft store surface. Brand-new v1.0 methods, none on
@@ -63,9 +72,10 @@ import {
 export const draftsUpsertV10 = defineRpcContract({
   method: "drafts.upsert",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: draftsUpsertRequestSchema,
-  // Frozen at the document the 1.5.0 tags shipped. The REQUEST stays live: it
-  // is a client→host slot.
+  // Frozen at the write this line shipped. A write that carries `opening`
+  // is `drafts.upsert@2.1`.
+  requestSchema: draftsUpsertRequestSchemaV20,
+  // Frozen at the document the 1.5.0 tags shipped.
   responseSchema: draftsUpsertResponseSchemaV10,
 });
 
@@ -108,10 +118,17 @@ export const draftsMutateWholeV10 = defineRpcContract({
   responseSchema: wholeDraftMutationResultSchema,
 });
 
-// The LIVE line: the echo carries the live document.
+// Frozen at the pre-opening document. `@2.1` is the line that carries `opening`.
 export const draftsUpsertV20 = defineRpcContract({
   method: "drafts.upsert",
   schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: draftsUpsertRequestSchemaV20,
+  responseSchema: draftsUpsertResponseSchemaV20,
+});
+
+export const draftsUpsertV21 = defineRpcContract({
+  method: "drafts.upsert",
+  schemaVersion: { major: 2, minor: 1 } as const,
   requestSchema: draftsUpsertRequestSchema,
   responseSchema: draftsUpsertResponseSchema,
 });
@@ -126,24 +143,81 @@ export const draftsUpsertUpgradeV10ToV20 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const draftsUpsertDowngradeV20ToV10 = defineDowngradePath<
+function upgradeDraftWrite(draft: DraftWriteV20): DraftWrite {
+  if (draft.kind !== "chat-composer") return draft;
+  return { ...draft, opening: null };
+}
+
+function upgradeDraftDocument(draft: DraftDocumentV21): DraftDocument {
+  if (draft.kind !== "chat-composer") return draft;
+  return { ...draft, opening: null };
+}
+
+export const draftsUpsertUpgradeV20ToV21 = defineUpgradePath<
   typeof draftsUpsertV20,
-  typeof draftsUpsertV10
+  typeof draftsUpsertV21
 >({
   from: draftsUpsertV20.schemaVersion,
+  to: draftsUpsertV21.schemaVersion,
+  upgradeRequest: (request) => ({ draft: upgradeDraftWrite(request.draft) }),
+  upgradeResponse: (response) => ({
+    draft: upgradeDraftDocument(response.draft),
+  }),
+});
+
+export const draftsUpsertDowngradeV21ToV10 = defineDowngradePath<
+  typeof draftsUpsertV21,
+  typeof draftsUpsertV10
+>({
+  from: draftsUpsertV21.schemaVersion,
   to: draftsUpsertV10.schemaVersion,
-  downgradeRequest: (request) => ({ ok: true, value: request }),
+  downgradeRequest: (request) => {
+    // Refuse before the frozen request schema can strip `opening`.
+    if (
+      request.draft.kind === "chat-composer" &&
+      request.draft.opening != null
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: OPENING_REQUIRES_NEWER_CLIENT,
+        },
+      };
+    }
+    const parsed = draftsUpsertRequestSchemaV20.safeParse(request);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: OPENING_REQUIRES_NEWER_CLIENT,
+        },
+      };
+    }
+    return { ok: true, value: parsed.data };
+  },
   downgradeResponse: (response) => {
-    // The response echoes the one document the caller just wrote, so there is
-    // nothing to filter: pass through or refuse. A 1.0 caller writes only what
-    // its own schema can spell, so the echo of its own write always fits.
+    if (
+      response.draft.kind === "chat-composer" &&
+      response.draft.opening != null
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: OPENING_REQUIRES_NEWER_CLIENT,
+        },
+      };
+    }
+    // A command-code document without `opening` still fails the 1.5.0 echo.
     const parsed = draftsUpsertResponseSchemaV10.safeParse(response);
     if (!parsed.success) {
       return {
         ok: false,
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
-          message: "This draft requires a newer Traycer client.",
+          message: OPENING_REQUIRES_NEWER_CLIENT,
         },
       };
     }
@@ -173,12 +247,12 @@ export const draftsListV10 = defineRpcContract({
   responseSchema: draftsListResponseSchemaV10,
 });
 
-// The LIVE line: rows carry the live document.
+// Frozen at the pre-opening document. `@2.2` is the line that lists `opening`.
 export const draftsListV20 = defineRpcContract({
   method: "drafts.list",
   schemaVersion: { major: 2, minor: 0 } as const,
   requestSchema: draftsListRequestSchema,
-  responseSchema: draftsListResponseSchema,
+  responseSchema: draftsListResponseSchemaV21,
 });
 
 export const draftsListUpgradeV10ToV20 = defineUpgradePath<
@@ -200,6 +274,14 @@ export const draftsListUpgradeV10ToV20 = defineUpgradePath<
 export const draftsListV21 = defineRpcContract({
   method: "drafts.list",
   schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: draftsListRequestSchemaV21,
+  responseSchema: draftsListResponseSchemaV21,
+});
+
+/** `@2.2`: rows may carry `opening`. The request is `@2.1`'s. */
+export const draftsListV22 = defineRpcContract({
+  method: "drafts.list",
+  schemaVersion: { major: 2, minor: 2 } as const,
   requestSchema: draftsListRequestSchemaV21,
   responseSchema: draftsListResponseSchema,
 });
@@ -236,11 +318,32 @@ export const draftsListUpgradeV20ToV21 = defineUpgradePath<
  * reflects; a withheld row is simply one this subscriber is also never sent an
  * `upsert` for (`drafts.subscribe@1.0`), so nothing later contradicts it.
  */
-export const draftsListDowngradeV21ToV10 = defineDowngradePath<
+export const draftsListUpgradeV21ToV22 = defineUpgradePath<
   typeof draftsListV21,
-  typeof draftsListV10
+  typeof draftsListV22
 >({
   from: draftsListV21.schemaVersion,
+  to: draftsListV22.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    drafts: response.drafts.map((draft) => upgradeDraftDocument(draft)),
+  }),
+});
+
+/**
+ * Omits each live row that carries an `opening`, then each row the 1.0
+ * document cannot represent. Everything else is untouched, `tombstones` and
+ * `snapshotSeq` included. The request drops `draftIds`.
+ *
+ * Opening is omitted first: the 1.0 document is a non-strict object, so a
+ * parse of an opening row would strip the fact and hand it back.
+ */
+export const draftsListDowngradeV22ToV10 = defineDowngradePath<
+  typeof draftsListV22,
+  typeof draftsListV10
+>({
+  from: draftsListV22.schemaVersion,
   to: draftsListV10.schemaVersion,
   downgradeRequest: () => ({ ok: true, value: {} }),
   downgradeResponse: (response) => ({
@@ -248,6 +351,7 @@ export const draftsListDowngradeV21ToV10 = defineDowngradePath<
     value: {
       ...response,
       drafts: response.drafts.flatMap((draft) => {
+        if (draft.kind === "chat-composer" && draft.opening != null) return [];
         const parsed = draftDocumentSchemaV10.safeParse(draft);
         return parsed.success ? [parsed.data] : [];
       }),
@@ -418,6 +522,18 @@ export const draftsSubscribeV11 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   openRequestSchema: draftsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: draftsSubscribeServerFrameSchemaV11,
+  clientFrameSchema: draftsSubscribeClientFrameSchemaV10,
+});
+
+/**
+ * `@1.2` is the first minor whose `upsert` frames may carry `opening`.
+ * The host withholds such an upsert from a subscriber below this minor.
+ */
+export const draftsSubscribeV12 = defineStreamRpcContract({
+  method: "drafts.subscribe",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  openRequestSchema: draftsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: draftsSubscribeServerFrameSchemaV12,
   clientFrameSchema: draftsSubscribeClientFrameSchemaV10,
 });
 

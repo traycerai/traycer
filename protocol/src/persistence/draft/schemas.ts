@@ -17,10 +17,12 @@ import {
   browserAnnotationRecordSchemaPreCanvas,
 } from "@traycer/protocol/persistence/epic/messages";
 import { sha256HexSchema } from "@traycer/protocol/persistence/chat-sync/version";
+import { draftOpeningSchema } from "@traycer/protocol/persistence/draft/opening";
 import {
   DRAFT_HEAD_DIALECT,
   draftHeadSchemaVersionSchema,
   draftHeadSchemaVersionSchemaV11,
+  draftHeadSchemaVersionSchemaV12,
 } from "@traycer/protocol/persistence/draft/version";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -481,3 +483,29 @@ export const draftComposerHeadSchemaV11 = lazySchema(() =>
   }),
 );
 export type DraftComposerHeadV11 = z.infer<typeof draftComposerHeadSchemaV11>;
+
+/**
+ * Ordinary computer-owned composer head at `{1, 2}`. Carries the 1.0
+ * portable (file attachments included) plus a required `opening`. The
+ * pool-owned 1.1 codec stays separate. `handsBackPoolEdits` is required:
+ * a pool edit of this row is only accepted when the stored head hands
+ * edits back, and a 1.2 head is always published that way.
+ */
+export const draftComposerHeadSchemaV12 = lazySchema(() =>
+  z.strictObject({
+    dialect: z.literal(DRAFT_HEAD_DIALECT),
+    schemaVersion: draftHeadSchemaVersionSchemaV12,
+    kind: z.literal("draft"),
+    surfaceKind: draftSurfaceKindSchema,
+    lastTouchedAt: z.number().int().nonnegative(),
+    target: draftTargetSchema,
+    portable: draftComposerPortableSchema,
+    hostLocal: z.strictObject({
+      hostId: z.string().min(1),
+      workspace: draftWorkspaceSnapshotSchema.nullable(),
+      handsBackPoolEdits: z.literal(true),
+    }),
+    opening: draftOpeningSchema,
+  }),
+);
+export type DraftComposerHeadV12 = z.infer<typeof draftComposerHeadSchemaV12>;

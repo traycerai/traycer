@@ -95,7 +95,7 @@ const save = seams.save as Mock<
 const capture = seams.capture as Mock<() => PoolDraftSavePress>;
 const refresh = seams.refresh as Mock<() => void>;
 
-function poolDraft(): PoolDraft {
+function poolDraft(): Extract<PoolDraft, { kind: "chat-composer" }> {
   const draft = composerDocument("pool-1", 1, {
     epicId: "epic-1",
     chatId: "chat-1",
@@ -104,7 +104,7 @@ function poolDraft(): PoolDraft {
   return draft;
 }
 
-function poolRow(): PoolDraftRow {
+function poolRow(): Extract<PoolDraftRow, { kind: "chat" }> {
   return {
     kind: "chat",
     id: "pool-1",
@@ -118,9 +118,17 @@ function poolRow(): PoolDraftRow {
     ownerHostId: OWNER,
     chatTitle: "Sibling chat",
     epicTitle: "Payments",
+    opening: null,
     poolDraft: poolDraft(),
   };
 }
+
+const OPENING = {
+  messageId: "message-offline",
+  clientActionId: "action-offline",
+  thread: null,
+  fork: null,
+};
 
 function ordinaryRow(): DraftInventoryRow {
   return { ...poolRow(), id: "live-1", poolDraft: undefined };
@@ -221,6 +229,24 @@ describe("Drafts dialog: a pool draft opened in place", () => {
     expect(screen.getByRole("button", { name: "Copy draft" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /send/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
+  });
+
+  it("opens an unsent New bot with its chip, without Send, and saves it as the same draft", async () => {
+    openedRow = {
+      ...poolRow(),
+      chatTitle: "New bot",
+      opening: OPENING,
+      poolDraft: { ...poolDraft(), opening: OPENING },
+    };
+    seams.rows = [openedRow];
+    await openRowDetail();
+
+    expect(document.body.textContent).toContain("Payments · New bot");
+    expect(screen.queryByRole("button", { name: /send/i })).toBeNull();
+    await typeMore(" more");
+    await pastDebounce();
+    expect(save).toHaveBeenCalled();
+    expect(save.mock.calls[0]?.[0].draft).toMatchObject({ opening: OPENING });
   });
 
   it("still closes the dialog when a non-pool row is opened", async () => {

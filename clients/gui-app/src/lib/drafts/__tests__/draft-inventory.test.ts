@@ -101,6 +101,7 @@ function chatDraft(overrides: Partial<DraftState>): DraftState {
     publication: null,
     chatTitle: "Refactor the parser",
     epicTitle: "Parser work",
+    opening: null,
     ...overrides,
   };
 }
@@ -737,6 +738,36 @@ describe("pool rows", () => {
         { preview: "from the pool", open: true, poolDraft: landingPool },
       ]);
     });
+  });
+
+  it("names an offline New bot or New thread from its opening", () => {
+    const opening = (thread: boolean) => ({
+      messageId: "message-1",
+      clientActionId: "action-1",
+      thread: thread
+        ? { botChatId: "bot-1", anchorMessageId: null, anchorAt: null }
+        : null,
+      fork: null,
+    });
+    const pooled = (draftId: string, chatId: string, thread: boolean) => ({
+      ...composerDocument(draftId, 1, { epicId: "epic-1", chatId }),
+      opening: opening(thread),
+    });
+
+    const rows = list({
+      scope: LANDING_SCOPE,
+      filter: "all",
+      poolDrafts: [
+        pooled("pool-bot", "chat-bot", false),
+        pooled("pool-thread", "chat-thread", true),
+      ],
+      liveSessionHostIds: new Set(),
+    });
+
+    expect(rows).toMatchObject([
+      { id: "pool-bot", chatTitle: "New bot", opening: opening(false) },
+      { id: "pool-thread", chatTitle: "New thread", opening: opening(true) },
+    ]);
   });
 
   it("lets a live computer's own row win, and drops the pool copy once it is live", () => {

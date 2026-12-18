@@ -106,6 +106,7 @@ export function composerDocument(
   return {
     ...documentFields(draftId, revision, { ...address, blockId: null }),
     kind: "chat-composer",
+    opening: null,
     portable: {
       content: typed("listed"),
       selection: null,

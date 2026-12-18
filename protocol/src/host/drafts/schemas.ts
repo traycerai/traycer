@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { draftOpeningSchema } from "@traycer/protocol/persistence/draft/opening";
 import {
   draftComposerPortableSchema,
   draftComposerPortableSchemaPreCommandCode,
@@ -163,6 +164,12 @@ export const draftDocumentSchema = lazySchema(() =>
       ...draftDocumentCommonFields,
       kind: z.literal("chat-composer"),
       portable: draftComposerPortableSchema,
+      /**
+       * Set on the unsent text of a New bot or a New thread. Absent on an
+       * ordinary composer draft; readers default it to null. Fixed by the
+       * row's first write.
+       */
+      opening: draftOpeningSchema.nullable().default(null),
     }),
     z.object({
       ...draftDocumentCommonFields,
@@ -177,6 +184,43 @@ export const draftDocumentSchema = lazySchema(() =>
   ]),
 );
 export type DraftDocument = z.infer<typeof draftDocumentSchema>;
+
+/**
+ * Frozen draft document as `drafts.list@2.0`, `drafts.list@2.1`,
+ * `drafts.upsert@2.0` and `drafts.subscribe@1.1` shipped it: the live
+ * document before `opening`. Those lines keep this object so a later
+ * field on the live document cannot change their JSON schema.
+ */
+export const draftDocumentSchemaV21 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      ...draftDocumentCommonFields,
+      kind: z.literal("landing"),
+      portable: draftComposerPortableSchema,
+    }),
+    z.object({
+      ...draftDocumentCommonFields,
+      kind: z.literal("new-chat"),
+      portable: draftComposerPortableSchema,
+    }),
+    z.object({
+      ...draftDocumentCommonFields,
+      kind: z.literal("chat-composer"),
+      portable: draftComposerPortableSchema,
+    }),
+    z.object({
+      ...draftDocumentCommonFields,
+      kind: z.literal("interview"),
+      portable: draftInterviewPortableSchema,
+    }),
+    z.object({
+      ...draftDocumentCommonFields,
+      kind: z.literal("stash-entry"),
+      portable: draftStashPortableSchema,
+    }),
+  ]),
+);
+export type DraftDocumentV21 = z.infer<typeof draftDocumentSchemaV21>;
 
 /**
  * Frozen draft document as the 1.5.0 tags shipped it on `drafts.list@1.0`,
@@ -236,6 +280,8 @@ export const draftWriteSchema = lazySchema(() =>
       ...draftWriteCommonFields,
       kind: z.literal("chat-composer"),
       portable: draftComposerPortableWriteSchema,
+      /** Same fact as `DraftDocument.opening`. Omitted means "keep it". */
+      opening: draftOpeningSchema.nullable().default(null),
     }),
     z.object({
       ...draftWriteCommonFields,
@@ -251,6 +297,41 @@ export const draftWriteSchema = lazySchema(() =>
 );
 export type DraftWrite = z.infer<typeof draftWriteSchema>;
 
+/**
+ * Frozen write as `drafts.upsert@1.0` and `drafts.upsert@2.0` shipped it.
+ * The live write gained `opening`; those requests keep this object.
+ */
+export const draftWriteSchemaV20 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      ...draftWriteCommonFields,
+      kind: z.literal("landing"),
+      portable: draftComposerPortableWriteSchema,
+    }),
+    z.object({
+      ...draftWriteCommonFields,
+      kind: z.literal("new-chat"),
+      portable: draftComposerPortableWriteSchema,
+    }),
+    z.object({
+      ...draftWriteCommonFields,
+      kind: z.literal("chat-composer"),
+      portable: draftComposerPortableWriteSchema,
+    }),
+    z.object({
+      ...draftWriteCommonFields,
+      kind: z.literal("interview"),
+      portable: draftInterviewPortableSchema,
+    }),
+    z.object({
+      ...draftWriteCommonFields,
+      kind: z.literal("stash-entry"),
+      portable: draftStashPortableSchema,
+    }),
+  ]),
+);
+export type DraftWriteV20 = z.infer<typeof draftWriteSchemaV20>;
+
 export const draftsUpsertRequestSchema = lazySchema(() =>
   z.object({
     draft: draftWriteSchema,
@@ -258,12 +339,32 @@ export const draftsUpsertRequestSchema = lazySchema(() =>
 );
 export type DraftsUpsertRequest = z.infer<typeof draftsUpsertRequestSchema>;
 
+/** Frozen `drafts.upsert@1.0` and `@2.0` request. */
+export const draftsUpsertRequestSchemaV20 = lazySchema(() =>
+  z.object({
+    draft: draftWriteSchemaV20,
+  }),
+);
+export type DraftsUpsertRequestV20 = z.infer<
+  typeof draftsUpsertRequestSchemaV20
+>;
+
 export const draftsUpsertResponseSchema = lazySchema(() =>
   z.object({
     draft: draftDocumentSchema,
   }),
 );
 export type DraftsUpsertResponse = z.infer<typeof draftsUpsertResponseSchema>;
+
+/** Frozen `drafts.upsert@2.0` response: the echo over the pre-opening document. */
+export const draftsUpsertResponseSchemaV20 = lazySchema(() =>
+  z.object({
+    draft: draftDocumentSchemaV21,
+  }),
+);
+export type DraftsUpsertResponseV20 = z.infer<
+  typeof draftsUpsertResponseSchemaV20
+>;
 
 /** Frozen `drafts.upsert@1.0` response: the echo over the 1.5.0 document. */
 export const draftsUpsertResponseSchemaV10 = lazySchema(() =>
@@ -371,6 +472,21 @@ export const draftsListResponseSchema = lazySchema(() =>
   }),
 );
 export type DraftsListResponse = z.infer<typeof draftsListResponseSchema>;
+
+/**
+ * Frozen `drafts.list@2.0` and `@2.1` response. Same fields as the live
+ * listing, over the pre-opening document. `@2.2` is the first minor whose
+ * rows may carry `opening`.
+ */
+export const draftsListResponseSchemaV21 = lazySchema(() =>
+  z.object({
+    scopeId: z.string().min(1).nullable().optional(),
+    drafts: z.array(draftDocumentSchemaV21),
+    tombstones: z.array(draftListTombstoneSchema),
+    snapshotSeq: z.number().int().nonnegative(),
+  }),
+);
+export type DraftsListResponseV21 = z.infer<typeof draftsListResponseSchemaV21>;
 
 /**
  * Frozen `drafts.list@1.0` response: the 1.5.0 shape over the 1.5.0 document.
@@ -771,9 +887,10 @@ export type DraftsSubscribeServerFrameV10 = z.infer<
 >;
 
 /**
- * The live (`drafts.subscribe@1.1`) server frames: the same four arms over the
- * live document. `@1.1` is the first minor whose `upsert` may carry a draft
- * naming a harness added after 1.5.0.
+ * Frozen `drafts.subscribe@1.1` server frames: the same four arms over the
+ * pre-opening document. `@1.1` is the first minor whose `upsert` may carry a
+ * draft naming a harness added after 1.5.0. An upsert that carries `opening`
+ * is withheld from a subscriber below `@1.2`.
  */
 export const draftsSubscribeServerFrameSchemaV11 = lazySchema(() =>
   z
@@ -784,7 +901,7 @@ export const draftsSubscribeServerFrameSchemaV11 = lazySchema(() =>
         ...storeSeqField,
         draftId: z.string().min(1),
         revision: z.number().int().nonnegative(),
-        draft: draftDocumentSchema,
+        draft: draftDocumentSchemaV21,
       }),
       z.object({
         kind: z.literal("delete"),
@@ -814,6 +931,45 @@ export const draftsSubscribeServerFrameSchemaV11 = lazySchema(() =>
 );
 export type DraftsSubscribeServerFrameV11 = z.infer<
   typeof draftsSubscribeServerFrameSchemaV11
+>;
+
+/**
+ * Live `drafts.subscribe@1.2` server frames. The `upsert` arm carries the
+ * live document, so it may name `opening`. A subscriber below `@1.2` is
+ * not sent that frame.
+ */
+export const draftsSubscribeServerFrameSchemaV12 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        ...storeSeqField,
+        draftId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        draft: draftDocumentSchema,
+      }),
+      z.object({
+        kind: z.literal("delete"),
+        ...textFrameFields,
+        ...storeSeqField,
+        draftId: z.string().min(1),
+        revision: z.number().int().positive(),
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+      z.object({
+        kind: z.literal("scope"),
+        ...textFrameFields,
+        scopeId: z.string().min(1),
+      }),
+    ])
+    .superRefine(refineDraftsSubscribeUpsertEnvelope),
+);
+export type DraftsSubscribeServerFrameV12 = z.infer<
+  typeof draftsSubscribeServerFrameSchemaV12
 >;
 
 /**

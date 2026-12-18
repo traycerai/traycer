@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -12,7 +13,14 @@ import {
   deleteNewChatDraftRow,
   openChatDraftRow,
   openNewChatDraftRow,
+  openOpeningDraftRow,
 } from "@/lib/drafts/draft-inventory-actions";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { readChatDraft } from "@/stores/task-bots/chat-draft-store";
 import {
   acquireDraftMirrorSession,
   bindComposerDraftHost,
@@ -1059,5 +1067,106 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
     expect(requestSpy.mock.calls.map(([method]) => method)).not.toContain(
       "drafts.upsert",
     );
+  });
+});
+
+describe("openOpeningDraftRow", () => {
+  const OPENING = {
+    messageId: "message-actions",
+    clientActionId: "action-actions",
+    thread: null,
+    fork: null,
+  };
+  const USER_ID = "user-actions-opening";
+  const SENT_CHAT_ID = "chat-actions-sent";
+
+  function openingRow() {
+    return {
+      chatId: CHAT_ID,
+      epicId: EPIC_ID,
+      epicTitle: "Parser work",
+      chatTitle: "New bot",
+      ownerHostId: HOST_ID,
+      opening: OPENING,
+    };
+  }
+
+  function tilesOfEpic() {
+    const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(EPIC_ID);
+    if (tabId === null) throw new Error("expected an epic tab");
+    return Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {},
+    );
+  }
+
+  beforeEach(async () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: USER_ID, userName: USER_ID, email: `${USER_ID}@test.dev` },
+        { userId: USER_ID, username: USER_ID },
+        [],
+      );
+    useTabsStore.setState({
+      version: 2,
+      items: [],
+      activeItemId: null,
+      stripOrder: [],
+      systemTabs: { history: null, settings: null },
+    });
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    __resetTabSyncCoordinatorForTesting();
+    __resetTabNavigationControllerForTesting();
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  afterEach(() => {
+    coolAllEpics();
+  });
+
+  it("opens the draft tab with the ids the opening froze when no chat has that id here", async () => {
+    openOpeningDraftRow(vi.fn(), openingRow());
+
+    await vi.waitFor(async () => {
+      expect(
+        await readChatDraft(USER_ID, `chat-draft:${CHAT_ID}`),
+      ).toMatchObject({
+        chatId: CHAT_ID,
+        messageId: OPENING.messageId,
+        clientActionId: OPENING.clientActionId,
+        hostId: HOST_ID,
+        thread: null,
+      });
+    });
+    await vi.waitFor(() => {
+      expect(
+        tilesOfEpic().map((tile) => [tile?.type, tile?.id]),
+      ).toContainEqual(["chat-draft", `chat-draft:${CHAT_ID}`]);
+    });
+  });
+
+  it("opens the chat itself, and no draft tab, once a chat with that id is in the open task", async () => {
+    warmEpic(EPIC_ID, [
+      chatProjection(SENT_CHAT_ID, {
+        hostId: HOST_ID,
+        userId: USER_ID,
+        ownedByViewer: true,
+        chatKind: "bot",
+        title: "Sent already",
+      }),
+    ]);
+
+    openOpeningDraftRow(vi.fn(), { ...openingRow(), chatId: SENT_CHAT_ID });
+
+    expect(tilesOfEpic().map((tile) => [tile?.type, tile?.id])).toContainEqual([
+      "chat",
+      SENT_CHAT_ID,
+    ]);
+    expect(
+      await readChatDraft(USER_ID, `chat-draft:${SENT_CHAT_ID}`),
+    ).toBeUndefined();
   });
 });

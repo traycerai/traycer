@@ -148,6 +148,7 @@ describe("draft write codec", () => {
       workspace: null,
       closed: false,
       supersedes: "ancestor-1",
+      opening: null,
     });
     expect(write.target.chatId).toBe("chat-1");
     expect(write.target.epicId).toBe("epic-1");

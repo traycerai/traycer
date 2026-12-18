@@ -14,8 +14,11 @@ import {
   type Rig,
   THREAD_TARGET,
   USER,
+  bodyAddress,
+  bodyText,
   created,
   doc,
+  editBody,
   held,
   rig,
   sendOf,
@@ -27,26 +30,28 @@ import {
 beforeEach(startFirstSendTest);
 
 describe("an edit made while the first Send is out", () => {
-  it("is kept unsent, and the sent message stays the one that was frozen", async () => {
+  it("stays in the sent chat's message box as its own draft, and the sent message stays the one that was frozen", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "sent words");
     const { dispatch, started, answer } = held();
     const sending = sendOf(r, draft, dispatch);
     await started;
 
-    await r.store.editChatDraft(await stored(r, draft), {
-      content: doc("sent words, then more"),
-    });
+    editBody(r, draft, "sent words, then more");
     answer({ chatId: draft.chatId, resolution: "created" });
     await sending;
 
     const after = await stored(r, draft);
-    expect(after.content).toEqual(doc("sent words, then more"));
+    expect(bodyText(r, draft)).toEqual(doc("sent words, then more"));
     expect(after.submission?.request.initialMessage?.content).toEqual(
       doc("sent words"),
     );
     expect(after.destination).toBe(draft.chatId);
-    expect(after.issue).toMatchObject({ code: "unsent", retryable: false });
+    expect(after.transfer).toBeNull();
+    expect(after.issue).toBeNull();
+    expect(
+      r.composer.readComposerDraftSnapshot(bodyAddress(draft)).opening,
+    ).toBeNull();
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
@@ -56,9 +61,7 @@ describe("an edit made while the first Send is out", () => {
     const { dispatch, started, answer } = held();
     const sending = sendOf(r, draft, dispatch);
     await started;
-    await r.store.editChatDraft(await stored(r, draft), {
-      content: doc("sent words, then more"),
-    });
+    editBody(r, draft, "sent words, then more");
     answer({ chatId: draft.chatId, resolution: "created" });
     await sending;
     const again = vi.fn<Dispatch>(created(draft));
@@ -68,110 +71,17 @@ describe("an edit made while the first Send is out", () => {
     expect(again).not.toHaveBeenCalled();
   });
 
-  it("awaits flushLocalDraft after dispatch resolves and before recordOutcome compares revisions", async () => {
+  it("deletes the row when nothing was typed after the claim", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "sent words");
-    const flushing = Promise.withResolvers<void>();
-    const allowFlush = Promise.withResolvers<void>();
 
-    const sending = r.send.sendChatDraft(draft, {
-      settings: null,
-      workspaceMode: null,
-      flushLocalDraft: async () => {
-        flushing.resolve();
-        await allowFlush.promise;
-        await r.store.editChatDraft(await stored(r, draft), {
-          content: doc("sent words, then more"),
-        });
-      },
-      readPendingEdit: null,
-      onFlushError: null,
-      dispatch: created(draft),
+    await sendOf(r, draft, created(draft));
+
+    expect(bodyText(r, draft)).toEqual({
+      type: "doc",
+      content: [{ type: "paragraph" }],
     });
-
-    await flushing.promise;
-    expect((await stored(r, draft)).destination).toBeNull();
-    allowFlush.resolve();
-    await sending;
-
-    const after = await stored(r, draft);
-    expect(after.destination).toBe(draft.chatId);
-    expect(after.content).toEqual(doc("sent words, then more"));
-    expect(after.issue).toMatchObject({ code: "unsent", retryable: false });
-  });
-
-  it("folds an unpersisted edit from readPendingEdit atomically and saves the receipt even when flushLocalDraft rejects", async () => {
-    const r = await rig();
-
-    // Unpersisted keystroke remaining after flushLocalDraft resolves.
-    const draftMidFlush = await typed(r, THREAD_TARGET, "sent words");
-    const markSavedMidFlush = vi.fn();
-    await r.send.sendChatDraft(draftMidFlush, {
-      settings: null,
-      workspaceMode: null,
-      flushLocalDraft: () => Promise.resolve(),
-      readPendingEdit: () => ({
-        content: doc("typed during flush"),
-        selection: { from: 2, to: 2 },
-        markSaved: markSavedMidFlush,
-      }),
-      onFlushError: vi.fn(),
-      dispatch: created(draftMidFlush),
-    });
-    const afterMidFlush = await stored(r, draftMidFlush);
-    expect(afterMidFlush.destination).toBe(draftMidFlush.chatId);
-    expect(afterMidFlush.content).toEqual(doc("typed during flush"));
-    expect(afterMidFlush.issue).toMatchObject({
-      code: "unsent",
-      retryable: false,
-    });
-    expect(markSavedMidFlush).toHaveBeenCalledTimes(1);
-
-    // Rejected flushLocalDraft while readPendingEdit still holds an edit.
-    const draftRejectedWithEdit = await typed(r, THREAD_TARGET, "sent words");
-    const markSavedRejected = vi.fn();
-    const onFlushErrorWithEdit = vi.fn();
-    await r.send.sendChatDraft(draftRejectedWithEdit, {
-      settings: null,
-      workspaceMode: null,
-      flushLocalDraft: () => Promise.reject(new Error("save failed")),
-      readPendingEdit: () => ({
-        content: doc("unsaved after flush error"),
-        selection: null,
-        markSaved: markSavedRejected,
-      }),
-      onFlushError: onFlushErrorWithEdit,
-      dispatch: created(draftRejectedWithEdit),
-    });
-    const afterRejectedWithEdit = await stored(r, draftRejectedWithEdit);
-    expect(afterRejectedWithEdit.destination).toBe(
-      draftRejectedWithEdit.chatId,
-    );
-    expect(afterRejectedWithEdit.content).toEqual(
-      doc("unsaved after flush error"),
-    );
-    expect(afterRejectedWithEdit.issue).toMatchObject({
-      code: "unsent",
-      retryable: false,
-    });
-    expect(markSavedRejected).toHaveBeenCalledTimes(1);
-    expect(onFlushErrorWithEdit).not.toHaveBeenCalled();
-
-    // Rejected flushLocalDraft with nothing left to fold notifies onFlushError.
-    const draftRejectedEmpty = await typed(r, THREAD_TARGET, "sent words");
-    const onFlushErrorEmpty = vi.fn();
-    await r.send.sendChatDraft(draftRejectedEmpty, {
-      settings: null,
-      workspaceMode: null,
-      flushLocalDraft: () => Promise.reject(new Error("save failed")),
-      readPendingEdit: () => null,
-      onFlushError: onFlushErrorEmpty,
-      dispatch: created(draftRejectedEmpty),
-    });
-    const afterRejectedEmpty = await stored(r, draftRejectedEmpty);
-    expect(afterRejectedEmpty.destination).toBe(draftRejectedEmpty.chatId);
-    expect(afterRejectedEmpty.issue).toBeNull();
-    expect(onFlushErrorEmpty).toHaveBeenCalledTimes(1);
+    expect((await stored(r, draft)).destination).toBe(draft.chatId);
   });
 });
 
@@ -198,24 +108,18 @@ describe("a later edit once the sent chat is here", () => {
     const { dispatch, started, answer } = held();
     const sending = sendOf(r, draft, dispatch);
     await started;
-    await r.store.editChatDraft(await stored(r, draft), {
-      content: doc("sent words, then more"),
-    });
+    editBody(r, draft, "sent words, then more");
 
     answer({ chatId: draft.chatId, resolution: "created" });
     await sending;
 
     const after = await stored(r, draft);
     expect(after.destination).toBe(draft.chatId);
-    const { readComposerDraftSnapshot } =
-      await import("@/stores/composer/composer-draft-store");
-    expect(
-      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
-    ).toEqual(doc("sent words, then more"));
+    expect(bodyText(r, draft)).toEqual(doc("sent words, then more"));
   });
 });
 
-describe("recovering a later edit after the sent chat's row arrives", () => {
+describe("recovering a transfer after the destination chat's row arrives", () => {
   const DOCUMENT_BYTES = new Uint8Array([1, 2, 3, 4]);
 
   /** A local file whose hash is the real digest of its bytes. */
@@ -260,26 +164,42 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     };
   }
 
-  /** A draft edited while its first Send was out, answered before its chat's row is here. */
+  const TARGET_CHAT = "transfer-target-thread";
+
+  /**
+   * A draft whose first Send the host answered with a mismatch naming a thread
+   * whose row is not here yet: its words wait, in the draft's composer row,
+   * for that thread.
+   */
   async function sentThenEdited(
     r: Rig,
     extra: Partial<ChatDraft>,
     content: JsonContent,
   ) {
     const draft = await typed(r, THREAD_TARGET, "sent words");
-    const { dispatch, started, answer } = held();
-    const sending = sendOf(r, draft, dispatch);
-    await started;
-    await r.store.editChatDraft(await stored(r, draft), {
-      content,
+    r.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(bodyAddress(draft), content, null);
+    await r.store.changeChatDraft(draft, (current) => ({
+      ...current,
       ...extra,
-    });
-    answer({ chatId: draft.chatId, resolution: "created" });
-    await sending;
+      revision: current.revision + 1,
+    }));
+    await sendOf(r, await stored(r, draft), () =>
+      Promise.resolve({
+        chatId: draft.chatId,
+        refusal: {
+          kind: "mismatch" as const,
+          message: "That message was already sent.",
+          remedy: "Open the thread it went to.",
+          destination: { epicId: EPIC, chatId: TARGET_CHAT },
+        },
+      }),
+    );
     return draft;
   }
 
-  async function rowArrives(draft: ChatDraft, owner: string): Promise<void> {
+  async function rowArrives(owner: string): Promise<void> {
     const { newEmptyEpicSession } =
       await import("@/stores/epics/open-epic/test-support/empty-epic-session");
     const { chatRow } = await import("./start-thread-harness");
@@ -289,7 +209,7 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
       [
         chatRow(BOT, {}, HOST),
         chatRow(
-          draft.chatId,
+          TARGET_CHAT,
           { chatKind: "thread", threadOf: BOT, parentChatId: BOT },
           HOST,
         ),
@@ -302,35 +222,34 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     );
   }
 
-  it("keeps the destination and the unsent edit while no row is here", async () => {
+  it("keeps the transfer and the words in the draft's row while no row is here", async () => {
     const r = await rig();
     const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
 
     const after = await stored(r, draft);
-    expect(after.destination).toBe(draft.chatId);
-    expect(after.content).toEqual(doc("sent words, then more"));
-    expect(after.issue).toMatchObject({ code: "unsent" });
+    expect(after.destination).toBeNull();
+    expect(after.transfer).toEqual({ epicId: EPIC, chatId: TARGET_CHAT });
+    expect(bodyText(r, draft)).toEqual(doc("sent words, then more"));
+    expect(after.issue).toMatchObject({ code: "mismatch" });
   });
 
   it("moves the edit into the sent chat once the row is here, and leaves no issue", async () => {
     const r = await rig();
     const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
-    await rowArrives(draft, USER);
+    await rowArrives(USER);
     const upload = vi.fn(() => Promise.resolve());
 
     await r.send.recoverChatDraft(await stored(r, draft), {
       uploadFiles: upload,
-      flushLocalDraft: null,
-      readPendingEdit: null,
     });
 
     const after = await stored(r, draft);
-    expect(after.destination).toBe(draft.chatId);
+    expect(after.destination).toBe(TARGET_CHAT);
     expect(after.issue).toBeNull();
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
     expect(
-      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: TARGET_CHAT }).content,
     ).toEqual(doc("sent words, then more"));
   });
 
@@ -340,7 +259,7 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     const removed = await file("removed.txt", new Uint8Array([5, 5, 5]));
     const edited = withAttachment("sent words, then more", kept);
     const draft = await sentThenEdited(r, { files: [kept, removed] }, edited);
-    await rowArrives(draft, USER);
+    await rowArrives(USER);
     const upload = Promise.withResolvers<void>();
     const asked = Promise.withResolvers<ChatDraft["files"]>();
     const uploader = vi.fn((files: ChatDraft["files"]) => {
@@ -349,16 +268,14 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     });
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
-    const address = { epicId: EPIC, chatId: draft.chatId };
+    const address = { epicId: EPIC, chatId: TARGET_CHAT };
 
     const recovering = r.send.recoverChatDraft(await stored(r, draft), {
       uploadFiles: uploader,
-      flushLocalDraft: null,
-      readPendingEdit: null,
     });
     expect((await asked.promise).map((f) => f.fileName)).toEqual(["notes.txt"]);
     expect(readComposerDraftSnapshot(address).content).not.toEqual(edited);
-    expect((await stored(r, draft)).issue).toMatchObject({ code: "unsent" });
+    expect((await stored(r, draft)).issue).toMatchObject({ code: "mismatch" });
 
     upload.resolve();
     await recovering;
@@ -372,22 +289,20 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     const attached = await file("notes.txt", DOCUMENT_BYTES);
     const edited = withAttachment("sent words, then more", attached);
     const draft = await sentThenEdited(r, { files: [attached] }, edited);
-    await rowArrives(draft, USER);
+    await rowArrives(USER);
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
 
     await r.send.recoverChatDraft(await stored(r, draft), {
       uploadFiles: () => Promise.reject(new Error("upload failed")),
-      flushLocalDraft: null,
-      readPendingEdit: null,
     });
 
     const after = await stored(r, draft);
-    expect(after.destination).toBe(draft.chatId);
-    expect(after.issue).toMatchObject({ code: "unsent" });
-    expect(after.content).toEqual(edited);
+    expect(after.destination).toBeNull();
+    expect(after.issue).toMatchObject({ code: "mismatch" });
+    expect(bodyText(r, draft)).toEqual(edited);
     expect(
-      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: TARGET_CHAT }).content,
     ).not.toEqual(edited);
   });
 
@@ -434,19 +349,17 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
       },
       doc("sent words, then more"),
     );
-    await rowArrives(draft, USER);
+    await rowArrives(USER);
 
     await r.send.recoverChatDraft(await stored(r, draft), {
       uploadFiles: () => Promise.resolve(),
-      flushLocalDraft: null,
-      readPendingEdit: null,
     });
 
     expect(await images.getImageBytes(hash)).toEqual(bytes);
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
     expect(
-      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId })
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: TARGET_CHAT })
         .browserAnnotations,
     ).toEqual([
       expect.objectContaining({
@@ -460,39 +373,33 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
   it("is safe to run again once it has completed", async () => {
     const r = await rig();
     const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
-    await rowArrives(draft, USER);
+    await rowArrives(USER);
     const upload = vi.fn(() => Promise.resolve());
     await r.send.recoverChatDraft(await stored(r, draft), {
       uploadFiles: upload,
-      flushLocalDraft: null,
-      readPendingEdit: null,
     });
 
     await r.send.recoverChatDraft(await stored(r, draft), {
       uploadFiles: upload,
-      flushLocalDraft: null,
-      readPendingEdit: null,
     });
 
     const after = await stored(r, draft);
     expect(after.issue).toBeNull();
-    expect(after.destination).toBe(draft.chatId);
+    expect(after.destination).toBe(TARGET_CHAT);
   });
 
   it("keeps the edit on the draft when the row belongs to another account", async () => {
     const r = await rig();
     const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
-    await rowArrives(draft, "someone-else");
+    await rowArrives("someone-else");
     const upload = vi.fn(() => Promise.resolve());
 
     await r.send.recoverChatDraft(await stored(r, draft), {
       uploadFiles: upload,
-      flushLocalDraft: null,
-      readPendingEdit: null,
     });
 
     const after = await stored(r, draft);
-    expect(after.content).toEqual(doc("sent words, then more"));
+    expect(bodyText(r, draft)).toEqual(doc("sent words, then more"));
     expect(after.issue).not.toBeNull();
     expect(upload).not.toHaveBeenCalled();
   });
@@ -559,7 +466,7 @@ describe("a send the host answers with a mismatch", () => {
     const after = await stored(r, draft);
     expect(after.destination).toBeNull();
     expect(after.issue).toMatchObject({ code: "mismatch", retryable: false });
-    expect(after.content).toEqual(doc("my words"));
+    expect(bodyText(r, draft)).toEqual(doc("my words"));
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
     expect(

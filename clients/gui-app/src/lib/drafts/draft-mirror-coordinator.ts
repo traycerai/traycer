@@ -78,8 +78,8 @@ import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
   DRAFT_LIST_OPTIONS,
+  draftUpsertDispatchOptions,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "./draft-capability";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
@@ -1661,6 +1661,7 @@ function landingComposerWrite(draft: LandingDraftTab) {
     workspace: draft.workspace,
     closed,
     supersedes: draft.supersedes,
+    opening: null,
   });
 }
 
@@ -1693,6 +1694,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
         workspace: null,
         closed: false,
         supersedes: draft.supersedes,
+        opening: draft.opening ?? null,
       }),
     });
   }
@@ -1743,6 +1745,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
         workspace: patch.workspace,
         closed: false,
         supersedes: null,
+        opening: null,
       }),
     });
   }
@@ -2084,7 +2087,7 @@ export function upsertMirroredDraft(
     "drafts.upsert",
     { draft },
     {
-      ...RELEASED_DRAFT_UPSERT_OPTIONS,
+      ...draftUpsertDispatchOptions(draft),
       signal,
       dispatchSignal,
     },

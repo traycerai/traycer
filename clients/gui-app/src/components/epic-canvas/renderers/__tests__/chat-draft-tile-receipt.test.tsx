@@ -68,16 +68,13 @@ function row(id: string, overrides: Partial<ChatProjection>) {
 }
 
 async function mountConfirmed(destination: string, rows: ChatProjection[]) {
-  const draft = await createChatDraft(
-    {
-      userId: USER,
-      epicId: EPIC,
-      hostId: HOST,
-      thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
-      fork: null,
-    },
-    null,
-  );
+  const draft = await createChatDraft({
+    userId: USER,
+    epicId: EPIC,
+    hostId: HOST,
+    thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
+    fork: null,
+  });
   await changeChatDraft(draft, (current) => ({ ...current, destination }));
   warmEpic(EPIC, rows);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC);

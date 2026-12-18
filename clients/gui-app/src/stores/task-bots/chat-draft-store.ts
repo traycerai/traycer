@@ -15,7 +15,16 @@ import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import type { DraftSelection } from "@/stores/composer/composer-draft-store";
+import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
+import {
+  dropEmptyOpeningSeed,
+  readComposerDraftSnapshot,
+  seedOpeningComposerDraft,
+  useComposerDraftStore,
+  type DraftSelection,
+} from "@/stores/composer/composer-draft-store";
+import { bindComposerDraftHost } from "@/lib/drafts/draft-mirror-coordinator";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 
@@ -51,14 +60,25 @@ export interface ChatDraft extends DraftTarget, DraftBody {
     request: CreateChatRequestV18;
     revision: number;
     files: LocalDraftFile[];
+    /**
+     * Revision of the synced composer row when the send was claimed. Null on
+     * a draft whose text this record still holds (made before the text
+     * moved to the composer row). An edit made after the claim moves it.
+     */
+    bodyRevision: number | null;
   } | null;
   destination: string | null;
   transfer: ChatDraftAddress | null;
   issue: { message: string; retryable: boolean; code?: string } | null;
 }
 
-// Only the opaque tile address is in the canvas. This store has no draft
-// mirror, publication, account-switch migration, or host persistence adapter.
+/**
+ * This device's custody of a New bot or New thread tab: its send state,
+ * setting picks and browser notes, keyed by account. The typed text, images
+ * and files live in the synced composer row at `{epicId, chatId}`, which
+ * carries the same ids as `opening`. `content` here is only a draft made
+ * before that, until the tab hands it over (`handOverChatDraftBody`).
+ */
 let database: import("idb-keyval").UseStore | undefined;
 function storage() {
   database ??= createStore("traycer-chat-drafts", "drafts");
@@ -78,24 +98,33 @@ function publish(id: string, draft: ChatDraft | undefined): void {
   }, true);
 }
 
-export async function createChatDraft(
+const CHAT_DRAFT_TILE_ID_PREFIX = "chat-draft:";
+
+/** One custody record per chat id and account, so every device names the tab alike. */
+function chatDraftTileId(chatId: string): string {
+  return `${CHAT_DRAFT_TILE_ID_PREFIX}${chatId}`;
+}
+
+/**
+ * The chat a New bot or New thread tab writes its text for. A tab opened
+ * before ids followed the chat names a chat no draft row has.
+ */
+export function chatIdOfChatDraftTile(id: string): string | null {
+  return id.startsWith(CHAT_DRAFT_TILE_ID_PREFIX)
+    ? id.slice(CHAT_DRAFT_TILE_ID_PREFIX.length)
+    : null;
+}
+
+function newChatDraft(
   target: DraftTarget,
-  quote: JsonContent | null,
-): Promise<ChatDraft> {
-  const draft: ChatDraft = {
+  ids: Pick<ChatDraft, "chatId" | "messageId" | "clientActionId">,
+): ChatDraft {
+  return {
     ...target,
+    ...ids,
     windowId: getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId(),
-    id: `chat-draft:${uuid()}`,
-    chatId: uuid(),
-    messageId: uuid(),
-    clientActionId: uuid(),
-    content: {
-      type: "doc",
-      content:
-        quote === null
-          ? [{ type: "paragraph" }]
-          : [quote, { type: "paragraph" }],
-    },
+    id: chatDraftTileId(ids.chatId),
+    content: EMPTY_CHAT_DRAFT_CONTENT,
     selection: null,
     browserAnnotations: [],
     crops: [],
@@ -120,10 +149,88 @@ export async function createChatDraft(
     transfer: null,
     issue: null,
   };
+}
+
+const EMPTY_CHAT_DRAFT_CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph" }],
+};
+
+export async function createChatDraft(target: DraftTarget): Promise<ChatDraft> {
+  const draft = newChatDraft(target, {
+    chatId: uuid(),
+    messageId: uuid(),
+    clientActionId: uuid(),
+  });
   for (const sweep of activeSweeps) sweep.add(draft.id);
   await set([draft.userId, draft.id], draft, storage());
   publish(draft.id, draft);
   return draft;
+}
+
+/**
+ * Custody for a synced New bot or New thread opened on this device, with
+ * the ids its opening froze. An existing record for this account is kept.
+ */
+export async function openChatDraftForOpening(
+  target: Omit<DraftTarget, "thread" | "fork">,
+  chatId: string,
+  opening: DraftOpening,
+): Promise<ChatDraft> {
+  const draft = newChatDraft(
+    { ...target, thread: opening.thread, fork: opening.fork },
+    {
+      chatId,
+      messageId: opening.messageId,
+      clientActionId: opening.clientActionId,
+    },
+  );
+  for (const sweep of activeSweeps) sweep.add(draft.id);
+  const key = [draft.userId, draft.id];
+  const stored = await storage()("readwrite", async (store) => {
+    const current = await promisifyRequest<ChatDraft | undefined>(
+      store.get(key),
+    );
+    if (current !== undefined) return current;
+    store.put(draft, key);
+    await promisifyRequest(store.transaction);
+    return draft;
+  });
+  publish(stored.id, stored);
+  return stored;
+}
+
+export function chatDraftOpening(draft: ChatDraft): DraftOpening {
+  return {
+    messageId: draft.messageId,
+    clientActionId: draft.clientActionId,
+    thread: draft.thread,
+    fork: draft.fork,
+  };
+}
+
+/**
+ * Give the tab's synced composer row its opening and, once, the text a
+ * draft made before that kept here. A draft with a send in flight keeps its
+ * text: its frozen submission and any transfer still read it.
+ */
+export async function handOverChatDraftBody(draft: ChatDraft): Promise<void> {
+  const address = { epicId: draft.epicId, chatId: draft.chatId };
+  seedOpeningComposerDraft(address, chatDraftOpening(draft));
+  if (draft.submission !== null || isEmptyLandingDraftContent(draft.content))
+    return;
+  const prior = readComposerDraftSnapshot(address);
+  if (prior.draftId !== null || !isEmptyLandingDraftContent(prior.content))
+    return;
+  bindComposerDraftHost(address, draft.hostId);
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(address, draft.content, draft.selection);
+  await changeChatDraft(draft, (current) =>
+    current.submission !== null || isEmptyLandingDraftContent(current.content)
+      ? current
+      : { ...current, content: EMPTY_CHAT_DRAFT_CONTENT, selection: null },
+  );
 }
 
 export async function readChatDraft(
@@ -157,25 +264,6 @@ export async function changeChatDraft(
   return result;
 }
 
-export async function editChatDraft(
-  draft: ChatDraft,
-  patch: Partial<DraftBody>,
-): Promise<void> {
-  await changeChatDraft(draft, (current) => ({
-    ...current,
-    ...patch,
-    issue:
-      current.destination !== null && current.issue === null
-        ? {
-            code: "unsent",
-            message: "Message sent. Your later edit is unsent.",
-            retryable: false,
-          }
-        : current.issue,
-    revision: current.revision + 1,
-  }));
-}
-
 export async function recordDraftPick(
   draft: ChatDraft,
   pick: Partial<ChatRunSettings>,
@@ -201,11 +289,15 @@ export async function closeChatDraft(
   userId: string,
   id: string,
 ): Promise<void> {
-  const remaining = await changeChatDraft({ userId, id }, (current) =>
-    keepClosedDraft(current) ? current : null,
-  );
+  const closed: { address: ChatDraftAddress | null } = { address: null };
+  const remaining = await changeChatDraft({ userId, id }, (current) => {
+    if (keepClosedDraft(current)) return current;
+    closed.address = { epicId: current.epicId, chatId: current.chatId };
+    return null;
+  });
   if (remaining === undefined) {
     for (const sweep of activeSweeps) sweep.delete(id);
+    if (closed.address !== null) dropEmptyOpeningSeed(closed.address);
   }
 }
 
@@ -233,6 +325,7 @@ export async function sweepClosedChatDrafts(
         .map((entry) => entry.epicId),
     );
     const removed: string[] = [];
+    const droppedSeeds: ChatDraftAddress[] = [];
     await storage()("readwrite", (store) => {
       const cursor = store.openCursor(
         IDBKeyRange.bound([userId], [userId, []]),
@@ -251,12 +344,14 @@ export async function sweepClosedChatDrafts(
         ) {
           entry.delete();
           removed.push(draft.id);
+          droppedSeeds.push({ epicId: draft.epicId, chatId: draft.chatId });
         }
         entry.continue();
       };
       return promisifyRequest(store.transaction);
     });
     for (const id of removed) publish(id, undefined);
+    for (const address of droppedSeeds) dropEmptyOpeningSeed(address);
   } finally {
     activeSweeps.delete(openedDuringSweep);
   }

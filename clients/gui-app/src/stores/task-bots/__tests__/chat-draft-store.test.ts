@@ -24,10 +24,10 @@ beforeEach(() => {
 });
 
 describe("a chat draft", () => {
-  it("starts empty, with its own chat and message ids, and nothing sent", async () => {
+  it("starts with no send, its own chat and message ids, and no text of its own", async () => {
     const { createChatDraft, readChatDraft } = await loadStore();
 
-    const draft = await createChatDraft(TARGET, null);
+    const draft = await createChatDraft(TARGET);
 
     expect(draft).toMatchObject({
       ...TARGET,
@@ -52,8 +52,8 @@ describe("a chat draft", () => {
     const { createChatDraft } = await loadStore();
 
     const [a, b] = [
-      await createChatDraft(TARGET, null),
-      await createChatDraft(TARGET, null),
+      await createChatDraft(TARGET),
+      await createChatDraft(TARGET),
     ];
 
     expect(
@@ -61,26 +61,16 @@ describe("a chat draft", () => {
     ).toBe(6);
   });
 
-  it("holds a quote before an empty paragraph", async () => {
-    const { createChatDraft } = await loadStore();
-    const quote: JsonContent = {
-      type: "blockquote",
-      content: [{ type: "paragraph" }],
-    };
-
-    const draft = await createChatDraft(TARGET, quote);
-
-    expect(draft.content.content).toEqual([quote, { type: "paragraph" }]);
-  });
-
   it("keeps its target, thread, fork and ids through a restart", async () => {
     const first = await loadStore();
     const thread = { botChatId: "bot-1", anchorMessageId: "m-1", anchorAt: 5 };
-    const created = await first.createChatDraft({ ...TARGET, thread }, null);
-    await first.editChatDraft(created, {
+    const created = await first.createChatDraft({ ...TARGET, thread });
+    await first.changeChatDraft(created, (current) => ({
+      ...current,
+      revision: current.revision + 1,
       overrides: { model: "claude-sonnet" },
-      overrideMask: { ...created.overrideMask, model: true },
-    });
+      overrideMask: { ...current.overrideMask, model: true },
+    }));
 
     const second = await loadStore();
     const restored = await second.readChatDraft(USER, created.id);
@@ -99,78 +89,29 @@ describe("a chat draft", () => {
 
   it("is kept apart per account: another user's id reads nothing", async () => {
     const { createChatDraft, readChatDraft } = await loadStore();
-    const draft = await createChatDraft(TARGET, null);
+    const draft = await createChatDraft(TARGET);
 
     expect(await readChatDraft("user-2", draft.id)).toBeUndefined();
   });
 
-  it("raises its revision on each edit and keeps what the patch leaves", async () => {
-    const { createChatDraft, editChatDraft, readChatDraft } = await loadStore();
-    const draft = await createChatDraft(TARGET, null);
-    const content: JsonContent = {
-      type: "doc",
-      content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
-    };
-
-    await editChatDraft(draft, { content });
-    await editChatDraft(draft, { selection: null });
-
-    const read = await readChatDraft(USER, draft.id);
-    expect(read?.revision).toBe(2);
-    expect(read?.content).toEqual(content);
-    expect(read?.chatId).toBe(draft.chatId);
-  });
-
   it("publishes what it stores, for the tab that shows it", async () => {
-    const { createChatDraft, editChatDraft, useChatDrafts } = await loadStore();
-    const draft = await createChatDraft(TARGET, null);
+    const { createChatDraft, changeChatDraft, useChatDrafts } =
+      await loadStore();
+    const draft = await createChatDraft(TARGET);
     expect(useChatDrafts.getState().get(draft.id)).toEqual(draft);
 
-    await editChatDraft(draft, { content: { type: "doc", content: [] } });
+    await changeChatDraft(draft, (current) => ({
+      ...current,
+      revision: current.revision + 1,
+    }));
 
     expect(useChatDrafts.getState().get(draft.id)?.revision).toBe(1);
-  });
-
-  it("marks a post-destination edit unsent when destination is already recorded with no issue", async () => {
-    const {
-      createChatDraft,
-      changeChatDraft,
-      editChatDraft,
-      keepClosedDraft,
-      readChatDraft,
-    } = await loadStore();
-    const draft = await createChatDraft(TARGET, null);
-    const confirmed = await changeChatDraft(draft, (current) => ({
-      ...current,
-      destination: current.chatId,
-      issue: null,
-    }));
-    if (confirmed === undefined) throw new Error("expected draft");
-    const lateContent: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "late edit" }] },
-      ],
-    };
-
-    await editChatDraft(confirmed, { content: lateContent });
-
-    const stored = await readChatDraft(USER, draft.id);
-    if (stored === undefined) throw new Error("expected stored draft");
-    expect(stored.revision).toBe(confirmed.revision + 1);
-    expect(stored.content).toEqual(lateContent);
-    expect(stored.issue).toEqual({
-      code: "unsent",
-      message: "Message sent. Your later edit is unsent.",
-      retryable: false,
-    });
-    expect(keepClosedDraft(stored)).toBe(true);
   });
 
   it("applies two edits made together one after the other, never losing one", async () => {
     const { createChatDraft, changeChatDraft, readChatDraft } =
       await loadStore();
-    const draft = await createChatDraft(TARGET, null);
+    const draft = await createChatDraft(TARGET);
 
     await Promise.all([
       changeChatDraft(draft, (current) => ({
@@ -202,7 +143,7 @@ describe("closing a chat draft", () => {
   it("deletes one nothing was sent for, from storage and from the published map", async () => {
     const { createChatDraft, closeChatDraft, readChatDraft, useChatDrafts } =
       await loadStore();
-    const draft = await createChatDraft(TARGET, null);
+    const draft = await createChatDraft(TARGET);
 
     await closeChatDraft(USER, draft.id);
 
@@ -213,9 +154,10 @@ describe("closing a chat draft", () => {
   it("keeps one whose send was frozen, so a retry still has its request", async () => {
     const { createChatDraft, changeChatDraft, closeChatDraft, readChatDraft } =
       await loadStore();
-    const draft = await createChatDraft(TARGET, null);
+    const draft = await createChatDraft(TARGET);
     const submission = {
       revision: 0,
+      bodyRevision: null,
       files: [],
       request: {
         epicId: draft.epicId,
@@ -251,7 +193,7 @@ async function inState(
   userId: string,
   state: "unsent" | "unconfirmed" | "refused" | "refused-retryable" | "done",
 ): Promise<Draft> {
-  const draft = await store.createChatDraft({ ...TARGET, userId }, null);
+  const draft = await store.createChatDraft({ ...TARGET, userId });
   if (state === "unsent") return draft;
   await store.changeChatDraft(draft, (current) => ({
     ...current,
@@ -260,6 +202,7 @@ async function inState(
     ],
     submission: {
       revision: 0,
+      bodyRevision: null,
       files: [],
       request: {
         epicId: current.epicId,
@@ -392,7 +335,7 @@ describe("sweeping the drafts of closed tabs", () => {
       const sweeping = store.sweepClosedChatDrafts(USER, () => liveOpenIds);
       await snapshotStarted.promise;
 
-      const createdDuringSweep = await store.createChatDraft(TARGET, null);
+      const createdDuringSweep = await store.createChatDraft(TARGET);
       liveOpenIds.add(markedOpenDuringSweep.id);
 
       snapshotAnswer.resolve([]);
@@ -415,5 +358,102 @@ describe("sweeping the drafts of closed tabs", () => {
     } finally {
       ownership.setDesktopEpicOwnershipBridge(null);
     }
+  });
+});
+
+describe("handing a draft's body to the synced composer row", () => {
+  const TEXT: JsonContent = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "old" }] }],
+  };
+
+  async function withText(store: Store, send: boolean): Promise<Draft> {
+    const draft = await store.createChatDraft(TARGET);
+    await store.changeChatDraft(draft, (current) => ({
+      ...current,
+      content: TEXT,
+      submission: send
+        ? {
+            revision: 0,
+            bodyRevision: null,
+            files: [],
+            request: {
+              epicId: current.epicId,
+              hostId: current.hostId,
+              chatId: current.chatId,
+              title: "",
+              parentId: null,
+            },
+          }
+        : null,
+    }));
+    return (await store.readChatDraft(USER, draft.id)) ?? draft;
+  }
+
+  it("moves a pre-change draft's text into the row once, and seeds its opening", async () => {
+    const store = await loadStore();
+    const composer = await import("@/stores/composer/composer-draft-store");
+    const draft = await withText(store, false);
+    const address = { epicId: draft.epicId, chatId: draft.chatId };
+
+    await store.handOverChatDraftBody(draft);
+    await store.handOverChatDraftBody(
+      (await store.readChatDraft(USER, draft.id)) ?? draft,
+    );
+
+    const row = composer.readComposerDraftSnapshot(address);
+    expect(row.content).toEqual(TEXT);
+    expect(row.opening).toMatchObject({
+      messageId: draft.messageId,
+      clientActionId: draft.clientActionId,
+    });
+    expect((await store.readChatDraft(USER, draft.id))?.content).toEqual({
+      type: "doc",
+      content: [{ type: "paragraph" }],
+    });
+  });
+
+  it("keeps the text on a draft with a send in flight", async () => {
+    const store = await loadStore();
+    const composer = await import("@/stores/composer/composer-draft-store");
+    const draft = await withText(store, true);
+
+    await store.handOverChatDraftBody(draft);
+
+    expect(
+      composer.readComposerDraftSnapshot({
+        epicId: draft.epicId,
+        chatId: draft.chatId,
+      }).content.content,
+    ).toEqual([{ type: "paragraph" }]);
+    expect((await store.readChatDraft(USER, draft.id))?.content).toEqual(TEXT);
+  });
+
+  it("leaves no row behind when an empty tab is closed", async () => {
+    const store = await loadStore();
+    const composer = await import("@/stores/composer/composer-draft-store");
+    const draft = await store.createChatDraft(TARGET);
+    await store.handOverChatDraftBody(draft);
+    const address = { epicId: draft.epicId, chatId: draft.chatId };
+    expect(composer.readComposerDraftSnapshot(address).opening).not.toBeNull();
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(composer.readComposerDraftSnapshot(address).opening).toBeNull();
+    expect(composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  });
+
+  it("keeps the row of a tab with text when it is closed", async () => {
+    const store = await loadStore();
+    const composer = await import("@/stores/composer/composer-draft-store");
+    const draft = await store.createChatDraft(TARGET);
+    await store.handOverChatDraftBody(draft);
+    const address = { epicId: draft.epicId, chatId: draft.chatId };
+    composer.useComposerDraftStore.getState().replaceDraft(address, TEXT, null);
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(composer.readComposerDraftSnapshot(address).content).toEqual(TEXT);
+    expect(composer.readComposerDraftSnapshot(address).opening).not.toBeNull();
   });
 });

@@ -47,6 +47,7 @@ export interface Rig {
   readonly send: typeof import("@/lib/bots-in-tasks/first-send");
   readonly olderComputer: typeof import("@/lib/bots-in-tasks/older-computer");
   readonly auth: typeof import("@/stores/auth/auth-store");
+  readonly composer: typeof import("@/stores/composer/composer-draft-store");
   readonly messenger: typeof import("@traycer-clients/shared/host-transport/host-messenger");
 }
 
@@ -64,6 +65,7 @@ export async function restart(): Promise<Rig> {
     send: await import("@/lib/bots-in-tasks/first-send"),
     olderComputer: await import("@/lib/bots-in-tasks/older-computer"),
     auth: await import("@/stores/auth/auth-store"),
+    composer: await import("@/stores/composer/composer-draft-store"),
     messenger:
       await import("@traycer-clients/shared/host-transport/host-messenger"),
   };
@@ -89,14 +91,54 @@ export const THREAD_TARGET = {
   thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
 } as const;
 
+/** The synced composer row that holds a draft's text, images and files. */
+export function bodyAddress(draft: ChatDraft) {
+  return { epicId: draft.epicId, chatId: draft.chatId };
+}
+
+/** The tile's edit: the person types `text` into the draft's synced composer row. */
+export function editBody(rig: Rig, draft: ChatDraft, text: string): void {
+  rig.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(bodyAddress(draft), doc(text), null);
+}
+
+/** The text the draft's composer row holds now. */
+export function bodyText(rig: Rig, draft: ChatDraft): JsonContent {
+  return rig.composer.readComposerDraftSnapshot(bodyAddress(draft)).content;
+}
+
+/** A tab opened on `target`, as the tile leaves it: custody plus its synced row's opening. */
+export async function opened(
+  rig: Rig,
+  target: Parameters<typeof rig.store.createChatDraft>[0],
+): Promise<ChatDraft> {
+  const created = await rig.store.createChatDraft(target);
+  await rig.store.handOverChatDraftBody(created);
+  return created;
+}
+
+/** A setting pick the toolbar recorded on the device's custody record. */
+export async function pick(
+  rig: Rig,
+  draft: ChatDraft,
+  change: Pick<ChatDraft, "overrides" | "overrideMask">,
+): Promise<void> {
+  await rig.store.changeChatDraft(draft, (current) => ({
+    ...current,
+    ...change,
+    revision: current.revision + 1,
+  }));
+}
+
 /** The draft after typing `text`, as the tile that edits it holds it. */
 export async function typed(
   rig: Rig,
   target: typeof BOT_TARGET | typeof THREAD_TARGET,
   text: string,
 ): Promise<ChatDraft> {
-  const created = await rig.store.createChatDraft(target, null);
-  await rig.store.editChatDraft(created, { content: doc(text) });
+  const created = await opened(rig, target);
+  editBody(rig, created, text);
   const read = await rig.store.readChatDraft(USER, created.id);
   if (read === undefined) throw new Error("the draft was not stored");
   return read;
@@ -119,9 +161,8 @@ export function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
   return rig.send.sendChatDraft(draft, {
     settings: bot ? SETTINGS : null,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
-    flushLocalDraft: null,
-    readPendingEdit: null,
-    onFlushError: null,
+    // The tile sends what its composer row holds.
+    content: bodyText(rig, draft),
     dispatch,
   });
 }

@@ -20,10 +20,16 @@ import {
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  chatDraftOpening,
   createChatDraft,
   closeChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  seedOpeningComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { bindComposerDraftHost } from "@/lib/drafts/draft-mirror-coordinator";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
@@ -120,7 +126,11 @@ function openDraft(
       return;
     }
   }
-  void createChatDraft({ epicId, userId, hostId, thread, fork }, quote)
+  const body: JsonContent | null =
+    quote === null
+      ? null
+      : { type: "doc", content: [quote, { type: "paragraph" }] };
+  void createChatDraft({ epicId, userId, hostId, thread, fork })
     .then((draft) => {
       const canvas = useEpicCanvasStore.getState();
       if (
@@ -130,12 +140,22 @@ function openDraft(
       ) {
         return closeChatDraft(userId, draft.id);
       }
+      // The text lives in the synced composer row from the first keystroke.
+      // An empty "+" seeds the opening only, so nothing reaches the computer.
+      const address = { epicId, chatId: draft.chatId };
+      seedOpeningComposerDraft(address, chatDraftOpening(draft));
+      if (body !== null) {
+        bindComposerDraftHost(address, hostId);
+        useComposerDraftStore.getState().replaceDraft(address, body, null);
+      }
       const initialTitle =
         fork === null || fork.titlePrefix === null
           ? ""
           : prefixedThreadTitle(
               fork.titlePrefix,
-              extractPlainTextFromComposerJSONContent(draft.content),
+              body === null
+                ? ""
+                : extractPlainTextFromComposerJSONContent(body),
             );
       const ref: ChatDraftTileRef = {
         type: "chat-draft",

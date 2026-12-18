@@ -236,6 +236,7 @@ describe("submitComposerDraft", () => {
     await applyIncomingDraftDocument({
       draftId,
       kind: "chat-composer",
+      opening: null,
       target: { epicId: EPIC_ID, chatId: CHAT_ID, blockId: null },
       revision: 3,
       lastTouchedAt: 1,
@@ -313,6 +314,7 @@ async function applyForeignComposerDocument(params: {
   await applyIncomingDraftDocument({
     draftId: params.draftId,
     kind: "chat-composer",
+    opening: null,
     target: { epicId: EPIC_ID, chatId: CHAT_ID, blockId: null },
     revision: 1,
     lastTouchedAt: 1,
