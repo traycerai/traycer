@@ -1,5 +1,6 @@
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { DraftComposerPortable } from "@traycer/protocol/persistence/draft/schemas";
@@ -164,9 +165,27 @@ function currentDraftId(): string {
   return draftId;
 }
 
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
+});
+
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
   useNewConversationModalStore.getState().resetForTests();
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
 });
 
 describe("new-chat owner host capture", () => {

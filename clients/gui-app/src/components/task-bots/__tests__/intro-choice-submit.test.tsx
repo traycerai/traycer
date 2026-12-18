@@ -24,6 +24,16 @@ interface Modules {
 /** Every module of the choices and their composer, evaluated fresh: a reload. */
 async function loadModules(): Promise<Modules> {
   vi.resetModules();
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   const [
     choices,
     editor,

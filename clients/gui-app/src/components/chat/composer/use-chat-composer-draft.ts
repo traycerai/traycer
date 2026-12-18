@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type RefObject,
 } from "react";
 import { replaceEqualDeep } from "@tanstack/react-query";
@@ -17,6 +18,11 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import {
+  draftOwnerLifetimeCurrent,
+  readDraftOwnerLifetimeSnapshot,
+  subscribeDraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
 import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import { appliedClearCount } from "@/lib/persist/preference-storage";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -119,15 +125,24 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
           .length ?? 0),
   );
   const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
+  const ownerLifetime = useSyncExternalStore(
+    subscribeDraftOwnerLifetime,
+    readDraftOwnerLifetimeSnapshot,
+    readDraftOwnerLifetimeSnapshot,
+  );
 
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
-      if (awaitingRestoredChat === true) return;
+      if (
+        awaitingRestoredChat === true ||
+        !draftOwnerLifetimeCurrent(ownerLifetime)
+      )
+        return;
       useComposerDraftStore
         .getState()
         .setSnapshot(args.address, content, selection);
     },
-    [args.address, awaitingRestoredChat],
+    [args.address, awaitingRestoredChat, ownerLifetime],
   );
 
   // A caret moved by a document change is saved with that change, which
@@ -135,10 +150,21 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // the row once more, with the old document under the new caret.
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
-      if (documentChanged || awaitingRestoredChat === true) return;
+      if (
+        documentChanged ||
+        awaitingRestoredChat === true ||
+        !draftOwnerLifetimeCurrent(ownerLifetime)
+      )
+        return;
       setSelectionInStore(args.address, selection, args.hostId);
     },
-    [args.address, args.hostId, awaitingRestoredChat, setSelectionInStore],
+    [
+      args.address,
+      args.hostId,
+      awaitingRestoredChat,
+      ownerLifetime,
+      setSelectionInStore,
+    ],
   );
 
   // `resetEpoch` bumps (queue-edit restore, failed-send restore, a quote

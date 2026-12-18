@@ -193,8 +193,25 @@ async function publishChatDraft(log: HostLog): Promise<string> {
   return draftId;
 }
 
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
+});
+
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   resetLandingDraftRetirementsForTests();
   useComposerDraftStore.setState({
     drafts: {},

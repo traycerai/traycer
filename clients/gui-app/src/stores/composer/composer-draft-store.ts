@@ -1,10 +1,25 @@
 import {
+  COMPOSER_DRAFTS_KEY as COMPOSER_RECORD_KEY,
+  stampDraftKey,
+  stateHasUnstampedDrafts,
+  stateOwnerlessClaim,
+} from "@traycer-clients/shared/draft-entry-operations";
+import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
   releaseDeletedDraftSlot,
   restoredDesktopDraft,
   staleOwnDraftProjection,
 } from "@/lib/persist/draft-take-source";
+import {
+  claimOwnerlessDraftsOnDesktop,
+  currentDraftOwner,
+  isDraftOwnerResetting,
+  ownerScopedEntries,
+  registerDraftOwnerParticipant,
+  stampRecordEntries,
+  syncDraftOwnerFromAuth,
+} from "@/lib/persist/draft-owner";
 import {
   desktopDraftDeliverySchema,
   parseMirroredDraftRow,
@@ -408,12 +423,14 @@ interface FenceMove {
  */
 function savedWindowAnnotations(
   persistedState: unknown,
+  owner: string,
 ): CanvasAnnotationsByDraft {
   if (draftHome.kind === "local") return readWindowCanvasAnnotations();
   if (draftHome.windowId === null || !isRecord(persistedState)) return {};
   return windowCanvasAnnotationsOf(
     persistedState.canvasByWindow,
     draftHome.windowId,
+    owner,
   );
 }
 
@@ -439,15 +456,15 @@ function savedDraftRows(
  * process applies to the record as it stands: a fence another window's
  * completion removed meanwhile is not put back.
  */
-function sendFenceMoves(moves: ReadonlyArray<FenceMove>): void {
+function sendFenceMoves(moves: ReadonlyArray<FenceMove>, owner: string): void {
   if (draftHome.kind !== "desktop" || moves.length === 0) return;
   sendDraftEdit(COMPOSER_DRAFTS_KEY, {
     fields: [],
     operation: {
       kind: "draft-fences-move",
       moves: moves.map(({ from, to, fence }) => ({
-        from,
-        to,
+        from: stampDraftKey(owner, from),
+        to: stampDraftKey(owner, to),
         fence: { hostId: fence.hostId, retract: fence.retract },
       })),
     },
@@ -532,6 +549,61 @@ function savedRow(draft: DraftState): DraftState | string {
   const next = draftHome.kind === "desktop" ? JSON.stringify(row) : row;
   savedRows.set(draft, next);
   return next;
+}
+
+function maybeClaimDesktopComposerDrafts(
+  persistedState: unknown,
+  owner: string,
+): void {
+  if (
+    draftHome.kind !== "desktop" ||
+    !stateHasUnstampedDrafts(persistedState, COMPOSER_RECORD_KEY)
+  ) {
+    return;
+  }
+  const claim = stateOwnerlessClaim(persistedState);
+  if (claim === null || claim === owner) {
+    claimOwnerlessDraftsOnDesktop(owner);
+  }
+}
+
+function scopePersistedComposerState(
+  persistedState: unknown,
+  owner: string,
+): Record<string, unknown> {
+  const scopedDrafts = hasDraftMap(persistedState)
+    ? ownerScopedEntries(persistedState.drafts, owner)
+    : null;
+  const scopedFences =
+    isRecord(persistedState) &&
+    isRecord(persistedState.pendingSubmittedDraftDeletes)
+      ? ownerScopedEntries(persistedState.pendingSubmittedDraftDeletes, owner)
+      : {};
+  return scopedDrafts === null
+    ? { pendingSubmittedDraftDeletes: scopedFences }
+    : {
+        drafts: scopedDrafts,
+        pendingSubmittedDraftDeletes: scopedFences,
+      };
+}
+
+function mergeWindowAnnotationsIntoDrafts(
+  drafts: Partial<Record<string, DraftState>>,
+  windowAnnotations: Partial<
+    Record<string, readonly BrowserAnnotationRecord[]>
+  >,
+  held: Partial<Record<string, DraftState>>,
+): void {
+  for (const [key, annotations] of Object.entries(windowAnnotations)) {
+    if (annotations === undefined || annotations.length === 0) continue;
+    if (held[key] !== undefined) continue;
+    if (chatDraftAddressFromKey(key) === null) continue;
+    const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
+    drafts[key] = {
+      ...draft,
+      browserAnnotations: [...draft.browserAnnotations, ...annotations],
+    };
+  }
 }
 
 export const useComposerDraftStore = create<ComposerDraftStore>()(
@@ -760,9 +832,16 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const pendingSubmittedDraftDeletes = { ...pending };
         delete pendingSubmittedDraftDeletes[draftId];
         set({ pendingSubmittedDraftDeletes });
-        if (draftHome.kind === "desktop") {
+        const owner = currentDraftOwner();
+        if (draftHome.kind === "desktop" && owner !== null) {
           sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
-            { kind: "delete", path: ["pendingSubmittedDraftDeletes", draftId] },
+            {
+              kind: "delete",
+              path: [
+                "pendingSubmittedDraftDeletes",
+                stampDraftKey(owner, draftId),
+              ],
+            },
           ]);
         }
       },
@@ -811,7 +890,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // stored draft.
       storage:
         draftHome.kind === "desktop"
-          ? routedRecordStorage<PersistedComposerDrafts>()
+          ? routedRecordStorage<PersistedComposerDrafts>({
+              isEnabled: () => syncDraftOwnerFromAuth() !== null,
+            })
           : createJSONStorage<PersistedComposerDrafts>(() =>
               composerDraftStorage(window.localStorage),
             ),
@@ -834,26 +915,41 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // `stripBase64ImageNodesWithSelection` for why it is dropped rather than
       // rebased.
       partialize: (state): PersistedComposerDrafts => {
+        const owner = currentDraftOwner();
+        if (owner === null) {
+          return {
+            pendingSubmittedDraftDeletes: {},
+            drafts: {},
+          };
+        }
         // The shared drafts never carry canvas evidence: each window keeps
         // its own, including across reload. On the desktop that is this
         // window's entry under `canvasByWindow`, and no other window's.
         let canvasByWindow: PersistedComposerDrafts["canvasByWindow"];
         if (draftHome.kind === "local") {
-          persistWindowCanvasAnnotations(state.drafts);
+          if (!isDraftOwnerResetting()) {
+            persistWindowCanvasAnnotations(state.drafts);
+          }
         } else if (draftHome.windowId !== null) {
           canvasByWindow = windowCanvasAnnotationsProjection(
             state.drafts,
             draftHome.windowId,
+            owner,
           );
         }
-        const drafts: Record<string, DraftState | string> = {};
+        const drafts = new Map<string, DraftState | string>();
         for (const [key, draft] of Object.entries(state.drafts)) {
-          if (draft !== undefined) drafts[key] = savedRow(draft);
+          if (draft !== undefined) {
+            drafts.set(stampDraftKey(owner, key), savedRow(draft));
+          }
         }
         return {
           ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
-          pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
-          drafts,
+          pendingSubmittedDraftDeletes: stampRecordEntries(
+            state.pendingSubmittedDraftDeletes,
+            owner,
+          ),
+          drafts: Object.fromEntries(drafts),
         };
       },
       // Synchronous localStorage hydration can finish during `create(...)`,
@@ -861,48 +957,49 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // at the merge boundary so legacy revisions are safe on initial import.
       merge: (persistedState, currentState) => {
         unchangedByRead = null;
-        const windowAnnotations = savedWindowAnnotations(persistedState);
+        const owner = currentDraftOwner();
+        if (owner === null) {
+          return {
+            ...currentState,
+            drafts: {},
+            pendingSubmittedDraftDeletes: {},
+          };
+        }
+        maybeClaimDesktopComposerDrafts(persistedState, owner);
+        const scopedState = scopePersistedComposerState(persistedState, owner);
+        const windowAnnotations = savedWindowAnnotations(persistedState, owner);
         if (
-          !hasDraftMap(persistedState) &&
+          !hasDraftMap(scopedState) &&
           Object.keys(windowAnnotations).length === 0
         )
           return currentState;
         // A row this window holds is kept before anything is decoded, so a
         // read decodes only the rows that are not this window's own.
         const { kept: held, restamped } = rowsServedAsHeld(
-          persistedState,
+          scopedState,
           currentState.drafts,
         );
         const decoded = parsePersistedComposerDrafts(
-          savedDraftRows(persistedState, held),
+          savedDraftRows(scopedState, held),
         );
-        rememberReadRows(persistedState, held, decoded);
+        rememberReadRows(scopedState, held, decoded);
         // In the record's order, as a read that decoded every row gave them:
         // a lookup by draft id takes the first row that matches.
         const drafts: Partial<Record<string, DraftState>> = {};
-        for (const key of hasDraftMap(persistedState)
-          ? Object.keys(persistedState.drafts)
+        for (const key of hasDraftMap(scopedState)
+          ? Object.keys(scopedState.drafts)
           : []) {
           const draft = held[key] ?? decoded[key];
           if (draft !== undefined) drafts[key] = draft;
         }
-        for (const [key, annotations] of Object.entries(windowAnnotations)) {
-          if (annotations === undefined || annotations.length === 0) continue;
-          if (held[key] !== undefined) continue;
-          if (chatDraftAddressFromKey(key) === null) continue;
-          const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
-          drafts[key] = {
-            ...draft,
-            browserAnnotations: [...draft.browserAnnotations, ...annotations],
-          };
-        }
+        mergeWindowAnnotationsIntoDrafts(drafts, windowAnnotations, held);
         Object.assign(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
         const { pendingSubmittedDraftDeletes, movedFences } =
-          savedFences(persistedState);
-        sendFenceMoves(movedFences);
+          savedFences(scopedState);
+        sendFenceMoves(movedFences, owner);
         if (
           readHoldsOnlyHeld(
             {
@@ -1072,7 +1169,7 @@ function admitComposerDraftRestore(
   claim: ChatDraftRestoreClaim | null,
 ): ComposerDraftRestore {
   const key = writableChatDraftKey(address);
-  if (key === null) return "refused";
+  if (key === null || syncDraftOwnerFromAuth() === null) return "refused";
   if (!desktopLandingSends()) {
     return write() === false ? "refused" : "restored";
   }
@@ -1182,12 +1279,14 @@ export function composerShowsHandBack(
   handBack: MainDraftHandBack,
 ): "shown" | "hidden" | "pending" {
   const to = handBack.returnedTo;
+  const owner = currentDraftOwner();
   const key = chatDraftKey(address);
   if (
     to === null ||
+    owner === null ||
     !handBack.holdsReturn ||
     to.address.kind !== "chat-composer" ||
-    to.address.key !== key
+    to.address.key !== stampDraftKey(owner, key)
   )
     return "hidden";
   return useComposerDraftStore.getState().drafts[key]?.draftId === to.draftId
@@ -1471,6 +1570,8 @@ export function retainUnsentOpening(
 export function readStoredComposerDraftContent(
   address: ChatDraftAddress,
 ): JsonContent | null {
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) return null;
   const { name, storage } = useComposerDraftStore.persist.getOptions();
   if (name === undefined || storage === undefined) return null;
   const stored = storage.getItem(name);
@@ -1478,9 +1579,13 @@ export function readStoredComposerDraftContent(
   const persisted: unknown = stored.state;
   if (!hasDraftMap(persisted)) return null;
   const key = chatDraftKey(address);
-  const drafts = parsePersistedComposerDrafts({
-    [key]: persisted.drafts[key],
-  });
+  const stamped = stampDraftKey(owner, key);
+  const raw = persisted.drafts[stamped];
+  const rows =
+    draftHome.kind === "desktop"
+      ? deserializedEntries({ [key]: raw })
+      : { [key]: raw };
+  const drafts = parsePersistedComposerDrafts(rows);
   return drafts[key]?.content ?? null;
 }
 
@@ -1758,6 +1863,19 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
 }
 
 /**
+ * Applies a chat-composer document only when `sessionOwner` matches the
+ * currently bound account.
+ */
+export function applyComposerHostDocumentForOwner(
+  document: DraftDocument,
+  sessionOwner: string | null,
+): boolean {
+  return (
+    applyComposerHostDocumentsForOwner([document], sessionOwner)[0] !== null
+  );
+}
+
+/**
  * Applies chat-composer documents in one store write, each as
  * `applyComposerHostDocument` would in turn, and returns for each the key of
  * the row that took it, or `null`: a drafts listing installs every listed
@@ -1766,6 +1884,29 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
 export function applyComposerHostDocuments(
   documents: ReadonlyArray<DraftDocument>,
 ): ReadonlyArray<string | null> {
+  return applyComposerHostDocumentsChecked(documents, undefined);
+}
+
+/**
+ * Applies chat-composer documents in one store write only when `sessionOwner`
+ * matches the currently bound account.
+ */
+export function applyComposerHostDocumentsForOwner(
+  documents: ReadonlyArray<DraftDocument>,
+  sessionOwner: string | null,
+): ReadonlyArray<string | null> {
+  return applyComposerHostDocumentsChecked(documents, sessionOwner);
+}
+
+function applyComposerHostDocumentsChecked(
+  documents: ReadonlyArray<DraftDocument>,
+  sessionOwner: string | null | undefined,
+): ReadonlyArray<string | null> {
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) return documents.map(() => null);
+  if (sessionOwner !== undefined && owner !== sessionOwner) {
+    return documents.map(() => null);
+  }
   const before = useComposerDraftStore.getState().drafts;
   let drafts = before;
   const allowed = desktopAllowedDraftIds(
@@ -2142,6 +2283,23 @@ function normalizedNonNegative(value: unknown): number {
     ? value
     : 0;
 }
+
+registerDraftOwnerParticipant(COMPOSER_RECORD_KEY, {
+  resetMemory: () => {
+    projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+      readRows = new Map();
+      unchangedByRead = null;
+      refusedRestoreOutstanding = false;
+      useComposerDraftStore.setState({
+        drafts: {},
+        pendingSubmittedDraftDeletes: {},
+      });
+    });
+  },
+  rehydrate: () => {
+    void useComposerDraftStore.persist.rehydrate();
+  },
+});
 
 if (draftHome.kind === "desktop") {
   useComposerDraftStore.subscribe((next, previous) => {

@@ -1,5 +1,6 @@
 import {
   applyDraftEntryOperation,
+  recordOwnerlessClaim,
   type DraftEntryOperation,
 } from "@traycer-clients/shared/draft-entry-operations";
 import type {
@@ -371,7 +372,10 @@ function applyRecordOperation(
 function isDraftOperation(
   operation: DevicePreferenceOperation,
 ): operation is DraftEntryOperation {
-  return operation.kind === "draft-fences-move";
+  return (
+    operation.kind === "draft-fences-move" ||
+    operation.kind === "drafts-claim-ownerless"
+  );
 }
 
 function isListOperation(
@@ -397,6 +401,31 @@ function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function applyDraftDeviceOperation(
+  record: PreferenceFieldRecord | null,
+  version: number,
+  operation: Extract<
+    DevicePreferenceOperation,
+    {
+      readonly kind:
+        | "draft-entry-if-missing"
+        | "draft-fences-move"
+        | "drafts-claim-ownerless";
+    }
+  >,
+): PreferenceOperationOutcome {
+  if (operation.kind === "drafts-claim-ownerless") {
+    const existing = recordOwnerlessClaim(record);
+    if (existing !== null && existing !== operation.owner) {
+      return { kind: "refused", reason: CLAIM_TAKEN };
+    }
+  }
+  const next = applyDraftEntryOperation(record, operation);
+  return next === null
+    ? { kind: "unchanged" }
+    : { kind: "applied", record: { ...next, version } };
+}
+
 /**
  * Apply a device operation to a record, as the main process does to the
  * live one and a window does to its copy. A persist route's record is
@@ -420,10 +449,7 @@ export function applyDevicePreferenceOperation(
     typeof record?.version === "number" ? record.version : version;
   if (current > version) return { kind: "refused", reason: "newer-record" };
   if (isDraftOperation(operation)) {
-    const next = applyDraftEntryOperation(record, operation);
-    return next === null
-      ? { kind: "unchanged" }
-      : { kind: "applied", record: { ...next, version } };
+    return applyDraftDeviceOperation(record, version, operation);
   }
   const state = isFieldRecord(record?.state) ? record.state : {};
   const result = applyToState(state, operation);

@@ -24,6 +24,8 @@ import {
   type DraftState,
 } from "../composer-draft-store";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
@@ -122,7 +124,10 @@ function persistedAnnotationOf(
   if (!isRecord(parsed.state.drafts)) {
     throw new Error("persist payload has no drafts");
   }
-  const draft = parsed.state.drafts[chatDraftKey(epic1Chat(taskId))];
+  const draft =
+    parsed.state.drafts[
+      stampDraftKey("user-browser-annotations", chatDraftKey(epic1Chat(taskId)))
+    ];
   if (!isRecord(draft) || !Array.isArray(draft.browserAnnotations)) {
     throw new Error(`persist draft ${taskId} has no browserAnnotations`);
   }
@@ -147,12 +152,20 @@ beforeEach(async () => {
   vi.clearAllMocks();
   installIdbWorking(idbData, idbGet, idbSet, idbDel);
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "user-browser-annotations",
+      username: "user-browser-annotations",
+    },
+  });
   useComposerDraftStore.setState({ drafts: {} });
   markLandingDraftsReady();
 });
 
 afterEach(async () => {
   await drainImages();
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({ drafts: {} });
 });

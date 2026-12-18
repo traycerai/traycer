@@ -7,6 +7,7 @@ import {
   useComposerDraftStore,
   type DraftState,
 } from "../composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
@@ -57,8 +58,13 @@ const MENTION_DRAFT: DraftState = {
 
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-hydration", username: "user-hydration" },
+  });
 });
 afterEach(() => {
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},

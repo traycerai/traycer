@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   InterviewAnswer,
   InterviewQuestion,
@@ -585,6 +586,11 @@ describe("PendingInterviewCard navigation highlight", () => {
 describe("PendingInterviewCard keyboard navigation", () => {
   afterEach(() => {
     cleanup();
+    useAuthStore.setState({
+      status: "signed-out",
+      contextMetadata: null,
+      profile: null,
+    });
     setDraftLocalEditListener(null);
     useInterviewDraftStore.setState({ draftsByAddress: {} });
     window.localStorage.clear();
@@ -2005,8 +2011,17 @@ describe("PendingInterviewCard keyboard navigation", () => {
       interviewDraftKey("epic-1", "chat-1", "interview-1"),
       JSON.stringify(draft),
     );
-    // Simulate a cold process: empty in-memory map, then hydrate from keys.
+    // Simulate a cold process: empty in-memory map, then sign in and hydrate from keys.
     useInterviewDraftStore.setState({ draftsByAddress: {} });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     rehydrateInterviewDraftsFromStorage();
 
     renderCard(questions, vi.fn(), null);
@@ -2041,6 +2056,15 @@ describe("PendingInterviewCard keyboard navigation", () => {
       JSON.stringify(draft),
     );
     useInterviewDraftStore.setState({ draftsByAddress: {} });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     rehydrateInterviewDraftsFromStorage();
 
     renderCard(questions, vi.fn(), null);

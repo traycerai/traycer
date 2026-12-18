@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { renderHook } from "@testing-library/react";
 import type {
   NavigateOptions,
@@ -96,6 +97,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -137,6 +143,15 @@ describe("the start page's drafts list after chat drafts are keyed by task", () 
         },
       }),
     );
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     await useComposerDraftStore.persist.rehydrate();
   }
 

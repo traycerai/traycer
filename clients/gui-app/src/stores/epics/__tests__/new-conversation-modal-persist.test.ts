@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 
 const KEY = persistKey(STORE_KEYS.newConversationDraft);
 const EPIC_ID = "epic-persist";
+const USER_ID = "user-new-conv-persist";
 
 function typed(text: string): JsonContent {
   return {
@@ -31,12 +34,19 @@ function readPersistedPatches(): Record<string, unknown> {
 }
 
 function reset(): void {
+  useAuthStore.getState().setSignedOut();
   useNewConversationModalStore.getState().resetForTests();
-  window.localStorage.removeItem(KEY);
+  window.localStorage.clear();
 }
 
 describe("new-conversation modal store: persistence", () => {
-  beforeEach(reset);
+  beforeEach(() => {
+    reset();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: USER_ID, username: USER_ID },
+    });
+  });
   afterEach(reset);
 
   it("persists a patch and rehydrates it without re-dirtying the row", async () => {
@@ -88,7 +98,7 @@ describe("new-conversation modal store: persistence", () => {
       ],
     });
 
-    const persisted = readPersistedPatches()[EPIC_ID];
+    const persisted = readPersistedPatches()[stampDraftKey(USER_ID, EPIC_ID)];
     expect(JSON.stringify(persisted)).not.toContain("b64content");
     expect(JSON.stringify(persisted)).toContain("a".repeat(64));
     // The in-memory document is canonical and keeps the pending node until

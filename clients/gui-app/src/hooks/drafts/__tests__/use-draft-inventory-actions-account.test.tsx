@@ -523,6 +523,16 @@ describe("the deleted draft's Undo across an account change", () => {
     expect(host.sent()).toEqual([
       { method: "drafts.delete", account: "user-a" },
     ]);
+    // Per-account task drafts: user-b does not see user-a's restored draft.
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-undo"],
+    ).toBeUndefined();
+    // Returning to user-a restores user-a's local Undo draft cleanly.
+    await act(async () => {
+      if (signIn === null) throw new Error("sign-in binding is missing");
+      await signIn.switchTo("user-a");
+      host.signIn("user-a");
+    });
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-undo"]
         ?.content,

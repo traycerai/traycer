@@ -11,11 +11,13 @@ import type {
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
 import type { LandingSendsTestMain } from "./landing-sends-test-main";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
 import {
   address,
   createMirroredDraftDeliveryHarness,
+  identity,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 
@@ -228,7 +230,9 @@ it("sends main an edit naming only the typed row, and none for a row set to unde
   expect(fields).not.toEqual([]);
   expect([
     ...new Set(fields.map(({ path }) => path.slice(0, 2).join("/"))),
-  ]).toEqual([`drafts/${chatDraftKey(address)}`]);
+  ]).toEqual([
+    `drafts/${stampDraftKey(identity.userId, chatDraftKey(address))}`,
+  ]);
   expect(preferenceStorage.getItem(COMPOSER_KEY)).not.toContain("absent");
 });
 

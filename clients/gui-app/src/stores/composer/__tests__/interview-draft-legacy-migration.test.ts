@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { interviewDraftKey } from "@/lib/persist";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { interviewDraftKey, interviewDraftKeyPrefix } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readInterviewDraftSnapshot,
   rehydrateInterviewDraftsFromStorage,
@@ -11,6 +13,19 @@ const TASK_A = "task-a";
 const TASK_B = "task-b";
 const CHAT = "chat-1";
 const BLOCK = "block-1";
+const USER_ID = "user-interview-migration";
+
+function stampedInterviewKey(
+  epicId: string,
+  chatId: string,
+  blockId: string,
+): string {
+  const prefix = interviewDraftKeyPrefix();
+  const suffix = interviewDraftKey(epicId, chatId, blockId).slice(
+    prefix.length,
+  );
+  return `${prefix}${stampDraftKey(USER_ID, suffix)}`;
+}
 
 function row(overrides: Record<string, unknown>): string {
   return JSON.stringify({
@@ -32,11 +47,16 @@ function retiredKeys(): ReadonlyArray<string> {
 
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: USER_ID, username: USER_ID },
+  });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useInterviewDraftStore.setState({ draftsByAddress: {} });
 });
@@ -51,7 +71,7 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     rehydrateInterviewDraftsFromStorage();
 
     const moved = window.localStorage.getItem(
-      interviewDraftKey(TASK_A, CHAT, BLOCK),
+      stampedInterviewKey(TASK_A, CHAT, BLOCK),
     );
     expect(JSON.parse(moved ?? "null")).toMatchObject({
       pageIndex: 1,
@@ -105,7 +125,7 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     rehydrateInterviewDraftsFromStorage();
 
     expect(
-      window.localStorage.getItem(interviewDraftKey(TASK_A, CHAT, BLOCK)),
+      window.localStorage.getItem(stampedInterviewKey(TASK_A, CHAT, BLOCK)),
     ).toBe(saved);
     expect(retiredKeys()).toEqual([]);
     expect(
@@ -186,7 +206,7 @@ describe("retired interview drafts moved one at a time", () => {
     rehydrateInterviewDraftsFromStorage();
 
     expect(
-      JSON.parse(read(interviewDraftKey(TASK_A, CHAT, BLOCK)) ?? "null"),
+      JSON.parse(read(stampedInterviewKey(TASK_A, CHAT, BLOCK)) ?? "null"),
     ).toMatchObject({ answers: [{ selected: ["one"] }] });
   });
 });

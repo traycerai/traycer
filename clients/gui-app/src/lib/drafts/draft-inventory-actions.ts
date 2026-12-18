@@ -37,6 +37,7 @@ import {
 } from "@/lib/persist/preference-storage";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
+  captureDraftMirrorApplyLifetime,
   composerBoundHostId,
   deleteLandingDraftThroughHost,
   hasDraftMirrorSession,
@@ -59,7 +60,7 @@ import {
 } from "@/lib/tab-navigation/intents";
 import {
   applyComposerHostDeleteAtAddress,
-  applyComposerHostDocument,
+  applyComposerHostDocumentForOwner,
   readComposerDraftSnapshot,
   useComposerDraftStore,
   type DraftState,
@@ -69,7 +70,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   applyNewChatHostDelete,
-  applyNewChatHostDocument,
+  applyNewChatHostDocumentForOwner,
   findNewChatByDraftId,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
@@ -665,7 +666,7 @@ function restoreComposerDraft(
       closed: false,
       supersedes: after.supersedes,
     }),
-    applyComposerHostDocument,
+    applyComposerHostDocumentForOwner,
     () => composerBoundHostId(address) === null,
   );
 }
@@ -682,10 +683,14 @@ async function publishRestoredDraft(
     readonly press: WritePress;
   },
   write: DraftWrite,
-  apply: (document: DraftDocument) => void,
+  apply: (document: DraftDocument, sessionOwner: string | null) => void,
   stillUnmounted: () => boolean,
 ): Promise<void> {
   const { hostId, client, press } = owner;
+  const accountOwner = currentDraftBlobOwnerId();
+  const lifetime = captureDraftMirrorApplyLifetime();
+  const sameOwner = (): boolean =>
+    lifetime() && currentDraftBlobOwnerId() === accountOwner;
   const signal = draftMirrorWriteSignal();
   try {
     await putDraftBlobsForWrite(
@@ -693,12 +698,13 @@ async function publishRestoredDraft(
       blobClientOnPress(press, client),
       write,
       {
-        ownerUserId: currentDraftBlobOwnerId(),
+        ownerUserId: accountOwner,
         lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
       },
     );
     // Blob upload yielded: a mounted session may now own this write.
     if (
+      !sameOwner() ||
       !draftMirrorWriteIsCurrent(signal) ||
       !stillUnmounted() ||
       writePressEnded(press)
@@ -707,10 +713,15 @@ async function publishRestoredDraft(
     const response = await sendOnPress(press, "drafts.upsert", null, () =>
       upsertMirroredDraft(owner, write, signal),
     );
-    if (draftMirrorWriteIsCurrent(signal) && !writePressEnded(press))
-      apply(response.draft);
+    if (
+      sameOwner() &&
+      draftMirrorWriteIsCurrent(signal) &&
+      !writePressEnded(press)
+    )
+      apply(response.draft, accountOwner);
   } catch (error: unknown) {
     if (
+      !sameOwner() ||
       !draftMirrorWriteIsCurrent(signal) ||
       writePressEnded(press) ||
       isDraftsCapabilityMissing(error)
@@ -729,11 +740,17 @@ async function publishRestoredDraft(
  * session for that host mounts next to retry.
  */
 function settleComposerDelete(answer: Promise<unknown>, draftId: string): void {
+  const accountOwner = currentDraftBlobOwnerId();
+  const lifetime = captureDraftMirrorApplyLifetime();
+  const sameOwner = (): boolean =>
+    lifetime() && currentDraftBlobOwnerId() === accountOwner;
   void answer.then(
     () => {
+      if (!sameOwner()) return;
       useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
     },
     (error: unknown) => {
+      if (!sameOwner()) return;
       if (isDraftsCapabilityMissing(error)) {
         useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
         return;
@@ -865,7 +882,7 @@ function restoreNewChatDraft(
       // New-chat drafts live on the epic's host and are never forked.
       supersedes: null,
     }),
-    applyNewChatHostDocument,
+    applyNewChatHostDocumentForOwner,
     () => newChatBoundHostId(epicId) === null,
   );
 }

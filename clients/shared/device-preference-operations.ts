@@ -221,6 +221,8 @@ export function devicePreferenceOperationKey(
       return "traycer-gui-app:theme-library";
     case "draft-fences-move":
       return COMPOSER_DRAFTS_KEY;
+    case "drafts-claim-ownerless":
+      return operation.record;
   }
 }
 
@@ -300,13 +302,16 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   // window that never held a draft never deletes it. A window's own canvas
   // annotations are its to delete.
   "traycer-gui-app:composer-drafts-by-task": [
+    operations("ownerlessClaim"),
     whole("named-only", "drafts", "*"),
     whole("named-only", "pendingSubmittedDraftDeletes", "*"),
     whole("diff", "canvasByWindow", "*", "*"),
   ],
   "traycer-gui-app:new-conversation-drafts": [
+    operations("ownerlessClaim"),
     whole("named-only", "draftPatchesByEpicId", "*"),
   ],
+  "traycer-gui-app:interview-drafts-by-task": [operations("ownerlessClaim")],
 };
 
 /** The policy of the longest-matching path at or above `path`, if any. */

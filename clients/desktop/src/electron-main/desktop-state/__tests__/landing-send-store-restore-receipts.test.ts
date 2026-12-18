@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type {
   ChatDraftRestoreClaim,
@@ -34,8 +35,11 @@ const quiet = {
   warn: () => undefined,
   error: () => undefined,
 };
-const ADDRESS = { kind: "chat-composer" as const, key: "epic:chat" };
 const ACCOUNT = "account-a";
+const ADDRESS = {
+  kind: "chat-composer" as const,
+  key: stampDraftKey(ACCOUNT, "epic:chat"),
+};
 const CLAIM: ChatDraftRestoreClaim = {
   accountId: ACCOUNT,
   hostId: "host",
@@ -377,7 +381,10 @@ it("drops a retired account's receipts and keeps another account's", async () =>
     accountId: other,
     edit: {
       ...editOf(draftId, "editor-1", 1, "kept"),
-      address: { kind: "chat-composer", key: "epic:other" },
+      address: {
+        kind: "chat-composer",
+        key: stampDraftKey(other, "epic:other"),
+      },
     },
     expected: EMPTY_SLOT,
     claim: otherClaim,

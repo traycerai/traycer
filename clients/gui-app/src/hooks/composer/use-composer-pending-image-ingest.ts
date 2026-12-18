@@ -82,6 +82,13 @@ import {
   reserveLandingImageBudget,
   type LandingImageBudgetReservation,
 } from "@/lib/composer/landing-image-budget";
+import {
+  captureDraftOwnerLifetime,
+  currentDraftOwner,
+  currentDraftOwnerEpoch,
+  draftOwnerLifetimeCurrent,
+  type DraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 /**
@@ -169,6 +176,30 @@ interface PendingImageIngestOptions {
  * same wall and resolved it the same way: the hook stays a thin `useCallback`
  * and the control flow lives out here.
  */
+function isPendingImageIngestOwnerCurrent(
+  ownerLifetime: DraftOwnerLifetime | null,
+  ownerEpoch: number,
+): boolean {
+  if (ownerLifetime !== null) return draftOwnerLifetimeCurrent(ownerLifetime);
+  return (
+    currentDraftOwner() === null && currentDraftOwnerEpoch() === ownerEpoch
+  );
+}
+
+function canCommitPendingImageRewrite(
+  signal: AbortSignal,
+  ownerLifetime: DraftOwnerLifetime | null,
+  ownerEpoch: number,
+  handle: PendingImageIngestEditorHandle | null,
+): handle is PendingImageIngestEditorHandle {
+  return (
+    !signal.aborted &&
+    isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch) &&
+    handle !== null &&
+    handle.isReady()
+  );
+}
+
 async function runPendingImageIngestJob(args: {
   readonly signal: AbortSignal;
   readonly id: string;
@@ -179,9 +210,20 @@ async function runPendingImageIngestJob(args: {
   };
   readonly draftId: string | null;
   readonly preparationSession: ImagePreparationSession;
+  readonly ownerLifetime: DraftOwnerLifetime | null;
+  readonly ownerEpoch: number;
 }): Promise<void> {
-  const { signal, id, bytes, options, editorRef, draftId, preparationSession } =
-    args;
+  const {
+    signal,
+    id,
+    bytes,
+    options,
+    editorRef,
+    draftId,
+    preparationSession,
+    ownerLifetime,
+    ownerEpoch,
+  } = args;
   // The job's lifetime: a clear adopted while it prepares refuses its write.
   const write = startImageWrite();
   let postStoreReservation: LandingImageBudgetReservation | null = null;
@@ -215,6 +257,10 @@ async function runPendingImageIngestJob(args: {
       options.fileName,
       options.mimeType,
     );
+    if (!isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch)) {
+      scheduleLandingImageReconcile();
+      return;
+    }
     if (preparation.kind === "refused") {
       // Same split as every other failure here: a fresh paste never had the
       // image in the draft, so dropping the placeholder (with the one refusal
@@ -253,7 +299,9 @@ async function runPendingImageIngestJob(args: {
       () => "Storing the pasted image timed out",
     );
     const handle = editorRef.current;
-    if (signal.aborted || handle === null || !handle.isReady()) {
+    if (
+      !canCommitPendingImageRewrite(signal, ownerLifetime, ownerEpoch, handle)
+    ) {
       // The editor went away mid-job, so the pending node is gone from
       // THIS mount and the just-stored bytes have no root. A remount that
       // still holds the b64 node re-ingests and re-roots the same hash
@@ -303,7 +351,10 @@ async function runPendingImageIngestJob(args: {
       scheduleLandingImageReconcile();
     }
   } catch {
-    if (signal.aborted) {
+    if (
+      signal.aborted ||
+      !isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch)
+    ) {
       // The surface was left mid-job; a successor mount re-ingests. No
       // toast for a composer the user has already navigated away from.
       scheduleLandingImageReconcile();
@@ -369,6 +420,8 @@ export function useComposerPendingImageIngest(args: {
       bytes: Uint8Array<ArrayBuffer>,
       options: PendingImageIngestOptions,
     ) => {
+      const ownerLifetime = captureDraftOwnerLifetime();
+      const ownerEpoch = currentDraftOwnerEpoch();
       runPendingImageJob((signal) =>
         runPendingImageIngestJob({
           signal,
@@ -378,6 +431,8 @@ export function useComposerPendingImageIngest(args: {
           editorRef,
           draftId,
           preparationSession,
+          ownerLifetime,
+          ownerEpoch,
         }),
       );
     },

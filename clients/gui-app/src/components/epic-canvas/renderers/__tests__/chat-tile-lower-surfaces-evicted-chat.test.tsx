@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { domAnimation, LazyMotion } from "motion/react";
 import type { ReactElement, ReactNode } from "react";
 import type {
@@ -602,6 +603,15 @@ const FROZEN_MOVING_STATE_CASES = MOVING_STATE_CASES.flatMap(
 
 beforeEach(() => {
   window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   chatSandboxStateHarness.task = { kind: "other" };
   chatSandboxStateHarness.sandbox = null;
   chatSandboxStateHarness.entry = null;
@@ -636,6 +646,11 @@ function publishSandbox(entry: HostDirectoryEntry): void {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   composerProps.length = 0;
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore.getState().resetForTests();
@@ -1140,6 +1155,17 @@ describe("the composer of an evicted chat the pool serves", () => {
     useComposerDraftStore.setState({ drafts: {} });
     window.localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, persistedBytes);
     vi.resetModules();
+    const { useAuthStore: freshAuthStore } =
+      await import("@/stores/auth/auth-store");
+    freshAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     const freshDraftStoreModule =
       await import("@/stores/composer/composer-draft-store");
     expect(freshDraftStoreModule.useComposerDraftStore).not.toBe(
