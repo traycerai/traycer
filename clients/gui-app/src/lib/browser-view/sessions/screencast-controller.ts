@@ -5918,8 +5918,13 @@ export function createScreencastController(options: {
       cancelNativeTouch(event.timeStamp);
       return;
     }
+    // The lift's point is a move only for a finger that sent none: Android
+    // can report a flick's lift a few pixels behind its last move, and that
+    // step back as a last sample halves the glide. A phone's own browser
+    // takes no sample from a lift either.
     if (
       !absorbedByBand &&
+      touch.lastFrame.type === "touchStart" &&
       (event.clientX !== touch.lastX || event.clientY !== touch.lastY)
     ) {
       sendNativeTouch(touch.contact, {

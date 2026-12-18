@@ -617,6 +617,64 @@ describe("BrowserPeekTile touch translation", () => {
     expect(pointerFrames(stream, "up")).toHaveLength(0);
   });
 
+  it("sends no move for a native lift that lands behind the finger's last move", () => {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const overlay = overlayButton();
+    fireEvent.pointerDown(overlay, {
+      ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+      isPrimary: true,
+    });
+    emitArmed(stream);
+    for (const clientY of [340, 380, 420])
+      fireEvent.pointerMove(overlay, {
+        ...touchInit({ clientX: 400, clientY, buttons: 1 }),
+        isPrimary: true,
+      });
+    fireEvent.pointerUp(overlay, {
+      ...touchInit({ clientX: 400, clientY: 417, buttons: 0 }),
+      isPrimary: true,
+    });
+
+    expect(
+      stream.sentFrames.flatMap((frame) =>
+        frame.kind === "pointer" ? [frame.type] : [],
+      ),
+    ).toEqual([
+      "touchStart",
+      "touchMove",
+      "touchMove",
+      "touchMove",
+      "touchEnd",
+    ]);
+  });
+
+  it("sends the lift's point as a move for a native press that sent no move", () => {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const overlay = overlayButton();
+    fireEvent.pointerDown(overlay, {
+      ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+      isPrimary: true,
+    });
+    emitArmed(stream);
+    fireEvent.pointerUp(overlay, {
+      ...touchInit({ clientX: 405, clientY: 300, buttons: 0 }),
+      isPrimary: true,
+    });
+
+    const frames = stream.sentFrames.flatMap((frame) =>
+      frame.kind === "pointer"
+        ? [[frame.type, frame.normalizedX, frame.normalizedY] as const]
+        : [],
+    );
+    expect(frames.map(([type]) => type)).toEqual([
+      "touchStart",
+      "touchMove",
+      "touchEnd",
+    ]);
+    expect(frames[1]?.slice(1)).toEqual(frames[2]?.slice(1));
+    expect(frames[1]?.slice(1)).not.toEqual(frames[0]?.slice(1));
+  });
+
   it("does not start native touch for a non-primary contact without an active primary", () => {
     const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
     emitArmed(stream);
