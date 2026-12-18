@@ -21,6 +21,8 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -142,8 +144,8 @@ interface PageProps {
   readonly frameKey: number;
   /** The tile's computer; `null` is a page with no tile host around it. */
   readonly tileHost: string | null;
-  /** Whether the page is still where its artifact is placed; `null` is no check. */
-  readonly pageIsCurrent: (() => boolean) | null;
+  /** Where the page is held to be; `null` is no check. */
+  readonly pagePlacement: PagePlacement | null;
 }
 
 function Frame(): ReactNode {
@@ -171,7 +173,7 @@ function Page(props: PageProps): ReactNode {
         <HtmlArtifactLinks
           epicId={props.epicId}
           viewTabId={props.viewTabId}
-          pageIsCurrent={props.pageIsCurrent}
+          pagePlacement={props.pagePlacement}
         >
           <Frame key={props.frameKey} />
         </HtmlArtifactLinks>
@@ -191,7 +193,7 @@ const FIRST_PAGE: PageProps = {
   visible: true,
   frameKey: 0,
   tileHost: TILE_HOST_ID,
-  pageIsCurrent: null,
+  pagePlacement: null,
 };
 
 function ui(props: PageProps): ReactNode {
@@ -238,6 +240,34 @@ async function confirmedSession(): Promise<string> {
       session === null ? null : epicIndexConfirmationOf(session);
     if (confirmation === null) throw new Error("no confirmed index session");
     return confirmation;
+  });
+}
+
+/** A placement that holds as `holds` says, and retires nothing on its own. */
+function placementHolding(holds: () => boolean): PagePlacement {
+  return { holds, retireOnLoss: (signal) => signal };
+}
+
+/** While set, a path ask waits here before the client sends it, as a queued one does. */
+const dispatchHold: { gate: Promise<void> | null } = { gate: null };
+
+function sendingAfterTheHold(
+  original: HostClient<import("@/lib/host").HostRpcRegistry>,
+): HostClient<import("@/lib/host").HostRpcRegistry> {
+  return new Proxy(original, {
+    get: (target, property, receiver) => {
+      const value: unknown = Reflect.get(target, property, receiver);
+      if (property !== "requestWithOptions" || typeof value !== "function")
+        return value;
+      return (method: string, params: unknown, options: unknown): unknown => {
+        const held = dispatchHold.gate;
+        const send = (): unknown =>
+          Reflect.apply(value, target, [method, params, options]);
+        return method === "epic.index.resolvePaths" && held !== null
+          ? held.then(send)
+          : send();
+      };
+    },
   });
 }
 
@@ -355,7 +385,10 @@ beforeEach(() => {
     isError: false,
   });
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
-  spies.hostClient = rig.questions.hostClient;
+  dispatchHold.gate = null;
+  const gated = sendingAfterTheHold(rig.questions.hostClient);
+  spies.hostClient = gated;
+  setTestEpicSessionHostClientResolver(() => gated);
 });
 
 afterEach(() => {
@@ -544,7 +577,10 @@ describe("a link in an html artifact page, on a task read through the index lane
   describe("a page that is no longer where its artifact is placed", () => {
     it("reports the link and asks nothing when the page is not current as the link is opened", async () => {
       answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
-      await mountWith({ ...FIRST_PAGE, pageIsCurrent: () => false });
+      await mountWith({
+        ...FIRST_PAGE,
+        pagePlacement: placementHolding(() => false),
+      });
 
       click(SIBLING_LINK);
 
@@ -558,7 +594,10 @@ describe("a link in an html artifact page, on a task read through the index lane
       let placed = true;
       answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
       const held = rig.questions.holdNext("resolvePaths");
-      await mountWith({ ...FIRST_PAGE, pageIsCurrent: () => placed });
+      await mountWith({
+        ...FIRST_PAGE,
+        pagePlacement: placementHolding(() => placed),
+      });
       click(SIBLING_LINK);
       await requestsSeen(1);
 
@@ -582,9 +621,39 @@ describe("a link in an html artifact page, on a task read through the index lane
       expect(spies.toast).not.toHaveBeenCalled();
     });
 
+    it("sends no ask and opens nothing for a link whose page lost its placement before the ask went out", async () => {
+      const lost = new AbortController();
+      answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
+      await mountWith({
+        ...FIRST_PAGE,
+        pagePlacement: {
+          holds: () => true,
+          retireOnLoss: (signal) => AbortSignal.any([signal, lost.signal]),
+        },
+      });
+
+      const release = Promise.withResolvers<void>();
+      dispatchHold.gate = release.promise;
+      click(SIBLING_LINK);
+      lost.abort();
+      release.resolve();
+      await act(async () => {
+        await waitFor(() => {
+          expect(rig.queryClient.isFetching()).toBe(0);
+        });
+      });
+
+      expect(asked()).toEqual([]);
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).not.toHaveBeenCalled();
+    });
+
     it("opens the destination as before while the page stays current", async () => {
       answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
-      await mountWith({ ...FIRST_PAGE, pageIsCurrent: () => true });
+      await mountWith({
+        ...FIRST_PAGE,
+        pagePlacement: placementHolding(() => true),
+      });
 
       click(SIBLING_LINK);
 

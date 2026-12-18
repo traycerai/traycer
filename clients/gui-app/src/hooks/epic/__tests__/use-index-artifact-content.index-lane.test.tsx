@@ -9,7 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { useIndexArtifactContent } from "@/hooks/epic/use-index-artifact-content";
+import {
+  useIndexArtifactContent,
+  useIndexPagePlacement,
+} from "@/hooks/epic/use-index-artifact-content";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -92,6 +95,33 @@ function pinnedCoverage(): string | null {
   if (session === null) throw new Error("No index session.");
   const view = readArtifactPin(session, "page", "content");
   return view.state === "live" ? (view.content?.coverage ?? null) : null;
+}
+
+/** The page's head, with its artifact mounted in the folder `folderName`. */
+function headEntryIn(folderName: string): FakeIndexEntry {
+  const entry = headEntry(HEAD);
+  return { ...entry, artifact: { ...entry.artifact, folderName } };
+}
+
+async function mountPlacement() {
+  // The tile's own content hook holds the pin the placement reads.
+  const view = renderHook(
+    () => {
+      useIndexArtifactContent("page");
+      return useIndexPagePlacement("page", { treePath: "page" });
+    },
+    {
+      wrapper: (props) => (
+        <rig.Wrapper>
+          <WhenSessionOpen>{props.children}</WhenSessionOpen>
+        </rig.Wrapper>
+      ),
+    },
+  );
+  await waitFor(() => expect(view.result.current?.holds()).toBe(true));
+  const placement = view.result.current;
+  if (placement === null) throw new Error("no placement");
+  return placement;
 }
 
 function mountHook() {
@@ -236,5 +266,45 @@ describe("useIndexArtifactContent on the index lane", () => {
     const after = view.result.current;
     if (after?.state !== "shown") throw new Error(`state ${after?.state}`);
     expect(after.shown.reader.scope).not.toBe(before.shown.reader.scope);
+  });
+
+  describe("a page's placement", () => {
+    it("retires a demand the first time the artifact leaves the page's folder, and never takes it up again", async () => {
+      rig.lane.upsert([headEntry(HEAD)]);
+      const placement = await mountPlacement();
+      const retiring = placement.retireOnLoss(new AbortController().signal);
+
+      act(() => {
+        rig.lane.upsert([headEntry(HEAD)]);
+      });
+      expect(retiring.aborted).toBe(false);
+      act(() => {
+        rig.lane.upsert([headEntryIn("elsewhere")]);
+      });
+      expect(retiring.aborted).toBe(true);
+      act(() => {
+        rig.lane.upsert([headEntry(HEAD)]);
+      });
+
+      expect(placement.holds()).toBe(true);
+      expect(retiring.aborted).toBe(true);
+      expect(placement.retireOnLoss(new AbortController().signal).aborted).toBe(
+        false,
+      );
+    });
+
+    it("hands back an already retired demand while the artifact is not in the page's folder", async () => {
+      rig.lane.upsert([headEntry(HEAD)]);
+      const placement = await mountPlacement();
+
+      act(() => {
+        rig.lane.upsert([headEntryIn("elsewhere")]);
+      });
+
+      expect(placement.holds()).toBe(false);
+      expect(placement.retireOnLoss(new AbortController().signal).aborted).toBe(
+        true,
+      );
+    });
   });
 });

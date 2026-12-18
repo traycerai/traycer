@@ -119,7 +119,7 @@ function mountFrame(options: {
           <HtmlArtifactLinks
             epicId="epic-1"
             viewTabId={options.viewTabId}
-            pageIsCurrent={null}
+            pagePlacement={null}
           >
             <Frame />
           </HtmlArtifactLinks>

@@ -393,7 +393,9 @@ function useCloudDownload(input: {
       sha256,
       want: { kind: "url" },
     },
-    cacheKeyIdentity: [input.viewerUserId, guard?.scope ?? null],
+    // An entry of its own: a press's request never joins a player's read of
+    // the same address, whose answer this press did not ask for.
+    cacheKeyIdentity: [input.viewerUserId, guard?.scope ?? null, "download"],
     ...guardedObjectQuery(guard, sha256),
     mapResponse: (args) => {
       const response = held(args);

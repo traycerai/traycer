@@ -430,7 +430,7 @@ function CardPage(props: {
       <HtmlArtifactLinks
         epicId={scope.epicId}
         viewTabId={viewTabId}
-        pageIsCurrent={null}
+        pagePlacement={null}
       >
         <HtmlArtifactCommentSurface
           draftOwner={tileInstanceId}
@@ -471,7 +471,7 @@ function CardPage(props: {
       <HtmlArtifactLinks
         epicId={scope.epicId}
         viewTabId={null}
-        pageIsCurrent={null}
+        pagePlacement={null}
       >
         <ArtifactPagesFrame
           source={source}

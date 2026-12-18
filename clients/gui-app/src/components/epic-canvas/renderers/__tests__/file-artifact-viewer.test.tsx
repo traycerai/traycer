@@ -2116,6 +2116,46 @@ describe("<FileArtifactViewer /> under an object guard", () => {
     expect(mocks.urlRequests).toHaveLength(1);
   });
 
+  it.each([
+    ["under a guard", true],
+    ["with no guard", false],
+  ])(
+    "hands on an address minted for the press, not the player's still-pending one, %s",
+    async (_label, guarded) => {
+      const downloadUrl = nativeDownloadShell();
+      const { guard } = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const playerRead =
+        Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () =>
+        mocks.urlRequests.length === 1
+          ? playerRead.promise
+          : Promise.resolve({
+              kind: "url",
+              url: SIGNED,
+              expiresAt: Date.now() + 60_000,
+            });
+      const { readSpan, spans } = recordedMediaSpans();
+      renderGuarded(
+        "clip.mp4",
+        mediaObject("published", "video/mp4"),
+        readSpan,
+        guarded ? guard : null,
+      );
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      expect(mocks.urlRequests).toHaveLength(2);
+      expect(spans).toEqual([]);
+    },
+  );
+
   describe("a preview read in more than one span", () => {
     const TOTAL = 2 * ARTIFACT_OBJECT_SPAN_BYTES + 10;
     const IMAGE_SHA = "e".repeat(64);

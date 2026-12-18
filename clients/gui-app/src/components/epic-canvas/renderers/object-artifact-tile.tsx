@@ -27,6 +27,7 @@ import {
   useIndexArtifactContent,
   useIndexPagePlacement,
   type IndexArtifactContent,
+  type PagePlacement,
   type IndexContentReader,
   type IndexShownContent,
 } from "@/hooks/epic/use-index-artifact-content";
@@ -223,7 +224,7 @@ function ProjectedObjectArtifactTile(props: {
         source={source}
         title={artifact.title}
         version={version}
-        pageIsCurrent={null}
+        pagePlacement={null}
       />
     );
   return <ArtifactMetadata artifact={artifact} />;
@@ -242,10 +243,10 @@ function HtmlTileBody(props: {
   readonly source: ArtifactSource;
   readonly title: string;
   readonly version: HtmlArtifactVersionState;
-  /** Whether the page is still where its artifact is placed; see `HtmlArtifactLinks`. */
-  readonly pageIsCurrent: (() => boolean) | null;
+  /** Where the page is held to be; see `HtmlArtifactLinks`. */
+  readonly pagePlacement: PagePlacement | null;
 }) {
-  const { node, epicId, source, title, version, pageIsCurrent } = props;
+  const { node, epicId, source, title, version, pagePlacement } = props;
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
   const toolbarControls = <HtmlArtifactVersionPicker version={version} />;
@@ -263,7 +264,7 @@ function HtmlTileBody(props: {
       <HtmlArtifactLinks
         epicId={epicId}
         viewTabId={viewTabId}
-        pageIsCurrent={pageIsCurrent}
+        pagePlacement={pagePlacement}
       >
         <HtmlArtifactFrame
           key={node.id}
@@ -283,7 +284,7 @@ function HtmlTileBody(props: {
     <HtmlArtifactLinks
       epicId={epicId}
       viewTabId={viewTabId}
-      pageIsCurrent={pageIsCurrent}
+      pagePlacement={pagePlacement}
     >
       <HtmlArtifactCommentSurface
         draftOwner={node.instanceId}
@@ -558,7 +559,7 @@ function IndexedHtmlTile(props: {
           },
     [chosen, node.id, resolveOutsideReference],
   );
-  const pageIsCurrent = useIndexPagePlacement(node.id, source);
+  const pagePlacement = useIndexPagePlacement(node.id, source);
   if (content?.state === "closed") return <ArtifactUnavailable />;
   if (source === null || row === null)
     return <IndexedContentAbsent row={row} />;
@@ -569,7 +570,7 @@ function IndexedHtmlTile(props: {
       source={source}
       title={row.artifact.title}
       version={version}
-      pageIsCurrent={pageIsCurrent}
+      pagePlacement={pagePlacement}
     />
   );
 }
@@ -593,12 +594,25 @@ function IndexedFileTile(props: {
     content,
     pinned === null ? null : `${pinned.versionNumber}:${pinned.object.sha256}`,
   );
-  const fileVersion = useEpicFileArtifactVersion({
+  const live =
+    showsAnswer(content) || gap.continuing ? shownObjectOf(shown) : null;
+  const listed = useEpicFileArtifactVersion({
     epicId,
     node,
     file: true,
-    live: showsAnswer(content) || gap.continuing ? shownObjectOf(shown) : null,
+    live,
   });
+  // Through a gap the Latest the tile showed on the live answer stands,
+  // whatever the history says meanwhile: only a live answer, a new choice or
+  // a new reader decides again.
+  const fileVersion: FileArtifactVersionState = gap.continuing
+    ? {
+        ...listed,
+        selectedVersion: null,
+        selectedVersionNumber: null,
+        object: live,
+      }
+    : listed;
   gap.settle(fileVersion.selectedVersion === null);
   const commentScope = usePresentationCommentScope(
     epicId,

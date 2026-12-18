@@ -383,28 +383,55 @@ export function useIndexArtifactContent(
 }
 
 /**
- * Whether `artifactId`'s content pin answers now with a row that mounts the
- * artifact at `page`'s folder: only then does a page mounted there resolve its
- * links against where the artifact is. `null` where the task is not read
- * through the index lane, or there is no page.
+ * A page held to where its artifact is placed: only while the artifact's pin
+ * answers with the folder the page is mounted in does the page resolve its
+ * links against where the artifact is.
+ */
+export interface PagePlacement {
+  /** Whether the page is where its artifact is placed now. */
+  readonly holds: () => boolean;
+  /**
+   * `signal`, also aborted the first time the page stops being where its
+   * artifact is placed: a demand made under it ends then, and is not taken
+   * up again if the artifact moves back.
+   */
+  readonly retireOnLoss: (signal: AbortSignal) => AbortSignal;
+}
+
+/**
+ * The placement of `artifactId`'s page mounted at `page`'s folder. `null`
+ * where the task is not read through the index lane, or there is no page.
  */
 export function useIndexPagePlacement(
   artifactId: string,
   page: { readonly treePath: string } | null,
-): (() => boolean) | null {
+): PagePlacement | null {
   const session = useIndexArtifactPathSource()?.session ?? null;
   const treePath = page?.treePath ?? null;
-  return useMemo(
-    () =>
-      session === null || treePath === null
-        ? null
-        : () => {
-            const view = readArtifactPin(session, artifactId, "content");
-            return (
-              view.state === "live" &&
-              indexArtifactSourcePaths(view.row)?.treePath === treePath
-            );
-          },
-    [session, artifactId, treePath],
-  );
+  return useMemo(() => {
+    if (session === null || treePath === null) return null;
+    const holds = (): boolean => {
+      const view = readArtifactPin(session, artifactId, "content");
+      return (
+        view.state === "live" &&
+        indexArtifactSourcePaths(view.row)?.treePath === treePath
+      );
+    };
+    return {
+      holds,
+      retireOnLoss: (signal) => {
+        const lost = new AbortController();
+        const demand = AbortSignal.any([signal, lost.signal]);
+        if (!holds()) {
+          lost.abort();
+          return demand;
+        }
+        const stop = session.store.subscribe(() => {
+          if (!holds()) lost.abort();
+        });
+        demand.addEventListener("abort", stop, { once: true });
+        return demand;
+      },
+    };
+  }, [session, artifactId, treePath]);
 }

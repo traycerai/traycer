@@ -216,6 +216,11 @@ const sessionReads: Array<{
 const payloads = new Map<string, Uint8Array>();
 /** Objects the peer answers `unavailable`, with the reason. */
 const refused = new Map<string, "missing" | "failed">();
+/** While set, a path ask waits here before the client sends it, as a queued one does. */
+const dispatchHold: {
+  gate: Promise<void> | null;
+  readonly sending: Array<Promise<unknown>>;
+} = { gate: null, sending: [] };
 /** Objects whose read is checked at dispatch, after its gate, as a queued request is. */
 const queuedDispatch = new Set<string>();
 /** Settles when a queued read of the object is withdrawn at dispatch. */
@@ -277,7 +282,14 @@ function sessionRequester(
         return value;
       return (method: string, params: unknown, options: unknown): unknown => {
         if (method !== "epic.readArtifactObject") {
-          return Reflect.apply(value, target, [method, params, options]);
+          const held = dispatchHold.gate;
+          if (method !== "epic.index.resolvePaths" || held === null)
+            return Reflect.apply(value, target, [method, params, options]);
+          const sending = held.then((): unknown =>
+            Reflect.apply(value, target, [method, params, options]),
+          );
+          dispatchHold.sending.push(sending);
+          return sending;
         }
         const request = epicReadArtifactObjectRequestSchema.parse(params);
         if (request.want.kind !== "range") {
@@ -640,6 +652,8 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     refused.clear();
     gates.clear();
     queuedDispatch.clear();
+    dispatchHold.gate = null;
+    dispatchHold.sending.length = 0;
     withdrawals.clear();
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
     mocks.sessionClient = sessionRequester(
@@ -1308,9 +1322,12 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       ]);
     });
 
-    it("opens a page link only while the pin answers live: none is looked up through the gap, and one is after the live answer", async () => {
+    /** A live page open in a view tab, and how its page opens a link to a sibling. */
+    async function mountLinkedPage(withCapture: boolean): Promise<() => void> {
       rig.lane.upsert([pageEntry(confirmedHead(PAGE_ONLY, 1), {})]);
-      mountTileInViewTab({ ...NODE, htmlVersion: captureOf(PAGE_ONLY) });
+      mountTileInViewTab(
+        withCapture ? { ...NODE, htmlVersion: captureOf(PAGE_ONLY) } : NODE,
+      );
       await screen.findByTestId("sandbox-frame");
       rig.questions.answer("resolvePaths", (request) => ({
         kind: "answer",
@@ -1319,7 +1336,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
           resolved: { result: "notFound" },
         })),
       }));
-      const open = (): void => {
+      return () => {
         if (mocks.openPageLink === null) throw new Error("no link opener");
         mocks.openPageLink(
           {
@@ -1330,6 +1347,10 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
           SIGNAL,
         );
       };
+    }
+
+    it("opens a page link only while the pin answers live: none is looked up through the gap, and one is after the live answer", async () => {
+      const open = await mountLinkedPage(true);
       holdPinPending();
 
       open();
@@ -1343,6 +1364,40 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
         expect(rig.questions.requests("resolvePaths")).toHaveLength(1);
       });
     });
+
+    it.each([
+      ["moved to another folder", false],
+      ["moved to another folder and back", true],
+    ])(
+      "sends no ask for a link queued when its page is %s before the ask goes out",
+      async (_label, movedBack) => {
+        const open = await mountLinkedPage(false);
+        const shown = latestSource();
+        const release = Promise.withResolvers<void>();
+        dispatchHold.gate = release.promise;
+        open();
+        await waitFor(() => {
+          expect(dispatchHold.sending).toHaveLength(1);
+        });
+
+        // The index stays confirmed; the artifact is now in another folder.
+        act(() => {
+          rig.lane.upsert([pageEntry(null, { folderName: "elsewhere" })]);
+        });
+        if (movedBack)
+          act(() => {
+            rig.lane.upsert([pageEntry(null, {})]);
+          });
+        // Nothing was captured, so the tile keeps its source while the row
+        // moves: only the placement tells the link its page is gone.
+        expect(latestSource()).toBe(shown);
+        expect(shown.treePath).toBe("report");
+        release.resolve();
+        await Promise.allSettled(dispatchHold.sending);
+
+        expect(rig.questions.requests("resolvePaths")).toEqual([]);
+      },
+    );
 
     it("shows the stored capture through the tile's host, with no outside lookup, once the live answer moves to another head", async () => {
       await showLatest(PAGE_ONLY);
@@ -1484,6 +1539,27 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
       expect(mocks.tabHostReads.length).toBeGreaterThan(0);
       expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toEqual([]);
+    });
+
+    it("keeps the Latest it showed through the gap when the version history then names another version as current, and decides again from history once the pin answers", async () => {
+      const view = await showLatestFile();
+      holdPinPending();
+
+      mocks.fileVersionsPage = {
+        versions: [{ ...stored, id: "version-2", versionNumber: 2 }, stored],
+        nextCursor: null,
+        currentVersionNumber: 2,
+      };
+      view.show({ ...FILE_NODE, fileVersion: stored });
+
+      expect(screen.getByText(/hello file/)).toBeTruthy();
+      expect(sessionReads).toHaveLength(1);
+      expect(mocks.tabHostReads).toEqual([]);
+      act(() => {
+        rig.lane.flush();
+      });
+      expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+      expect(mocks.tabHostReads).not.toEqual([]);
     });
 
     it("never moves a tile that showed its capture to Latest during the gap, even when the version history then says the capture is current", async () => {
