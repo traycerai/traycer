@@ -92,3 +92,150 @@ for (const state of ["checking", "clean", "change", "outdated", "limits"]) {
     await picture(page, testInfo, state);
   });
 }
+
+// After the start, over a sample task: the moving dialog covers the task, a
+// hidden one leaves a bar, and the move ends in "Moved to" or one line.
+async function openTask(page: import("@playwright/test").Page, state: string) {
+  await page.goto(`${fixture("task-move-dialog")}?state=${state}&theme=dark`);
+  await nextFrames(page, 6);
+}
+
+test("the moving dialog says where each agent is", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "moving");
+  const dialog = page.getByRole("dialog", { name: "Moving to Acme Platform" });
+  await expect(dialog).toContainText("Moving to Acme Platform");
+  await expect(dialog.getByTestId("task-move-moved-count")).toHaveText(
+    "2 of 5 agents",
+  );
+  await expect(dialog.getByTestId("task-move-agent-status")).toHaveText([
+    "Moved",
+    "Moved",
+    "Finishing its turn",
+    "Moving",
+    "Waiting",
+  ]);
+  await expect(
+    dialog.getByRole("button", { name: "Cancel move" }),
+  ).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Hide" })).toBeVisible();
+  await picture(page, testInfo, "moving");
+});
+
+test("after the owner changed the move only finishes", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "finishing");
+  const dialog = page.getByRole("dialog", { name: "Moving to Acme Platform" });
+  await expect(dialog).toContainText("Finishing the move");
+  await expect(dialog.getByTestId("task-move-cancel")).toHaveCount(0);
+  await expect(dialog.getByTestId("task-move-moved-count")).toHaveText(
+    "5 of 5 agents",
+  );
+  await picture(page, testInfo, "finishing");
+});
+
+test("a busy agent offers Stop now", async ({ page }, testInfo) => {
+  await openTask(page, "stop");
+  const dialog = page.getByRole("dialog", { name: "Moving to Acme Platform" });
+  await expect(dialog.getByRole("button", { name: "Stop now" })).toHaveCount(1);
+  await picture(page, testInfo, "stop");
+});
+
+test("a folder that failed asks what to do", async ({ page }, testInfo) => {
+  await openTask(page, "problem");
+  const dialog = page.getByRole("dialog", { name: "Moving to Acme Platform" });
+  await expect(dialog.getByTestId("task-move-problem")).toHaveText(
+    "acme/web could not be brought to build-box-01.",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Move it without code" }),
+  ).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Try again" })).toBeVisible();
+  await picture(page, testInfo, "problem");
+});
+
+test("a cancel puts everything back", async ({ page }, testInfo) => {
+  await openTask(page, "undoing");
+  const dialog = page.getByRole("dialog", { name: "Moving to Acme Platform" });
+  await expect(dialog).toContainText("Putting everything back");
+  await expect(dialog.getByTestId("task-move-cancel")).toBeDisabled();
+  await picture(page, testInfo, "undoing");
+});
+
+test("a hidden move leaves a bar over the read-only task", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "hidden");
+  await expect(page.getByTestId("task-move-hidden-bar")).toContainText(
+    "Moving to Acme Platform · 2 of 5 agents",
+  );
+  await expect(page.getByRole("button", { name: "Show" })).toBeFocused();
+  await picture(page, testInfo, "hidden");
+});
+
+test("a finished move says where it went", async ({ page }, testInfo) => {
+  await openTask(page, "done");
+  const dialog = page.getByRole("dialog", { name: "Moved to Acme Platform" });
+  await expect(dialog).toContainText("Moved to Acme Platform");
+  await expect(dialog).toContainText(
+    "Acme Platform owns this task and pays for it from now on. 5 agents now run on build-box-01. acme/web moved without its code.",
+  );
+  await expect(dialog).not.toContainText("Lost access");
+  await expect(page.getByTestId("sample-composer")).toContainText(
+    "Ask anything",
+  );
+  await picture(page, testInfo, "done");
+});
+
+test("a cancelled move says nothing changed", async ({ page }, testInfo) => {
+  await openTask(page, "cancelled");
+  await expect(
+    page.getByText("Move cancelled. Everything is back as it was."),
+  ).toBeVisible();
+  await picture(page, testInfo, "cancelled");
+});
+
+test("a tab left on the old computer opens where the agent went", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "stale");
+  const banner = page.getByTestId("task-move-stale-banner");
+  await expect(banner).toContainText(
+    "This agent moved to build-box-01 with its task.",
+  );
+  await expect(
+    banner.getByRole("button", { name: "Open on build-box-01" }),
+  ).toBeVisible();
+  await picture(page, testInfo, "stale");
+});
+
+test("walks overview, Move, the move running, done", async ({
+  browser,
+}, testInfo) => {
+  // A recording of the whole walk, kept with the test's output.
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    colorScheme: "dark",
+    recordVideo: {
+      dir: testInfo.outputPath("walk"),
+      size: { width: 1280, height: 900 },
+    },
+  });
+  const page = await context.newPage();
+  await openTask(page, "walk");
+  await page.getByTestId("task-move-start").click();
+  // Before the owner changes, agents arrive while Cancel is still offered.
+  await expect(page.getByTestId("task-move-cancel")).toBeVisible();
+  await expect(page.getByText("Finishing the move")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(
+    page.getByRole("dialog", { name: "Moving to Acme Platform" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("dialog", { name: "Moved to Acme Platform" }),
+  ).toContainText("Moved to Acme Platform", { timeout: 15_000 });
+  await context.close();
+});

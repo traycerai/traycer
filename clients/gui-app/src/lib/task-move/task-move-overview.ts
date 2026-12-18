@@ -25,6 +25,8 @@ export interface MoveChat {
   readonly hostId: string;
   /** The person's own private chat; it moves only if ticked. */
   readonly isPrivate: boolean;
+  /** The provider its agent runs on, `null` when this app cannot tell. */
+  readonly providerId: string | null;
 }
 
 /**
@@ -56,6 +58,8 @@ export interface TargetComputer {
   readonly label: string;
   readonly sandbox: boolean;
   readonly clonePaths: ReadonlyMap<string, string> | null;
+  /** Providers it holds an account for; `null` while unread or unknown. */
+  readonly providerIds: ReadonlySet<string> | null;
 }
 
 /** The answers the person gave. Every field starts empty. */
@@ -270,6 +274,8 @@ export function taskMoveRefusalSentence(
       return "This move has already ended.";
     case "FEATURE_OFF":
       return "Moving tasks isn't available yet.";
+    case "CHAT_NOT_MOVABLE":
+      return "An agent can't move right now. Check the list below, then try again.";
     case "UNKNOWN":
       return "This task can't be moved right now.";
   }
@@ -329,6 +335,8 @@ interface ChatSplit {
   /** Moving chats on a switched-off computer: each one asks. */
   readonly offline: ReadonlyArray<MoveChat>;
   readonly leftChatIds: ReadonlyArray<string>;
+  /** Moving chats taken from their last synced copy. */
+  readonly cloudCopyChatIds: ReadonlyArray<string>;
   readonly moving: ReadonlyArray<MoveChat>;
 }
 
@@ -352,7 +360,28 @@ function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
     .filter((chat) => choices.offline[chat.chatId] === "leave")
     .map((chat) => chat.chatId);
   const moving = wanted.filter((chat) => !leftChatIds.includes(chat.chatId));
-  return { staysOnTeam, candidates, offline, leftChatIds, moving };
+  // A switched-off computer's chat answered "Move its last synced copy", and
+  // every chat of a computer that cannot take part.
+  const outdatedHosts = new Set(
+    inputs.sources
+      .filter((source) => source.state === "outdated")
+      .map((source) => source.hostId),
+  );
+  const cloudCopyChatIds = moving
+    .filter(
+      (chat) =>
+        outdatedHosts.has(chat.hostId) ||
+        (offHosts.has(chat.hostId) && choices.offline[chat.chatId] === "sync"),
+    )
+    .map((chat) => chat.chatId);
+  return {
+    staysOnTeam,
+    candidates,
+    offline,
+    leftChatIds,
+    cloudCopyChatIds,
+    moving,
+  };
 }
 
 /** The folders the moving chats work in, on computers that answered. */
@@ -632,24 +661,46 @@ function planFolders(
     out.plan.push({
       sourceHostId: entry.hostId,
       folderPath: entry.folder.folderPath,
+      repo: entry.folder.repo,
       bring,
     });
     out.draftPlan.push({
       sourceHostId: entry.hostId,
       folderPath: entry.folder.folderPath,
+      repo: entry.folder.repo,
       bring: outcome.draftBring,
     });
   }
   return out;
 }
 
+/**
+ * The agents whose provider the target holds no account for: each asks for
+ * a model on its next message. Nothing while the accounts are unread.
+ */
+function noAccountNote(
+  moving: ReadonlyArray<MoveChat>,
+  target: TargetComputer | null,
+): ReadonlyArray<string> {
+  const accounts = target?.providerIds ?? null;
+  if (accounts === null) return [];
+  const without = moving.filter(
+    (chat) => chat.providerId !== null && !accounts.has(chat.providerId),
+  );
+  if (without.length === 0) return [];
+  return [
+    `${listWords(without.map((chat) => chat.title))} will ask for a model on ${without.length === 1 ? "its" : "their"} next message.`,
+  ];
+}
+
 function noteLines(
   inputs: MoveInputs,
   split: ChatSplit,
   repos: ReadonlyArray<string>,
+  target: TargetComputer | null,
 ): ReadonlyArray<string> {
   const team = inputs.teamName;
-  const notes: string[] = [];
+  const notes: string[] = [...noAccountNote(split.moving, target)];
   for (const source of inputs.sources) {
     if (source.state !== "outdated") continue;
     const count = split.moving.filter(
@@ -731,6 +782,41 @@ function staysWithYouOf(
   };
 }
 
+/**
+ * Chats that cannot move because of where they are: never synced from a
+ * switched-off computer, or still kept on the chosen computer from an earlier
+ * move.
+ */
+function placeBlockers(
+  inputs: MoveInputs,
+  moving: ReadonlyArray<MoveChat>,
+  target: TargetComputer | null,
+): ReadonlyArray<string> {
+  const reasons = new Map(
+    (inputs.preview?.blockingChats ?? []).map((blocking) => [
+      blocking.chatId,
+      blocking.reason,
+    ]),
+  );
+  const lines = moving
+    .filter((chat) => reasons.get(chat.chatId) === "no-synced-copy")
+    .map((chat) => {
+      const label =
+        inputs.sources.find((source) => source.hostId === chat.hostId)?.label ??
+        "its computer";
+      return `${chat.title} has never been synced. Turn ${label} on, or leave the agent with you.`;
+    });
+  const kept = moving.filter(
+    (chat) => reasons.get(chat.chatId) === "kept-copy-on-target",
+  );
+  if (kept.length > 0) {
+    lines.push(
+      `${target?.label ?? "The chosen computer"} still keeps an earlier copy of ${listWords(kept.map((chat) => chat.title))}. Pick another computer, or try again later.`,
+    );
+  }
+  return lines;
+}
+
 function blockersOf(
   inputs: MoveInputs,
   moving: ReadonlyArray<MoveChat>,
@@ -745,7 +831,10 @@ function blockersOf(
   for (const blocking of inputs.preview?.blockingChats ?? []) {
     if (blocking.reason === "too-large") {
       tooLarge.set(blocking.chatId, blocking.historyBytes);
-    } else {
+    } else if (
+      blocking.reason !== "kept-copy-on-target" &&
+      blocking.reason !== "no-synced-copy"
+    ) {
       unsettled.add(blocking.chatId);
     }
   }
@@ -769,6 +858,7 @@ function blockersOf(
       `${listWords(settling.map((chat) => chat.title))} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
     );
   }
+  blockers.push(...placeBlockers(inputs, moving, target));
   if (target === null) {
     blockers.push(`None of ${team}'s computers is on. Turn one on, then move.`);
   }
@@ -921,6 +1011,7 @@ export function buildMoveOverview(
           targetHostId: target.hostId,
           privateChatIds: [...choices.privateTicked],
           leaveChatIds: [...split.leftChatIds],
+          cloudCopyChatIds: [...split.cloudCopyChatIds],
           folders: folders.draftPlan,
           bringUnpushedWork: choices.bringUnpushedWork,
         };
@@ -956,7 +1047,7 @@ export function buildMoveOverview(
     choices: choiceRows,
     choicesLeft,
     staysWithYou: staysWithYouOf(split, choices, tooLargeChats(inputs), team),
-    notes: noteLines(inputs, split, repos),
+    notes: noteLines(inputs, split, repos, target),
     losesAccess: losesAccessOf(inputs),
     notCarried:
       folders.notCarried.length === 0

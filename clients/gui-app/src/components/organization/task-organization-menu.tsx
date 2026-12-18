@@ -1,4 +1,6 @@
 import { TaskLabelsSubmenu } from "./task-labels-submenu";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import {
   TaskMoveSubmenu,
   type TaskMoveSource,
@@ -37,6 +39,7 @@ export function TaskOrganizationMenu(props: {
     : ContextMenuSeparator;
   const organization = useOrganization();
   const hasView = useOrganizationView((view) => view !== undefined, Object.is);
+  const moving = useTaskMoveFreeze(props.taskId) !== null;
   // A row's context menu goes on with its own items below these; the "⋯"
   // dropdown holds these alone, and a divider would end it.
   const trailingSeparator = props.dropdown === true ? null : <MenuSeparator />;
@@ -55,6 +58,16 @@ export function TaskOrganizationMenu(props: {
         {trailingSeparator}
       </>
     ) : null;
+  if (moving)
+    return (
+      <>
+        <MenuItem disabled>
+          <Tag />
+          Labels · {TASK_MOVING_REASON}
+        </MenuItem>
+        {trailingSeparator}
+      </>
+    );
   return (
     <>
       <TaskLabelsSubmenu

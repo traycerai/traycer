@@ -1,4 +1,5 @@
 import { useMemo, useReducer } from "react";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import {
   useEpicBatchUpdateRoles,
   useEpicGrantAccess,
@@ -148,6 +149,8 @@ export function useEpicSharingPanelController(
       currentRole,
       cloudAuthorized,
     });
+  // A moving task's sharing is read-only until the move ends.
+  const moving = useTaskMoveFreeze(epicId) !== null;
   const shareableTeams = useEpicShareableTeams();
 
   // The Epic SESSION's client, and the mutations below moved with it: the
@@ -189,8 +192,12 @@ export function useEpicSharingPanelController(
 
   const collaborators = collaboratorsQuery.data;
   const teamOnly = taskSharesOnlyWithTeam(collaborators);
-  const canInvitePeople = roleAllowsInvites && !teamOnly;
-  const canShareWithTeam = isOwner && !teamOnly;
+  const { ownerWrites, canInvitePeople, canShareWithTeam } = sharingWrites({
+    isOwner,
+    roleAllowsInvites,
+    teamOnly,
+    moving,
+  });
   const directUsers = collaborators?.directUsers ?? EMPTY_DIRECT_USERS;
   const { ownerTeam, teamRows, sharedTeamCount } = useTeamAccessRows(
     collaborators,
@@ -281,7 +288,7 @@ export function useEpicSharingPanelController(
     collaborator: EpicCollaboratorView,
     newRole: AssignableCollaboratorRole,
   ) => {
-    if (!isOwner) return;
+    if (!ownerWrites) return;
     if (!readCloudAuthorizedNow()) return;
     if (collaborator.userId === null) return;
     dispatch({
@@ -337,7 +344,7 @@ export function useEpicSharingPanelController(
   };
 
   const handleRevokeConfirm = () => {
-    if (!isOwner) return;
+    if (!ownerWrites) return;
     // The dialog outlives the render that opened it; see `readCloudAuthorizedNow`.
     if (!readCloudAuthorizedNow()) return;
     const target = state.revokeTarget;
@@ -434,7 +441,7 @@ export function useEpicSharingPanelController(
       loadState,
       ownerTeam,
       collaborators: directUsers,
-      accessPermission: isOwner ? "owner" : "read_only",
+      accessPermission: ownerWrites ? "owner" : "read_only",
       directOwnerCount,
       batchUpdateRolesPending: batchUpdateRoles.isPending,
       pendingRoleUserId: getPendingRoleUserId(state.pendingAction),
@@ -462,7 +469,7 @@ export function useEpicSharingPanelController(
     teamsProps: {
       loadState,
       rows: teamRows,
-      accessPermission: isOwner ? "owner" : "read_only",
+      accessPermission: ownerWrites ? "owner" : "read_only",
       pending: teamPending,
       onShareTeam: handleShareTeam,
       movableTeamIds: move.teamIds,
@@ -814,4 +821,28 @@ function getPendingRevokeUserId(
 ): string | null {
   if (pendingAction?.kind !== "revoke-user") return null;
   return pendingAction.userId;
+}
+
+/**
+ * Which sharing writes are open now: an owner's role and access changes,
+ * invites, and sharing with a team. A task that shares only with its team
+ * takes neither invites nor more teams; a moving task takes no write at all.
+ */
+function sharingWrites(input: {
+  readonly isOwner: boolean;
+  readonly roleAllowsInvites: boolean;
+  readonly teamOnly: boolean;
+  readonly moving: boolean;
+}): {
+  readonly ownerWrites: boolean;
+  readonly canInvitePeople: boolean;
+  readonly canShareWithTeam: boolean;
+} {
+  const ownerWrites = input.isOwner && !input.moving;
+  return {
+    ownerWrites,
+    canInvitePeople:
+      input.roleAllowsInvites && !input.teamOnly && !input.moving,
+    canShareWithTeam: ownerWrites && !input.teamOnly,
+  };
 }

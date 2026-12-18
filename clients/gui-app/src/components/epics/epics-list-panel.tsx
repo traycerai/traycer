@@ -1,4 +1,6 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   servingPeerHostIdOf,
@@ -2119,9 +2121,12 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const canEditTitle = canEditHistoryItemTitle(item, cloudAuthorized);
+  // A moving task's title and labels wait for the move to end.
+  const moving = useTaskMoveFreeze(item.epicId) !== null;
+  const canEditTitle =
+    canEditHistoryItemTitle(item, cloudAuthorized) && !moving;
   const { isDeleteInFlight, canDeleteItem, deleteDisabledTooltip } =
-    useHistoryRowDeleteGate(item, cloudAuthorized);
+    useHistoryRowDeleteGate(item, cloudAuthorized, moving);
   const selectionDisabled = historySelectionDisabled(
     selectionMode,
     canDeleteItem,
@@ -2346,6 +2351,7 @@ function historySelectionDisabled(
 function useHistoryRowDeleteGate(
   item: HistoryItem,
   cloudAuthorized: boolean,
+  moving: boolean,
 ): {
   readonly isDeleteInFlight: boolean;
   readonly canDeleteItem: boolean;
@@ -2357,6 +2363,13 @@ function useHistoryRowDeleteGate(
       isDeleteInFlight,
       canDeleteItem: false,
       deleteDisabledTooltip: DELETE_IN_FLIGHT_TOOLTIP,
+    };
+  }
+  if (moving) {
+    return {
+      isDeleteInFlight,
+      canDeleteItem: false,
+      deleteDisabledTooltip: TASK_MOVING_REASON,
     };
   }
   return {

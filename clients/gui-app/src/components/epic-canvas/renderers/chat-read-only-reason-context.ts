@@ -27,6 +27,7 @@ export type ChatReadOnlyReason =
   | "conflict"
   | "access-unconfirmed"
   | "access-unavailable"
+  | "task-moving"
   | OlderComputerReason;
 
 export const ChatReadOnlyReasonContext =
@@ -38,11 +39,35 @@ export interface ClosedInputDecision {
   readonly reason: ChatReadOnlyReason | null;
 }
 
+/** A task that is moving takes no person's message until the move ends. */
+export const TASK_MOVING_INPUT: ClosedInputDecision = {
+  closed: true,
+  agent: false,
+  reason: "task-moving",
+};
+
 const OPEN_INPUT: ClosedInputDecision = {
   closed: false,
   agent: false,
   reason: null,
 };
+
+/**
+ * The message box for a chat of a task: closed with the `task-moving` reason
+ * while the task moves, else as the host's verdict says.
+ */
+export function closedInputForTask(
+  taskMoving: boolean,
+  verdict: ChatAccessVerdict,
+  view: {
+    readonly hostId: string;
+    readonly onLaneHost: boolean;
+  },
+): ClosedInputDecision {
+  return taskMoving
+    ? TASK_MOVING_INPUT
+    : closedInputFromAccessVerdict(verdict, view);
+}
 
 /**
  * Maps the host's per-subscriber `ChatAccessVerdict` to whether the tile's

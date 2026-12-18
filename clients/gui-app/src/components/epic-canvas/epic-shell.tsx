@@ -39,6 +39,7 @@ import {
   type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
 import { Button } from "@/components/ui/button";
+import { TaskMoveHiddenBar } from "@/components/task-move/task-move-moving";
 import {
   POOL_HOST_ID,
   POOL_HOST_LABEL,
@@ -245,7 +246,14 @@ function EpicShellSessionBody(
     <SnapshotLoadingProvider value={snapshotContextValue}>
       {props.sessionReady ? <EpicShellServices {...props} /> : null}
       <CanvasColumn
-        top={props.sessionReady ? <ChatMigrationRow /> : null}
+        top={
+          props.sessionReady ? (
+            <>
+              <TaskMoveHiddenBar epicId={props.epicId} />
+              <ChatMigrationRow />
+            </>
+          ) : null
+        }
         canvas={
           <div
             // `h-full min-h-0` is load-bearing, not decoration: `TileCanvas`

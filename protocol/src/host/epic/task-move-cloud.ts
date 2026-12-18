@@ -117,6 +117,8 @@ const TASK_MOVE_FOLDER_STATES = [
  * - `NOT_RECIPIENT`: only the member asked answers a request.
  * - `MOVE_ENDED`: the move or request already ended.
  * - `FEATURE_OFF`: moving tasks is not available.
+ * - `CHAT_NOT_MOVABLE`: a chat that must move cannot now; the preview names
+ *   it and why.
  */
 const TASK_MOVE_REFUSAL_CODES = [
   "NOT_OWNER",
@@ -131,6 +133,7 @@ const TASK_MOVE_REFUSAL_CODES = [
   "NOT_RECIPIENT",
   "MOVE_ENDED",
   "FEATURE_OFF",
+  "CHAT_NOT_MOVABLE",
 ] as const;
 /** A refusal as an answer reads it: an unknown code is `UNKNOWN`. */
 export const taskMoveRefusalCodeSchema = lazySchema(() =>
@@ -147,6 +150,10 @@ export type TaskMoveRefusalCode = z.infer<typeof taskMoveRefusalCodeSchema>;
  * - `kind-unsettled`: its computer has not said yet what kind of chat it is.
  * - `transfer-open`, `repair-open`, `quarantined`: the cloud is still
  *   settling the chat itself.
+ * - `kept-copy-on-target`: the chosen computer still keeps this chat's copy
+ *   from an earlier move; pick another computer or try again later.
+ * - `no-synced-copy`: chosen to move from its last synced copy, but its
+ *   computer never synced it; turn that computer on, or leave it.
  */
 const taskMoveBlockingChatSchema = lazySchema(() =>
   z.discriminatedUnion("reason", [
@@ -158,7 +165,14 @@ const taskMoveBlockingChatSchema = lazySchema(() =>
     z.object({
       chatId: idSchema,
       reason: lenient(
-        ["kind-unsettled", "transfer-open", "repair-open", "quarantined"],
+        [
+          "kind-unsettled",
+          "transfer-open",
+          "repair-open",
+          "quarantined",
+          "kept-copy-on-target",
+          "no-synced-copy",
+        ],
         "unknown",
       ),
     }),
@@ -172,10 +186,12 @@ const taskMoveBlockingChatSchema = lazySchema(() =>
  *   to the member who accepts its request).
  * - `targetHostId`: the one computer every agent that changes owner lands on.
  * - `privateChatIds`: private chats ticked to move (the team then sees them).
- * - `leaveChatIds`: chats on a switched-off computer left with the person;
- *   every other chat there moves from its last synced copy.
+ * - `leaveChatIds`: chats on a switched-off computer left with the person.
+ * - `cloudCopyChatIds`: chats that move from their last synced copy, because
+ *   their computer is off or cannot take part in a move.
  * - `folders`: one answer per source folder, by its computer and its path
- *   there; `bring: false` moves its agents without its code.
+ *   there; `repo`: the repo its remote names, `null` when it has none;
+ *   `bring: false` moves its agents without its code.
  * - `bringUnpushedWork`: commits, edits and new files no remote holds travel.
  */
 export const taskMovePlanSchema = lazySchema(() =>
@@ -187,11 +203,13 @@ export const taskMovePlanSchema = lazySchema(() =>
     targetHostId: idSchema,
     privateChatIds: z.array(idSchema).max(MAX_ITEMS),
     leaveChatIds: z.array(idSchema).max(MAX_ITEMS),
+    cloudCopyChatIds: z.array(idSchema).max(MAX_ITEMS),
     folders: z
       .array(
         z.object({
           sourceHostId: idSchema,
           folderPath: pathSchema,
+          repo: taskRepoIdentifierSchema.nullable(),
           bring: z.boolean(),
         }),
       )

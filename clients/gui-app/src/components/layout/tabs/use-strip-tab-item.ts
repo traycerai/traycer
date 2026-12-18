@@ -1,4 +1,5 @@
 import type { TaskPinDispatch } from "@/components/layout/tabs/tab-strip-controller";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import {
   useCallback,
   useEffect,
@@ -176,9 +177,12 @@ function canEditEpicTabTitle(input: {
   readonly permissionRole: PermissionRole | null;
   readonly localHome: boolean;
   readonly cloudAuthorized: boolean;
+  /** A moving task's title waits for the move to end. */
+  readonly moving: boolean;
 }): boolean {
   return (
     input.isEpicTab &&
+    !input.moving &&
     isEditableRole(input.permissionRole) &&
     (input.localHome || input.cloudAuthorized)
   );
@@ -272,11 +276,13 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     authorizesCloudCapability(state.status),
   );
   const titleBusy = useRegisteredTaskTitleBusy(tabEpicId);
+  const moving = useTaskMoveFreeze(tabEpicId ?? "") !== null;
   const canEditTitle = canEditEpicTabTitle({
     isEpicTab: tab.kind === "epic",
     permissionRole,
     localHome,
     cloudAuthorized,
+    moving,
   });
   const canClose = tab.kind !== "epic" || tab.canClose;
   const displayTab = useMemo(

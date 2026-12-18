@@ -1,4 +1,5 @@
 import { useCallback, useEffect, type ReactNode } from "react";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { SquareStack } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InlineTitleField } from "@/components/epic-canvas/mobile/inline-title-field";
@@ -120,8 +121,11 @@ export function MobileEpicHeaderTitle(props: {
   );
   const titlePermission = useRegisteredEpicPermissionRole(epicId);
   const titleBusy = useRegisteredTaskTitleBusy(epicId);
+  const moving = useTaskMoveFreeze(epicId) !== null;
   const canEdit =
-    isEditableRole(titlePermission) && (localHome || cloudAuthorized);
+    !moving &&
+    isEditableRole(titlePermission) &&
+    (localHome || cloudAuthorized);
   const focusedTab = useHeaderTabForRef(useTabsStore(selectHostFocusedRef));
   const tabHostId =
     focusedTab?.kind === "epic" && focusedTab.epicId === epicId

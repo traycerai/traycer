@@ -100,17 +100,22 @@ function continueTargetHostId(
 }
 
 /**
- * Re-reads the task's lists, so the chat is grouped under its new host.
- * Cancels first: `invalidateQueries` joins an initial read still in flight
- * (no data yet), and that read's pre-move answer would land after the move,
- * clear the invalidation and keep the chat under its old host - the lists
- * are not polled. See `useCloudChatPayloadList` for the same rule.
+ * Re-reads the task's lists (`methods`, keyed by `taskId` or `epicId`), so
+ * the chat is grouped under its new host. Cancels first: `invalidateQueries`
+ * joins an initial read still in flight (no data yet), and that read's
+ * pre-move answer would land after the move, clear the invalidation and keep
+ * the chat under its old host - the lists are not polled. See
+ * `useCloudChatPayloadList` for the same rule.
  */
-function invalidateTaskLists(queryClient: QueryClient, epicId: string): void {
+export function invalidateTaskLists(
+  queryClient: QueryClient,
+  epicId: string,
+  methods: ReadonlyArray<string>,
+): void {
   const filters = {
     predicate: (query: { readonly queryKey: readonly unknown[] }) => {
       const key = query.queryKey;
-      const method = TASK_LIST_METHODS.find((candidate) =>
+      const method = methods.find((candidate) =>
         hostQueryKeys.matchesMethodOnAnyHost(key, candidate),
       );
       if (method === undefined) return false;
@@ -118,8 +123,8 @@ function invalidateTaskLists(queryClient: QueryClient, epicId: string): void {
       return (
         typeof params === "object" &&
         params !== null &&
-        "taskId" in params &&
-        params.taskId === epicId
+        (("taskId" in params && params.taskId === epicId) ||
+          ("epicId" in params && params.epicId === epicId))
       );
     },
   };
@@ -289,12 +294,14 @@ function liveMoveUnavailable(): void {
 /**
  * Swaps every chat tile for `(chatId, sourceHostId)` in `epicId`'s task tabs
  * for a fresh instance bound to `ownerHostId`, keeping its pane, index, and
- * active state without mutating the old instance's bound host.
+ * active state without mutating the old instance's bound host. A `null`
+ * source swaps the chat's tiles on every host but `ownerHostId`: a task move
+ * names no source per chat.
  */
-function replaceMovedChatTabs(args: {
+export function replaceMovedChatTabs(args: {
   readonly epicId: string;
   readonly chatId: string;
-  readonly sourceHostId: string;
+  readonly sourceHostId: string | null;
   readonly ownerHostId: string;
   readonly name: string;
 }): boolean {
@@ -312,7 +319,8 @@ function replaceMovedChatTabs(args: {
         if (
           tile?.type !== "chat" ||
           tile.id !== chatId ||
-          tile.hostId !== sourceHostId
+          tile.hostId === ownerHostId ||
+          (sourceHostId !== null && tile.hostId !== sourceHostId)
         ) {
           continue;
         }
@@ -386,7 +394,7 @@ function useContinueMutation(
         // chat where it now belongs.
         const ownerHostId = answer.ownerHostId;
         if (ownerHostId === null) return;
-        invalidateTaskLists(queryClient, epicId);
+        invalidateTaskLists(queryClient, epicId, TASK_LIST_METHODS);
         if (
           replaceMovedChatTabs({
             epicId,

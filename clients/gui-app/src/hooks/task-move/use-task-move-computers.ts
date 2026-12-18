@@ -142,6 +142,32 @@ export function useTaskMoveTargetComputers(
       }),
     ),
   });
+  // Which providers each holds an account for: an agent whose provider has
+  // none there asks for a model on its next message.
+  const accounts = useQueries({
+    queries: on.map((host) =>
+      // `binding` is the session of the viewer the key already names.
+      // eslint-disable-next-line @tanstack/query/exhaustive-deps
+      queryOptions({
+        queryKey: taskMoveQueryKeys.targetAccounts(viewerId, host.hostId),
+        retry: false,
+        staleTime: 0,
+        queryFn: async (): Promise<ReadonlySet<string> | null> => {
+          const client = resolveNamedHostClient(binding, host.hostId);
+          if (client === null) return null;
+          const answer = await withinTimeout(
+            client.request("providers.list", { native: null }),
+          );
+          if (answer === null) return null;
+          return new Set(
+            answer.providers
+              .filter((provider) => provider.profiles.length > 0)
+              .map((provider) => provider.providerId),
+          );
+        },
+      }),
+    ),
+  });
   return on.map((host, index): TargetComputer => {
     const sandbox = host.kind === "sandbox";
     return {
@@ -152,6 +178,7 @@ export function useTaskMoveTargetComputers(
         sandbox || repoList.length === 0,
         answers[index],
       ),
+      providerIds: accounts[index]?.data ?? null,
     };
   });
 }

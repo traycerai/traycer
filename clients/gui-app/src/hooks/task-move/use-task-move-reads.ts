@@ -8,6 +8,8 @@ import {
   useTaskMoveTargetComputers,
 } from "@/hooks/task-move/use-task-move-computers";
 import { useHostClient } from "@/lib/host";
+import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { MoveChat, MoveInputs } from "@/lib/task-move/task-move-overview";
 import {
   authorizesCloudCapability,
@@ -45,16 +47,25 @@ export function useTaskMoveReads(target: TaskMoveDialogTarget): {
     () => new Set((teamHosts ?? EMPTY_HOSTS).map((host) => host.hostId)),
     [teamHosts],
   );
-  const chats = useMemo(
-    (): ReadonlyArray<MoveChat> =>
-      (chatList.data?.chats ?? []).map((chat) => ({
+  const chats = useMemo((): ReadonlyArray<MoveChat> => {
+    // The agent's provider, from the open task's records; a task that is not
+    // open here names none, and its overview says nothing about accounts.
+    const projected =
+      getOpenEpicRegistry().peek(target.taskId)?.store.getState().chats.byId ??
+      null;
+    return (chatList.data?.chats ?? []).map((chat) => {
+      const harnessId =
+        projected?.[chat.identity.chatId]?.listedHarnessId ?? null;
+      return {
         chatId: chat.identity.chatId,
         title: chat.title ?? "Untitled agent",
         hostId: chat.ownerHostId,
         isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
-      })),
-    [chatList.data],
-  );
+        providerId:
+          harnessId === null ? null : guiHarnessIdToProviderId(harnessId),
+      };
+    });
+  }, [chatList.data, target.taskId]);
   // Only the person's own computers that run the task's chats are asked,
   // once the team's computers are known (a lent task's chats on them stay).
   const sourceHostIds = useMemo(

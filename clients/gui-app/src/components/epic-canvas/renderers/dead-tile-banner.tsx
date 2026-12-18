@@ -496,13 +496,17 @@ export function ChatCatchingUpBanner(
  *   (`chat.continueHere`) instead of cloning it. Every admitted member of the
  *   environment may continue its agents, so the sentence is the same whoever
  *   created the agent.
+ * - `chat-moved` - the task moved and this agent with it: the tab still
+ *   points at the computer it left. The action opens it where it now runs
+ *   (named by `continueTargetLabel`).
  */
 export type ChatDeadTileBannerReason =
   | "host-offline"
   | "chat-not-visible"
   | "chat-not-on-this-host"
   | "chat-no-longer-shared"
-  | "sandbox-removed";
+  | "sandbox-removed"
+  | "chat-moved";
 
 export interface ChatDeadTileBannerProps {
   /**
@@ -673,6 +677,18 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     offersAction: true,
     actionLabel: (target) => `Continue on ${target}`,
   },
+  "chat-moved": {
+    message: (_host, target, noun) => (
+      <>
+        This {noun} moved to {target} with its task.
+      </>
+    ),
+    reportTitle: "Agent moved with its task",
+    reportMessage:
+      "The agent's task moved; this tab still pointed at its old computer.",
+    offersAction: true,
+    actionLabel: (target) => `Open on ${target}`,
+  },
 };
 
 /**
@@ -827,7 +843,8 @@ function ownerSwappedCopy(props: ChatDeadTileBannerProps): {
 } | null {
   if (
     props.reason === "chat-no-longer-shared" ||
-    props.reason === "sandbox-removed"
+    props.reason === "sandbox-removed" ||
+    props.reason === "chat-moved"
   ) {
     return null;
   }
@@ -865,7 +882,11 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
       data-reason={props.reason}
       data-testid={props.testId}
       className={cn(
-        "flex items-center gap-3 border-b border-warning/40 bg-warning/10 px-4 py-2 text-ui-sm text-warning-foreground",
+        "flex items-center gap-3 border-b px-4 py-2 text-ui-sm",
+        // A moved agent is news, not a warning.
+        props.reason === "chat-moved"
+          ? "border-border bg-muted/40 text-foreground"
+          : "border-warning/40 bg-warning/10 text-warning-foreground",
         props.className,
       )}
     >
@@ -900,7 +921,7 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
           source: "Agent",
         })}
         presentation="icon"
-        variant="warning-ghost"
+        variant={props.reason === "chat-moved" ? "muted" : "warning-ghost"}
         className="shrink-0"
       />
     </div>

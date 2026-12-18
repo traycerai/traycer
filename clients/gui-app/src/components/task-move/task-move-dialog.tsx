@@ -19,6 +19,7 @@ import {
   taskMoveRefusalSentence,
   type MoveChoices,
 } from "@/lib/task-move/task-move-overview";
+import type { TaskMovePlan } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
   useTaskMoveDialogStore,
   type TaskMoveDialogTarget,
@@ -110,7 +111,12 @@ function TaskMoveOverviewDialog(props: {
       previewQuery.data === undefined &&
       !previewQuery.isError);
 
-  const send = useStartedMoveHandOff(target, moveId, current);
+  const send = useStartedMoveHandOff(
+    target,
+    moveId,
+    current,
+    shownOverview.plan,
+  );
   const start = () => {
     const plan = shownOverview.plan;
     if (plan === null || send.isPending) return;
@@ -224,21 +230,36 @@ function useStartedMoveHandOff(
   target: TaskMoveDialogTarget,
   moveId: string,
   current: TaskMoveRead | undefined,
+  plan: TaskMovePlan | null,
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
+  const queryClient = useQueryClient();
   const { taskId, teamName } = target;
   const send = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "start") return;
     if (answer.kind === "refused") {
+      // The preview, read again, names the agent that cannot move and why.
+      // A start that lost a race (`WRITE_NOT_APPLIED`, read as `UNKNOWN`)
+      // is checked again too, so Move can be pressed once more.
+      if (answer.code === "CHAT_NOT_MOVABLE" || answer.code === "UNKNOWN") {
+        void queryClient.invalidateQueries({
+          queryKey: taskMoveQueryKeys.previews(),
+        });
+        if (answer.code === "UNKNOWN") {
+          toast("The move didn't start. Check it, then press Move again.");
+        }
+        return;
+      }
       toast.error(taskMoveRefusalSentence(answer.code, teamName));
       return;
     }
-    showStarted({ taskId, moveId, teamName });
+    showStarted({ taskId, moveId, teamName, plan: call.body.plan });
   });
   const ownMoveSeen =
     current?.kind === "move" && current.move?.moveId === moveId;
+  // Showing it closes this dialog, so this runs once.
   useEffect(() => {
-    if (ownMoveSeen) showStarted({ taskId, moveId, teamName });
-  }, [ownMoveSeen, showStarted, taskId, moveId, teamName]);
+    if (ownMoveSeen) showStarted({ taskId, moveId, teamName, plan });
+  }, [ownMoveSeen, showStarted, taskId, moveId, teamName, plan]);
   return send;
 }

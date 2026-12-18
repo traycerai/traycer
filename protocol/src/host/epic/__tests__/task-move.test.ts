@@ -6,6 +6,7 @@ import {
   epicMoveSourceFactsV10,
 } from "@traycer/protocol/host/epic/task-move";
 import {
+  taskMovePreviewResponseSchema,
   taskMoveRequestRequestSchema,
   taskMoveResponseSchema,
   taskMoveStartRequestSchema,
@@ -38,7 +39,21 @@ describe("task move cloud routes", () => {
         targetHostId: "host-2",
         privateChatIds: [],
         leaveChatIds: [],
-        folders: [],
+        cloudCopyChatIds: [],
+        folders: [
+          {
+            sourceHostId: "host-1",
+            folderPath: "/code/web",
+            repo: { owner: "acme", repo: "web" },
+            bring: true,
+          },
+          {
+            sourceHostId: "host-1",
+            folderPath: "/code/notes",
+            repo: null,
+            bring: false,
+          },
+        ],
         bringUnpushedWork: true,
       },
     };
@@ -77,5 +92,24 @@ describe("task move cloud routes", () => {
     });
     expect(answer.move?.state).toBe("unknown");
     expect(answer.move?.endReason).toBe("unknown");
+  });
+
+  it("reads the newer blocking reasons and refusal as themselves", () => {
+    const preview = taskMovePreviewResponseSchema.parse({
+      refusals: ["CHAT_NOT_MOVABLE"],
+      losesAccess: [],
+      blockingChats: [
+        { chatId: "chat-1", reason: "kept-copy-on-target" },
+        { chatId: "chat-2", reason: "no-synced-copy" },
+      ],
+      stayingChats: 0,
+      attachmentBytes: 0,
+      repos: [],
+    });
+    expect(preview.refusals).toEqual(["CHAT_NOT_MOVABLE"]);
+    expect(preview.blockingChats).toEqual([
+      { chatId: "chat-1", reason: "kept-copy-on-target" },
+      { chatId: "chat-2", reason: "no-synced-copy" },
+    ]);
   });
 });

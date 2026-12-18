@@ -8,9 +8,14 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import {
   ChatReadOnlyReasonContext,
-  closedInputFromAccessVerdict,
+  closedInputForTask,
   type ChatReadOnlyReason,
 } from "./chat-read-only-reason-context";
+import {
+  useMovedChatOffer,
+  useTaskMoveFreeze,
+} from "@/hooks/task-move/use-task-move-progress";
+import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
@@ -691,6 +696,7 @@ function personWriteRefusalNotice(
   reason: ChatReadOnlyReason | null,
   chatKind: ChatTitleKind,
 ): string | null {
+  if (reason === "task-moving") return TASK_MOVING_MESSAGE;
   if (verdict.kind === "allowed") return null;
   if (verdict.kind === "pending")
     return "Checking access. Try again in a moment.";
@@ -1932,6 +1938,20 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
   };
 }
 
+/**
+ * The banner's reason: a moved agent's first, then an offline team sandbox's
+ * continue on another sandbox (`continues`), else the tile's own.
+ */
+function deadTileChoice(
+  moved: boolean,
+  continueEligible: boolean,
+  reason: ChatDeadTileBannerReason,
+): { readonly reason: ChatDeadTileBannerReason; readonly continues: boolean } {
+  if (moved) return { reason: "chat-moved", continues: false };
+  const continues = continueEligible && reason === "host-offline";
+  return { reason: continues ? "sandbox-removed" : reason, continues };
+}
+
 /** The dead-tile banner and its recovery action. */
 export function ChatDeadTileBannerContainer(
   props: ChatDeadTileBannerContainerProps,
@@ -1971,8 +1991,19 @@ export function ChatDeadTileBannerContainer(
     environmentOwned,
   });
   const [choosingHost, setChoosingHost] = useState(false);
-  const continues = continueOffer.eligible && props.reason === "host-offline";
-  const reason = continues ? "sandbox-removed" : props.reason;
+  // A tab left on the computer its task moved away from opens the agent
+  // where it now runs.
+  const moved = useMovedChatOffer(
+    props.epicId,
+    props.chatId,
+    props.sourceHostId,
+    sourceTitle,
+  );
+  const { reason, continues } = deadTileChoice(
+    moved !== null,
+    continueOffer.eligible,
+    props.reason,
+  );
   const moves = canChangeOfflineHost(reason, {
     ownedByViewer,
     environmentOwned,
@@ -2011,14 +2042,17 @@ export function ChatDeadTileBannerContainer(
         cloneTargetLabel={cloneTargetLabel}
         environmentOwned={environmentOwned}
         showsPublishedCopy={props.showsPublishedCopy}
-        continueTargetLabel={continueOffer.targetLabel}
+        continueTargetLabel={moved?.label ?? continueOffer.targetLabel}
         chatKind={chatKind}
         onAction={() => {
-          if (moves) setChoosingHost(true);
+          if (moved !== null) moved.open();
+          else if (moves) setChoosingHost(true);
           else if (continues) continueOffer.continueHere();
           else if (!offer.readUnavailableOnPool()) offer.clone();
         }}
-        actionUnavailable={!continues && !moves && offer.unavailableOnPool}
+        actionUnavailable={
+          !continues && !moves && moved === null && offer.unavailableOnPool
+        }
         actionPending={offer.cloning || continueOffer.continuing}
         className={continues ? "order-last border-b-0 border-t" : undefined}
         testId={props.testId}
@@ -4024,13 +4058,15 @@ function useChatTileSessionViewModel(
   const laneHostId = useEpicSessionHostId();
   const openEpic = useMaybeOpenEpicHandle();
   const accessVerdict = useStore(handle.store, effectiveChatAccessVerdict);
+  // A moving task is read-only: the same closed input, with its own reason.
+  const taskMoving = useTaskMoveFreeze(currentEpicId) !== null;
   const closedInput = useMemo(
     () =>
-      closedInputFromAccessVerdict(accessVerdict, {
+      closedInputForTask(taskMoving, accessVerdict, {
         hostId: chatHostId,
         onLaneHost: chatHostId === laneHostId,
       }),
-    [accessVerdict, chatHostId, laneHostId],
+    [accessVerdict, chatHostId, laneHostId, taskMoving],
   );
   const readOnlyReason = closedInput.reason;
   const inputClosed = closedInput.closed;
@@ -4038,18 +4074,19 @@ function useChatTileSessionViewModel(
     const verdictNow = effectiveChatAccessVerdict(handle.store.getState());
     return {
       verdict: verdictNow,
-      decision: closedInputFromAccessVerdict(verdictNow, {
+      decision: closedInputForTask(taskMoving, verdictNow, {
         hostId: chatHostId,
         onLaneHost:
           openEpic !== null &&
           chatHostId === getEpicSessionHandleHostId(openEpic),
       }),
     };
-  }, [chatHostId, handle, openEpic]);
+  }, [chatHostId, handle, openEpic, taskMoving]);
   const personWriteBlockedNow = useCallback(
     (): boolean =>
+      taskMoving ||
       effectiveChatAccessVerdict(handle.store.getState()).kind !== "allowed",
-    [handle],
+    [handle, taskMoving],
   );
   const personWriteRefusal = useCallback((): string | null => {
     const current = closedInputNow();

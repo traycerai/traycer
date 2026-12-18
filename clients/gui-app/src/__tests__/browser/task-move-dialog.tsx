@@ -1,4 +1,24 @@
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
+import { toast } from "sonner";
+import type {
+  TaskMove,
+  TaskMovePlan,
+} from "@traycer/protocol/host/epic/task-move-cloud";
+import { ChatDeadTileBanner } from "@/components/epic-canvas/renderers/dead-tile-banner";
+import {
+  TaskMoveFinalView,
+  TaskMoveHiddenBarView,
+  TaskMoveMovingView,
+  TaskMoveSurfaceLayer,
+} from "@/components/task-move/task-move-moving";
+import { Toaster } from "@/components/ui/sonner";
+import {
+  buildTaskMoveFinalModel,
+  buildTaskMoveMovingModel,
+  taskMoveEndedLine,
+  taskMoveHiddenLine,
+  type TaskMoveSurroundings,
+} from "@/lib/task-move/task-move-progress";
 import { createRoot } from "react-dom/client";
 import { Dialog } from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -22,8 +42,11 @@ import "@/index.css";
  * THE TASK MOVE DIALOG, ONE STATE PER PAGE, from sample facts run through
  * the real `buildMoveOverview`. `?state=` is `checking`, `choices` (two
  * left), `clean`, `blocker`, `change`, `outdated` or `limits` (unpushed work
- * the package cannot carry all of); `?theme=dark` draws it
- * dark. `browser-tests/task-move-dialog.spec.ts` checks Move against the
+ * the package cannot carry all of); after the start, over a sample task,
+ * `moving`, `stop` (a busy agent), `problem` (a folder that failed),
+ * `undoing`, `hidden`, `finishing` (after the owner changed), `done`, `cancelled`, `stale` (a tab left on the old
+ * computer), and `walk` (overview, Move, the move running, done). `?theme=dark`
+ * draws it dark. `browser-tests/task-move-dialog.spec.ts` checks Move against the
  * answers left and keeps a picture of each state.
  */
 const params = new URLSearchParams(window.location.search);
@@ -46,42 +69,49 @@ const INPUTS: MoveInputs = {
       title: "Find the p99 regression",
       hostId: LAPTOP,
       isPrivate: false,
+      providerId: "claude-code",
     },
     {
       chatId: "a2",
       title: "Bisect checkout-api deploys",
       hostId: LAPTOP,
       isPrivate: false,
+      providerId: "claude-code",
     },
     {
       chatId: "a3",
       title: "Add tracing to the cart call",
       hostId: LAPTOP,
       isPrivate: false,
+      providerId: "claude-code",
     },
     {
       chatId: "a4",
       title: "Write the incident summary",
       hostId: LAPTOP,
       isPrivate: false,
+      providerId: "codex",
     },
     {
       chatId: "a5",
       title: "Compare pool sizes",
       hostId: MINI,
       isPrivate: false,
+      providerId: "claude-code",
     },
     {
       chatId: "a7",
       title: "Flame graph scratch",
       hostId: LAPTOP,
       isPrivate: true,
+      providerId: "claude-code",
     },
     {
       chatId: "a8",
       title: "Draft reply to Priya",
       hostId: LAPTOP,
       isPrivate: true,
+      providerId: "claude-code",
     },
   ],
   sources: [
@@ -158,18 +188,21 @@ const INPUTS: MoveInputs = {
         ["acme/checkout-api", "/srv/code/checkout-api"],
         ["acme/web", "/srv/code/web"],
       ]),
+      providerIds: new Set(["claude-code"]),
     },
     {
       hostId: "host-ci",
       label: "ci-runner-east",
       sandbox: false,
       clonePaths: new Map(),
+      providerIds: null,
     },
     {
       hostId: "host-sandbox",
       label: "acme-sandbox-1",
       sandbox: true,
       clonePaths: new Map(),
+      providerIds: null,
     },
   ],
   teamHostIds: new Set(["host-box", "host-ci", "host-sandbox"]),
@@ -198,7 +231,429 @@ const ANSWERED: MoveChoices = {
 
 const NO_OP = () => undefined;
 
+const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
+const AGENTS = INPUTS.chats.filter((chat) => !chat.isPrivate);
+
+type ChatState = TaskMove["chats"][number]["state"];
+
+const END_REASONS: ReadonlyMap<TaskMove["state"], TaskMove["endReason"]> =
+  new Map([
+    ["done", "moved"],
+    ["cancelled", "cancelled"],
+  ]);
+
+function sampleMove(
+  state: TaskMove["state"],
+  chatStates: ReadonlyArray<ChatState>,
+  folders: TaskMove["folders"],
+): TaskMove {
+  return {
+    moveId: MOVE_ID,
+    from: { kind: "personal", userId: "user-me" },
+    to: { kind: "team", environmentId: "env-acme" },
+    targetHostId: "host-box",
+    state,
+    endReason: END_REASONS.get(state) ?? null,
+    chats: AGENTS.map((chat, index) => ({
+      chatId: chat.chatId,
+      state: chatStates[index] ?? "pending",
+    })),
+    folders,
+  };
+}
+
+const FOLDERS_READY: TaskMove["folders"] = [
+  {
+    sourceHostId: LAPTOP,
+    folderPath: "/Users/anurag/code/checkout-api",
+    state: "ready",
+  },
+  {
+    sourceHostId: LAPTOP,
+    folderPath: "/Users/anurag/code/web",
+    state: "ready",
+  },
+];
+
+/** The plan this window started the move with: repos and unpushed work. */
+const PLAN: TaskMovePlan = {
+  to: { kind: "team", environmentId: "env-acme" },
+  targetHostId: "host-box",
+  privateChatIds: [],
+  leaveChatIds: [],
+  cloudCopyChatIds: ["a5"],
+  folders: [
+    {
+      sourceHostId: LAPTOP,
+      folderPath: "/Users/anurag/code/checkout-api",
+      repo: { owner: "acme", repo: "checkout-api" },
+      bring: true,
+    },
+    {
+      sourceHostId: LAPTOP,
+      folderPath: "/Users/anurag/code/web",
+      repo: { owner: "acme", repo: "web" },
+      bring: true,
+    },
+  ],
+  bringUnpushedWork: true,
+};
+
+const SURROUNDINGS: TaskMoveSurroundings = {
+  toName: "Acme Platform",
+  agentTitles: new Map(AGENTS.map((chat) => [chat.chatId, chat.title])),
+  agentHosts: new Map(AGENTS.map((chat) => [chat.chatId, chat.hostId])),
+  busyChatIds: new Set(["a3"]),
+  hostLabels: new Map([
+    [LAPTOP, "Anurag’s MacBook Pro"],
+    [MINI, "Anurag’s Mac mini"],
+    ["host-box", "build-box-01"],
+  ]),
+  names: new Map(),
+  viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
+  plan: PLAN,
+};
+
+const WEB_PACKED: TaskMove["folders"] = [
+  FOLDERS_READY[0],
+  {
+    sourceHostId: LAPTOP,
+    folderPath: "/Users/anurag/code/web",
+    state: "packed",
+  },
+];
+
+/**
+ * Each state as the server can answer it: before the owner changes, agents
+ * reach `adopted` at most; `rekeyed` comes only after (`committed`, `done`).
+ */
+const MOVES: ReadonlyMap<string, TaskMove> = new Map(
+  Object.entries({
+    moving: sampleMove(
+      "preparing",
+      ["adopted", "adopted", "pending", "copying", "pending"],
+      WEB_PACKED,
+    ),
+    stop: sampleMove(
+      "preparing",
+      ["adopted", "copied", "pending", "pending", "pending"],
+      FOLDERS_READY,
+    ),
+    problem: sampleMove(
+      "preparing",
+      ["adopted", "adopted", "pending", "published", "pending"],
+      [
+        FOLDERS_READY[0],
+        {
+          sourceHostId: LAPTOP,
+          folderPath: "/Users/anurag/code/web",
+          state: "failed",
+        },
+      ],
+    ),
+    undoing: sampleMove(
+      "rolling_back",
+      ["copied", "copied", "pending", "pending", "pending"],
+      FOLDERS_READY,
+    ),
+    hidden: sampleMove(
+      "preparing",
+      ["adopted", "adopted", "pending", "copying", "pending"],
+      WEB_PACKED,
+    ),
+    finishing: sampleMove(
+      "committed",
+      ["rekeyed", "rekeyed", "adopted", "adopted", "adopted"],
+      FOLDERS_READY,
+    ),
+    done: sampleMove(
+      "done",
+      ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "rekeyed"],
+      [
+        FOLDERS_READY[0],
+        {
+          sourceHostId: LAPTOP,
+          folderPath: "/Users/anurag/code/web",
+          state: "skipped",
+        },
+      ],
+    ),
+    cancelled: sampleMove(
+      "cancelled",
+      ["pending", "pending", "pending", "pending", "pending"],
+      FOLDERS_READY,
+    ),
+  }),
+);
+
+const ACTIONS = {
+  onCancel: NO_OP,
+  onHide: NO_OP,
+  onStop: NO_OP,
+  onProblem: NO_OP,
+};
+
+const MOVING_COMPOSER =
+  "This task is moving to Acme Platform. You can message its agents when it is done.";
+const OPEN_COMPOSER =
+  "Ask anything, @tag files/folder, or use / to show available commands";
+
+/** A sample task under the dialog: what the layer covers. */
+function SampleTask(props: {
+  readonly top: ReactElement | null;
+  /** What the message box says: closed while moving, open otherwise. */
+  readonly composer: string;
+  readonly children: ReactElement | null;
+}): ReactElement {
+  return (
+    <div className="flex h-screen bg-background text-foreground">
+      <aside className="w-60 shrink-0 border-r p-3 text-ui-sm text-muted-foreground">
+        <p className="mb-2 text-ui-xs uppercase">Personal</p>
+        <p className="rounded-md bg-foreground/8 px-2 py-1.5 text-foreground">
+          Checkout latency regression
+        </p>
+        <p className="px-2 py-1.5">Flaky e2e on Safari</p>
+      </aside>
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {props.top}
+        <div className="flex h-10 shrink-0 items-center border-b px-3 text-ui-sm">
+          Find the p99 regression
+        </div>
+        <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-end gap-4 p-6">
+          <p className="self-end rounded-lg border bg-muted/45 px-4 py-3">
+            p99 on POST /checkout went from 180 ms to 420 ms after Tuesday’s
+            deploy. Find what changed.
+          </p>
+          <p>
+            The regression comes from the new stock check in reserveStock. It
+            runs one query per cart line.
+          </p>
+          <p
+            className="rounded-lg border px-4 py-3 text-muted-foreground"
+            data-testid="sample-composer"
+          >
+            {props.composer}
+          </p>
+        </div>
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+function MovingFixture(): ReactElement {
+  const move = MOVES.get(STATE);
+  useEffect(() => {
+    if (STATE === "cancelled" && move !== undefined) {
+      toast(taskMoveEndedLine(move, SURROUNDINGS.toName));
+    }
+  }, [move]);
+  if (STATE === "stale") {
+    return (
+      <SampleTask
+        composer={OPEN_COMPOSER}
+        top={
+          <ChatDeadTileBanner
+            hostLabel="Anurag’s MacBook Pro"
+            reason="chat-moved"
+            ownedByViewer
+            ownerName={null}
+            cloneTargetLabel={null}
+            environmentOwned={false}
+            showsPublishedCopy
+            continueTargetLabel="build-box-01"
+            chatKind="chat"
+            onAction={NO_OP}
+            actionPending={false}
+            className={undefined}
+            testId="task-move-stale-banner"
+          />
+        }
+      >
+        {null}
+      </SampleTask>
+    );
+  }
+  if (move === undefined) throw new Error(`unknown state ${STATE}`);
+  const model = buildTaskMoveMovingModel(move, SURROUNDINGS);
+  if (STATE === "hidden") {
+    return (
+      <SampleTask
+        composer={MOVING_COMPOSER}
+        top={
+          <TaskMoveHiddenBarView
+            line={taskMoveHiddenLine(model)}
+            onShow={NO_OP}
+          />
+        }
+      >
+        {null}
+      </SampleTask>
+    );
+  }
+  if (STATE === "cancelled") {
+    return (
+      <SampleTask top={null} composer={OPEN_COMPOSER}>
+        <Toaster />
+      </SampleTask>
+    );
+  }
+  if (STATE === "done") {
+    return (
+      <SampleTask top={null} composer={OPEN_COMPOSER}>
+        <TaskMoveSurfaceLayer>
+          <TaskMoveFinalView
+            model={buildTaskMoveFinalModel(move, SURROUNDINGS)}
+            onDone={NO_OP}
+          />
+        </TaskMoveSurfaceLayer>
+      </SampleTask>
+    );
+  }
+  return (
+    <SampleTask top={null} composer={MOVING_COMPOSER}>
+      <TaskMoveSurfaceLayer>
+        <TaskMoveMovingView
+          model={model}
+          cancelling={false}
+          actions={ACTIONS}
+        />
+      </TaskMoveSurfaceLayer>
+    </SampleTask>
+  );
+}
+
+/**
+ * The walk as the server answers it: agents published, copied and adopted
+ * before the owner changes (Cancel still offered), then re-owned after it
+ * (finishing, no Cancel), then done.
+ */
+const WALK_STEPS: ReadonlyArray<{
+  readonly state: TaskMove["state"];
+  readonly chats: ReadonlyArray<ChatState>;
+}> = [
+  {
+    state: "preparing",
+    chats: ["pending", "pending", "pending", "pending", "pending"],
+  },
+  {
+    state: "preparing",
+    chats: ["copying", "published", "pending", "pending", "pending"],
+  },
+  {
+    state: "preparing",
+    chats: ["adopted", "copying", "copying", "published", "pending"],
+  },
+  {
+    state: "preparing",
+    chats: ["adopted", "adopted", "adopted", "copying", "copying"],
+  },
+  {
+    state: "preparing",
+    chats: ["adopted", "adopted", "adopted", "adopted", "adopted"],
+  },
+  {
+    state: "committed",
+    chats: ["rekeyed", "rekeyed", "adopted", "adopted", "adopted"],
+  },
+  {
+    state: "committed",
+    chats: ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "adopted"],
+  },
+  {
+    state: "done",
+    chats: ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "rekeyed"],
+  },
+];
+
+function WalkFixture(): ReactElement {
+  const [step, setStep] = useState<number | null>(null);
+  useEffect(() => {
+    if (step === null || step >= WALK_STEPS.length - 1) return;
+    const timer = setTimeout(() => setStep(step + 1), 1100);
+    return () => clearTimeout(timer);
+  }, [step]);
+  if (step === null) {
+    return (
+      <SampleTask top={null} composer={OPEN_COMPOSER}>
+        <Dialog open>
+          <TaskMoveDialogContent>
+            <TaskMoveOverviewView
+              taskTitle="Checkout latency regression"
+              teamName={INPUTS.teamName}
+              overview={buildMoveOverview(INPUTS, ANSWERED)}
+              bringUnpushedWork
+              starting={false}
+              focusChange={false}
+              actions={{
+                onChange: NO_OP,
+                onOfflineAnswer: NO_OP,
+                onFolderAnswer: NO_OP,
+                onPickTarget: NO_OP,
+                onTogglePrivate: NO_OP,
+                onToggleUnpushed: NO_OP,
+                onCheckAgain: NO_OP,
+                onCancel: NO_OP,
+                onStart: () => setStep(0),
+              }}
+            />
+          </TaskMoveDialogContent>
+        </Dialog>
+      </SampleTask>
+    );
+  }
+  const at = WALK_STEPS[step] ?? WALK_STEPS[0];
+  const move = sampleMove(
+    at.state,
+    at.chats,
+    step === 0
+      ? FOLDERS_READY.map((folder) => ({
+          ...folder,
+          state: "pending" as const,
+        }))
+      : FOLDERS_READY,
+  );
+  const surroundings = { ...SURROUNDINGS, busyChatIds: new Set<string>() };
+  const done = at.state === "done";
+  return (
+    <SampleTask top={null} composer={done ? OPEN_COMPOSER : MOVING_COMPOSER}>
+      <TaskMoveSurfaceLayer>
+        {done ? (
+          <TaskMoveFinalView
+            model={buildTaskMoveFinalModel(move, surroundings)}
+            onDone={NO_OP}
+          />
+        ) : (
+          <TaskMoveMovingView
+            model={buildTaskMoveMovingModel(move, surroundings)}
+            cancelling={false}
+            actions={ACTIONS}
+          />
+        )}
+      </TaskMoveSurfaceLayer>
+    </SampleTask>
+  );
+}
+
 export function Fixture(): ReactElement {
+  if (STATE === "walk") {
+    return (
+      <TooltipProvider>
+        <WalkFixture />
+      </TooltipProvider>
+    );
+  }
+  if (MOVES.has(STATE) || STATE === "stale") {
+    return (
+      <TooltipProvider>
+        <MovingFixture />
+      </TooltipProvider>
+    );
+  }
+  return <OverviewFixture />;
+}
+
+function OverviewFixture(): ReactElement {
   const [choices, setChoices] = useState<MoveChoices>(
     STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
   );

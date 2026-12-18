@@ -20,6 +20,8 @@ import type {
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { taskMoveFreezes } from "@/lib/task-move/task-move-progress";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useHostBinding } from "@/lib/host";
 import {
   taskMoveMutationKeys,
@@ -82,23 +84,33 @@ function useTaskMoveSession(): {
 
 /**
  * The task's newest move. `poll` reads it every 2 seconds, for a surface that
- * shows the move while it is on screen; nothing polls once it is hidden.
+ * shows the move while it is on screen; `"while-moving"` only while the move
+ * freezes the task. Nothing polls once the window is hidden.
  */
 export function useTaskMoveQuery(
   taskId: string | null,
-  poll: boolean,
+  poll: boolean | "while-moving",
 ): UseQueryResult<TaskMoveRead> {
   const session = useTaskMoveSession();
+  // Once the server said moving is off, no task asks again this session.
+  const featureOff = useTaskMoveDialogStore((state) => state.featureOff);
   return useQuery(
     // `auth` is the session of the viewer the key already names.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<TaskMoveRead>({
       queryKey: taskMoveQueryKeys.move(session.viewerId, taskId ?? ""),
       meta: signInReadMeta(session.viewerId, null),
-      enabled: session.ready && taskId !== null && taskId.length > 0,
+      enabled:
+        session.ready && !featureOff && taskId !== null && taskId.length > 0,
       retry: false,
-      staleTime: poll ? 0 : 30_000,
-      refetchInterval: poll ? TASK_MOVE_POLL_MS : false,
+      staleTime: poll === true ? 0 : 30_000,
+      refetchInterval: (query) =>
+        poll === true ||
+        (poll === "while-moving" &&
+          query.state.data?.kind === "move" &&
+          taskMoveFreezes(query.state.data.move))
+          ? TASK_MOVE_POLL_MS
+          : false,
       refetchIntervalInBackground: false,
       queryFn: async () => {
         if (taskId === null) throw new TaskMoveUnavailableError();
@@ -106,6 +118,9 @@ export function useTaskMoveQuery(
           op: "get",
           body: { taskId },
         });
+        if (result.kind === "refused" && result.code === "FEATURE_OFF") {
+          useTaskMoveDialogStore.getState().setFeatureOff();
+        }
         if (result.kind === "move" || result.kind === "refused") return result;
         throw new TaskMoveUnavailableError();
       },
@@ -121,7 +136,8 @@ export function useTaskMoveQuery(
  */
 export function useTaskMoveAvailable(taskId: string | null): boolean | null {
   const query = useTaskMoveQuery(taskId, false);
-  if (taskId === null || query.isError) return false;
+  const featureOff = useTaskMoveDialogStore((state) => state.featureOff);
+  if (taskId === null || featureOff || query.isError) return false;
   const read = query.data;
   if (read === undefined) return null;
   if (read.kind !== "move") return false;

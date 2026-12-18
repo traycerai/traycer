@@ -66,6 +66,10 @@ vi.mock("@/components/epic-canvas/dialogs/epic-migration-modal", () => ({
   ),
 }));
 
+vi.mock("@/components/task-move/task-move-moving", () => ({
+  TaskMoveLayer: () => null,
+}));
+
 // The tab-level owners of a staged sandbox's send: placement only.
 vi.mock("@/components/epic-canvas/sidebar/new-conversation-modal", () => ({
   NewConversationModalHost: (props: { readonly active: boolean }) => (
