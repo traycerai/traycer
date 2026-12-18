@@ -57,7 +57,9 @@ export function Page(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <MobileStripFormContext.Provider value="strip">
+      <MobileStripFormContext.Provider
+        value={VARIANT === "collapsed" ? "rail" : "expanded"}
+      >
         <ColumnEdgeContext.Provider value="left">
           <nav
             className={cn(
