@@ -161,7 +161,11 @@ export class BrowserScreencastStreamClient {
     );
   }
 
-  private servesTouchGestures(): boolean {
+  /**
+   * Whether the host serves `@2.8`: a phone's long-press menu, selection and
+   * drag reach the viewer, and the viewer answers them.
+   */
+  servesTouchGestures(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
       version !== null &&
