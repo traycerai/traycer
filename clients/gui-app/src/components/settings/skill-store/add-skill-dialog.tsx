@@ -601,9 +601,9 @@ function RepositoryScanFeedback(props: {
   const result = props.scanResult;
   if (result === null || result.outcome === "ok") return null;
   if (result.outcome === "unreadable") {
-    const canShowConnect = result.canConnect && props.onConnectGithub !== null;
+    const connectHandler = result.canConnect ? props.onConnectGithub : null;
     const message = unreadableRepositoryMessage(
-      canShowConnect,
+      connectHandler !== null,
       result.canConnect,
       props.personal,
     );
@@ -613,12 +613,12 @@ function RepositoryScanFeedback(props: {
         className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-ui-xs text-destructive"
       >
         <span className="min-w-0 flex-1">{message}</span>
-        {canShowConnect && props.onConnectGithub !== null ? (
+        {connectHandler !== null ? (
           <Button
             type="button"
             size="sm"
             className="shrink-0"
-            onClick={props.onConnectGithub}
+            onClick={connectHandler}
           >
             Connect GitHub
           </Button>

@@ -84,6 +84,36 @@ import {
 import { SkillVersionComparison } from "./skill-version-comparison";
 import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 
+function reviewHeaderChips(skill: ListedSkill): {
+  readonly sourceChip: {
+    readonly label: string;
+    readonly tooltip: string;
+  } | null;
+  readonly customizedChip: {
+    readonly label: string;
+    readonly tooltip: string;
+  } | null;
+} {
+  const sourceChip =
+    skill.source === null
+      ? null
+      : fromSourceMark(
+          skill.source.label,
+          skill.source.refKind,
+          skill.source.ref,
+          skill.source.commitSha,
+        );
+  const customizedChip =
+    isListedSkillCustomized(skill) &&
+    (skill.source !== null || skill.builtIn !== null)
+      ? customizedMark(
+          skill.source?.label ?? "Traycer",
+          skill.source === null || skill.source.refKind === "branch",
+        )
+      : null;
+  return { sourceChip, customizedChip };
+}
+
 /**
  * One waiting change, for its reviewer to end with Decline or Accept; anyone
  * else sees the same change and can only close it. Close leaves it waiting. A
@@ -126,23 +156,7 @@ export function SkillChangeReviewDialog(props: {
   };
   const publisher = sourceUpdatePublisher(props.change);
   const competing = props.skill.waiting.length > 1;
-  const customized = isListedSkillCustomized(props.skill);
-  const sourceChip =
-    props.skill.source === null
-      ? null
-      : fromSourceMark(
-          props.skill.source.label,
-          props.skill.source.refKind,
-          props.skill.source.ref,
-          props.skill.source.commitSha,
-        );
-  const customizedChip =
-    customized && (props.skill.source !== null || props.skill.builtIn !== null)
-      ? customizedMark(
-          props.skill.source?.label ?? "Traycer",
-          props.skill.source === null || props.skill.source.refKind === "branch",
-        )
-      : null;
+  const { sourceChip, customizedChip } = reviewHeaderChips(props.skill);
   return (
     <Dialog
       open
