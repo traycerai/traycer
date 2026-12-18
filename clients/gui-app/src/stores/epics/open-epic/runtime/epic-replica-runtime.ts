@@ -154,7 +154,9 @@ import {
   carriedLaneAdmission,
   classifyEpicWriteCommandFailure,
   isLaneWriteIntent,
+  laneWriteTarget,
   laneWriteTouches,
+  sameLaneIdentity,
   UNCONFIRMED_WRITE_EXPIRY,
   EpicWriteCommandTransportUnavailableError,
   type EpicWriteCommandIntent,
@@ -585,6 +587,26 @@ export interface EpicReplicaRuntime {
   materializedArtifactRoomIds(): readonly string[];
 }
 
+/**
+ * A `command/adopt-replacement` request as it arrived. The bridge checks only
+ * a call's envelope, so the payload may be anything, or nothing.
+ */
+interface ReceivedAdoption {
+  readonly phase: unknown;
+  readonly commands: unknown;
+  readonly proven: unknown;
+}
+
+function readAdoptionRequest(value: unknown): ReceivedAdoption {
+  return typeof value === "object" && value !== null
+    ? {
+        phase: Reflect.get(value, "phase"),
+        commands: Reflect.get(value, "commands"),
+        proven: Reflect.get(value, "proven"),
+      }
+    : { phase: null, commands: null, proven: null };
+}
+
 export function createEpicReplicaRuntime(
   options: EpicReplicaRuntimeOptions,
 ): EpicReplicaRuntime {
@@ -956,9 +978,17 @@ export function createEpicReplicaRuntime(
   let adoptedOrder: readonly string[] = [];
   /** Each carried lane write's send attempts as this session bound it. */
   const adoptedAttempts = new Map<string, number>();
-  /** The intents of the carried writes that ended here uncommitted. */
-  const adoptedFailures = new Map<string, EpicWriteCommandIntent>();
-  let abandoningCarried = false;
+  /**
+   * Each pending write's place in issue order on a pool session: a carried
+   * prefix first, in its order, then each write admitted here.
+   */
+  const issueOrder = new Map<string, number>();
+  let nextIssue = 0;
+  /**
+   * The unsent lane writes behind a write that ended uncommitted and touched
+   * them (`laneWriteTouches`). None of them moves on to a replacement.
+   */
+  const dependencyFailed = new Set<string>();
   let adoptionPrepared = false;
   let adoptionViewerId: string | null = null;
   let poolReplacementWriteEvidence:
@@ -983,8 +1013,12 @@ export function createEpicReplicaRuntime(
           }
           if (onPool) {
             unsentPoolCommands.add(command.commandId);
+            issueOrder.set(command.commandId, nextIssue++);
             if (carriedLaneAdmission(command.intent) !== null) {
-              writeAdoptionBaselines.set(command.commandId, { kind: "lane" });
+              writeAdoptionBaselines.set(command.commandId, {
+                kind: "lane",
+                confirmedTargets: [],
+              });
             }
           }
           return true;
@@ -995,6 +1029,7 @@ export function createEpicReplicaRuntime(
         if (!records.stampWriteCommand(command)) return false;
         if (onPool) {
           unsentPoolCommands.add(command.commandId);
+          issueOrder.set(command.commandId, nextIssue++);
           if (baseline !== null)
             writeAdoptionBaselines.set(command.commandId, baseline);
         }
@@ -1016,14 +1051,8 @@ export function createEpicReplicaRuntime(
         adoptedBeforeSend.delete(command.commandId);
         adoptedAttempts.delete(command.commandId);
         if (attemptedAdoptedId === command.commandId) attemptedAdoptedId = null;
-        const carriedFailed =
-          command.state !== "committed" &&
-          adoptedOrder.includes(command.commandId);
-        if (carriedFailed) {
-          adoptedFailures.set(command.commandId, command.intent);
-        }
         releaseSettledAdoptionProofs();
-        if (carriedFailed) abandonIneligibleCarried(null);
+        noteEnded(command);
       },
       classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
@@ -1290,67 +1319,125 @@ export function createEpicReplicaRuntime(
   function releaseSettledAdoptionProofs(): void {
     if (adoptedBeforeSend.size !== 0 || attemptedAdoptedId !== null) return;
     predecessorSends.clear();
-    adoptedFailures.clear();
     adoptedOrder = [];
   }
 
-  /**
-   * Whether a carried write before `command`, a carried lane write, ended here
-   * uncommitted while `command` depends on it (`laneWriteTouches`).
-   */
-  function carriedDependencyFailed(
-    command: CommandRecord<EpicWriteCommandIntent>,
-  ): boolean {
-    const { intent } = command;
-    const lane = laneAdmissionOf(intent);
-    const index = adoptedOrder.indexOf(command.commandId);
-    if (lane === null || !isLaneWriteIntent(intent) || index < 0) return false;
-    return adoptedOrder.slice(0, index).some((id) => {
-      const failed = adoptedFailures.get(id);
-      return failed !== undefined && laneWriteTouches(failed, intent, lane);
-    });
+  /** The unsent pending writes issued after `issued`, in queue order. */
+  function unsentIssuedAfter(
+    issued: number,
+  ): CommandRecord<EpicWriteCommandIntent>[] {
+    return commandQueue
+      .pending()
+      .filter(
+        ({ commandId }) =>
+          unsentPoolCommands.has(commandId) &&
+          (issueOrder.get(commandId) ?? issued) > issued,
+      );
   }
 
   /**
-   * Abandons, in queue order, each carried lane write before its first send
-   * that may no longer go out. At activation (`proven`), that is each one main
-   * did not prove as its wait ended. At any time, it is each one that depends
-   * on a carried write that ended here uncommitted, including one this pass
-   * abandons.
+   * What a write that just ended on a pool session means for the unsent lane
+   * writes issued after it. A committed one adds the value it set to the
+   * confirmed targets of each of those of the same field, on the same
+   * artifact. An uncommitted one fails each of them it touches, and what
+   * fails among the writes carried here is abandoned.
    */
-  function abandonIneligibleCarried(proven: ReadonlySet<string> | null): void {
-    // Each abandonment reports here again. This pass already covers it.
-    if (abandoningCarried) return;
-    abandoningCarried = true;
-    try {
-      for (const command of commandQueue.pending()) {
-        if (
-          adoptedBeforeSend.has(command.commandId) &&
-          writeAdoptionBaselines.get(command.commandId)?.kind === "lane" &&
-          ((proven !== null && !proven.has(command.commandId)) ||
-            carriedDependencyFailed(command))
-        ) {
-          commandQueue.resolve(command.commandId, { kind: "abandoned" });
-        }
+  function noteEnded(command: CommandRecord<EpicWriteCommandIntent>): void {
+    const issued = issueOrder.get(command.commandId);
+    issueOrder.delete(command.commandId);
+    dependencyFailed.delete(command.commandId);
+    if (issued === undefined) return;
+    const later = unsentIssuedAfter(issued);
+    if (command.state === "committed") {
+      confirmTarget(command.intent, later);
+      return;
+    }
+    abandonCarried(failDependents([command.intent], later, null));
+  }
+
+  function confirmTarget(
+    intent: EpicWriteCommandIntent,
+    later: readonly CommandRecord<EpicWriteCommandIntent>[],
+  ): void {
+    const identity = laneAdmissionOf(intent)?.identity ?? null;
+    if (!isLaneWriteIntent(intent) || identity === null) return;
+    for (const { commandId, intent: next } of later) {
+      const proof = writeAdoptionBaselines.get(commandId);
+      const nextIdentity = laneAdmissionOf(next)?.identity ?? null;
+      if (
+        proof?.kind === "lane" &&
+        next.kind === intent.kind &&
+        next.artifactId === intent.artifactId &&
+        nextIdentity !== null &&
+        sameLaneIdentity(nextIdentity, identity)
+      ) {
+        writeAdoptionBaselines.set(commandId, {
+          kind: "lane",
+          confirmedTargets: [
+            ...proof.confirmedTargets,
+            laneWriteTarget(intent),
+          ],
+        });
       }
-    } finally {
-      abandoningCarried = false;
     }
   }
 
   /**
-   * The ids main's activation lists as proven. The bridge checks only a
-   * call's envelope, so the request is read as it arrived. Only an explicit
-   * activation with a list naming writes of the prepared prefix proves any.
-   * Anything else proves none: no other phase, no missing list, and no list
-   * naming anything else.
+   * Walks `later` in queue order, failing each lane write that touches one of
+   * `ended`. Returns the lane writes carried here and not yet sent that may
+   * no longer go out: each that failed, and at activation (`proven`), each
+   * that main did not prove. Each of those fails what is behind it in turn.
    */
-  function provenIdsOf(
-    request: RuntimeWriteAdoptionRequest,
-  ): ReadonlySet<string> {
-    const phase: unknown = Reflect.get(request, "phase");
-    const value: unknown = Reflect.get(request, "proven");
-    if (phase !== "activate" || !Array.isArray(value)) return new Set();
+  function failDependents(
+    ended: readonly EpicWriteCommandIntent[],
+    later: readonly CommandRecord<EpicWriteCommandIntent>[],
+    proven: ReadonlySet<string> | null,
+  ): string[] {
+    const failed = [...ended];
+    const abandon: string[] = [];
+    for (const { commandId, intent } of later) {
+      const lane = laneAdmissionOf(intent);
+      if (lane === null || !isLaneWriteIntent(intent)) continue;
+      if (failed.some((earlier) => laneWriteTouches(earlier, intent, lane))) {
+        dependencyFailed.add(commandId);
+      }
+      if (
+        adoptedBeforeSend.has(commandId) &&
+        writeAdoptionBaselines.get(commandId)?.kind === "lane" &&
+        (dependencyFailed.has(commandId) ||
+          (proven !== null && !proven.has(commandId)))
+      ) {
+        abandon.push(commandId);
+        failed.push(intent);
+      }
+    }
+    return abandon;
+  }
+
+  /**
+   * Abandons the carried writes in one batch, so the queue can send none of
+   * them while the others are being settled.
+   */
+  function abandonCarried(commandIds: readonly string[]): void {
+    if (commandIds.length === 0) return;
+    commandQueue.resolveAll(
+      commandIds.map((commandId) => ({
+        commandId,
+        resolution: { kind: "abandoned" },
+      })),
+    );
+  }
+
+  /**
+   * The ids an activation lists as proven. Only an explicit activation whose
+   * list names writes of the prepared prefix proves any. Anything else proves
+   * none: another phase, no list, or a list that names anything else.
+   */
+  function provenIdsOf(received: ReceivedAdoption): ReadonlySet<string> {
+    const value = received.proven;
+    if (received.phase !== "activate" || !Array.isArray(value)) {
+      return new Set();
+    }
     const listed: readonly unknown[] = value;
     const ids = new Set<string>();
     for (const id of listed) {
@@ -1452,10 +1539,11 @@ export function createEpicReplicaRuntime(
     request: RuntimeWriteAdoptionRequest,
   ): boolean {
     if (!onPool || disposed || transportDetached || taskFenced) return false;
-    if (request.phase === "prepare") {
+    const received = readAdoptionRequest(request);
+    if (received.phase === "prepare") {
       const viewerId = getCurrentUserId();
       if (!taskReady || viewerId === null) return false;
-      const prefix = readEpicWriteAdoptionPrefix(request.commands);
+      const prefix = readEpicWriteAdoptionPrefix(received.commands);
       if (prefix === null) return false;
       let accepted = false;
       delivery.batch(() => {
@@ -1469,6 +1557,7 @@ export function createEpicReplicaRuntime(
         const unbound: string[] = [];
         for (const { command, baseline, laneAuthority } of prefix) {
           unsentPoolCommands.add(command.commandId);
+          issueOrder.set(command.commandId, nextIssue++);
           writeAdoptionBaselines.set(command.commandId, baseline);
           adoptedBeforeSend.add(command.commandId);
           if (baseline.kind === "dependent") {
@@ -1485,7 +1574,11 @@ export function createEpicReplicaRuntime(
             poolRecordsAuthority === laneAuthority &&
             poolStatusAuthority === laneAuthority
           ) {
-            laneOutcomes.adopt(record, laneAuthority);
+            laneOutcomes.adopt(
+              record,
+              laneAuthority,
+              baseline.confirmedTargets,
+            );
             adoptedAttempts.set(command.commandId, record.attempts);
           } else {
             unbound.push(command.commandId);
@@ -1495,17 +1588,19 @@ export function createEpicReplicaRuntime(
         adoptedOrder = prefix.map(({ command }) => command.commandId);
         adoptionPrepared = true;
         // Once the order is known, so that what depends on them goes too.
-        for (const commandId of unbound) {
-          commandQueue.resolve(commandId, { kind: "abandoned" });
-        }
+        abandonCarried(unbound);
         accepted = true;
       });
       return accepted;
     }
     if (!adoptionPrepared) return false;
     delivery.batch(() => {
-      if (request.phase === "cancel") abandonUnsentAdoptions();
-      else abandonIneligibleCarried(provenIdsOf(request));
+      if (received.phase === "cancel") abandonUnsentAdoptions();
+      else {
+        abandonCarried(
+          failDependents([], commandQueue.pending(), provenIdsOf(received)),
+        );
+      }
     });
     adoptionPrepared = false;
     commandQueue.activateAdoptedPrefix();
@@ -2053,7 +2148,9 @@ export function createEpicReplicaRuntime(
             commandId,
             dispatch: unsent ? "not-sent" : "sent-or-possibly-sent",
             baseline:
-              unsent && (proof?.kind !== "lane" || mayCarryOn(command))
+              unsent &&
+              (proof?.kind !== "lane" ||
+                (mayCarryOn(command) && !dependencyFailed.has(commandId)))
                 ? proof
                 : null,
           };
@@ -3148,6 +3245,8 @@ export function createEpicReplicaRuntime(
       writeAdoptionBaselines.clear();
       adoptedBeforeSend.clear();
       adoptedAttempts.clear();
+      issueOrder.clear();
+      dependencyFailed.clear();
       attemptedAdoptedId = null;
       releaseSettledAdoptionProofs();
       accounting.settleCommandOverlayBytes(0);

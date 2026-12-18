@@ -6646,6 +6646,7 @@ export function createOpenEpicStore(
                   command.commandId,
                   command.intent,
                   authorityEpoch,
+                  baseline.confirmedTargets,
                 ) === true
                   ? [command.commandId]
                   : [],

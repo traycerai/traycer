@@ -92,7 +92,17 @@ export interface DependentAdoptionProof {
  */
 export interface LaneAdoptionProof {
   readonly kind: "lane";
+  /**
+   * Evidence apart from the intent: the values that earlier writes of the
+   * same field on the same artifact set once they committed, while this one
+   * waited. The field may show any of them when this write goes out.
+   */
+  readonly confirmedTargets: readonly (string | number | null)[];
 }
+
+const confirmedTargetsSchema = z.array(
+  z.union([z.string(), z.number(), z.null()]),
+);
 
 export type EpicWriteAdoptionProof =
   | EpicWriteAdoptionBaseline
@@ -131,7 +141,14 @@ export function readEpicWriteAdoptionProof(
     return readEpicWriteAdoptionBaseline(value);
   }
   const kind: unknown = Reflect.get(value, "kind");
-  if (kind === "lane") return { kind: "lane" };
+  if (kind === "lane") {
+    const targets = confirmedTargetsSchema.safeParse(
+      Reflect.get(value, "confirmedTargets"),
+    );
+    return targets.success
+      ? { kind: "lane", confirmedTargets: targets.data }
+      : null;
+  }
   if (kind !== "dependent") return readEpicWriteAdoptionBaseline(value);
   const witness = readEpicWriteAdoptionBaseline(Reflect.get(value, "witness"));
   const predecessors = z

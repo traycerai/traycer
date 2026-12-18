@@ -137,11 +137,14 @@ export interface LaneWriteOutcomes {
    * A lane write carried unsent from a replaced pool session: it executes
    * under `authorityEpoch`, the authority this session bound it to, for every
    * judgement, guard and reply, never under the one it was made on, which
-   * its intent keeps. Nothing heard before is judged against it.
+   * its intent keeps. Nothing heard before is judged against it. `confirmed`
+   * is its proof's `confirmedTargets`: values its field may hold without a
+   * peer's write.
    */
   adopt(
     command: CommandRecord<EpicWriteCommandIntent>,
     authorityEpoch: string,
+    confirmed: readonly (string | number | null)[],
   ): void;
   /**
    * The authority a lane write executes under: its own, or the one this
@@ -322,8 +325,17 @@ export function createLaneWriteOutcomes(
    * artifact it was made on, as main judged that same sighting.
    */
   const ownAtReply = new Map<string, number>();
-  /** Each carried write's authority in this session, by its command. */
-  const bindings = new Map<string, string>();
+  /**
+   * Each carried write's authority in this session, and the targets earlier
+   * writes of its field committed before it was carried, by its command.
+   */
+  const bindings = new Map<
+    string,
+    {
+      readonly authorityEpoch: string;
+      readonly confirmed: readonly (string | number | null)[];
+    }
+  >();
   // The queue judges a path when it is asked, so an ending veto owes nothing.
   const moveVetoes = createMoveVetoes(environment.scheduler, null);
   const chainTimers = new Map<string, RuntimeTimer>();
@@ -438,9 +450,10 @@ export function createLaneWriteOutcomes(
   }
 
   /**
-   * Each write judged on its own anchors: the baselines up to it, and the
-   * target of every write of the chain that went out, each only for the
-   * artifact it was made on. A shown attempt of unknown outcome commits.
+   * Each write judged on its own anchors: the baselines up to it, the
+   * targets a carried write's earlier writes committed before it was carried,
+   * and the target of every write of the chain that went out, each only for
+   * the artifact it was made on. A shown attempt of unknown outcome commits.
    */
   function judgeLive(
     first: AdmittedCommand,
@@ -468,6 +481,10 @@ export function createLaneWriteOutcomes(
       if (baseline !== null) {
         anchors.push(baseline);
         witnessed.push(baseline.identity);
+      }
+      for (const confirmed of bindings.get(command.commandId)?.confirmed ??
+        []) {
+        anchors.push({ identity, value: confirmed });
       }
       if (isShownUnknown(command)) {
         echoed.push(command);
@@ -581,7 +598,8 @@ export function createLaneWriteOutcomes(
   /** The authority the write executes under; see `LaneWriteOutcomes.adopt`. */
   function authorityOf(command: AdmittedCommand): string {
     return (
-      bindings.get(command.commandId) ?? command.intent.lane.authorityEpoch
+      bindings.get(command.commandId)?.authorityEpoch ??
+      command.intent.lane.authorityEpoch
     );
   }
 
@@ -909,9 +927,9 @@ export function createLaneWriteOutcomes(
       for (const artifactId of namedBy(command)) heard.delete(artifactId);
       return true;
     },
-    adopt(command, authorityEpoch) {
+    adopt(command, authorityEpoch, confirmed) {
       if (!isAdmitted(command)) return;
-      bindings.set(command.commandId, authorityEpoch);
+      bindings.set(command.commandId, { authorityEpoch, confirmed });
       for (const artifactId of namedBy(command)) heard.delete(artifactId);
     },
     authorityOf: (command) =>

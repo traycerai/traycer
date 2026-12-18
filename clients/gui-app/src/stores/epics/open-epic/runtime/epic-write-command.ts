@@ -209,7 +209,9 @@ export function carriedLaneAdmission(
  * Whether `earlier`, a write ahead of a carried lane write in the queue, can
  * change what that write is checked against: the same field of its artifact,
  * or for a move, a move of its own artifact or of a link of its destination
- * path, or a deletion of any of them.
+ * path, or a deletion that removes any of them. A deletion removes its
+ * confirmed cascade with it. One whose cascade was never confirmed may remove
+ * anything, so it touches every lane write.
  */
 export function laneWriteTouches(
   earlier: EpicWriteCommandIntent,
@@ -224,12 +226,34 @@ export function laneWriteTouches(
     later.artifactId,
     ...(lane.destinationChain ?? []).map((link) => link.artifactId),
   ];
+  if (earlier.kind === "delete-artifact") {
+    const witness = earlier.confirmedWitness;
+    if (witness === undefined || witness === null) return true;
+    const removed = [
+      witness.artifact.id,
+      ...witness.descendants.map(({ artifact }) => artifact.id),
+    ];
+    return named.some((artifactId) => removed.includes(artifactId));
+  }
   return (
-    (earlier.kind === "delete-artifact" ||
-      (earlier.kind === "reparent-artifact" &&
-        later.kind === "reparent-artifact")) &&
+    earlier.kind === "reparent-artifact" &&
+    later.kind === "reparent-artifact" &&
     named.includes(earlier.artifactId)
   );
+}
+
+/** The value a lane write sets its field to. */
+export function laneWriteTarget(
+  intent: LaneWriteIntent,
+): string | number | null {
+  switch (intent.kind) {
+    case "rename-artifact":
+      return intent.title;
+    case "update-artifact-status":
+      return intent.status;
+    case "reparent-artifact":
+      return intent.parentId;
+  }
 }
 
 function readDeleteWriteIntent(

@@ -76,6 +76,7 @@ import type {
 import type { ArtifactRecordPort } from "./artifact-record";
 import {
   carriedLaneAdmission,
+  laneWriteTarget,
   laneWriteTouches,
   sameLaneIdentity,
   sightingShowsOwnArtifact,
@@ -111,17 +112,6 @@ function sameAnswer(a: PinAnswer, b: PinAnswer): boolean {
 }
 
 type LiveAnswer = Extract<PinAnswer, { state: "live" }>;
-
-function writeTarget(intent: LaneWriteIntent): string | number | null {
-  switch (intent.kind) {
-    case "rename-artifact":
-      return intent.title;
-    case "update-artifact-status":
-      return intent.status;
-    case "reparent-artifact":
-      return intent.parentId;
-  }
-}
 
 function answerField(
   intent: LaneWriteIntent,
@@ -200,6 +190,8 @@ interface CarriedWrite {
   readonly lane: LaneWriteAdmission;
   /** The field's value its enqueue evidence holds. */
   readonly baseline: string | number | null;
+  /** See `LaneAdoptionProof.confirmedTargets`. */
+  readonly confirmed: readonly (string | number | null)[];
 }
 
 /** The attempt of a write main last handed to the transport. */
@@ -246,12 +238,14 @@ interface LaneWriteEvidence {
   /**
    * Holds and hears the pins a write carried unsent from a replaced pool
    * session names, under `authorityEpoch`, the authority this session bound
-   * it to. `false` where its enqueue evidence is not complete.
+   * it to. `confirmed` is its proof's `confirmedTargets`. `false` where its
+   * enqueue evidence is not complete, or the queue has already settled it.
    */
   adopt(
     commandId: string,
     intent: LaneWriteIntent,
     authorityEpoch: string,
+    confirmed: readonly (string | number | null)[],
   ): boolean;
   /** Whether the carried write's evidence holds on this session's pins now. */
   carriedProof(commandId: string): CarriedProof;
@@ -560,12 +554,17 @@ export function createLaneWriteEvidence(
     ) {
       return "refuted";
     }
+    // Every known refutation counts before a missing answer can keep it
+    // pending.
     const own = liveAnswerOf(write.intent.artifactId, write.lane.identity);
-    if (own === "refuted" || own === "pending") return own;
-    if (!carriedAnchors(index).includes(answerField(write.intent, own))) {
+    if (own === "refuted") return "refuted";
+    if (
+      own !== "pending" &&
+      !carriedAnchors(index).includes(answerField(write.intent, own))
+    ) {
       return "refuted";
     }
-    let pending = false;
+    let pending = own === "pending";
     for (const link of write.lane.destinationChain ?? []) {
       const answer = liveAnswerOf(link.artifactId, link.identity);
       if (answer === "refuted") return "refuted";
@@ -594,12 +593,14 @@ export function createLaneWriteEvidence(
 
   /**
    * The field values the carried write at `index` may find its artifact at:
-   * its own enqueue baseline, and each earlier carried write's of the same
-   * field on the same artifact, with that write's target once it went out.
+   * its own enqueue baseline, the targets earlier writes of the field had
+   * committed before it was carried here, and each earlier carried write's of
+   * the same field on the same artifact, with that write's target once it
+   * went out.
    */
   function carriedAnchors(index: number): (string | number | null)[] {
     const write = carried[index];
-    const anchors = [write.baseline];
+    const anchors = [write.baseline, ...write.confirmed];
     for (const earlier of carried.slice(0, index)) {
       if (
         earlier.intent.kind !== write.intent.kind ||
@@ -616,7 +617,7 @@ export function createLaneWriteEvidence(
         carriedEnds.get(earlier.commandId) === "committed" ||
         (command?.state === "pending" && command.delivery !== "queued")
       ) {
-        anchors.push(writeTarget(earlier.intent));
+        anchors.push(laneWriteTarget(earlier.intent));
       }
     }
     return anchors;
@@ -808,7 +809,7 @@ export function createLaneWriteEvidence(
     return (
       answer.state === "live" &&
       sameLaneIdentity(answer.identity, lane.identity) &&
-      answerField(intent, answer) === writeTarget(intent)
+      answerField(intent, answer) === laneWriteTarget(intent)
     );
   }
 
@@ -909,13 +910,18 @@ export function createLaneWriteEvidence(
         },
       };
     },
-    adopt(commandId, intent, authorityEpoch) {
+    adopt(commandId, intent, authorityEpoch, confirmed) {
       const lane = carriedLaneAdmission(intent);
+      // The worker can settle a carried write as it prepares the prefix,
+      // before main hears that the prefix was taken.
+      const settled =
+        (commandsById.get(commandId)?.state ?? "pending") !== "pending";
       if (
         disposed ||
         lane === null ||
         lane.baseline === null ||
-        holds.has(commandId)
+        holds.has(commandId) ||
+        settled
       ) {
         return false;
       }
@@ -941,7 +947,13 @@ export function createLaneWriteEvidence(
       });
       carried = [
         ...carried,
-        { commandId, intent, lane, baseline: lane.baseline.value },
+        {
+          commandId,
+          intent,
+          lane,
+          baseline: lane.baseline.value,
+          confirmed,
+        },
       ];
       // The queue forgot what it heard of these artifacts as it adopted the
       // write, so their answers go again.

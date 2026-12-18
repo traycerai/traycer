@@ -366,6 +366,29 @@ describe("a peer's write", () => {
   });
 });
 
+describe("a carried write the queue abandoned as the prefix was prepared", () => {
+  it("draws nothing for it and holds no pin for it", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    const identity = { kind: "spec", createdAt: 1 } as const;
+    const intent: LaneWriteIntent = {
+      ...renameTo("new"),
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-before",
+        baseline: { identity, value: "base" },
+        identity,
+        destinationChain: null,
+      },
+    };
+    rig.overlay.followCommands([command("c1", intent, "abandoned", "settled")]);
+
+    expect(rig.overlay.adopt("c1", intent, "epoch-after", [])).toBe(false);
+
+    expect(rig.holds.acquired.size).toBe(0);
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+});
+
 describe("a command the queue refuses", () => {
   it.each<readonly [string, CommandState]>([
     ["rejected", "rejected"],

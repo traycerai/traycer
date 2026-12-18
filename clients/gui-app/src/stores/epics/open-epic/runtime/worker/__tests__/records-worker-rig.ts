@@ -30,6 +30,11 @@ export interface RecordsWorker {
   readonly settle: () => Promise<void>;
   readonly writes: unknown[];
   readonly view: () => Partial<EpicRuntimeProjection>;
+  /**
+   * Posts one call frame of the given kind and request as it is, with no
+   * type behind it, and resolves with the result frame the worker answers.
+   */
+  readonly postRawCall: (kind: string, request: unknown) => Promise<unknown>;
 }
 
 export function bootProbeWorker(): Worker {
@@ -260,6 +265,27 @@ export async function openRecordsWorkerWith(
     if (found === undefined) throw new Error(`No ${method} session`);
     return found;
   };
+  let rawCallId = 1_000_000;
+  const postRawCall = (kind: string, request: unknown): Promise<unknown> => {
+    rawCallId += 1;
+    const callId = rawCallId;
+    return new Promise((resolve) => {
+      const onMessage = (event: MessageEvent): void => {
+        const frame: unknown = event.data;
+        if (
+          typeof frame === "object" &&
+          frame !== null &&
+          Reflect.get(frame, "frame") === "result" &&
+          Reflect.get(frame, "callId") === callId
+        ) {
+          worker.removeEventListener("message", onMessage);
+          resolve(Reflect.get(frame, "result"));
+        }
+      };
+      worker.addEventListener("message", onMessage);
+      worker.postMessage({ frame: "call", callId, call: { kind, request } });
+    });
+  };
   try {
     await handle.ready;
     await settle();
@@ -277,6 +303,7 @@ export async function openRecordsWorkerWith(
       settle,
       writes,
       view: () => view,
+      postRawCall,
     };
   } catch (error) {
     handle.dispose();

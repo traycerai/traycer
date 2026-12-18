@@ -137,12 +137,14 @@ export interface LaneWriteOverlay {
   /**
    * Draws and holds a write carried unsent from a replaced pool session, from
    * the evidence it was made on, under `authorityEpoch`, the authority this
-   * session bound it to. `false` where that evidence is not complete.
+   * session bound it to. `false` where that evidence is not complete, or the
+   * queue has already settled it. See `LaneWriteEvidence.adopt`.
    */
   adopt(
     commandId: string,
     intent: LaneWriteIntent,
     authorityEpoch: string,
+    confirmed: readonly (string | number | null)[],
   ): boolean;
   /** See `LaneWriteEvidence.carriedProof`. */
   carriedProof(commandId: string): CarriedProof;
@@ -697,14 +699,14 @@ export function createLaneWriteOverlay(
         },
       };
     },
-    adopt(commandId, intent, authorityEpoch) {
+    adopt(commandId, intent, authorityEpoch, confirmed) {
       const lane = carriedLaneAdmission(intent);
       if (
         disposed ||
         lane === null ||
         lane.baseline === null ||
         held.has(commandId) ||
-        !evidence.adopt(commandId, intent, authorityEpoch)
+        !evidence.adopt(commandId, intent, authorityEpoch, confirmed)
       ) {
         return false;
       }
