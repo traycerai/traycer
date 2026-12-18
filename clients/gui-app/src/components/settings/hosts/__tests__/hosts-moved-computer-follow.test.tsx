@@ -3,7 +3,9 @@
 // Personal and team → Local move, at the move and on a fresh load. A window
 // still on the team the computer left (a pick saved before the follow) shows
 // that team's own page: nothing on it reads the computer as removed from the
-// account or leads back to it. Through the real Settings shell
+// account or leads back to it. A lost move that never committed sends Settings
+// back: the progress dialog reads the computer still where it was, closes, and
+// the pick and Hosts page follow it there. Through the real Settings shell
 // (`SettingsModalContent`, which holds the computer that serves the app as
 // the page's host), with the REAL scope hooks, pick store, open intent and
 // the window's saved record. The host lists' inputs and host clients are
@@ -82,10 +84,19 @@ vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => ({
 
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ReactNode } from "react";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { CONFIGURATION_HOSTS_HIDDEN_NOTICE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
+import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
@@ -118,7 +129,11 @@ import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
-import type { MoveDestination } from "@/stores/settings/one-plan-move-store";
+import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
+import {
+  useOnePlanMoveStore,
+  type MoveDestination,
+} from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -150,6 +165,7 @@ const ON_TEAM_T: MacPlace = {
   label: "Team T",
 };
 let macPlace: MacPlace = ON_TEAM_T;
+
 /**
  * Set while the Mac restarts for the move: its own reads (its status and its
  * binding) answer once it is back; the cloud's host lists answer meanwhile.
@@ -176,6 +192,7 @@ afterEach(() => {
   setSystemTabModalApi(null);
   resetSettingsOpenIntentForTests();
   useHostsPageStore.getState().reset();
+  useMoveProgressDialogStore.getState().closeDialog();
   restoreListLayout?.();
   restoreListLayout = null;
   resetAwayFixture();
@@ -200,7 +217,7 @@ function teamRow(environmentId: string, label: string) {
 }
 
 /** The Mac's `environment.status`: its own settings when Local. */
-function macStatus() {
+function macStatus(sharingGeneration: number | null) {
   const planes = macPlace.kind === "local" ? "local" : "moved";
   return environmentStatusFixture({
     principal:
@@ -210,6 +227,8 @@ function macStatus() {
     planes: { records: planes, broker: planes, room: planes },
     consent: planes === "moved" ? { acceptedAt: 1, planHash: "plan-1" } : null,
     setup: null,
+    sharingGeneration,
+    moveDestination: null,
   });
 }
 
@@ -238,7 +257,7 @@ const MAC_PLACE_READS = [
  * The account's computers (the Mac, which serves the app, and D) and its
  * configurations: Team T runs the Mac, Team U and Personal run D.
  */
-function mountShell(): {
+function mountShell(sharingGeneration?: number): {
   readonly refresh: () => Promise<void>;
   readonly freshCache: () => void;
   readonly tree: () => ReactNode;
@@ -257,6 +276,8 @@ function mountShell(): {
         "environment.setup.retry",
       ].map((method) => [method, { major: 1, minor: 3 }]),
     ),
+    // The progress dialog needs the sharing generation added in 1.4.
+    "environment.status": { major: 1, minor: 4 },
     "environment.host.read": { major: 1, minor: 1 },
   });
   setAccountComputers({ awayListed: false, awayConnectivity: "connectable" });
@@ -284,7 +305,7 @@ function mountShell(): {
     ...personalStatusHandler("moved"),
     "environment.status": async () => {
       await macRestart?.promise;
-      return macStatus();
+      return macStatus(sharingGeneration ?? null);
     },
     "environment.host.read": async () => {
       await macRestart?.promise;
@@ -334,6 +355,7 @@ function mountShell(): {
           <TooltipProvider>
             <SettingsEnvironmentPickPersistLifecycleBridge />
             <SettingsModalContent section="host" />
+            <MoveProgressDialog />
           </TooltipProvider>
         </RunnerHostProvider>
       </harness.Wrapper>
@@ -450,6 +472,14 @@ describe("Settings after the window's computer moved out of a team", () => {
       await refresh();
       // Before Settings follows, Team T is still picked and lists nothing.
       await showsTeamEmpty("before the follow");
+      // A stale status must not send the person to Personal, even briefly.
+      const picks: (EnvironmentPick | null)[] = [];
+      onTestFinished(
+        useSettingsEnvironmentPickStore.subscribe((next, previous) => {
+          if (next.pick !== previous.pick) picks.push(next.pick);
+        }),
+      );
+      // See “$name with execute's answer lost” in one-plan-move-dialog-e2e-and-errors.test.tsx for the dialog calling this helper.
       act(() => {
         followMovedComputer({
           hostId: WINDOW_HOST_ID,
@@ -458,6 +488,9 @@ describe("Settings after the window's computer moved out of a team", () => {
           targetEnvironmentId: spec.targetEnvironmentId,
         });
       });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        spec.pick,
+      );
       // The Mac is back.
       await act(async () => {
         macRestart?.resolve();
@@ -468,6 +501,8 @@ describe("Settings after the window's computer moved out of a team", () => {
         spec.pick,
       );
       await showsMac("after the move");
+      if (spec.destination.kind === "local")
+        expect(picks).not.toContainEqual({ kind: "personal" });
       expectNoDeadEnd();
 
       reload(tree, freshCache);
@@ -480,6 +515,109 @@ describe("Settings after the window's computer moved out of a team", () => {
       expectNoDeadEnd();
     },
   );
+
+  it("holds Local until a fresh answer even if the computer still reports the same team", async () => {
+    const { tree, refresh } = mountShell();
+    saveTeamPick();
+    render(tree());
+    await showsMac("on Team T");
+    macRestart = deferred();
+    members.set(TEAM_ID, []);
+    await refresh();
+    await showsTeamEmpty("before the follow");
+
+    act(() => {
+      followMovedComputer({
+        hostId: WINDOW_HOST_ID,
+        hostName: MAC_NAME,
+        destination: { kind: "local" },
+        targetEnvironmentId: null,
+      });
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+    });
+
+    // No progress dialog is holding the pick. The old answer becomes
+    // authoritative again once the computer actually answers it again.
+    await act(async () => {
+      macRestart?.resolve();
+      await macRestart?.promise;
+    });
+    await waitFor(() => {
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "personal",
+      });
+    });
+  });
+
+  it("team → team with execute's answer lost, never committed: the progress dialog closes and Settings follows the computer back to its team", async () => {
+    const generation = 5;
+    const { tree } = mountShell(generation);
+    // Team U, where the move was going, runs no computer yet.
+    members.set(OTHER_TEAM_ID, []);
+    saveTeamPick();
+    // The relay drops the move's request, so the Mac's own reads wait until
+    // it answers again: its Overview cannot follow it anywhere meanwhile.
+    macRestart = deferred();
+    render(tree());
+    await showsMac("on Team T");
+
+    // The lost answer's half (the e2e case above names it): Settings follows
+    // to the destination and the progress dialog opens on the commit's
+    // generation. The move never reached the Mac, which stays on Team T.
+    act(() => {
+      followMovedComputer({
+        hostId: WINDOW_HOST_ID,
+        hostName: MAC_NAME,
+        destination: { kind: "team", teamId: `owner-${OTHER_TEAM_ID}` },
+        targetEnvironmentId: OTHER_TEAM_ID,
+      });
+      useMoveProgressDialogStore.getState().openDialog({
+        hostId: WINDOW_HOST_ID,
+        hostName: MAC_NAME,
+        planId: "plan-lost",
+        movedCount: 1,
+        commitGeneration: generation + 1,
+        commitKnown: false,
+        sourceEnvironmentId: TEAM_ID,
+        keptLocal: false,
+        destinationLabel: "Team U",
+        destinationKind: "team",
+      });
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: OTHER_TEAM_ID,
+    });
+
+    expect(useMoveProgressDialogStore.getState().target).not.toBeNull();
+    // Left here, the person would stay on Team U's page, which does not list
+    // the Mac, for a move that did not happen.
+    await screen.findByText(/in Team U · no hosts yet/);
+    expectNoDeadEnd();
+
+    // The Mac answers: at rest on Team T, below the commit's generation, with
+    // no move under way or awaiting its verdict.
+    await act(async () => {
+      macRestart?.resolve();
+      await macRestart?.promise;
+    });
+    await waitFor(() => {
+      expect(
+        useMoveProgressDialogStore.getState().target,
+        "the dialog closes",
+      ).toBeNull();
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+    await showsMac("back on Team T");
+    // Another attempt starts with the person's next review, never this plan.
+    expect(useOnePlanMoveStore.getState().request).toBeNull();
+    expectNoDeadEnd();
+    expect(screen.queryByTestId("host-scope-empty")).toBeNull();
+  });
 
   it("a window still on the team the computer left shows that team's empty page, with nothing leading back to it", async () => {
     const { tree } = mountShell();

@@ -258,7 +258,16 @@ export type OnePlanMoveOutcome =
       readonly kind: "completed";
       readonly profileResults: readonly EnvironmentMoveProfileResult[];
     }
-  | { readonly kind: "lost"; readonly commitGeneration: number }
+  | {
+      readonly kind: "lost";
+      readonly commitGeneration: number;
+      /**
+       * The host answered that the cloud committed the move (a committed
+       * conflict reason); false when execute's answer itself was lost, and
+       * the move may never have committed.
+       */
+      readonly commitKnown: boolean;
+    }
   | { readonly kind: "stale" }
   | { readonly kind: "placed" }
   | {
@@ -394,6 +403,7 @@ async function executeOnHost(
               kind: "lost",
               commitGeneration:
                 answer.newSharingGeneration ?? plan.sharingGeneration + 1,
+              commitKnown: true,
             }
           : { kind: "conflict" };
     }
@@ -402,7 +412,11 @@ async function executeOnHost(
       error instanceof HostRpcError &&
       isUnknownOutcomeTransportFailure(error)
     )
-      return { kind: "lost", commitGeneration: plan.sharingGeneration + 1 };
+      return {
+        kind: "lost",
+        commitGeneration: plan.sharingGeneration + 1,
+        commitKnown: false,
+      };
     throw error;
   }
 }

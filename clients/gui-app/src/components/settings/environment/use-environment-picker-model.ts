@@ -1,5 +1,13 @@
-import { useEffect } from "react";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import { useEffect, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV14,
+} from "@traycer/protocol/host/environment-schemas";
+import type { HostRpcRegistry } from "@/lib/host";
+import { queryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
+import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import {
   isStaleLocalPick,
   movedLocalPickHostId,
@@ -38,6 +46,45 @@ export interface EnvironmentPickerStatusModel {
 }
 
 /**
+ * A move to Local invalidates the old placement before Settings follows the
+ * computer. That cached answer cannot turn its new Local pick into Personal.
+ * Watch just this entry: even an identical answer can clear invalidation,
+ * and the picker may still be rendering the previous answer when it does.
+ */
+function useHoldLocalPick(
+  pick: EnvironmentPick | null,
+  statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>,
+): boolean {
+  const hostId = pick?.kind === "local" ? pick.hostId : null;
+  const pending = useMoveProgressDialogStore(
+    ({ target }) =>
+      target?.hostId === hostId && target.destinationKind === "local",
+  );
+  const client = useQueryClient();
+  const key =
+    hostId === null
+      ? null
+      : queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+          hostId,
+          "environment.status",
+          {},
+        );
+  const subscribe = useQueryEntrySubscribe(key);
+  const waiting = useSyncExternalStore(subscribe, () => {
+    if (key === null || hostId === null) return false;
+    const state = client.getQueryState<EnvironmentStatusResponseV14>(key);
+    if (state === undefined) return false;
+    return (
+      state.isInvalidated ||
+      state.status !== "success" ||
+      state.data !== statuses.get(hostId) ||
+      state.data?.moveDestination?.kind === "local"
+    );
+  });
+  return pending || waiting;
+}
+
+/**
  * The environment status model from each computer's `environment.status`
  * (`isEnvironmentComputer`). Keeps the window's default pick current and turns
  * a Local pick whose computer has answered with no Local row into Personal: the
@@ -71,12 +118,15 @@ export function useEnvironmentPickerModel(
   );
   const statuses = model.statuses;
   const shown = pick ?? shownDefault;
+  const holdLocal = useHoldLocalPick(pick, statuses);
   const moved =
+    !holdLocal &&
     shown?.kind === "local" &&
     movedLocalPickHostId(shown, model.picker, statuses) !== null
       ? shown
       : null;
   const staleHostId =
+    !holdLocal &&
     pick?.kind === "local" &&
     moved === null &&
     isStaleLocalPick(pick, model.picker, statuses)

@@ -14,6 +14,18 @@ export interface MoveProgressDialogTarget extends MoveSheetTarget {
    * has taken the move once its status reads at least this.
    */
   readonly commitGeneration?: number;
+  /**
+   * A lost move the host answered the cloud committed (a committed conflict
+   * reason): it is never read as never committed, whatever the computer reads.
+   */
+  readonly commitKnown?: boolean;
+  /**
+   * A lost move's source environment: should the move turn out never to have
+   * committed, Settings follows a team's computer back to it.
+   */
+  readonly sourceEnvironmentId?: string | null;
+  /** This lost move to Local recorded Keep local; it is taken back should the move never have committed. */
+  readonly keptLocal?: boolean;
   /** Destination kind for detecting completion (defaults to `"personal"`). */
   readonly destinationKind?: "local" | "personal" | "team";
 }

@@ -412,6 +412,35 @@ function finishCompletedMove(input: {
   followMovedComputer(input);
 }
 
+/**
+ * What a lost move's progress dialog takes back should the move never have
+ * committed: where the computer started, and the Keep local this move to
+ * Local records (none when the person had already answered it). Nothing,
+ * whatever the computer reads, once the host answered that the cloud
+ * committed it (`commitKnown`).
+ */
+function lostMoveUndo(
+  input: {
+    readonly hostId: string;
+    readonly destination: MoveDestination;
+    readonly reading: OnePlanMoveReading;
+  },
+  commitKnown: boolean,
+): {
+  readonly commitKnown: boolean;
+  readonly sourceEnvironmentId: string | null;
+  readonly keptLocal: boolean;
+} {
+  return {
+    commitKnown,
+    sourceEnvironmentId:
+      input.reading.target.sourceSnapshot?.environmentId ?? null,
+    keptLocal:
+      input.destination.kind === "local" &&
+      !useOnePlanMoveStore.getState().keptLocalHostIds.has(input.hostId),
+  };
+}
+
 function settlePersonalLeaveCompletion(input: {
   readonly hostId: string;
   readonly rows: readonly EnvironmentMovePersonalProfile[];
@@ -511,7 +540,7 @@ function handleConfirmOutcome(input: {
       if (!input.openingCurrent) return;
       input.setConfirmError(SETTINGS_REFUSED_MESSAGE);
       return;
-    case "lost":
+    case "lost": {
       if (input.isPersonalToLocal) {
         input.leaveAccounts.committed();
         useStopNotesStore.getState().add({
@@ -522,7 +551,9 @@ function handleConfirmOutcome(input: {
       }
       // A move that restarts its host loses execute's answer, and is
       // committed all the same: the review closes and Settings follows the
-      // computer, as for a completed move.
+      // computer, as for a completed move. Should the progress dialog find it
+      // never committed, it undoes both.
+      const undo = lostMoveUndo(input, outcome.commitKnown);
       finishCompletedMove({
         hostId: input.hostId,
         hostName: input.hostName,
@@ -539,10 +570,12 @@ function handleConfirmOutcome(input: {
         planId: input.reading.plan.planId,
         movedCount: plannedMoveCount(input.reading.plan),
         commitGeneration: outcome.commitGeneration,
+        ...undo,
         destinationLabel: input.destinationName,
         destinationKind: input.destination.kind,
       });
       return;
+    }
     case "completed":
       if (input.isPersonalToLocal) {
         settlePersonalLeaveCompletion({

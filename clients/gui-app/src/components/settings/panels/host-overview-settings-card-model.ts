@@ -60,8 +60,9 @@ export function moveStoppedText(reason: string, left: number): string {
 
 /**
  * Where a move that is still owing steps is taking the computer, as the
- * computer's status names it (`moveDestination`, set only while an owed
- * one-plan move runs): Personal, or a team's name. A move to Local, an empty
+ * computer's status names it (`moveDestination`, set while a one-plan move
+ * asked has no verdict yet or a committed one still owes steps): Personal, or
+ * a team's name. A move to Local, an empty
  * team name, and a status that names none (an older computer's) have no
  * destination to name.
  */

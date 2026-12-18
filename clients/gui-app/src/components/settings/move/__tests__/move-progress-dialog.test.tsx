@@ -51,6 +51,8 @@ import {
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 const HOST_ID = "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60";
 const ENVIRONMENT_ID = "env-personal";
@@ -514,6 +516,9 @@ function openOnePlan(input: {
   readonly destinationLabel: string;
   readonly destinationKind: "local" | "personal" | "team";
   readonly commitGeneration?: number;
+  readonly commitKnown?: boolean;
+  readonly sourceEnvironmentId?: string | null;
+  readonly keptLocal?: boolean;
 }): void {
   act(() => {
     useMoveProgressDialogStore
@@ -634,6 +639,11 @@ afterEach(() => {
   fixtureMock.binding = null;
   clearHostDoorState(HOST_ID);
   useAuthStore.getState().setSignedOut();
+  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useOnePlanMoveStore.setState({
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
 });
 
 describe("<MoveProgressDialog />", () => {
@@ -1869,6 +1879,161 @@ describe("<MoveProgressDialog />", () => {
     expect(saveMock.saveBlobToDisk).not.toHaveBeenCalled();
   });
 
+  describe("a lost move that never committed", () => {
+    /** The computer at rest where the move left it, one generation below the commit's. */
+    function atRest(
+      principal: EnvironmentStatusResponseV14["principal"],
+      sharingGeneration: number | null,
+    ): EnvironmentStatusResponseV14 {
+      return environmentStatusFixture({
+        principal,
+        setup: { stage: "done", state: "done" },
+        sharingGeneration,
+        moveDestination: null,
+      });
+    }
+
+    it("closes, and Settings follows a team's computer back to the team it started from", async () => {
+      mount(atRest({ kind: "team", teamName: "Alpha" }, 4));
+      openOnePlan({
+        planId: "plan-never-committed",
+        movedCount: 2,
+        destinationLabel: "Personal",
+        destinationKind: "personal",
+        commitGeneration: 5,
+        sourceEnvironmentId: "env-team-alpha",
+        keptLocal: false,
+      });
+      await settle();
+
+      expect(dialogIsGone()).toBe(true);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team-alpha",
+      });
+    });
+
+    it("takes back the Keep local this move to Local recorded, and follows a Personal computer back to Personal", async () => {
+      mount(atRest({ kind: "personal" }, 4));
+      act(() => {
+        useOnePlanMoveStore.getState().keepLocal(HOST_ID);
+      });
+      openOnePlan({
+        planId: "plan-never-committed-local",
+        movedCount: 2,
+        destinationLabel: "Local",
+        destinationKind: "local",
+        commitGeneration: 5,
+        sourceEnvironmentId: ENVIRONMENT_ID,
+        keptLocal: true,
+      });
+      await settle();
+
+      expect(dialogIsGone()).toBe(true);
+      expect(useOnePlanMoveStore.getState().keptLocalHostIds.has(HOST_ID)).toBe(
+        false,
+      );
+      expect(useOnePlanMoveStore.getState().keptLocalByAccount).toEqual({});
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "personal",
+      });
+    });
+
+    it("keeps a Keep local the person had answered before the move", async () => {
+      mount(atRest({ kind: "personal" }, 4));
+      act(() => {
+        useOnePlanMoveStore.getState().keepLocal(HOST_ID);
+      });
+      openOnePlan({
+        planId: "plan-never-committed-kept",
+        movedCount: 2,
+        destinationLabel: "Local",
+        destinationKind: "local",
+        commitGeneration: 5,
+        sourceEnvironmentId: ENVIRONMENT_ID,
+        keptLocal: false,
+      });
+      await settle();
+
+      expect(dialogIsGone()).toBe(true);
+      expect(useOnePlanMoveStore.getState().keptLocalHostIds.has(HOST_ID)).toBe(
+        true,
+      );
+    });
+
+    it("stays on Moving while the host reads a move with no verdict yet, and is done when the commit lands late", async () => {
+      const harness = mount(
+        environmentStatusFixture({
+          principal: { kind: "team", teamName: "Alpha" },
+          setup: { stage: "moving_settings", state: "running" },
+          sharingGeneration: 4,
+          moveDestination: { kind: "personal" },
+        }),
+      );
+      openOnePlan({
+        planId: "plan-landing",
+        movedCount: 0,
+        destinationLabel: "Personal",
+        destinationKind: "personal",
+        commitGeneration: 5,
+        sourceEnvironmentId: "env-team-alpha",
+        keptLocal: false,
+      });
+      await settle();
+      expect(screen.getByText("Moving Old laptop to Personal")).toBeTruthy();
+
+      // Into a team the host names no destination: moving_settings says it.
+      harness.feed.answer = environmentStatusFixture({
+        principal: { kind: "team", teamName: "Alpha" },
+        setup: { stage: "moving_settings", state: "running" },
+        sharingGeneration: 4,
+        moveDestination: null,
+      });
+      await deliverNextStatusRead();
+      expect(screen.getByText("Moving Old laptop to Personal")).toBeTruthy();
+
+      harness.feed.answer = atRest({ kind: "personal" }, 5);
+      await deliverNextStatusRead();
+      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    });
+
+    it("never reads a move the host said the cloud committed as never committed", async () => {
+      mount(atRest({ kind: "team", teamName: "Alpha" }, 4));
+      openOnePlan({
+        planId: "plan-owed",
+        movedCount: 2,
+        destinationLabel: "Personal",
+        destinationKind: "personal",
+        commitGeneration: 5,
+        commitKnown: true,
+        sourceEnvironmentId: "env-team-alpha",
+        keptLocal: false,
+      });
+      await settle();
+
+      expect(dialogIsGone()).toBe(false);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    });
+
+    it("concludes nothing from a null generation", async () => {
+      mount(atRest({ kind: "team", teamName: "Alpha" }, null));
+      openOnePlan({
+        planId: "plan-no-generation",
+        movedCount: 2,
+        destinationLabel: "Personal",
+        destinationKind: "personal",
+        commitGeneration: 5,
+        sourceEnvironmentId: "env-team-alpha",
+        keptLocal: false,
+      });
+      await settle();
+
+      expect(dialogIsGone()).toBe(false);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    });
+  });
+
   describe("a committed move is done once the computer reads the commit's sharing generation", () => {
     function teamAt(
       teamName: string,
@@ -1881,9 +2046,22 @@ describe("<MoveProgressDialog />", () => {
       });
     }
 
+    /**
+     * The computer before it reads the commit's generation, as the host
+     * answers a move that may still land: moving, from the commit's ask until
+     * a status answer says where the computer is.
+     */
+    function teamLanding(teamName: string): EnvironmentStatusResponseV14 {
+      return environmentStatusFixture({
+        principal: { kind: "team", teamName },
+        setup: { stage: "moving_settings", state: "running" },
+        sharingGeneration: 4,
+      });
+    }
+
     it("waits for the generation on a team → team move to a team of the same name, then is done", async () => {
       // The old team and the new one are both named Acme: the name cannot tell.
-      const harness = mount(teamAt("Acme", 4));
+      const harness = mount(teamLanding("Acme"));
       openOnePlan({
         planId: "plan-team-to-team",
         movedCount: 2,
@@ -1896,12 +2074,12 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.getByText("Moving Old laptop to Acme")).toBeTruthy();
 
       harness.feed.answer = teamAt("Acme", 5);
-      await deliverSteadyStatusRead();
+      await deliverNextStatusRead();
       expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
     });
 
     it("is done on the generation whatever the destination's label reads", async () => {
-      const harness = mount(teamAt("Acme", 4));
+      const harness = mount(teamLanding("Acme"));
       openOnePlan({
         planId: "plan-renamed",
         movedCount: 2,
@@ -1912,7 +2090,7 @@ describe("<MoveProgressDialog />", () => {
       await settle();
 
       harness.feed.answer = teamAt("Acme (renamed)", 6);
-      await deliverSteadyStatusRead();
+      await deliverNextStatusRead();
       expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
     });
 
@@ -1928,8 +2106,9 @@ describe("<MoveProgressDialog />", () => {
       const harness = mount(
         environmentStatusFixture({
           principal: { kind: "team", teamName: "Acme" },
-          setup: { stage: "applying", state: "running" },
+          setup: { stage: "moving_settings", state: "running" },
           sharingGeneration: 4,
+          moveDestination: { kind: "local" },
         }),
       );
       openOnePlan({
@@ -1943,7 +2122,7 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
 
       harness.feed.answer = localAt(null);
-      await deliverSteadyStatusRead();
+      await deliverNextStatusRead();
       expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
     });
 

@@ -1829,6 +1829,12 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       movedCount: ANY_COUNT,
       // The answer was lost, so the commit's generation is the plan's plus one.
       commitGeneration: (harness.plansServed[0]?.sharingGeneration ?? 0) + 1,
+      // What the dialog takes back should the move never have committed: a
+      // Local computer started from no environment, and a move to a team
+      // records no Keep local.
+      commitKnown: false,
+      sourceEnvironmentId: null,
+      keptLocal: false,
     });
   });
 
@@ -2055,6 +2061,13 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       expect(useMoveProgressDialogStore.getState().target?.planId).toBe(
         harness.plansServed.at(-1)?.planId,
       );
+      // Should the move turn out never to have committed, the progress dialog
+      // takes both back: the team it started from, and this move's Keep local.
+      expect(useMoveProgressDialogStore.getState().target).toMatchObject({
+        commitKnown: false,
+        sourceEnvironmentId: TEST_TEAM_A_ENV_ID,
+        keptLocal: spec.to.kind === "local",
+      });
     },
   );
 
@@ -2076,6 +2089,10 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           movedCount: ANY_COUNT,
           commitGeneration:
             (harness.plansServed[0]?.sharingGeneration ?? 0) + 1,
+          // The host said the cloud committed it: never read as uncommitted.
+          commitKnown: true,
+          sourceEnvironmentId: null,
+          keptLocal: false,
         });
         await waitFor(() =>
           expect(harness.environmentListReads()).toBeGreaterThan(

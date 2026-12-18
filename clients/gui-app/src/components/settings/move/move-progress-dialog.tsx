@@ -50,6 +50,7 @@ import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useAnsweredSinceMount } from "@/components/settings/move/answered-this-opening";
+import { followUnmovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { DONE_CLOSE_DELAY_MS } from "@/components/settings/move/done-close-delay";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -57,6 +58,7 @@ import {
   useMoveProgressDialogStore,
   type MoveProgressDialogTarget,
 } from "@/stores/settings/move-progress-dialog-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 
 const MOVE_DONE_REREAD_MS = 500;
 /** No re-read starts later than this after the finish, so none at or after the close. */
@@ -125,6 +127,7 @@ function MoveProgressDialogBody(props: {
       target.commitGeneration ?? null,
     );
   const moved = useFinishSeen(onDestination && moveSettled(state, data));
+  useFollowUnmovedComputer({ target, data, moved, onDestination, onClose });
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -280,6 +283,62 @@ function computerOnDestination(
     data.sharingGeneration !== null &&
     data.sharingGeneration >= commitGeneration;
   return reached && data.principal?.kind === destinationKind;
+}
+
+/**
+ * Whether a lost move's status, answered since its answer was lost, says the
+ * move never committed: the computer reads a generation below the one the
+ * commit produces, and its host runs no move and waits on no verdict (a move
+ * asked whose commit has no verdict reads `moving_settings`, as one that
+ * still owes steps does). A null generation says nothing. Never for a move
+ * opened without its commit.
+ */
+function neverCommitted(
+  data: EnvironmentStatusResponseV14,
+  commitGeneration: number | null,
+): boolean {
+  if (commitGeneration === null) return false;
+  if (data.moveDestination !== null || data.setup?.stage === "moving_settings")
+    return false;
+  return (
+    data.sharingGeneration !== null && data.sharingGeneration < commitGeneration
+  );
+}
+
+/**
+ * A lost move that never committed has nothing to show: the dialog closes,
+ * the Keep local the move recorded is taken back, and Settings follows the
+ * computer back to where that status puts it. Once per opening, and never for
+ * a move the host answered the cloud committed.
+ */
+function useFollowUnmovedComputer(input: {
+  readonly target: MoveProgressDialogTarget;
+  readonly data: EnvironmentStatusResponseV14 | null;
+  readonly moved: boolean;
+  readonly onDestination: boolean;
+  readonly onClose: () => void;
+}): void {
+  const { target, data, onClose } = input;
+  const unmoved =
+    data !== null &&
+    target.commitKnown !== true &&
+    !input.moved &&
+    !input.onDestination &&
+    neverCommitted(data, target.commitGeneration ?? null);
+  const followed = useRef(false);
+  useEffect(() => {
+    if (!unmoved || followed.current) return;
+    followed.current = true;
+    if (target.keptLocal === true)
+      useOnePlanMoveStore.getState().undoKeepLocal(target.hostId);
+    onClose();
+    followUnmovedComputer({
+      hostId: target.hostId,
+      hostName: target.hostName,
+      status: data,
+      sourceEnvironmentId: target.sourceEnvironmentId ?? null,
+    });
+  }, [unmoved, data, target, onClose]);
 }
 
 /** Where the status says the computer runs, for a move opened without its commit. */

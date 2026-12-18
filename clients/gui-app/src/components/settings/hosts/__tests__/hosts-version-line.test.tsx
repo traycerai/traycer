@@ -16,6 +16,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { HostAutoUpdateRow } from "@/components/settings/host-scope/host-registry-updates";
 import {
   buildHostsPageRows,
+  isUpdateAsked,
   type HostListRowItem,
 } from "@/components/settings/hosts/hosts-page-model";
 import {
@@ -262,6 +263,17 @@ describe("a host's version line on the Hosts page", () => {
       const row = rowFor("host-1", state);
       expect(row.versionFacts?.updateAsked).toBe(asked);
       expect(row.isQueuedForUpdate).toBe(asked);
+    },
+  );
+
+  it.each([
+    ["a v-prefixed asked version is the latest", "v2.0.1", true],
+    ["a blank asked version asks nothing", "  ", false],
+  ])(
+    "the rule reads the versions as the record holds them, its current version unknown: %s",
+    (_name, desired, asked) => {
+      expect(isUpdateAsked(null, desired, LATEST)).toBe(asked);
+      expect(isUpdateAsked("", desired, `v${LATEST}`)).toBe(asked);
     },
   );
 });

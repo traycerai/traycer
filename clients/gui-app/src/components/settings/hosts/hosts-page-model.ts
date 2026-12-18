@@ -195,14 +195,19 @@ export const SEARCH_FIELD_VISIBLE_ROW_THRESHOLD = 8;
 /**
  * An update was asked that the host does not run yet: its desired version is
  * newer than the one it runs, or, its version unknown, the latest. The one
- * rule for the row's pending tag and the Update N hosts count.
+ * rule for the row's pending tag and the Update N hosts count, which pass the
+ * versions as the record holds them: it normalizes them itself, so a `v`
+ * prefix or a blank reads the same for both.
  */
-function isUpdateAsked(
-  currentNorm: string | null,
-  desiredNorm: string | null,
-  latestNorm: string | null,
+export function isUpdateAsked(
+  currentVersion: string | null,
+  desiredVersion: string | null,
+  latestVersion: string | null,
 ): boolean {
+  const desiredNorm = normalizeSemver(desiredVersion);
   if (desiredNorm === null) return false;
+  const currentNorm = normalizeSemver(currentVersion);
+  const latestNorm = normalizeSemver(latestVersion);
   if (currentNorm === null) return desiredNorm === latestNorm;
   return (compareSemver(currentNorm, desiredNorm) ?? 0) < 0;
 }
@@ -232,8 +237,11 @@ export function computeHostUpdateEligibility(input: {
   }
   const latestNorm = normalizeSemver(input.latestAvailableVersion);
   const currentNorm = normalizeSemver(input.currentVersion);
-  const desiredNorm = normalizeSemver(input.desiredVersion);
-  const isQueuedForUpdate = isUpdateAsked(currentNorm, desiredNorm, latestNorm);
+  const isQueuedForUpdate = isUpdateAsked(
+    input.currentVersion,
+    input.desiredVersion,
+    input.latestAvailableVersion,
+  );
 
   // Offline computers and offline/excluded sandboxes are not offered in Update N hosts;
   // suspended sandboxes ARE eligible (policy updates queue for resume).
