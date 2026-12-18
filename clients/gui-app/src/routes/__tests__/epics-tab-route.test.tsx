@@ -125,6 +125,9 @@ vi.mock("@/components/settings/move/environment-sheets-host", () => ({
 vi.mock("@/components/layout/bridges/tray-open-epic-bridge", () => ({
   TrayOpenEpicBridge: () => null,
 }));
+vi.mock("@/components/layout/bridges/pinned-tab-close-bridge", () => ({
+  PinnedTabCloseBridge: () => null,
+}));
 
 // Always mounted by RootComponent, and it reads the QueryClient to report a
 // lifecycle mode change. This harness supplies only a router queryClient (no

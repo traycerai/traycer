@@ -25,14 +25,12 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { ChevronRight } from "lucide-react";
-import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import type {
   ListPinnedTasksResponse,
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import { useOpenIntroDrafts } from "@/components/task-bots/intro-drafts";
@@ -46,13 +44,8 @@ import {
   useEpicListPinnedPeerId,
 } from "@/hooks/epic/use-epic-list-pinned-query";
 import { useEpicReorderPinned } from "@/hooks/epic/use-epic-reorder-pinned-mutation";
-import {
-  epicPinDispatchAdmitted,
-  useEpicSetPinned,
-  usePendingSetPinnedChanges,
-} from "@/hooks/epic/use-epic-set-pinned-mutation";
+import { usePendingSetPinnedChanges } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { useOrganizationTasks } from "@/hooks/organization/organization-context";
-import { useHostClient } from "@/lib/host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
 import {
@@ -60,6 +53,11 @@ import {
   SortablePinnedTaskRow,
   type ClosedPinnedUnpinInput,
 } from "./pinned-task-row";
+import {
+  listTaskIdOf,
+  pinnedRowHostId,
+  useUnpinPinnedTask,
+} from "./pinned-task-unpin";
 import { TaskListHeader } from "./task-list-header";
 import { TaskListSectionHeading } from "./task-list-section-heading";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
@@ -208,7 +206,7 @@ export function TaskList(props: {
   const pinnedQuery = useEpicListPinned();
   const pinnedPeerId = useEpicListPinnedPeerId();
   const reorderPinned = useEpicReorderPinned();
-  const onUnpinClosedRow = useUnpinClosedPinnedRow();
+  const onUnpinClosedRow = useUnpinPinnedTask();
   const pendingPinChanges = usePendingSetPinnedChanges();
   const pinnedData = pinnedQuery.data;
   const pinnedKnown = pinnedData !== undefined;
@@ -782,67 +780,6 @@ function drawnPinnedSection(
     entries: visible,
     hiddenOpenRows,
   };
-}
-
-function listTaskIdOf(task: ListTaskLight): string {
-  return task.epic?.light?.id ?? task.phase?.light?.id ?? "";
-}
-
-function pinnedRowHostId(
-  isLocal: boolean,
-  pinnedPeerId: string | null,
-): string | null {
-  return isLocal || readProcessHostRpcTierPlan().pool !== null
-    ? pinnedPeerId
-    : null;
-}
-
-/**
- * Unpins a closed pinned row from the mounted `TaskList` so the mutation
- * observer stays subscribed after the row (and on the last pin, the entire
- * Pinned block) unmounts on the click, letting the confirmation toast and Undo
- * action fire when the write succeeds.
- */
-function useUnpinClosedPinnedRow(): (input: ClosedPinnedUnpinInput) => void {
-  const hostClient = useHostClient();
-  const { mutate: setEpicPinned } = useEpicSetPinned();
-  return useCallback(
-    (input) => {
-      const variables = {
-        epicId: input.epicId,
-        pinned: false,
-        isLocalHome: input.isLocalHome,
-        hostId: input.dispatchHostId,
-      };
-      if (!epicPinDispatchAdmitted(variables, hostClient.getActiveHostId())) {
-        return;
-      }
-      setEpicPinned(variables, {
-        onSuccess: () => {
-          toast.success(`Unpinned “${input.title}”`, {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                const undo = {
-                  epicId: input.epicId,
-                  pinned: true,
-                  isLocalHome: input.isLocalHome,
-                  hostId: input.dispatchHostId,
-                };
-                if (
-                  !epicPinDispatchAdmitted(undo, hostClient.getActiveHostId())
-                ) {
-                  return;
-                }
-                setEpicPinned(undo);
-              },
-            },
-          });
-        },
-      });
-    },
-    [hostClient, setEpicPinned],
-  );
 }
 
 /**

@@ -38,6 +38,7 @@ import { LocalStoreRepairDialogHost } from "@/components/local-store/local-store
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { StartupKeysBridge } from "@/components/layout/bridges/startup-keys-bridge";
 import { TrayOpenEpicBridge } from "@/components/layout/bridges/tray-open-epic-bridge";
+import { PinnedTabCloseBridge } from "@/components/layout/bridges/pinned-tab-close-bridge";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
 import { ProviderProfileAddFlowHost } from "@/components/providers/provider-profile-add-flow-host";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
@@ -186,6 +187,7 @@ export function RootComponent() {
             <SoundtrackSignalsBridge />
             <SoundtrackWarmupBridge />
             <TrayOpenEpicBridge />
+            <PinnedTabCloseBridge />
             <NotificationFocusBridge />
             <EpicAccessCoordinator />
             <TeamRemovalTileCloser />

@@ -54,6 +54,9 @@ vi.mock("@/components/settings/move/environment-sheets-host", () => ({
 vi.mock("@/components/layout/bridges/tray-open-epic-bridge", () => ({
   TrayOpenEpicBridge: () => null,
 }));
+vi.mock("@/components/layout/bridges/pinned-tab-close-bridge", () => ({
+  PinnedTabCloseBridge: () => null,
+}));
 
 vi.mock("@/components/layout/bridges/host-lifecycle-analytics-bridge", () => ({
   HostLifecycleAnalyticsBridge: () => null,
