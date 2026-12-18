@@ -462,19 +462,20 @@ function CompetingDiffReview(props: {
     builtInCopy: props.skill.builtIn !== null,
   });
   const activeVersion = props.change.version;
-  const [drawnVersion, setDrawnVersion] = useState<string | null>(null);
-  const [trackedVersion, setTrackedVersion] = useState(activeVersion);
-  if (trackedVersion !== activeVersion) {
-    setTrackedVersion(activeVersion);
-    setDrawnVersion(null);
+  const pair = `${props.skill.shared ?? ""}:${activeVersion}`;
+  const [drawnPair, setDrawnPair] = useState<string | null>(null);
+  const [trackedPair, setTrackedPair] = useState(pair);
+  if (trackedPair !== pair) {
+    setTrackedPair(pair);
+    setDrawnPair(null);
   }
-  const failedReadKey = versions.kind === "failed" ? activeVersion : null;
+  const failedReadKey = versions.kind === "failed" ? pair : null;
   const [trackedFailedKey, setTrackedFailedKey] = useState<string | null>(null);
   if (failedReadKey !== trackedFailedKey) {
     setTrackedFailedKey(failedReadKey);
-    if (trackedFailedKey !== null) setDrawnVersion(null);
+    if (trackedFailedKey !== null) setDrawnPair(null);
   }
-  const shown = drawnVersion === activeVersion && versions.kind === "read";
+  const shown = drawnPair === pair && versions.kind === "read";
   return (
     <>
       <TabsContent
@@ -489,7 +490,7 @@ function CompetingDiffReview(props: {
           />
         </div>
         <SkillVersionComparison
-          key={activeVersion}
+          key={pair}
           environmentId={props.environmentId}
           skill={props.skill}
           compared={versions}
@@ -498,7 +499,7 @@ function CompetingDiffReview(props: {
           readFailed={READ_CHANGE_FAILED}
           action={null}
           entryFileWhole={false}
-          onDrawn={() => setDrawnVersion(activeVersion)}
+          onDrawn={() => setDrawnPair(pair)}
         />
       </TabsContent>
       <CompetingFooter
@@ -556,7 +557,9 @@ function CompetingNewSkillReview(props: {
       >
         <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
           {description === null ? null : (
-            <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
+            <p className="max-h-[16dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
+              {description}
+            </p>
           )}
           <p className="max-h-[16dvh] overflow-y-auto text-muted-foreground wrap-anywhere whitespace-pre-wrap">
             {whyLine(props.change.reason)}
@@ -963,7 +966,9 @@ function NewSkillReview(props: {
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
         {description === null ? null : (
-          <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
+          <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
+            {description}
+          </p>
         )}
         <p className="max-h-[20dvh] overflow-y-auto text-muted-foreground wrap-anywhere whitespace-pre-wrap">
           {whyLine(props.change.reason)}

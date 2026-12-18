@@ -56,6 +56,15 @@ interface BulkConfirmState {
   readonly snapshotRows: readonly WaitingRow[];
 }
 
+function confirmRowsSignature(rows: readonly WaitingRow[]): string {
+  return rows
+    .map(
+      (row) =>
+        `${row.skill.skillId}:${row.changes.map((change) => change.version).join(",")}`,
+    )
+    .join("\0");
+}
+
 function confirmWarranted(
   kind: BulkConfirmKind,
   rows: readonly WaitingRow[],
@@ -323,7 +332,10 @@ function AdminNeedsApproval(props: {
   const hasSelection = selectedRows.length > 0;
   const dialogStillValid =
     confirmState !== null &&
-    (bulkBusy || confirmWarranted(confirmState.kind, selectedRows));
+    (bulkBusy ||
+      (confirmWarranted(confirmState.kind, selectedRows) &&
+        confirmRowsSignature(selectedRows) ===
+          confirmRowsSignature(confirmState.snapshotRows)));
   if (confirmState !== null && !dialogStillValid) {
     setConfirmState(null);
   }

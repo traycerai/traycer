@@ -163,8 +163,16 @@ export function reviewSteps(
   review: ReviewPosition,
   rows: readonly WaitingRow[],
 ): ReviewSteps | null {
-  const before = rows.filter((row) => waitingRowOrder(row, review) < 0);
-  const after = rows.filter((row) => waitingRowOrder(row, review) > 0);
+  const current = rows.find(
+    (row) => row.skill.skillId === review.skill.skillId,
+  );
+  const place =
+    current === undefined ? review : { ...review, oldestAt: current.oldestAt };
+  const others = rows.filter(
+    (row) => row.skill.skillId !== review.skill.skillId,
+  );
+  const before = others.filter((row) => waitingRowOrder(row, place) < 0);
+  const after = others.filter((row) => waitingRowOrder(row, place) > 0);
   if (before.length + after.length === 0) return null;
   return {
     position: before.length + 1,
