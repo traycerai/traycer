@@ -57,7 +57,18 @@ const mocks = vi.hoisted(() => ({
     value: object;
   } | null,
   rowRenders: new Map<string, number>(),
+  toastSuccess: vi.fn(),
 }));
+
+vi.mock("sonner", async (importOriginal) => {
+  const original = await importOriginal<typeof import("sonner")>();
+  const toast = Object.assign(
+    (...args: Parameters<typeof original.toast>) => original.toast(...args),
+    original.toast,
+    { success: mocks.toastSuccess },
+  );
+  return { ...original, toast };
+});
 
 // Runs once per row render: counts them.
 vi.mock(
@@ -239,6 +250,8 @@ interface WorldState {
   rows: SandboxSummary[];
   /** What `environment.status` answers; a promise holds the answer. */
   status: () => unknown;
+  /** What `host.status` answers; a promise holds the answer. */
+  hostStatus: () => unknown;
   paneScroll: number;
 }
 
@@ -247,6 +260,15 @@ interface World {
   readonly binding: FakeSandboxBinding;
   readonly state: WorldState;
 }
+
+const ONE_TERMINAL = {
+  busy: true,
+  busySessionCount: 1,
+  sessions: {
+    agents: [],
+    terminals: [{ sessionId: "t1", name: "build-shell" }],
+  },
+};
 
 const FAILED_SETTING = {
   items: [{ kind: "setup_script", status: "failed" }],
@@ -277,6 +299,11 @@ function world(pods: number): World {
   const state: WorldState = {
     rows,
     status: () => ({ items: [], setup: null, move: null }),
+    hostStatus: () => ({
+      busy: false,
+      busySessionCount: 0,
+      sessions: { agents: [], terminals: [] },
+    }),
     paneScroll: 0,
   };
   // Every read answers with new objects, as a real response does.
@@ -315,12 +342,7 @@ function world(pods: number): World {
       Promise.resolve({ kind: "ok", costs: costsOf(state.rows) }),
   });
   const harness = mountTeamPage(poolSource("owner"), {
-    "host.status": () =>
-      ({
-        busy: false,
-        busySessionCount: 0,
-        sessions: { agents: [], terminals: [] },
-      }) as never,
+    "host.status": () => state.hostStatus() as never,
     "environment.status": () => state.status() as never,
     "environment.list": () => ({
       environments: [
@@ -421,6 +443,30 @@ function rowOf(index: number): HTMLElement {
   return row;
 }
 
+/** How many times a host was asked for `method`, however long ago. */
+function readsOf(w: World, method: string, hostId: string): number {
+  return w.harness.messenger.calls.filter(
+    (call) =>
+      call.method === method && call.authority.endpoint.hostId === hostId,
+  ).length;
+}
+
+/** Starts a Suspend on a row and sends it; the verb is already in flight. */
+async function suspendRow(w: World, index: number): Promise<void> {
+  const button = within(rowOf(index)).getByTestId("sandbox-row-suspend");
+  act(() => button.focus());
+  act(() => {
+    fireEvent.click(button);
+  });
+  const confirm = await screen.findByTestId("sandbox-confirm-suspend-action");
+  act(() => {
+    fireEvent.click(confirm);
+  });
+  await vi.waitFor(() =>
+    expect(w.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
+  );
+}
+
 function controlNames(row: HTMLElement): string[] {
   return within(row)
     .getAllByRole("button")
@@ -456,6 +502,8 @@ describe("Settings › Sandboxes with a long list", () => {
     vi.restoreAllMocks();
     mocks.binding = null;
     mocks.rowRenders.clear();
+    mocks.toastSuccess.mockClear();
+    vi.useRealTimers();
   });
 
   it("re-renders no row for a list read of the same rows, and only the row that changed", async () => {
@@ -528,19 +576,155 @@ describe("Settings › Sandboxes with a long list", () => {
     );
   });
 
-  it("shows a row's last answer at once when it comes back into reach, before the next answer", async () => {
+  it("shows a row back in reach what a row shows before its host has answered, not its last failure", async () => {
     const w = world(0);
-    w.state.status = () => FAILED_SETTING;
     await mountPanel(w);
+    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    const healthy = controlNames(rowOf(0));
     const failure = /settings didn't apply/;
+
+    await scrollPaneTo(w, 3000);
+    w.state.status = () => FAILED_SETTING;
+    await scrollPaneTo(w, 0);
     await vi.waitFor(() =>
       expect(within(rowOf(0)).getByText(failure)).toBeTruthy(),
     );
 
     await scrollPaneTo(w, 3000);
     w.state.status = () => new Promise<never>(() => undefined);
+    const before = readsOf(w, "environment.status", hostOf(0));
     await scrollPaneTo(w, 0);
-    expect(within(rowOf(0)).getByText(failure)).toBeTruthy();
+    await vi.waitFor(() =>
+      expect(readsOf(w, "environment.status", hostOf(0))).toBeGreaterThan(
+        before,
+      ),
+    );
+    expect(within(rowOf(0)).queryByText(failure)).toBeNull();
+    expect(
+      within(rowOf(0)).queryByRole("button", { name: /retry|repair/i }),
+    ).toBeNull();
+    expect(controlNames(rowOf(0))).toEqual(healthy);
+  });
+
+  it("shows a session answer from before the rest as no live session, when the row comes back into reach", async () => {
+    const w = world(0);
+    w.state.hostStatus = () => ONE_TERMINAL;
+    await mountPanel(w);
+    await vi.waitFor(() =>
+      expect(rowOf(0).textContent).toContain("1 session running"),
+    );
+
+    await scrollPaneTo(w, 3000);
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 20 * 60_000);
+    w.state.hostStatus = () => new Promise<never>(() => undefined);
+    const before = readsOf(w, "host.status", hostOf(0));
+    await scrollPaneTo(w, 0);
+    await vi.waitFor(() =>
+      expect(readsOf(w, "host.status", hostOf(0))).toBeGreaterThan(before),
+    );
+    expect(rowOf(0).textContent).not.toContain("session running");
+    expect(rowOf(0).textContent).not.toContain("build-shell");
+    expect(rowOf(0).textContent).toMatch(/Sessions (as of|unknown)/);
+  });
+
+  it("reads a session answer kept from before the rest as of its time, when the row comes back into reach", async () => {
+    const w = world(0);
+    // The app keeps a host's status answer for five minutes after its last
+    // reader leaves; this suite's client drops it at once.
+    w.harness.queryClient.setQueryDefaults(["host"], { gcTime: 5 * 60_000 });
+    w.state.hostStatus = () => ONE_TERMINAL;
+    await mountPanel(w);
+    await vi.waitFor(() =>
+      expect(rowOf(0).textContent).toContain("1 session running"),
+    );
+
+    await scrollPaneTo(w, 3000);
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 2 * 60_000);
+    w.state.hostStatus = () => new Promise<never>(() => undefined);
+    const before = readsOf(w, "host.status", hostOf(0));
+    await scrollPaneTo(w, 0);
+    await vi.waitFor(() =>
+      expect(readsOf(w, "host.status", hostOf(0))).toBeGreaterThan(before),
+    );
+    expect(rowOf(0).textContent).not.toContain("session running");
+    expect(rowOf(0).textContent).toMatch(/Sessions as of/);
+  });
+
+  it("still says a Suspend settled after its row went to rest", async () => {
+    const w = world(0);
+    const held = Promise.withResolvers<never>();
+    w.binding.auth.runSandboxVerb.mockImplementation(() => held.promise);
+    await mountPanel(w);
+    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    await suspendRow(w, 0);
+
+    await scrollPaneTo(w, 3000);
+    act(() => within(rowOf(30)).getAllByRole("button")[0].focus());
+    await act(async () => {
+      held.resolve({ kind: "ok", settled: true, state: "suspended" } as never);
+      await held.promise;
+    });
+    await vi.waitFor(() =>
+      expect(mocks.toastSuccess.mock.calls).toEqual([["Suspended box-0"]]),
+    );
+  });
+
+  it("keeps a failed Suspend's notice and its Retry on the row after six minutes at rest", async () => {
+    const w = world(0);
+    w.binding.auth.runSandboxVerb.mockImplementation(() =>
+      Promise.resolve({ kind: "network-error", detail: "no route" } as never),
+    );
+    await mountPanel(w);
+    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    await suspendRow(w, 0);
+    await vi.waitFor(() =>
+      expect(
+        within(rowOf(0)).getByRole("button", { name: /retry/i }),
+      ).toBeTruthy(),
+    );
+
+    await scrollPaneTo(w, 3000);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    act(() => within(rowOf(30)).getAllByRole("button")[0].focus());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6 * 60_000);
+    });
+    vi.useRealTimers();
+    await scrollPaneTo(w, 0);
+    await vi.waitFor(() =>
+      expect(
+        within(rowOf(0)).getByRole("button", { name: /retry/i }),
+      ).toBeTruthy(),
+    );
+    expect(within(rowOf(0)).getByText(/Couldn't suspend box-0/)).toBeTruthy();
+  });
+
+  it("keeps a row with a Suspend in flight live when a keystroke in search moves it out of reach", async () => {
+    const w = world(0);
+    w.binding.auth.runSandboxVerb.mockImplementation(
+      () => new Promise<never>(() => undefined),
+    );
+    await mountPanel(w);
+    await scrollPaneTo(w, 3000);
+    await vi.waitFor(() =>
+      expect(statusReaders(w, "environment.status").has(hostOf(31))).toBe(true),
+    );
+    await suspendRow(w, 31);
+    act(() => within(rowOf(32)).getAllByRole("button")[0].focus());
+    const pending = controlNames(rowOf(31));
+    expect(pending.some((name) => /pending/i.test(name))).toBe(true);
+
+    // "box-3" keeps box-3 and box-30..39: row 31 moves to index 2, far above the pane.
+    act(() => {
+      fireEvent.change(screen.getByTestId("sandboxes-search"), {
+        target: { value: "box-3" },
+      });
+    });
+    await scrollPaneTo(w, 3000);
+    expect(screen.getAllByTestId("sandboxes-row")).toHaveLength(11);
+    expect(controlNames(rowOf(31))).toEqual(pending);
   });
 
   it("keeps focus on the same control when a row at rest goes live", async () => {
@@ -566,22 +750,24 @@ describe("Settings › Sandboxes with a long list", () => {
     );
   });
 
-  it("shows the same text and controls for a row at rest and the same row live", async () => {
+  it("shows the same name, state, shape, cost and clock lines and controls for a row at rest and the same row live, once its host has answered", async () => {
     const w = world(0);
     await mountPanel(w);
     await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    const sessionsLine = /0 sessions running|Sessions unknown · no report yet/;
     const atRest = {
       text: rowOf(30).textContent,
       controls: controlNames(rowOf(30)),
     };
+    expect(atRest.text).toContain("Sessions unknown · no report yet");
 
     await scrollPaneTo(w, 2400);
     await vi.waitFor(() =>
-      expect(statusReaders(w, "environment.status").has(hostOf(30))).toBe(true),
+      expect(rowOf(30).textContent).toContain("0 sessions running"),
     );
-    await vi.waitFor(() => {
-      expect(rowOf(30).textContent).toBe(atRest.text);
-      expect(controlNames(rowOf(30))).toEqual(atRest.controls);
-    });
+    expect(rowOf(30).textContent.replace(sessionsLine, "")).toBe(
+      atRest.text.replace(sessionsLine, ""),
+    );
+    expect(controlNames(rowOf(30))).toEqual(atRest.controls);
   });
 });

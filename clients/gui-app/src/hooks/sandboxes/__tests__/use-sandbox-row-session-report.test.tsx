@@ -103,7 +103,7 @@ function mount(
   );
   const view = renderHook(
     (summary: SandboxSummary) => ({
-      row: useSandboxRowSessionReport(summary, true),
+      row: useSandboxRowSessionReport(summary),
       // The dialog's unscoped caller still shares the original host query.
       unscoped: useSandboxSessionReport(HOST_ID, true),
     }),

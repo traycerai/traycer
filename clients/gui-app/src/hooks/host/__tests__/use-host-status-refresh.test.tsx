@@ -422,4 +422,52 @@ describe("the Sandboxes refresh spinner", () => {
     });
     await vi.waitFor(() => expect(button.disabled).toBe(false));
   });
+
+  it("is busy during the first read, enabled after a failed read, and reads again on a press after the failure", async () => {
+    const { binding, queryClient } = setup(undefined);
+    const first = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(first.promise);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Page />
+      </QueryClientProvider>,
+    );
+    const button = (await screen.findByRole("button", {
+      name: "Refresh sandboxes",
+    })) as HTMLButtonElement;
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+    await act(async () => {
+      first.resolve(EMPTY_LIST);
+      await first.promise;
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+
+    const failing = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(failing.promise);
+    act(() => button.click());
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+    await act(async () => {
+      failing.resolve({ kind: "network-error", detail: "no route" });
+      await failing.promise;
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    expect(
+      queryClient.getQueryState(sandboxQueryKeys.list(binding.auth, VIEWER))
+        ?.status,
+    ).toBe("error");
+
+    const again = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(again.promise);
+    const calls = binding.auth.listSandboxes.mock.calls.length;
+    act(() => button.click());
+    await vi.waitFor(() =>
+      expect(binding.auth.listSandboxes.mock.calls.length).toBe(calls + 1),
+    );
+    expect(button.disabled).toBe(true);
+    await act(async () => {
+      again.resolve(EMPTY_LIST);
+      await again.promise;
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+  });
 });

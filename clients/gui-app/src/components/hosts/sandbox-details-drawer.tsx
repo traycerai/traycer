@@ -329,7 +329,7 @@ function SandboxDetailsSections(props: {
 function SandboxSettingsDeliverySection(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
-  const status = useSandboxSettingsStatus(props.summary, true).data;
+  const status = useSandboxSettingsStatus(props.summary).data;
   if (props.summary.state !== "awake") return null;
   const items = status?.items ?? [];
   const steps = sandboxSettingsStepsLine(

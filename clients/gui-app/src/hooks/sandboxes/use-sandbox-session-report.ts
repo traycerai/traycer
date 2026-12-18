@@ -40,15 +40,8 @@ interface ResumeObservationFence {
   readonly resume: ObservedResume | null;
 }
 
-/**
- * Only a Resume this client saw start waits for its first host answer.
- * `reading` false sends nothing and keeps the last answer, reported as of its
- * time; a read refreshes it once `reading` is true again.
- */
-export function useSandboxRowSessionReport(
-  summary: SandboxSummary,
-  reading: boolean,
-): {
+/** Only a Resume this client saw start waits for its first host answer. */
+export function useSandboxRowSessionReport(summary: SandboxSummary): {
   readonly report: SandboxSessionReport;
   readonly failed: boolean;
   readonly resumePending: boolean;
@@ -68,8 +61,9 @@ export function useSandboxRowSessionReport(
     sandboxCapacityWait(summary) === null;
   const observation = useSessionObservation(
     summary.hostId,
-    awake && reading,
+    awake,
     resume?.identity,
+    true,
   );
   if (resume !== null && !resume.hasReported && observation.hasReported) {
     resume = { ...resume, hasReported: true };
@@ -212,13 +206,32 @@ export function useSandboxSessionReport(
   hostId: string,
   enabled: boolean,
 ): SandboxSessionObservation {
-  return useSessionObservation(hostId, enabled, undefined);
+  return useSessionObservation(hostId, enabled, undefined, false);
+}
+
+/**
+ * With `answerSinceMount`, an answer already cached when this reader mounted
+ * is current only while it is no older than the poll keeps it (`isStale`), or
+ * once this reader's own read has answered. A Settings row that comes back
+ * into reach otherwise reads its last answer "as of" its time.
+ */
+function useAnswerCurrent(
+  status: { readonly dataUpdatedAt: number; readonly isStale: boolean },
+  answerSinceMount: boolean,
+): boolean {
+  const [answeredBeforeMount] = useState(status.dataUpdatedAt);
+  return (
+    !answerSinceMount ||
+    !status.isStale ||
+    status.dataUpdatedAt > answeredBeforeMount
+  );
 }
 
 function useSessionObservation(
   hostId: string,
   enabled: boolean,
   cacheKeyIdentity: ReadonlyArray<unknown> | undefined,
+  answerSinceMount: boolean,
 ): SandboxSessionObservation {
   const client = useHostClientForHostId(hostId);
   const status = useHostOverviewStatusQuery({
@@ -227,6 +240,7 @@ function useSessionObservation(
     hostId,
     cacheKeyIdentity,
   });
+  const current = useAnswerCurrent(status, answerSinceMount);
   const data = status.data ?? null;
   const hasReported = data !== null && !status.isPlaceholderData;
   const sessions = data?.sessions ?? null;
@@ -237,7 +251,7 @@ function useSessionObservation(
     isError: status.isError,
     fetchStatus: status.fetchStatus,
     isStale: status.isStale,
-    hasLiveSource: enabled && client !== null,
+    hasLiveSource: enabled && client !== null && current,
   });
   if (data !== null && sessions !== null && kinds !== null && live !== null) {
     return {

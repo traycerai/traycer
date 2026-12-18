@@ -11,15 +11,8 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { sandboxSettingsEvidence } from "@traycer/protocol/host/sandbox-settings";
 import { sandboxSettingsReadiness } from "@/lib/sandboxes/sandbox-readiness";
 
-/**
- * A wake or connection change needs its own receipt; background polls keep
- * that receipt valid. `reading` false sends nothing and keeps the last answer,
- * which a read refreshes once `reading` is true again.
- */
-export function useSandboxSettingsStatus(
-  sandbox: SandboxSummary | null,
-  reading: boolean,
-) {
+/** A wake or connection change needs its own receipt; background polls keep that receipt valid. */
+export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
   const hostId = sandbox?.hostId ?? null;
   const client = useHostClientForHostId(hostId);
   const cache = useQueryClient().getQueryCache();
@@ -27,7 +20,7 @@ export function useSandboxSettingsStatus(
   const supported = useHostMethodSupport(hostId, "environment.status");
   const capability = useHostCapabilityProbe({
     client,
-    stale: reading && episode.awake && hostId !== null && supported !== true,
+    stale: episode.awake && hostId !== null && supported !== true,
     incarnation: episode.cacheIdentity,
   });
   const query = useHostQuery<HostRpcRegistry, "environment.status">({
@@ -36,8 +29,7 @@ export function useSandboxSettingsStatus(
     method: "environment.status",
     params: {},
     options: {
-      enabled:
-        reading && episode.awake && hostId !== null && supported === true,
+      enabled: episode.awake && hostId !== null && supported === true,
       poll: true,
       staleTime: 0,
       gcTime: 0,

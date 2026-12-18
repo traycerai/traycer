@@ -587,49 +587,46 @@ export function formatSandboxUtcDay(at: number): string {
   });
 }
 
-interface SandboxDateFormats {
-  /** The local zone they were built in, as its offsets on two fixed days. */
-  readonly zone: string;
-  readonly day: Intl.DateTimeFormat;
-  readonly weekday: Intl.DateTimeFormat;
-  readonly time: Intl.DateTimeFormat;
-}
-
-let dateFormats: SandboxDateFormats | null = null;
-
 /**
  * The formats `toLocaleDateString` and `toLocaleTimeString` build on every
- * call, built once: a list of sandboxes formats every row's times on each
- * render, and building a format is most of that. Rebuilt when the local zone
- * moves, so a zone change still reaches the next time shown.
+ * call, built once: a list formats every row's times on each render, and
+ * building a format is most of that. They format in UTC a time already moved
+ * by its own local offset (`localWallClock`), so it reads in whatever zone
+ * the computer is in now.
  */
-function sandboxDateFormats(): SandboxDateFormats {
-  const zone = `${new Date(2026, 0, 1).getTimezoneOffset()}/${new Date(2026, 6, 1).getTimezoneOffset()}`;
-  if (dateFormats?.zone === zone) return dateFormats;
-  dateFormats = {
-    zone,
-    day: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }),
-    weekday: new Intl.DateTimeFormat(undefined, { weekday: "short" }),
-    time: new Intl.DateTimeFormat(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }),
-  };
-  return dateFormats;
+const SANDBOX_DATE_FORMATS = {
+  day: new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  }),
+  weekday: new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    timeZone: "UTC",
+  }),
+  time: new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "UTC",
+  }),
+};
+
+function localWallClock(at: number): number {
+  return at - new Date(at).getTimezoneOffset() * 60_000;
 }
 
 /** `Oct 31`, `Oct 31 at 23:40` with a time. */
 export function formatSandboxDate(at: number, withTime: boolean): string {
-  const formats = sandboxDateFormats();
-  const day = formats.day.format(at);
+  const local = localWallClock(at);
+  const day = SANDBOX_DATE_FORMATS.day.format(local);
   if (!withTime) return day;
-  return `${day} at ${formats.time.format(at)}`;
+  return `${day} at ${SANDBOX_DATE_FORMATS.time.format(local)}`;
 }
 
 /** `23:40`. */
 export function formatSandboxTime(at: number): string {
-  return sandboxDateFormats().time.format(at);
+  return SANDBOX_DATE_FORMATS.time.format(localWallClock(at));
 }
 
 /**
@@ -657,7 +654,7 @@ export function formatSandboxSince(at: number, now: number): string {
   if (now - at < MS_PER_DAY) return formatSandboxTime(at);
   const day =
     now - at < 6 * MS_PER_DAY
-      ? sandboxDateFormats().weekday.format(at)
+      ? SANDBOX_DATE_FORMATS.weekday.format(localWallClock(at))
       : formatSandboxDate(at, false);
   return `${day} ${formatSandboxTime(at)}`;
 }

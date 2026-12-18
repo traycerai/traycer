@@ -9,14 +9,16 @@ import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-r
 
 /**
  * Which rows of the Sandboxes list are live: within one pane height of the
- * pane's visible part, or the row that last took focus. Every row shows its
- * content; only a live row reads its host and holds its actions.
+ * pane's visible part, or touched (focused or pressed) since the panel
+ * opened. Only a live row reads its host and holds its actions; a row at rest
+ * shows what a row shows before its host has answered.
  */
 export interface SandboxRowWindow {
   /** The `ref` of the list's `<ul>`, whose first children are the rows. */
   readonly attachList: RefCallback<HTMLUListElement>;
   readonly live: (index: number, rowId: string) => boolean;
-  readonly onRowFocus: (rowId: string) => void;
+  /** A row a person focused or pressed stays live for the panel's life. */
+  readonly holdRow: (rowId: string) => void;
 }
 
 interface Reach {
@@ -30,9 +32,15 @@ const UNMEASURED: Reach = { first: 0, last: -1 };
 export function useSandboxRowWindow(rowCount: number): SandboxRowWindow {
   const [list, setList] = useState<HTMLUListElement | null>(null);
   const [reach, setReach] = useState<Reach>(UNMEASURED);
-  // Kept until another row takes focus, so a row is never put to rest under
-  // the focus or an open dialog it owns.
-  const [focusedRowId, setFocusedRowId] = useState<string | null>(null);
+  // Every row a person touched, by sandbox id: a row with work (an action in
+  // flight or failed, its toast, focus, a selection) is never put to rest,
+  // wherever the page scrolls or a search moves it.
+  const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
+  const holdRow = useCallback((rowId: string): void => {
+    setHeld((current) =>
+      current.has(rowId) ? current : new Set(current).add(rowId),
+    );
+  }, []);
   const rowCountRef = useRef(rowCount);
   const frame = useRef<number | null>(null);
 
@@ -81,8 +89,8 @@ export function useSandboxRowWindow(rowCount: number): SandboxRowWindow {
   return {
     attachList: setList,
     live: (index, rowId) =>
-      (index >= reach.first && index <= reach.last) || rowId === focusedRowId,
-    onRowFocus: setFocusedRowId,
+      (index >= reach.first && index <= reach.last) || held.has(rowId),
+    holdRow,
   };
 }
 

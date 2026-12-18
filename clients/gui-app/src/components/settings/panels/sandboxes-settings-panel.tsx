@@ -600,7 +600,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const shown = namedRows.filter((named) =>
     namedRowMatches(named, filter, viewerUserId),
   );
-  const { attachList, live, onRowFocus } = useSandboxRowWindow(shown.length);
+  const { attachList, live, holdRow } = useSandboxRowWindow(shown.length);
   const unstartedAutomations = automationsUnstarted({
     rows: configurationRows,
     automation,
@@ -737,7 +737,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
               viewerUserId={viewerUserId}
               now={now}
               live={live(index, row.id)}
-              onRowFocus={onRowFocus}
+              holdRow={holdRow}
             />
           );
         })}
@@ -1262,19 +1262,41 @@ interface SandboxListRowProps {
   readonly now: number;
 }
 
+/** What a row's host has answered; nothing yet on a row at rest. */
+interface SandboxRowReads {
+  readonly settingsItems: readonly {
+    readonly kind: string;
+    readonly status: string;
+  }[];
+  readonly sessions: {
+    readonly report: SandboxSessionReport;
+    readonly failed: boolean;
+    readonly resumePending: boolean;
+  };
+}
+
+const NOTHING_READ: SandboxRowReads = {
+  settingsItems: [],
+  sessions: {
+    report: { kind: "unknown" },
+    failed: false,
+    resumePending: false,
+  },
+};
+
 /**
  * Memoised: a list read, a keystroke or another row's change leaves it be.
- * Only a live row (the list's window holds it) reads its host and holds its
- * actions. A row at rest shows the same lines and controls, from its host's
- * last answer, and refreshes that answer as it comes into reach.
+ * The `<li>` stays. Its content reads the host and holds the actions only
+ * while the list's window holds the row live (in reach, or touched); a row at
+ * rest shows what a row shows before its host has answered.
  */
 const SandboxListRow = memo(function SandboxListRow(
   props: SandboxListRowProps & {
     readonly live: boolean;
-    readonly onRowFocus: (rowId: string) => void;
+    readonly holdRow: (rowId: string) => void;
   },
 ): ReactNode {
-  const { summary, live, onRowFocus, ...content } = props;
+  const { summary, live, holdRow, ...content } = props;
   const row = useRef<HTMLLIElement>(null);
   const carryFocus = useFocusCarriedToLive(row, live);
   return (
@@ -1287,25 +1309,53 @@ const SandboxListRow = memo(function SandboxListRow(
       className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
       onFocus={(event) => {
         carryFocus(event);
-        onRowFocus(summary.id);
+        holdRow(summary.id);
       }}
+      onPointerDown={() => holdRow(summary.id)}
     >
-      <SandboxRowContent summary={summary} live={live} {...content} />
+      {live ? (
+        <LiveSandboxRowContent summary={summary} {...content} />
+      ) : (
+        <SandboxRowContent
+          summary={summary}
+          {...content}
+          live={false}
+          reads={NOTHING_READ}
+        />
+      )}
     </li>
   );
 });
 
+/**
+ * A live row's host reads. They mount with the row's live spell, so a row
+ * that comes back into reach starts from no answer, or from a session answer
+ * no older than the poll keeps it (`useSandboxRowSessionReport`).
+ */
+function LiveSandboxRowContent(props: SandboxListRowProps): ReactNode {
+  const settings = useSandboxSettingsStatus(props.summary);
+  const sessions = useSandboxRowSessionReport(props.summary);
+  return (
+    <SandboxRowContent
+      {...props}
+      live
+      reads={{ settingsItems: settings.data?.items ?? [], sessions }}
+    />
+  );
+}
+
 function SandboxRowContent(
-  props: SandboxListRowProps & { readonly live: boolean },
+  props: SandboxListRowProps & {
+    readonly live: boolean;
+    readonly reads: SandboxRowReads;
+  },
 ): ReactNode {
   const { summary, configuration, viewerUserId, credits, now, live } = props;
+  const { settingsItems, sessions } = props.reads;
   const pod: SandboxRowPod | null =
     props.podName === null
       ? null
       : { name: props.podName, lifecycle: props.podLifecycle };
-  const settings = useSandboxSettingsStatus(summary, live);
-  const settingsItems = settings.data?.items ?? [];
-  const sessions = useSandboxRowSessionReport(summary, live);
   const settingsFailed = sandboxSettingsFailed(settingsItems);
   const publicState = sandboxPublicState(summary);
   const state = summary.state;

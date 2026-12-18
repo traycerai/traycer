@@ -383,12 +383,9 @@ vi.mock(
         report: mocks.report,
         failed: mocks.sessionFailed,
       }),
-      useSandboxRowSessionReport: (
-        summary: SandboxSummary,
-        reading: boolean,
-      ) => {
+      useSandboxRowSessionReport: (summary: SandboxSummary) => {
         useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
-        const real = original.useSandboxRowSessionReport(summary, reading);
+        const real = original.useSandboxRowSessionReport(summary);
         return mocks.realSessions
           ? real
           : {
