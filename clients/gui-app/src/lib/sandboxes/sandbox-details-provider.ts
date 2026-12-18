@@ -518,8 +518,8 @@ const LANDED_ROW_STATES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * A resting or failed row's current operation when no operations were read,
- * read as the operations read it once they arrive. The summary's
+ * A resting row's current operation, or a failed create, when no operations
+ * were read, read as the operations read it once they arrive. The summary's
  * `restingSince` is set by every rest, the person's Suspend as well as the
  * idle rule's, so it names no cause. Out of credits has its own line, and an
  * operation still moving has no outcome yet.
@@ -533,6 +533,11 @@ function currentOperationEvent(
     !LANDED_ROW_STATES.has(operation.state) ||
     operation.cause === "freeze"
   )
+    return null;
+  // A create is drawn only when it failed: one that landed is the Created
+  // line. A failure is drawn only for a create: nothing else that landed
+  // failed was a start that failed.
+  if ((operation.fromState === "creating") !== (operation.state === "failed"))
     return null;
   const label = operationVerb(operation);
   return label === null

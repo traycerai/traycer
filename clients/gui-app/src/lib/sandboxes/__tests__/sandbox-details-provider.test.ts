@@ -1789,6 +1789,43 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       },
     );
 
+    it("adds no Failed to start line for a Stop that landed failed", () => {
+      expect(
+        fallback(
+          {
+            state: "failed",
+            failureCode: "stop:provider-detail",
+            operation: {
+              ...pressedSuspend,
+              at: at(12, 54),
+              fromState: "awake",
+              state: "failed",
+              outcomeCause: "failure",
+              outcomeDetail: "stop:provider-detail",
+            },
+          },
+          null,
+        ).map((event) => event.label),
+      ).toEqual(["Created"]);
+    });
+
+    it("reads one Created for a create that landed at rest", () => {
+      expect(
+        fallback(
+          {
+            state: "stopped",
+            operation: {
+              ...pressedSuspend,
+              at: at(12, 33),
+              fromState: "creating",
+              state: "stopped",
+            },
+          },
+          null,
+        ).map((event) => event.label),
+      ).toEqual(["Created"]);
+    });
+
     it("reads a failed create as Failed to start, never as Created", () => {
       expect(
         fallback(
