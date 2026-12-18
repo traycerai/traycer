@@ -298,7 +298,6 @@ export function SkillsForPick(props: {
         <>
           <SkillChangeReviewDialog
             environmentId={environmentId}
-            environmentName={props.pick.environment.name}
             skill={shown.skill}
             change={shown.change}
             steps={steps}

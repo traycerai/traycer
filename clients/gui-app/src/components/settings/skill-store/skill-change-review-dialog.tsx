@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Bot, ChevronLeft, ChevronRight, Sparkles, XIcon } from "lucide-react";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
@@ -45,6 +46,7 @@ import {
   WAITING_FOR_AN_ADMIN,
   authorIsAgent,
   authorName,
+  ownerEnvironmentName,
   possessive,
   reviewSelectedWaitingPrompt,
   sourceUpdateName,
@@ -93,7 +95,6 @@ import { unavailableAria } from "./unavailable-aria";
  */
 export function SkillChangeReviewDialog(props: {
   readonly environmentId: string;
-  readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly steps: ReviewSteps | null;
@@ -102,7 +103,6 @@ export function SkillChangeReviewDialog(props: {
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const age = useCompactRelativeTime(props.change.at);
   const closeButton = useRef<HTMLButtonElement>(null);
   const focusClose = useCallback(() => closeButton.current?.focus(), []);
   const content = useRef<HTMLDivElement>(null);
@@ -122,33 +122,16 @@ export function SkillChangeReviewDialog(props: {
   const waitingChanges: readonly [WaitingChange, ...WaitingChange[]] =
     ordered.length === 0 ? [props.change] : [ordered[0], ...ordered.slice(1)];
   const competing = waitingChanges.length > 1;
-  const customized = isCustomizedSourcedSkill(props.skill);
-  const singleSource = competing ? null : sourceUpdateName(props.change);
-  const showSourceChips =
-    competing || (singleSource !== null && customized);
-
-  const skillEnvironmentName =
-    props.skill.owner.kind === "user"
-      ? "Personal"
-      : (props.skill.owner.name ?? "a team");
+  const environmentName = ownerEnvironmentName(props.skill.owner);
   const changeKey = `${props.skill.skillId}:${props.change.version}`;
   const body = {
     environmentId: props.environmentId,
-    environmentName: skillEnvironmentName,
+    environmentName,
     skill: props.skill,
     change: props.change,
     onDecided: props.onDecided,
     onClose: props.onClose,
   };
-
-  let headerByline: string;
-  if (competing) {
-    headerByline = `${String(waitingChanges.length)} changes waiting`;
-  } else if (singleSource !== null) {
-    headerByline = `Update from ${singleSource} · ${age}`;
-  } else {
-    headerByline = `${changeFrom(authorName(props.change.by), isNewSkill(props.skill))} · ${age}`;
-  }
 
   let reviewBody: ReactNode;
   if (competing) {
@@ -156,7 +139,7 @@ export function SkillChangeReviewDialog(props: {
       <CompetingReview
         key={skillKey}
         environmentId={props.environmentId}
-        environmentName={skillEnvironmentName}
+        environmentName={environmentName}
         skill={props.skill}
         changes={waitingChanges}
         initialVersion={props.change.version}
@@ -193,64 +176,101 @@ export function SkillChangeReviewDialog(props: {
         aria-describedby={undefined}
         className="flex h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
       >
-        {/* Top-aligned, so a byline or place chip that wraps to a second
-            line grows the header downward and leaves the stepper and Close
-            where they were. */}
-        <div className="flex min-w-0 shrink-0 flex-wrap items-start gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-            <DialogTitle className="max-w-full min-w-0 truncate">
-              {skillName(props.skill)}
-            </DialogTitle>
-            {showSourceChips && props.skill.builtIn !== null ? (
-              <Badge variant="muted" className="shrink-0">
-                {BUILT_IN_MARK.label}
-              </Badge>
-            ) : null}
-            {showSourceChips && customized ? (
-              <Badge variant="muted" className="shrink-0">
-                {CUSTOMIZED_MARK.label}
-              </Badge>
-            ) : null}
-            {/* A long title takes this line. The byline wraps under it whole,
-                so the age is not the part that gets cut. */}
-            <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {headerByline}
-            </span>
-            {/* Where a single change would apply, in its chip's words, so a
-                change for one bot reads apart from one for every agent. A new
-                skill's review says where it applies below. */}
-            {competing || isNewSkill(props.skill) ? null : (
-              <RequestReach
-                environmentId={props.environmentId}
-                skill={props.skill}
-                change={props.change}
-              />
-            )}
-          </div>
-          {props.steps === null ? null : (
-            <ReviewStepper
-              steps={props.steps}
-              onStep={props.onStep}
-              onWithdrawnWithFocus={focusClose}
-            />
-          )}
-          <DialogClose asChild>
-            <Button
-              ref={closeButton}
-              type="button"
-              variant="muted"
-              size="icon-sm"
-              aria-label="Close"
-            >
-              <XIcon />
-            </Button>
-          </DialogClose>
-        </div>
+        <ReviewDialogHeader
+          environmentId={props.environmentId}
+          skill={props.skill}
+          change={props.change}
+          waitingCount={waitingChanges.length}
+          steps={props.steps}
+          closeButton={closeButton}
+          onStep={props.onStep}
+          onWithdrawnWithFocus={focusClose}
+        />
         {/* Each skill or change is read and drawn afresh. The header stays, so
             a step leaves focus on the stepper. */}
         {reviewBody}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ReviewDialogHeader(props: {
+  readonly environmentId: string;
+  readonly skill: ListedSkill;
+  readonly change: WaitingChange;
+  readonly waitingCount: number;
+  readonly steps: ReviewSteps | null;
+  readonly closeButton: RefObject<HTMLButtonElement | null>;
+  readonly onStep: (selection: OpenOverList) => void;
+  readonly onWithdrawnWithFocus: () => void;
+}): ReactNode {
+  const age = useCompactRelativeTime(props.change.at);
+  const competing = props.waitingCount > 1;
+  const customized = isCustomizedSourcedSkill(props.skill);
+  const singleSource = competing ? null : sourceUpdateName(props.change);
+  const showSourceChips = competing || (singleSource !== null && customized);
+  let headerByline: string;
+  if (competing) {
+    headerByline = `${String(props.waitingCount)} changes waiting`;
+  } else if (singleSource !== null) {
+    headerByline = `Update from ${singleSource} · ${age}`;
+  } else {
+    headerByline = `${changeFrom(authorName(props.change.by), isNewSkill(props.skill))} · ${age}`;
+  }
+  return (
+    /* Top-aligned, so a byline or place chip that wraps to a second
+       line grows the header downward and leaves the stepper and Close
+       where they were. */
+    <div className="flex min-w-0 shrink-0 flex-wrap items-start gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+        <DialogTitle className="max-w-full min-w-0 truncate">
+          {skillName(props.skill)}
+        </DialogTitle>
+        {showSourceChips && props.skill.builtIn !== null ? (
+          <Badge variant="muted" className="shrink-0">
+            {BUILT_IN_MARK.label}
+          </Badge>
+        ) : null}
+        {showSourceChips && customized ? (
+          <Badge variant="muted" className="shrink-0">
+            {CUSTOMIZED_MARK.label}
+          </Badge>
+        ) : null}
+        {/* A long title takes this line. The byline wraps under it whole,
+            so the age is not the part that gets cut. */}
+        <span className="max-w-full text-muted-foreground wrap-anywhere">
+          {headerByline}
+        </span>
+        {/* Where a single change would apply, in its chip's words, so a
+            change for one bot reads apart from one for every agent. A new
+            skill's review says where it applies below. */}
+        {competing || isNewSkill(props.skill) ? null : (
+          <RequestReach
+            environmentId={props.environmentId}
+            skill={props.skill}
+            change={props.change}
+          />
+        )}
+      </div>
+      {props.steps === null ? null : (
+        <ReviewStepper
+          steps={props.steps}
+          onStep={props.onStep}
+          onWithdrawnWithFocus={props.onWithdrawnWithFocus}
+        />
+      )}
+      <DialogClose asChild>
+        <Button
+          ref={props.closeButton}
+          type="button"
+          variant="muted"
+          size="icon-sm"
+          aria-label="Close"
+        >
+          <XIcon />
+        </Button>
+      </DialogClose>
+    </div>
   );
 }
 
