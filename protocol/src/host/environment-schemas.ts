@@ -506,9 +506,11 @@ export type EnvironmentMoveDestination = z.infer<
 
 /**
  * `@1.3` plus `sharingGeneration`, this computer's sharing generation as the
- * host holds it (the counter a move's plan and commit name; null while it
- * holds none), and `moveDestination`, set only while a committed one-plan
- * move still owes steps. A `@1.3` answer upgrades with both null.
+ * last status answer the running host applied gave it (the counter a move's
+ * plan and commit name; null until the running host has applied one, and
+ * while it holds none), and `moveDestination`, set while a one-plan move
+ * asked has no verdict yet or a committed one still owes steps. A `@1.3`
+ * answer upgrades with both null.
  */
 export const environmentStatusResponseSchemaV14 = lazySchema(() =>
   environmentStatusResponseSchemaV13.extend({
