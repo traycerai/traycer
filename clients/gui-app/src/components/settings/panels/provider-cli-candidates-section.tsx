@@ -28,8 +28,6 @@ import { useProvidersAddCustomPath } from "@/hooks/providers/use-providers-add-c
 import { useProvidersRemoveCustomPath } from "@/hooks/providers/use-providers-remove-custom-path-mutation";
 import { useProvidersDetectVersion } from "@/hooks/providers/use-providers-detect-version-query";
 import { useProvidersEnsurePack } from "@/hooks/providers/use-providers-ensure-pack-mutation";
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { providersSetSelectionMovesChats } from "@/lib/chat/opencode-line";
 import {
   providerPackBlocksExecution,
   providerPackPreparingForProvider,
@@ -359,9 +357,8 @@ function isManagedLineSelected(
 }
 
 /**
- * How a pick behaves on this provider's rows: `linesMoveChats` where the host's
- * `providers.setSelection` is at 2.3 and the provider shows Managed lines
- * (OpenCode), and the row's `chatsFollow`.
+ * How a pick behaves on this provider's rows: `linesMoveChats` where the
+ * provider shows Managed lines (OpenCode), and the row's `chatsFollow`.
  */
 type ManagedPickMode = {
   readonly linesMoveChats: boolean;
@@ -416,12 +413,9 @@ function isFollowedRow(
 /** The caption under the Managed rows. */
 function managedLinesCaption(
   selection: ProviderSelection,
-  managedPick: ManagedPickMode,
+  chatsFollow: boolean,
 ): string {
-  if (!managedPick.linesMoveChats) {
-    return "New agents use the Managed line you pick; existing agents keep the line they started on.";
-  }
-  if (selectionFollowed(selection, managedPick.chatsFollow)) {
+  if (selectionFollowed(selection, chatsFollow)) {
     return "Your agents use the line you pick, including existing ones from their next message.";
   }
   switch (selection.kind) {
@@ -644,9 +638,6 @@ export function ProviderCliCandidatesSection({
     useAntigravityCliPickerSupport(hostId),
   );
   const effectiveAdding = canEdit && adding && customPathSupported;
-  const setSelectionMovesChats = providersSetSelectionMovesChats(
-    useHostMethodSchemaVersion(hostId, "providers.setSelection"),
-  );
   const focusDraftInput = useCallback((node: HTMLInputElement | null): void => {
     node?.focus();
   }, []);
@@ -724,7 +715,7 @@ export function ProviderCliCandidatesSection({
     packVersionMenu,
   });
   const managedPick: ManagedPickMode = {
-    linesMoveChats: setSelectionMovesChats && managedLines.length > 0,
+    linesMoveChats: managedLines.length > 0,
     chatsFollow: state.chatsFollow === true,
   };
   const candidateArea = candidateAreaFor({
@@ -787,7 +778,7 @@ export function ProviderCliCandidatesSection({
       />
       {managedLines.length === 0 ? null : (
         <p className="mt-2 text-ui-xs text-muted-foreground">
-          {managedLinesCaption(cliConfig.selected, managedPick)}
+          {managedLinesCaption(cliConfig.selected, managedPick.chatsFollow)}
         </p>
       )}
       <AddCustomPathButton
@@ -968,15 +959,11 @@ function CandidateTable({
           radioName={radioName}
           selection={selection}
           selected={isManagedLineSelected(selection, row.line)}
-          checked={
-            managedPick.linesMoveChats
-              ? isFollowedRow(
-                  selection,
-                  { kind: "bundled", line: row.line },
-                  managedPick.chatsFollow,
-                )
-              : isManagedLineSelected(selection, row.line)
-          }
+          checked={isFollowedRow(
+            selection,
+            { kind: "bundled", line: row.line },
+            managedPick.chatsFollow,
+          )}
           canEdit={canEdit}
           busy={busy}
           onSelect={onSelect}
