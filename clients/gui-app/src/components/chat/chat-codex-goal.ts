@@ -42,7 +42,7 @@ export function codexGoalStatusControl(
   }
 }
 
-/** `12.3k tokens · 4m 12s`, or `12.3k of 50k tokens · 4m 12s` with a budget. */
+/** `12.3k tokens · 4m 12s`, or `12.3k of 50.0k tokens · 4m 12s` with a budget. */
 export function codexGoalUsage(goal: CodexGoal): string {
   const tokens =
     goal.tokenBudget === null
