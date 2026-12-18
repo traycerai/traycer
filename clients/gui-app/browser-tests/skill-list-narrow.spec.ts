@@ -87,7 +87,7 @@ for (const width of WIDTHS_UNDER_28REM) {
       sectionMeasure.clientWidth,
     );
 
-    for (const kindLabel of ["New skill", "2 changes"]) {
+    for (const kindLabel of ["New skill", "2 changes", "Update · Traycer"]) {
       const kind = section.getByText(kindLabel, { exact: true });
       await expect(kind).toBeVisible();
       const kindMeasure = await measureOf(kind);
@@ -186,7 +186,30 @@ test("collapses Review with an agent to icon-only at 520px without truncating Ne
 const NEEDS_APPROVAL_DESCRIPTIONS = [
   "Verify release notes and compliance checklist before tagging.",
   "Team review rules with compliance gates.",
+  "Consistent code formatting guidance.",
 ] as const;
+
+for (const width of [440, 640, 760, 900] as const) {
+  test(`keeps Traycer whole on both single-change Update · Traycer and 2 changes rows at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    const section = page.getByRole("region", { name: "Needs approval" });
+    await expect(section).toBeVisible();
+
+    for (const rowPattern of [/traycer-format/, /traycer-review/]) {
+      const row = section.getByRole("button", { name: rowPattern });
+      await expect(row).toBeVisible();
+      const author = row.getByText("Traycer", { exact: true });
+      await expect(author).toBeVisible();
+      const authorMeasure = await measureOf(author);
+      expect(authorMeasure.clientWidth).toBeGreaterThan(0);
+      expect(authorMeasure.scrollWidth).toBeLessThanOrEqual(
+        authorMeasure.clientWidth,
+      );
+    }
+  });
+}
 
 for (const width of [640, 760, 900] as const) {
   test(`gives every Needs approval description readable width without overflow at ${String(width)}px`, async ({
@@ -202,7 +225,11 @@ for (const width of [640, 760, 900] as const) {
     );
     const sectionBox = await boxOf(section);
 
-    for (const rowPattern of [/release-gate/, /traycer-review/]) {
+    for (const rowPattern of [
+      /release-gate/,
+      /traycer-review/,
+      /traycer-format/,
+    ]) {
       const row = section.getByRole("button", { name: rowPattern });
       await expect(row).toBeVisible();
       const rowMeasure = await measureOf(row);

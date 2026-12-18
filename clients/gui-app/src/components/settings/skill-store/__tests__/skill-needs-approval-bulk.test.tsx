@@ -1971,7 +1971,11 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       ],
     });
     const shell = shellWithSettlement([competing]);
-    shell.addVersion("notes-v1", { "SKILL.md": "Current\n" }, { name: "notes" });
+    shell.addVersion(
+      "notes-v1",
+      { "SKILL.md": "Current\n" },
+      { name: "notes" },
+    );
     shell.addVersion(
       "notes-known-w1",
       { "SKILL.md": "Known bot edit\n" },

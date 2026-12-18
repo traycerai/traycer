@@ -169,6 +169,41 @@ const SKILLS: SkillList = skillListSchema.parse({
         },
       ],
     },
+    {
+      skillId: "copy-format",
+      owner: { kind: "team", name: "Acme", environmentId: null },
+      frozen: true,
+      reviewer: true,
+      builtIn: { id: "traycer-format", name: "traycer-format", settled: "f1" },
+      shared: "format-ours",
+      inUse: {
+        version: "format-ours",
+        name: "traycer-format",
+        description: "Consistent code formatting guidance.",
+        places: [{ kind: "environment" }],
+        changedAt: NOW - 3 * HOUR,
+        by: null,
+      },
+      waiting: [
+        {
+          version: "format-traycer-w1",
+          environment: { kind: "team", name: "Acme", environmentId: null },
+          gone: false,
+          name: "traycer-format",
+          description: "Traycer updated formatting guidance.",
+          places: [{ kind: "environment" }],
+          by: {
+            person: null,
+            bot: null,
+            traycer: true,
+            agent: null,
+          },
+          reason: "",
+          at: NOW - 15 * MINUTE,
+          changes: { text: true, places: false },
+        },
+      ],
+    },
   ],
 });
 
