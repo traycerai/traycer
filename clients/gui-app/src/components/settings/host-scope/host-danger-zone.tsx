@@ -120,7 +120,7 @@ function HostRemovalRow(props: {
       <DestroySandboxRow
         key={removal.id}
         sandbox={removal}
-        hostState={host.sandbox?.state ?? null}
+        hostState={host.sandbox?.registryState ?? null}
         onDestroyed={props.onRemoved}
       />
     );

@@ -192,6 +192,7 @@ describe("sandbox row operations", () => {
     const { answer, client, main } = setup(SUSPEND_CASE, null);
     const sandbox: HostScopeSandbox = {
       state: main.state,
+      registryState: main.state,
       frozen: false,
       summary: main,
       ownerKind: "unknown",
@@ -294,6 +295,7 @@ describe("sandbox row operations", () => {
       const row = await press(testCase);
       const sandbox: HostScopeSandbox = {
         state: testCase.initial,
+        registryState: testCase.initial,
         frozen,
         summary: main,
         ownerKind: "unknown",
@@ -492,6 +494,7 @@ describe("sandbox row operations", () => {
     const card = (state: HostSandboxState) => {
       const sandbox: HostScopeSandbox = {
         state,
+        registryState: state,
         frozen: false,
         summary: { ...main, state },
         ownerKind: "unknown",
@@ -744,6 +747,7 @@ describe("sandbox row operations", () => {
     });
     const sandbox: HostScopeSandbox = {
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary: main,
       ownerKind: "unknown",

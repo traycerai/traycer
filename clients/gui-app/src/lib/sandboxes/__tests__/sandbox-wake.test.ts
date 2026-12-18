@@ -84,6 +84,7 @@ function sandboxOption(
     connectable: false,
     sandbox: {
       state,
+      registryState: state,
       frozen,
       summary: sandboxSummaryFixture({ id: "sbx_1", hostId: HOST_ID, state }),
       ownerKind: "unknown",
@@ -112,6 +113,7 @@ function pickerSandboxOption(
     entry,
     sandbox: {
       state: summary.state,
+      registryState: summary.state,
       frozen,
       summary,
       ownerKind: "unknown",

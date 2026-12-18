@@ -270,6 +270,7 @@ function sandboxOf(
 ): HostScopeSandbox {
   return {
     state,
+    registryState: state,
     frozen,
     summary: sandboxSummaryFixture({
       displayName: NAME,
@@ -1159,6 +1160,7 @@ describe("without a summary", () => {
   function renderWithoutSummary(state: HostScopeSandbox["state"]): void {
     renderCard({
       state,
+      registryState: state,
       frozen: false,
       summary: null,
       ownerKind: "unknown",

@@ -1899,6 +1899,7 @@ describe("BrowsersPanelActions", () => {
       kind: "sandbox",
       sandbox: {
         state: "suspended",
+        registryState: "suspended",
         frozen: false,
         summary: sandboxSummaryFixture({
           hostId: "team-sandbox",

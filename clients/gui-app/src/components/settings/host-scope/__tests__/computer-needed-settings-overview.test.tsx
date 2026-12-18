@@ -251,6 +251,7 @@ describe("Hosts ▸ Overview while Traycer cloud serves and no computer is reach
         kind: "sandbox",
         sandbox: {
           state: "stopped",
+          registryState: "stopped",
           frozen: false,
           summary: null,
           teamOwned: false,

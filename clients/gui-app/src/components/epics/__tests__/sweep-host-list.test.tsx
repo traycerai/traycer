@@ -109,6 +109,7 @@ function sandboxOption(
     entry: sandboxHostEntryFixture(hostId, stateName, frozen),
     sandbox: {
       state: stateName,
+      registryState: stateName,
       frozen,
       summary: sandboxSummaryFixture({
         hostId,

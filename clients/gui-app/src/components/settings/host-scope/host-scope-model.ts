@@ -106,6 +106,12 @@ export interface HostScopeOption {
  */
 export interface HostScopeSandbox {
   readonly state: HostSandboxState | null;
+  /**
+   * The registry's or directory entry's own state, which can see a pod wake
+   * before the list row does; `null` with neither. `state` is the list row's
+   * whenever the list's latest read stands.
+   */
+  readonly registryState: HostSandboxState | null;
   readonly frozen: boolean;
   readonly summary: SandboxSummary | null;
   /**
@@ -287,6 +293,7 @@ function unenrolledSandboxOption(
     kind: "sandbox",
     sandbox: {
       state: summary.state,
+      registryState: null,
       frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
       summary,
       ...sandboxOwnership(undefined, null, summary),
@@ -322,6 +329,7 @@ function scopeSandboxRow(
   const frozen = record === null ? (known?.frozen ?? false) : record.frozen;
   return {
     state,
+    registryState: known?.state ?? null,
     frozen: isSandboxFrozenInEffect(state, frozen),
     summary,
     ...(listFailed && summary !== null

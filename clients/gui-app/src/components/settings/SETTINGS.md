@@ -1052,7 +1052,9 @@ on an awake pod, **Start** on a released one and **Destroy** where the host
 card offers it, after **Rename** in **More**; the server still checks each. A
 pod's Stop asks first, in Settings and on its host card: running shells stop,
 files are kept, and the next shell starts it again. Its Destroy says running
-shells end while its row or its host reports it awake. A pod's failed Stop or
+shells end while its row or its host reports it awake, starting or resuming,
+or while its host has no answer; it says nothing is running only when both
+report it at rest. A pod's failed Stop or
 Destroy shows only where that action is offered now, and its **Retry** asks
 for the confirmation again. The host card's confirmations close once it no
 longer offers them. A size option carries its hourly rate

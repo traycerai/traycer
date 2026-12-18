@@ -433,6 +433,7 @@ function pickerWakeCheck(
       entry,
       sandbox: {
         state: row.state,
+        registryState: null,
         frozen: row.frozen,
         summary: row,
         // The summary identifies a team's creator but carries no owner principal.

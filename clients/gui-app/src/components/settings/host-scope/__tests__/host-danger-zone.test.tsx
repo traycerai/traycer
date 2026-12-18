@@ -21,11 +21,13 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   HostListItem,
   HostOwnerPrincipal,
+  HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
+  buildAutomationHostScopeOptionFixture,
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
@@ -512,6 +514,7 @@ describe("HostDangerZone", () => {
             isLocalMachine: false,
             sandbox: {
               state: sandbox.state,
+              registryState: sandbox.state,
               frozen: false,
               summary: sandbox,
               ownerKind: "user",
@@ -540,39 +543,57 @@ describe("HostDangerZone", () => {
     expect(removeFromAccountSpy).not.toHaveBeenCalled();
   });
 
-  it("warns a pod the registry reports awake of its shells, though its summary says released", () => {
-    const pod = sandboxSummaryFixture({
-      hostId: "host-pod",
-      displayName: "Auto",
-      kind: "automation",
-      state: "released",
+  describe("a team pod's Destroy, built from the registry with the list read standing", () => {
+    /** The real builder's host row for a released pod, as a team's. */
+    function teamPod(registryState: HostSandboxState | null): HostScopeOption {
+      const built = buildAutomationHostScopeOptionFixture({
+        state: "released",
+        registryState,
+        updating: false,
+        connectivity: "connectable",
+      });
+      if (built.sandbox === null) throw new Error("expected a sandbox row");
+      return {
+        ...built,
+        sandbox: { ...built.sandbox, ownerKind: "team", teamOwned: true },
+      };
+    }
+
+    function openDestroy(host: HostScopeOption): HTMLElement {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <HostDangerZone
+            scope={hostScopeFixture({ host, status: "unreachable" })}
+          />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+      return screen.getByRole("dialog");
+    }
+
+    it.each(["starting", "awake", null] as const)(
+      "warns of running shells while the registry has the pod %s",
+      (registryState) => {
+        const dialog = openDestroy(teamPod(registryState));
+        expect(dialog.textContent).toContain(
+          "Destroying this pod ends any running shells.",
+        );
+        expect(dialog.textContent).not.toContain("Nothing is running on it.");
+        expect(
+          within(dialog).getByTestId("sandbox-confirm-sessions"),
+        ).toBeDefined();
+      },
+    );
+
+    it("says nothing runs when the registry also has the pod released (V8)", () => {
+      const dialog = openDestroy(teamPod("released"));
+      expect(dialog.textContent).toContain(
+        "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+      );
+      expect(
+        within(dialog).queryByTestId("sandbox-confirm-sessions"),
+      ).toBeNull();
     });
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <HostDangerZone
-          scope={hostScopeFixture({
-            host: hostScopeOptionFixture({
-              hostId: pod.hostId,
-              isLocalMachine: false,
-              sandbox: {
-                state: "awake",
-                frozen: false,
-                summary: pod,
-                ownerKind: "team",
-                teamOwned: true,
-              },
-            }),
-            status: "unreachable",
-          })}
-        />
-      </QueryClientProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
-    const dialog = screen.getByRole("dialog", { name: "Destroy Auto?" });
-    expect(dialog.textContent).toContain(
-      "Destroying this pod ends any running shells.",
-    );
-    expect(dialog.textContent).not.toContain("Nothing is running on it.");
   });
 
   it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {

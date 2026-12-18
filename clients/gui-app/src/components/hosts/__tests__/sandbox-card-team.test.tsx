@@ -160,6 +160,7 @@ import {
 } from "@/components/hosts/sandbox-card";
 import { HostOverviewSecretsTab } from "@/components/settings/panels/host-overview-secrets-tab";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
+import { buildAutomationHostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 
 /**
  * A TEAM sandbox's card names who created it and
@@ -215,6 +216,7 @@ function sandboxOf(
 ): HostScopeSandbox {
   return {
     state,
+    registryState: state,
     frozen,
     summary: sandboxSummaryFixture({
       displayName: NAME,
@@ -329,6 +331,7 @@ describe("team creator and billing identity", () => {
     renderCardWithTeamName(
       {
         state: "suspended",
+        registryState: "suspended",
         frozen: true,
         summary: null,
         ownerKind: "team",
@@ -844,6 +847,52 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     });
     expect(screen.queryByTestId("sandbox-confirm-stop")).toBeNull();
+  });
+
+  /** The real builder's host row for a released pod, the list read standing. */
+  function releasedPodRow(
+    registryState: HostSandboxState | null,
+  ): HostScopeSandbox {
+    const built = buildAutomationHostScopeOptionFixture({
+      state: "released",
+      registryState,
+      updating: false,
+      connectivity: "connectable",
+    });
+    if (built.sandbox === null) throw new Error("expected a sandbox row");
+    return built.sandbox;
+  }
+
+  async function openHeaderDestroy(
+    sandbox: HostScopeSandbox,
+  ): Promise<HTMLElement> {
+    renderHeader(sandbox, null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    return screen.findByTestId("confirm-destructive-dialog");
+  }
+
+  it.each(["starting", "awake", null] as const)(
+    "warns of running shells in a released pod's Destroy while the registry has it %s",
+    async (registryState) => {
+      const dialog = await openHeaderDestroy(releasedPodRow(registryState));
+      expect(dialog.textContent).toContain(
+        "Destroying this pod ends any running shells.",
+      );
+      expect(dialog.textContent).not.toContain("Nothing is running on it.");
+      expect(screen.getByTestId("sandbox-confirm-sessions")).toBeDefined();
+    },
+  );
+
+  it("says nothing runs in a released pod's Destroy when the registry also has it released (V8)", async () => {
+    const dialog = await openHeaderDestroy(releasedPodRow("released"));
+    expect(dialog.textContent).toContain(
+      "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+    );
+    expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
   });
 
   it.each([
