@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import {
   botOrderRequests,
-  botOrderScope,
   isBotOrderScope,
   mergeBotOrders,
   servesBotOrders,
@@ -105,8 +104,7 @@ describe("bot order request helpers", () => {
   });
 
   it("recognizes bot order pending scopes", () => {
-    expect(botOrderScope("task-a")).toBe("botOrder:task-a");
-    expect(isBotOrderScope(botOrderScope("task-a"))).toBe(true);
+    expect(isBotOrderScope("botOrder:task-a")).toBe(true);
     expect(isBotOrderScope("history:task-a")).toBe(false);
   });
 });

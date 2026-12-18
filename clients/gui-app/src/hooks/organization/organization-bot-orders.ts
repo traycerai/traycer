@@ -113,11 +113,7 @@ function subscribeNegotiatedVersions(listener: () => void): () => void {
   };
 }
 
-/** The scope of a task's waiting or failed Bots-order edit in a view. */
-export function botOrderScope(taskId: string): string {
-  return `botOrder:${taskId}`;
-}
-
+/** Whether a view's pending or failed item is a task's Bots-order edit. */
 export function isBotOrderScope(scope: string): boolean {
   return scope.startsWith("botOrder:");
 }
@@ -131,16 +127,6 @@ export function useTaskBotOrder(taskId: string): ReadonlyArray<string> | null {
   return useOrganizationView(
     (view) => servedBotOrder(view, taskId),
     sameEntries,
-  );
-}
-
-/** Whether an edit of the person's Bots order of `taskId` is still waiting. */
-export function useTaskBotOrderPending(taskId: string): boolean {
-  return useOrganizationView(
-    (view) =>
-      view?.pending.some((item) => item.scope === botOrderScope(taskId)) ===
-      true,
-    Object.is,
   );
 }
 

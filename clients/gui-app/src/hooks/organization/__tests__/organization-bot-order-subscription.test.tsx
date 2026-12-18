@@ -21,10 +21,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useOrganizationView } from "@/hooks/organization/organization-context";
-import {
-  useTaskBotOrder,
-  useTaskBotOrderPending,
-} from "@/hooks/organization/organization-bot-orders";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -244,7 +241,6 @@ const queryClient = new QueryClient({
 
 function OrderProbe() {
   const entries = useTaskBotOrder("task-a");
-  const pending = useTaskBotOrderPending("task-a");
   const catalog = useOrganizationView(
     (current) => current?.catalog.map((item) => item.name).join(",") ?? "",
     Object.is,
@@ -254,7 +250,6 @@ function OrderProbe() {
       <output data-testid="order">
         {entries === null ? "not served" : entries.join(",")}
       </output>
-      <output data-testid="pending">{String(pending)}</output>
       <output data-testid="catalog">{catalog}</output>
     </>
   );
@@ -488,28 +483,6 @@ describe("organization bot order subscriptions", () => {
     );
     await waitFor(() =>
       expect(screen.getByTestId("order").textContent).toBe(""),
-    );
-  });
-
-  it("tracks a pending bot order edit until the next frame removes it", async () => {
-    enableBotOrderGate(2, 2);
-    openTask("task-a");
-    render(<Harness />);
-    const session = await readyOrderSession();
-    deliver(
-      session,
-      view(
-        [],
-        [{ commandIds: ["c1"], scope: "botOrder:task-a", status: "retrying" }],
-        undefined,
-      ),
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("pending").textContent).toBe("true"),
-    );
-    deliver(session, emptyView());
-    await waitFor(() =>
-      expect(screen.getByTestId("pending").textContent).toBe("false"),
     );
   });
 
