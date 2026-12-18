@@ -297,30 +297,33 @@ function ChangeReview(props: {
     if (failedReadSeen) setDrawnPair(null);
   }
   // A re-read that fails replaces the comparison drawn before it.
-  const shown = drawnPair === pair && versions.kind === "read";
+  const restoresUntouched = useRemovesCopyInUse(
+    props.environmentId,
+    props.skill,
+    props.change,
+  );
+  const shown =
+    drawnPair === pair &&
+    versions.kind === "read" &&
+    reviewClassificationReady(props.skill, props.change, restoresUntouched);
   // An uncustomized Frozen built-in has no local edits, so Traycer's update is
   // a simple two-choice review (Decline / Accept) without TraycerCompare or
   // Merge with an agent.
   const customizedSourceUpdate =
     props.change.by.traycer && props.skill.inUse !== null;
-  let headings = REVIEW_DIFF_HEADINGS;
-  if (props.change.by.traycer) {
-    if (!customizedSourceUpdate) {
-      headings = { before: "Now", after: "Traycer's" };
-    } else if (traycerChanges) {
-      headings = { before: "Before", after: "Now" };
-    } else {
-      headings = { before: "Yours", after: "Traycer's" };
-    }
-  }
+  const headings = reviewDiffHeadings(
+    props.change.by.traycer,
+    customizedSourceUpdate,
+    traycerChanges,
+  );
   return (
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
         <ChangeSummary
-          environmentId={props.environmentId}
           skill={props.skill}
           change={props.change}
           compared={versions.kind === "read" ? versions.change : null}
+          restoresUntouched={restoresUntouched}
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
@@ -416,36 +419,59 @@ function useRemovesCopyInUse(
   return changedSkillFiles(traycers.data, proposed.data).length === 0;
 }
 
+function reviewDiffHeadings(
+  byTraycer: boolean,
+  customizedSourceUpdate: boolean,
+  traycerChanges: boolean,
+): { readonly before: string; readonly after: string } {
+  if (!byTraycer) return REVIEW_DIFF_HEADINGS;
+  if (!customizedSourceUpdate) return { before: "Now", after: "Traycer's" };
+  return traycerChanges
+    ? { before: "Before", after: "Now" }
+    : { before: "Yours", after: "Traycer's" };
+}
+
+function reviewClassificationReady(
+  skill: ListedSkill,
+  change: WaitingChange,
+  restoresUntouched: boolean | null,
+): boolean {
+  if (skill.builtIn === null || !isFollowsTextProposal(skill, change))
+    return true;
+  return restoresUntouched !== null;
+}
+
+function isFollowsTextProposal(
+  skill: ListedSkill,
+  change: WaitingChange,
+): boolean {
+  return (
+    skill.mode === "follows" &&
+    !change.by.traycer &&
+    change.changes.text &&
+    !change.gone
+  );
+}
+
 function changeMovesFollowsToFrozen(
   skill: ListedSkill,
   change: WaitingChange,
   restoresUntouched: boolean | null,
 ): boolean {
-  if (
-    skill.mode !== "follows" ||
-    change.by.traycer ||
-    !change.changes.text ||
-    change.gone
-  )
-    return false;
+  if (!isFollowsTextProposal(skill, change)) return false;
   if (skill.builtIn !== null) return restoresUntouched === false;
   return true;
 }
 
 function ChangeSummary(props: {
-  readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly compared: VersionChange | null;
+  readonly restoresUntouched: boolean | null;
 }): ReactNode {
   const traycerWaiting =
     !props.change.by.traycer &&
     props.skill.waiting.some((change) => change.by.traycer);
-  const restoresUntouched = useRemovesCopyInUse(
-    props.environmentId,
-    props.skill,
-    props.change,
-  );
   const inUseWhereMade =
     props.skill.mode === "self_evolving" &&
     !props.change.by.traycer &&
@@ -454,7 +480,7 @@ function ChangeSummary(props: {
   const movesFollowsToFrozen = changeMovesFollowsToFrozen(
     props.skill,
     props.change,
-    restoresUntouched,
+    props.restoresUntouched,
   );
   return (
     <>

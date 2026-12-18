@@ -1313,6 +1313,55 @@ describe("accepting an agent or member change on a Follows skill", () => {
       expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
     }
   });
+
+  it("keeps Accept disabled on a Follows built-in text edit until the settled version resolves and shows the moves-to-Frozen notice", async () => {
+    const change = waitingChange({
+      version: "agent-v1",
+      name: "traycer-review",
+      by: byBot("Scribe"),
+      changes: { text: true, places: false },
+    });
+    const shell = followingBuiltIn(change, { shared: "reach-v1" });
+    shell.addVersion(
+      "reach-v1",
+      { "SKILL.md": "the settled wording\n" },
+      {
+        name: "traycer-review",
+        places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
+      },
+    );
+    const releaseSettled = shell.holdVersion("app-v0");
+    try {
+      mountReviewPage(shell);
+      const review = await openReview(userEvent.setup(), "traycer-review");
+
+      await waitFor(() => {
+        expect(diffLines()).toEqual({
+          removed: ["the settled wording"],
+          added: ["agent edit"],
+        });
+      });
+      expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
+      expect(
+        within(review)
+          .getByRole("button", { name: "Accept" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+
+      releaseSettled();
+
+      expect(await within(review).findByText(TEAM_NOTICE)).toBeTruthy();
+      await waitFor(() => {
+        expect(
+          within(review)
+            .getByRole("button", { name: "Accept" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+    } finally {
+      releaseSettled();
+    }
+  });
 });
 
 describe("the move line on a built-in's own copy", () => {

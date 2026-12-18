@@ -629,6 +629,21 @@ export class SkillStoreShell {
     };
   }
 
+  private readonly heldVersions = new Map<string, Promise<void>>();
+
+  /**
+   * Holds every read of one `version` unanswered until the returned function
+   * is called, while reads of other versions are answered.
+   */
+  holdVersion(version: string): () => void {
+    const released = Promise.withResolvers<void>();
+    this.heldVersions.set(version, released.promise);
+    return () => {
+      this.heldVersions.delete(version);
+      released.resolve();
+    };
+  }
+
   request = async (
     route: SkillsRoute,
     body: object,
@@ -649,6 +664,8 @@ export class SkillStoreShell {
     this.calls.push({ route, body: fields });
     await this.held.get(route);
     if (route === "places") await this.heldPlaces.get(String(fields.kind));
+    if (route === "version")
+      await this.heldVersions.get(String(fields.version));
     const failing = this.failing.get(route);
     if (failing !== undefined) return failing;
     const answer = this.answerTo(route, fields);

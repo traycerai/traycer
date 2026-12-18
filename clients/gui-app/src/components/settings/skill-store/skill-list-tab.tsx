@@ -416,11 +416,16 @@ function SkillListEntry(props: {
         {row.source === null ? null : (
           <>
             {row.source.kind === "built_in" ? (
-              <TextChip text="Built-in" tooltip="Shipped with the app." />
+              <TextChip
+                text="Built-in"
+                tooltip="Shipped with the app."
+                truncate={false}
+              />
             ) : (
               <TextChip
                 text={`From ${row.source.label}`}
                 tooltip={`Imported from ${row.source.label}.`}
+                truncate
               />
             )}
             {row.customized ? (
@@ -431,6 +436,7 @@ function SkillListEntry(props: {
                     ? "This environment has its own version. Traycer's updates wait for approval."
                     : `Updates from ${row.source.label} wait for approval.`
                 }
+                truncate={false}
               />
             ) : null}
           </>
@@ -465,6 +471,7 @@ function SkillListEntry(props: {
 function TextChip(props: {
   readonly text: string;
   readonly tooltip: string;
+  readonly truncate: boolean;
 }): ReactNode {
   return (
     <TooltipWrapper
@@ -473,9 +480,15 @@ function TextChip(props: {
       sideOffset={undefined}
       align="end"
     >
-      <Badge variant="muted" className="shrink-0">
-        {props.text}
-      </Badge>
+      {props.truncate ? (
+        <Badge variant="muted" className="min-w-0 max-w-full shrink">
+          <span className="truncate">{props.text}</span>
+        </Badge>
+      ) : (
+        <Badge variant="muted" className="shrink-0">
+          {props.text}
+        </Badge>
+      )}
     </TooltipWrapper>
   );
 }

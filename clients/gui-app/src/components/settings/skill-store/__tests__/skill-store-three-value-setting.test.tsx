@@ -720,7 +720,7 @@ describe("restoring an earlier customized version from History onto a Follows sk
     expect(shell.writes()).toEqual([]);
   });
 
-  it("quotes the base captured when Restore this version was clicked even if shared advances while confirming", async () => {
+  it("keeps the Restore this version? confirmation open with Restore disabled during a list refresh, then quotes the original base even if shared advances", async () => {
     const owner = { kind: "team" as const, name: "Acme" };
     const shell = followingWithCustomHistory(owner);
     const harness = mountBuiltInPage(shell, true, "admin");
@@ -754,16 +754,38 @@ describe("restoring an earlier customized version from History onto a Follows sk
         inUse: null,
       }),
     ];
-    await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+    const releaseList = shell.hold("list");
+    try {
+      act(() => {
+        void harness.queryClient.invalidateQueries({
+          queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        });
       });
-    });
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("dialog", { name: "Restore this version?" }),
+        ).toBe(confirm);
+        expect(
+          within(confirm)
+            .getByRole("button", { name: "Restore" })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+      });
+    } finally {
+      releaseList();
+    }
+
     await waitFor(() => {
       const data = harness.queryClient.getQueryData<{
         readonly skills: readonly { readonly shared: string | null }[];
-      }>(skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID));
+      } | null>(skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID));
       expect(data?.skills[0]?.shared).toBe("traycer-v3");
+      expect(
+        within(confirm)
+          .getByRole("button", { name: "Restore" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
     });
 
     await user.click(within(confirm).getByRole("button", { name: "Restore" }));
