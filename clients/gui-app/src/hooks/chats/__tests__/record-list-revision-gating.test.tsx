@@ -93,7 +93,10 @@ import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
   emptyWorkspaceContext,
+  laneStatusSnapshot,
   laneTask,
+  LIVE_TASK,
+  type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTestAtHost,
@@ -222,8 +225,14 @@ function chatRow(overrides: Partial<ChatRow>): ChatRow {
   };
 }
 
-/** A fresh open-epic session, one "generation", served on the lanes with no chats. */
-function newSession(queuedBridge: boolean, hostId: string): OpenedStoreForTest {
+/** An open-epic session whose lanes are open but have served nothing yet. */
+function openUnservedSession(
+  queuedBridge: boolean,
+  hostId: string,
+): {
+  readonly handle: OpenedStoreForTest;
+  readonly lanes: LaneSessionDriver;
+} {
   const lanes = createLaneSessionDriver({
     onLanesOpened: null,
     unaries: answeringWorkspaceContext(
@@ -243,6 +252,12 @@ function newSession(queuedBridge: boolean, hostId: string): OpenedStoreForTest {
   const handle = queuedBridge
     ? openStoreForTestWithQueuedBridge(options)
     : openStoreForTestAtHost(options, hostId);
+  return { handle, lanes };
+}
+
+/** A fresh open-epic session, one "generation", served on the lanes with no chats. */
+function newSession(queuedBridge: boolean, hostId: string): OpenedStoreForTest {
+  const { handle, lanes } = openUnservedSession(queuedBridge, hostId);
   lanes.serve(
     laneTask({ title: "Epic revision gating", permissionRole: "editor" }),
   );
@@ -2236,6 +2251,73 @@ describe("publication targets follow the real chat-record revision", () => {
     }
   });
 
+  it("with two tabs, restores a returning viewer with one read, and the tab that stays sends the stamp that read returned", async () => {
+    const store = fixture.handle.store;
+    const RESTORED_STAMP: RecordListStamp = {
+      epoch: "E",
+      revision: 5,
+      touchRevision: 2,
+    };
+    const first = await mountWithQuietPollCached();
+    const second = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    const heldForB = Promise.withResolvers<ChatListResponse>();
+    fixture.chatHandler.impl = () => heldForB.promise;
+    try {
+      act(() => {
+        viewChangesTo("viewer-b");
+      });
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(3);
+      });
+
+      fixture.chatHandler.impl = () => ({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: RESTORED_STAMP,
+        chats: [chatRow({ chatId: "chat-a" })],
+      });
+      act(() => {
+        viewChangesTo(VIEWER_ID);
+      });
+      await quietWindowAfter(
+        () => undefined,
+        () => {
+          expect(
+            Object.keys(store.getState().chatRecordRefs.byKey),
+          ).not.toEqual([]);
+        },
+      );
+      expect(chatCalls(fixture.messenger)).toHaveLength(4);
+      expect(chatCalls(fixture.messenger)[3]?.knownRevision).toBeNull();
+
+      fixture.chatHandler.impl = () => ({
+        kind: "unchanged",
+        publicationRedirectRevision: null,
+        listStamp: RESTORED_STAMP,
+        touched: [],
+      });
+      first.unmount();
+      repollChatRecords(fixture.queryClient);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(5);
+        expect(fixture.queryClient.isFetching()).toBe(0);
+      });
+      expect(chatCalls(fixture.messenger)[4]?.knownRevision).toEqual(
+        RESTORED_STAMP,
+      );
+    } finally {
+      second.unmount();
+      heldForB.resolve({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [],
+      });
+    }
+  });
+
   it("asks for a snapshot, and gets the chat refs back, when two viewer changes land in one render and the hook only ever sees the first viewer", async () => {
     const store = fixture.handle.store;
     const view = await mountWithQuietPollCached();
@@ -3914,6 +3996,17 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     };
   }
 
+  /** What a host without the method answers: an error, which is not retried. */
+  function listUnsupported(): HostRpcError {
+    return new HostRpcError({
+      code: "E_HOST_UNSUPPORTED",
+      message: "The record list is unsupported.",
+      requestId: "req-unsupported",
+      method: "epic.listChatRecords",
+      fatalDetails: null,
+    });
+  }
+
   /** The nth answer is dispatched, answered and applied to the store. */
   async function untilApplied(answers: number): Promise<void> {
     await waitForRecordEvent(() => {
@@ -4003,6 +4096,272 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toEqual(STAMP);
 
     view.unmount();
+  });
+
+  describe("a first connection and a return through connecting", () => {
+    function openLink(): void {
+      act(() => {
+        fixture.handle.store.setState({ hostTransportStatus: "open" });
+      });
+    }
+
+    function mountTabs(tabs: number): Array<{ unmount: () => void }> {
+      fixture.handle.store.setState({
+        hostTransportStatus: "connecting",
+        hasConnectedOnce: false,
+      });
+      return Array.from({ length: tabs }, () =>
+        renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper }),
+      );
+    }
+
+    it.each([{ tabs: 1 }, { tabs: 2 }])(
+      "asks nothing more when the first connection opens after the answer, with $tabs tab(s), and the next poll keeps the stamp",
+      async ({ tabs }) => {
+        answerSnapshots(null);
+        const views = mountTabs(tabs);
+        await untilApplied(1);
+
+        const asked = await askedInTheWindowAfter(openLink, 0);
+
+        expect(asked).toBe(0);
+        repollChatRecords(fixture.queryClient);
+        await untilApplied(2);
+        expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(STAMP);
+        for (const view of views) view.unmount();
+      },
+    );
+
+    it("asks nothing more when the first connection opens while the first request is out, and the next poll keeps the stamp", async () => {
+      const reply = Promise.withResolvers<ChatListResponse>();
+      const arrived = Promise.withResolvers<void>();
+      fixture.chatHandler.impl = () => {
+        arrived.resolve();
+        return reply.promise;
+      };
+      const views = mountTabs(1);
+      await arrived.promise;
+      openLink();
+
+      await quietWindowAfter(
+        () => {
+          reply.resolve({
+            kind: "snapshot",
+            publicationRedirectRevision: null,
+            listStamp: STAMP,
+            chats: [chatRow({ chatId: "chat-1", publicId: null })],
+          });
+        },
+        () => {
+          expect(fixture.handle.store.getState().chats.allIds).toContain(
+            "chat-1",
+          );
+        },
+      );
+
+      expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      answerSnapshots(null);
+      repollChatRecords(fixture.queryClient);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+        expect(fixture.queryClient.isFetching()).toBe(0);
+      });
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(STAMP);
+      for (const view of views) view.unmount();
+    });
+
+    it("asks again when the first connection opens before the first request fails", async () => {
+      const failing = Promise.withResolvers<ChatListResponse>();
+      const arrived = Promise.withResolvers<void>();
+      fixture.chatHandler.impl = () => {
+        arrived.resolve();
+        return failing.promise;
+      };
+      const views = mountTabs(1);
+      await arrived.promise;
+      openLink();
+      answerSnapshots(null);
+
+      await quietWindowAfter(
+        () => {
+          failing.reject(listUnsupported());
+        },
+        () => {
+          expect(fixture.handle.store.getState().chats.allIds).toContain(
+            "chat-1",
+          );
+        },
+      );
+
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+      for (const view of views) view.unmount();
+    });
+
+    it("asks again when the first connection opens after the first request failed", async () => {
+      fixture.chatHandler.impl = () => {
+        throw listUnsupported();
+      };
+      const views = mountTabs(1);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(1);
+        expect(fixture.queryClient.isFetching()).toBe(0);
+      });
+      answerSnapshots(null);
+
+      await quietWindowAfter(openLink, () => {
+        expect(fixture.handle.store.getState().chats.allIds).toContain(
+          "chat-1",
+        );
+      });
+
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+      for (const view of views) view.unmount();
+    });
+
+    it("asks nothing more when the records link first opens after the control link connected and the cloud reported connected", async () => {
+      answerSnapshots(null);
+      const { handle, lanes } = openUnservedSession(false, HOST_ID);
+      // A genuine first connect of the control lane, before the records lane
+      // has opened: the task has connected once, its transport is dialling.
+      act(() => {
+        lanes.statusCallbacks().onConnectionStatus("open", null, null, null);
+        lanes.statusCallbacks().onSnapshot(
+          laneStatusSnapshot({
+            authorityEpoch: "epoch-1",
+            permissionRole: "editor",
+            deletion: LIVE_TASK,
+            chatMigrationGeneration: null,
+          }),
+          true,
+        );
+      });
+      const connecting = handle.store.getState();
+      expect([
+        connecting.hostTransportStatus,
+        connecting.hasConnectedOnce,
+      ]).toEqual(["connecting", true]);
+      const view = renderHook(useBothRecordSyncHooks, {
+        wrapper: wrapperFor(fixture.queryClient, handle, fixture.client),
+      });
+      await waitForRecordEventOn(() => {
+        expect(handle.store.getState().chats.allIds).toContain("chat-1");
+      }, handle);
+
+      const asked = await askedInTheWindowAfter(() => {
+        act(() => {
+          lanes.stateCallbacks().onConnectionStatus("open", null, null, null);
+        });
+      }, 0);
+
+      expect(handle.store.getState().hostTransportStatus).toBe("open");
+      expect(asked).toBe(0);
+      repollChatRecords(fixture.queryClient);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+        expect(fixture.queryClient.isFetching()).toBe(0);
+      });
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(STAMP);
+      view.unmount();
+      handle.store.getState().dispose();
+    });
+
+    it("recovers once after the link opens when the refresh started before it fails, over a cached list that already failed once", async () => {
+      answerSnapshots(null);
+      const views = mountTabs(1);
+      await untilApplied(1);
+      fixture.chatHandler.impl = () => {
+        throw listUnsupported();
+      };
+      repollChatRecords(fixture.queryClient);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+        expect(fixture.queryClient.isFetching()).toBe(0);
+      });
+      // An unconditional refresh is held out, over a read that holds both
+      // data and an error.
+      const held = Promise.withResolvers<ChatListResponse>();
+      fixture.chatHandler.impl = () => held.promise;
+      invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(3);
+      });
+      openLink();
+      answerSnapshots(null);
+
+      await quietWindowAfter(
+        () => {
+          held.reject(listUnsupported());
+        },
+        () => {
+          expect(chatCalls(fixture.messenger)).toHaveLength(4);
+          expect(fixture.queryClient.isFetching()).toBe(0);
+        },
+      );
+
+      expect(chatCalls(fixture.messenger)).toHaveLength(4);
+      expect(chatCalls(fixture.messenger)[3]?.knownRevision).toBeNull();
+      expect(fixture.handle.store.getState().chats.allIds).toContain("chat-1");
+      for (const view of views) view.unmount();
+    });
+
+    it("keeps public ids and the next stamp when the first handshake teaches @1.8 before the first reply", async () => {
+      fixture.handle.store.setState({ hostTransportStatus: "open" });
+      resetNegotiatedManifests();
+      fixture.chatHandler.impl = () => {
+        recordNegotiatedHostManifest(HOST_ID, {
+          "epic.listChatRecords": { major: 1, minor: 8 },
+        });
+        return {
+          kind: "snapshot",
+          publicationRedirectRevision: null,
+          listStamp: STAMP,
+          chats: [chatRow({ chatId: "chat-1", publicId: "pub-1" })],
+        };
+      };
+      const view = renderHook(useBothRecordSyncHooks, {
+        wrapper: fixture.Wrapper,
+      });
+      const heldPublicId = (): string | null | undefined =>
+        fixture.handle.store.getState().chatRecordRefs.byKey[
+          chatRecordKey(VIEWER_ID, HOST_ID, "chat-1")
+        ]?.publicId;
+
+      await quietWindowAfter(
+        () => undefined,
+        () => {
+          expect(heldPublicId()).toBe("pub-1");
+        },
+      );
+
+      expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      repollChatRecords(fixture.queryClient);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+        expect(fixture.queryClient.isFetching()).toBe(0);
+      });
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(STAMP);
+      expect(heldPublicId()).toBe("pub-1");
+      view.unmount();
+    });
+
+    it("asks for a snapshot at once when the link returns through connecting after it dropped", async () => {
+      answerSnapshots(null);
+      const views = mountTabs(1);
+      openLink();
+      await untilApplied(1);
+
+      act(() => {
+        fixture.handle.store.setState({ hostTransportStatus: "connecting" });
+      });
+      expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      openLink();
+
+      await untilApplied(2);
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+      for (const view of views) view.unmount();
+    });
   });
 
   describe("at a downgrade to @1.7", () => {
@@ -4140,13 +4499,21 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     }
 
     /** Mounts the list over a link that is up, with the first request out. */
-    async function mountWithFirstRequestOut(askedAtMinor: number) {
+    async function mountWithFirstRequestOut(
+      askedAtMinor: number,
+      tabs: number,
+    ) {
       fixture.handle.store.setState({ hostTransportStatus: "open" });
       negotiateList(askedAtMinor);
       const dispatches = holdDispatches();
-      const view = renderHook(useBothRecordSyncHooks, {
-        wrapper: fixture.Wrapper,
-      });
+      const views = Array.from({ length: tabs }, () =>
+        renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper }),
+      );
+      const view = {
+        unmount: (): void => {
+          for (const tab of views) tab.unmount();
+        },
+      };
       await dispatches.first.arrived;
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         false,
@@ -4154,7 +4521,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
       return { ...dispatches, view };
     }
 
-    it.each([
+    const overtakingEdges = [
       {
         edge: "an upgrade of the list from @1.7 to @1.8",
         askedAtMinor: 7,
@@ -4181,11 +4548,20 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
         firstStates: "pub-1",
         secondStates: "pub-2",
       },
-    ])(
-      "asks once more, for a snapshot, as soon as the answer overtaken by $edge is applied",
-      async ({ askedAtMinor, cross, firstStates, secondStates }) => {
-        const { first, second, view } =
-          await mountWithFirstRequestOut(askedAtMinor);
+    ];
+
+    it.each(
+      overtakingEdges.flatMap((edge) => [
+        { ...edge, tabs: 1 },
+        { ...edge, tabs: 2 },
+      ]),
+    )(
+      "asks once more, for a snapshot, as soon as the answer overtaken by $edge is applied, with $tabs tab(s)",
+      async ({ askedAtMinor, cross, firstStates, secondStates, tabs }) => {
+        const { first, second, view } = await mountWithFirstRequestOut(
+          askedAtMinor,
+          tabs,
+        );
         act(() => {
           cross();
         });
@@ -4216,17 +4592,6 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
         view.unmount();
       },
     );
-
-    /** What a host without the method answers: an error, which is not retried. */
-    function listUnsupported(): HostRpcError {
-      return new HostRpcError({
-        code: "E_HOST_UNSUPPORTED",
-        message: "The record list is unsupported.",
-        requestId: "req-unsupported",
-        method: "epic.listChatRecords",
-        fatalDetails: null,
-      });
-    }
 
     it("asks once more when a host that gained the list while the first request was out refuses that request as unsupported, and applies the answer", async () => {
       fixture.handle.store.setState({ hostTransportStatus: "open" });
@@ -4295,8 +4660,44 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
       },
     );
 
+    it("asks one corrective snapshot, and applies its public id, when the version flips between @1.8 and @1.7 before the first reply", async () => {
+      fixture.handle.store.setState({ hostTransportStatus: "open" });
+      resetNegotiatedManifests();
+      const { first, second } = holdDispatches();
+      const view = renderHook(useBothRecordSyncHooks, {
+        wrapper: fixture.Wrapper,
+      });
+      await first.arrived;
+      // Replies from different connections: no version was known at dispatch.
+      act(() => {
+        negotiateList(8);
+        negotiateList(7);
+        negotiateList(8);
+      });
+      expect(chatCalls(fixture.messenger)).toHaveLength(1);
+
+      const firstApplied = whenStore(
+        (state) => state.chatRecordListAuthoritative,
+      );
+      first.reply("pub-1");
+      await firstApplied;
+      expect(publicIdHeld()).toBeUndefined();
+      await second.arrived;
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+      const secondApplied = whenStore(
+        (state) => state.chatRecordRefs.byKey[key]?.publicId === "pub-2",
+      );
+      second.reply("pub-2");
+      await secondApplied;
+
+      expect(listFetches()).toBe(0);
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      view.unmount();
+    });
+
     it("asks exactly once when nothing changed while the first request was out", async () => {
-      const { first, view } = await mountWithFirstRequestOut(8);
+      const { first, view } = await mountWithFirstRequestOut(8, 1);
 
       const firstApplied = whenStore(
         (state) => state.chatRecordListAuthoritative,
@@ -4478,7 +4879,35 @@ describe("two tabs of one task, which share the session and the list's cache ent
     },
   );
 
-  it("settles after a further reconnect with both tabs open, on at most one request from each", async () => {
+  it("asks one unconditional request for both tabs when the list's negotiated version changes", async () => {
+    await mountFirstTab();
+    mountTab();
+
+    const asked = await askedInTheWindowAfter(() => {
+      act(() => {
+        recordNegotiatedHostManifest(HOST_ID, {
+          "epic.listChatRecords": { major: 1, minor: 8 },
+        });
+      });
+    }, 1);
+
+    expect(asked).toBe(1);
+    expect(chatCalls(fixture.messenger).at(-1)?.knownRevision).toBeNull();
+  });
+
+  it("asks one shared unconditional request when the same non-contiguous stream delta reaches both tabs", async () => {
+    await mountFirstTab();
+    mountTab();
+
+    const asked = await askedInTheWindowAfter(() => {
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+    }, 1);
+
+    expect(asked).toBe(1);
+    expect(chatCalls(fixture.messenger).at(-1)?.knownRevision).toBeNull();
+  });
+
+  it("settles after a further reconnect with both tabs open, on one unconditional request", async () => {
     await mountFirstTab();
     await reconnectAndAwaitAnswer();
     mountTab();
@@ -4486,8 +4915,7 @@ describe("two tabs of one task, which share the session and the list's cache ent
 
     const asked = await askedInTheWindowAfter(dropAndRestoreLink, 1);
 
-    expect(asked).toBeGreaterThanOrEqual(1);
-    expect(asked).toBeLessThanOrEqual(2);
+    expect(asked).toBe(1);
     expect(fixture.queryClient.isFetching()).toBe(0);
     const after = chatCalls(fixture.messenger).slice(before);
     expect(after).toHaveLength(asked);
