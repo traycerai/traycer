@@ -115,7 +115,41 @@ for (const width of WIDTHS_UNDER_28REM) {
   });
 }
 
-test("collapses Review with an agent to icon-only at 520px without overflowing Needs approval", async ({
+test("wraps the Needs approval header cleanly at a 276px pane width without truncating the title or selection count", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("skill-list-narrow")}?width=276`);
+  const section = page.getByRole("region", { name: "Needs approval" });
+  await expect(section).toBeVisible();
+
+  const sectionMeasure = await measureOf(section);
+  expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
+    sectionMeasure.clientWidth,
+  );
+
+  const heading = section.getByText("Needs approval", { exact: true });
+  await expect(heading).toBeVisible();
+  const headingMeasure = await measureOf(heading);
+  expect(headingMeasure.clientWidth).toBeGreaterThan(0);
+  expect(headingMeasure.scrollWidth).toBeLessThanOrEqual(
+    headingMeasure.clientWidth,
+  );
+
+  await section.getByRole("checkbox", { name: "Select release-gate" }).click();
+  const selected = section.getByText("1 selected", { exact: true });
+  await expect(selected).toBeVisible();
+  const selectedMeasure = await measureOf(selected);
+  expect(selectedMeasure.clientWidth).toBeGreaterThan(0);
+  expect(selectedMeasure.scrollWidth).toBeLessThanOrEqual(
+    selectedMeasure.clientWidth,
+  );
+  const afterSelectMeasure = await measureOf(section);
+  expect(afterSelectMeasure.scrollWidth).toBeLessThanOrEqual(
+    afterSelectMeasure.clientWidth,
+  );
+});
+
+test("collapses Review with an agent to icon-only at 520px without truncating Needs approval or overflowing", async ({
   page,
 }) => {
   await page.goto(`${fixture("skill-list-narrow")}?width=520`);
@@ -125,6 +159,14 @@ test("collapses Review with an agent to icon-only at 520px without overflowing N
   const sectionMeasure = await measureOf(section);
   expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
     sectionMeasure.clientWidth,
+  );
+
+  const heading = section.getByText("Needs approval", { exact: true });
+  await expect(heading).toBeVisible();
+  const headingMeasure = await measureOf(heading);
+  expect(headingMeasure.clientWidth).toBeGreaterThan(0);
+  expect(headingMeasure.scrollWidth).toBeLessThanOrEqual(
+    headingMeasure.clientWidth,
   );
 
   const agentButton = section.getByRole("button", {

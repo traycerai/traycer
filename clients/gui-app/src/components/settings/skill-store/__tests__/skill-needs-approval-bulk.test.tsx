@@ -3,6 +3,12 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  NO_MARK,
+  OWN_LOOK,
+  markCounts,
+  mascotMarkup,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
@@ -18,6 +24,7 @@ import {
   WHOLE_ENVIRONMENT,
   answered,
   byBot,
+  byBotChat,
   byPerson,
   findNotice,
   listedSkill,
@@ -29,6 +36,7 @@ import {
   noticeIsShown,
   queryNeedsApprovalRowButton,
   said,
+  spriteIn,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -1931,5 +1939,64 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     } finally {
       releaseDraw();
     }
+  });
+
+  it("draws a known bot's mascot sprite on competing review tabs and falls back to the bot icon for A bot", async () => {
+    const knownBot = byBotChat("chat-release", "Release bot", OWN_LOOK);
+    const closedBot = byBotChat("chat-closed", null, null);
+    const competing = listedSkill({
+      skillId: "notes",
+      frozen: true,
+      shared: "notes-v1",
+      inUse: {
+        version: "notes-v1",
+        name: "notes",
+        description: "Team notes.",
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(120),
+      },
+      waiting: [
+        waitingChange({
+          version: "notes-known-w1",
+          name: "notes",
+          by: knownBot,
+          at: minutesAgo(20),
+        }),
+        waitingChange({
+          version: "notes-closed-w2",
+          name: "notes",
+          by: closedBot,
+          at: minutesAgo(35),
+        }),
+      ],
+    });
+    const shell = shellWithSettlement([competing]);
+    shell.addVersion("notes-v1", { "SKILL.md": "Current\n" }, { name: "notes" });
+    shell.addVersion(
+      "notes-known-w1",
+      { "SKILL.md": "Known bot edit\n" },
+      { name: "notes" },
+    );
+    shell.addVersion(
+      "notes-closed-w2",
+      { "SKILL.md": "Closed bot edit\n" },
+      { name: "notes" },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(needsApprovalRowButton(strip, "notes", false));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+
+    const knownTab = within(dialog).getByRole("tab", { name: /Release bot/ });
+    expect(spriteIn(knownTab, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, 12),
+    );
+    expect(knownTab.querySelector(".lucide-bot")).toBeNull();
+
+    const closedTab = within(dialog).getByRole("tab", { name: /A bot/ });
+    expect(closedTab.querySelector(".lucide-bot")).not.toBeNull();
+    expect(markCounts(closedTab)).toEqual(NO_MARK);
   });
 });

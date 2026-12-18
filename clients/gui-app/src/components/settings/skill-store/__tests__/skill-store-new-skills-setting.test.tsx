@@ -718,9 +718,8 @@ describe("the review of a new skill waiting for approval", () => {
     expect(
       within(review).getByRole("heading", { name: "pr-review" }),
     ).toBeTruthy();
-    expect(
-      within(review).getByText("New skill from Scribe · 45m"),
-    ).toBeTruthy();
+    expect(within(review).getByText("New skill from Scribe")).toBeTruthy();
+    expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
     expect(within(review).queryByText(/^Change from/)).toBeNull();
     expect(within(review).queryByText("Now")).toBeNull();
     expect(within(review).queryByText("Proposed")).toBeNull();
@@ -987,7 +986,8 @@ describe("the review of a new skill waiting for approval", () => {
 
     const review = await openReview(user);
 
-    expect(within(review).getByText("Change from Scribe · 45m")).toBeTruthy();
+    expect(within(review).getByText("Change from Scribe")).toBeTruthy();
+    expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
     expect(within(review).queryByText(/^New skill from/)).toBeNull();
     await accept(user, review);
     await findNotice("Accepted");

@@ -24,10 +24,10 @@ import {
   type SkillList,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  FROZEN_LOCK_TOOLTIP,
   authorIsAgent,
   authorName,
   authorWhere,
+  frozenLockTooltip,
   reachesWholeEnvironment,
 } from "@/lib/skill-store/skill-store-words";
 import {
@@ -402,9 +402,9 @@ function SkillListEntry(props: {
         >
           {row.name}
         </span>
-        {row.frozen ? (
+        {row.mode === "frozen" ? (
           <TooltipWrapper
-            label={FROZEN_LOCK_TOOLTIP}
+            label={frozenLockTooltip(row.owner.kind === "user")}
             side="top"
             sideOffset={undefined}
             align="center"
@@ -424,13 +424,30 @@ function SkillListEntry(props: {
         {row.notInUse === null ? null : (
           <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
         )}
-        {row.builtIn === null ? null : (
+        {row.source === null ? null : (
           <>
-            <TextChip text="Built-in" tooltip="Shipped with the app." />
-            {row.builtIn.customized ? (
+            {row.source.kind === "built_in" ? (
+              <TextChip
+                text="Built-in"
+                tooltip="Shipped with the app."
+                truncate={false}
+              />
+            ) : (
+              <TextChip
+                text={`From ${row.source.label}`}
+                tooltip={`Imported from ${row.source.label}.`}
+                truncate
+              />
+            )}
+            {row.customized ? (
               <TextChip
                 text="Customized"
-                tooltip="This environment has its own version. Traycer's updates wait for approval."
+                tooltip={
+                  row.source.kind === "built_in"
+                    ? "This environment has its own version. Traycer's updates wait for approval."
+                    : `Updates from ${row.source.label} wait for approval.`
+                }
+                truncate={false}
               />
             ) : null}
           </>
@@ -465,6 +482,7 @@ function SkillListEntry(props: {
 function TextChip(props: {
   readonly text: string;
   readonly tooltip: string;
+  readonly truncate: boolean;
 }): ReactNode {
   return (
     <TooltipWrapper
@@ -473,9 +491,15 @@ function TextChip(props: {
       sideOffset={undefined}
       align="end"
     >
-      <Badge variant="muted" className="shrink-0">
-        {props.text}
-      </Badge>
+      {props.truncate ? (
+        <Badge variant="muted" className="min-w-0 max-w-full shrink">
+          <span className="truncate">{props.text}</span>
+        </Badge>
+      ) : (
+        <Badge variant="muted" className="shrink-0">
+          {props.text}
+        </Badge>
+      )}
     </TooltipWrapper>
   );
 }
@@ -544,6 +568,27 @@ export function ChangedBy(props: {
 }
 
 /**
+ * The mark the app draws beside an agent's name: its bot mascot sprite,
+ * thread mark, or worker mark when known, falling back to a plain bot icon
+ * when redacted or unmarked.
+ */
+export function AuthorChatMark(props: {
+  readonly author: Author;
+}): ReactNode {
+  const agentMark = authorIsAgent(props.author) ? (
+    <Bot className="size-3 shrink-0" aria-hidden />
+  ) : null;
+  return (
+    <ResolvedTaskChatMarkIcon
+      mark={authorChatMark(props.author)}
+      className="size-3"
+      fallback={agentMark}
+      mascotSize={12}
+    />
+  );
+}
+
+/**
  * Words led by an author's name, with the bot mark before them when an agent,
  * a bot or its worker, made it; a long one is cut at its end. `chatMark`: a
  * skill's last change draws instead the mark the app gives that agent's chat
@@ -560,16 +605,7 @@ function AuthorName(props: {
   ) : null;
   return (
     <span className="flex min-w-0 items-center gap-0.5">
-      {props.chatMark ? (
-        <ResolvedTaskChatMarkIcon
-          mark={authorChatMark(props.author)}
-          className="size-3"
-          fallback={agentMark}
-          mascotSize={12}
-        />
-      ) : (
-        agentMark
-      )}
+      {props.chatMark ? <AuthorChatMark author={props.author} /> : agentMark}
       <span className="min-w-0 truncate">{props.words}</span>
     </span>
   );

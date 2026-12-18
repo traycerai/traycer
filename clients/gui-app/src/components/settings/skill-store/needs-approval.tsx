@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from "react";
-import { Bot, Sparkles, XIcon } from "lucide-react";
+import { Sparkles, XIcon } from "lucide-react";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,6 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW,
-  authorIsAgent,
   authorName,
   competingChangePhrase,
   formatNaturalList,
@@ -45,6 +44,7 @@ import { cn } from "@/lib/utils";
 import { InfoTip } from "./info-tip";
 import { CUSTOMIZED_MARK } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
+import { AuthorChatMark } from "./skill-list-tab";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
 
@@ -502,8 +502,8 @@ function AdminNeedsApprovalHeader(props: {
     noComputerReason ?? (props.bulkBusy ? null : "Review with an agent");
 
   return (
-    <div className="flex h-12 shrink-0 items-center gap-2 px-3">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+    <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5 @min-[26rem]/approval:h-12 @min-[26rem]/approval:flex-nowrap @min-[26rem]/approval:py-0">
+      <div className="flex min-w-0 items-center gap-2 @min-[26rem]/approval:flex-1">
         <TooltipWrapper
           label={hasSelection ? "Clear selection" : null}
           side="top"
@@ -619,7 +619,7 @@ function NeedsApprovalRow(props: {
       <button
         type="button"
         onClick={props.onOpenReview}
-        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:grid-cols-[min(9rem,20%)_minmax(0,min(12rem,24%))_minmax(0,1fr)_auto_auto] @min-[47.5rem]/approval:py-1.5"
+        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:grid-cols-[min(8.5rem,18%)_minmax(0,min(15.5rem,28%))_minmax(0,1fr)_auto_auto] @min-[47.5rem]/approval:py-1.5"
       >
         <span
           className={cn(
@@ -647,7 +647,7 @@ function NeedsApprovalRow(props: {
         <span className="col-span-2 col-start-1 row-start-3 min-w-0 truncate text-ui-xs text-muted-foreground @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-3 @min-[47.5rem]/approval:row-start-1">
           {row.descriptionLine}
         </span>
-        <span className="col-span-2 col-start-1 row-start-4 flex max-w-full min-w-0 justify-self-start overflow-hidden @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-4 @min-[47.5rem]/approval:row-start-1 @min-[47.5rem]/approval:max-w-36 @min-[47.5rem]/approval:justify-self-end @min-[58rem]/approval:max-w-44">
+        <span className="col-span-2 col-start-1 row-start-4 flex max-w-full min-w-0 justify-self-start overflow-hidden @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-4 @min-[47.5rem]/approval:row-start-1 @min-[47.5rem]/approval:max-w-32 @min-[47.5rem]/approval:justify-self-end @min-[58rem]/approval:max-w-44">
           {reachPlaces === null ? null : (
             <SkillPlaceChip places={reachPlaces} owner={row.skill.owner} />
           )}
@@ -665,15 +665,20 @@ function WaitingRowAuthors(props: {
 }): ReactNode {
   const age = useCompactRelativeTime(props.latestAt);
   return (
-    <span className="col-start-2 row-start-1 flex max-w-full min-w-0 items-center justify-end overflow-hidden text-ui-xs whitespace-nowrap text-muted-foreground @min-[47.5rem]/approval:col-start-5 @min-[47.5rem]/approval:min-w-[4.5rem] @min-[47.5rem]/approval:max-w-36 @min-[58rem]/approval:max-w-44">
+    <span className="col-start-2 row-start-1 flex max-w-full min-w-0 items-center justify-end overflow-hidden text-ui-xs whitespace-nowrap text-muted-foreground @min-[47.5rem]/approval:col-start-5 @min-[47.5rem]/approval:min-w-[4.5rem] @min-[47.5rem]/approval:max-w-32 @min-[58rem]/approval:max-w-44">
       <span className="flex min-w-0 items-center overflow-hidden">
         {props.changes.map((change, index) => (
           <Fragment key={change.version}>
             {index > 0 ? <span className="shrink-0">,&nbsp;</span> : null}
-            <span className="flex min-w-0 items-center gap-0.5 overflow-hidden">
-              {authorIsAgent(change.by) ? (
-                <Bot className="size-3 shrink-0" aria-hidden />
-              ) : null}
+            <span
+              className={cn(
+                "flex items-center gap-0.5 overflow-hidden",
+                sourceUpdateName(change) !== null
+                  ? "max-w-[55%] shrink-0"
+                  : "min-w-0",
+              )}
+            >
+              <AuthorChatMark author={change.by} />
               <span className="min-w-0 truncate">{authorName(change.by)}</span>
             </span>
           </Fragment>
