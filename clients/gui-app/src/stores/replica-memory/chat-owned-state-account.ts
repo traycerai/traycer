@@ -197,6 +197,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   publication: true,
   accessVerdictEpoch:
     "epoch number or null, included in the fixed store charge",
+  subscriberMayAct: "boolean or null included in the fixed store charge",
   history: true,
   retryingHistoryFromRevision:
     "small scalar included in the fixed store charge",

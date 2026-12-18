@@ -350,6 +350,7 @@ export function publishedChatSessionState(
     accessVerdict: { kind: "inapplicable" },
     publication: { kind: "published" },
     accessVerdictEpoch: 0,
+    subscriberMayAct: false,
     history: null,
     retryingHistoryFromRevision: null,
     runStatus: "idle",

@@ -72,6 +72,10 @@ import type {
   ChatRoleFact,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import {
+  ownerControlAnswer,
+  subscriberMayActAfterSnapshot,
+} from "@/stores/chats/subscriber-may-act";
+import {
   addAcceptedAction,
   confirmAcceptedSendByMessageId,
   noticeCarriesOnlyCopy,
@@ -2313,6 +2317,15 @@ export interface ChatSessionState {
   readonly accessVerdict: ChatAccessVerdict;
   readonly publication: ChatPublicationFact | null;
   readonly accessVerdictEpoch: number | null;
+  /**
+   * The last answer the host gave about whether this subscriber may act.
+   * `null` until one has arrived for this account, task and chat. A reconnect
+   * leaves it: `pending` and `unavailable` do not decide, and owner controls
+   * keep this answer until a deciding verdict, or a snapshot's own
+   * `access.canAct` beside an `unavailable` verdict, replaces it. Send still
+   * waits for the current connection's verdict to be `allowed`.
+   */
+  readonly subscriberMayAct: boolean | null;
   /**
    * The chat's revisioned history fact (`chat.subscribe@1.64`), from its
    * snapshot and each `chatHistoryChanged`. `null` while the host has not said
@@ -10496,6 +10509,31 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly publication?: ChatPublicationFact;
     }): Pick<
       ChatSessionState,
+      | "chatRole"
+      | "accessVerdict"
+      | "publication"
+      | "accessVerdictEpoch"
+      | "subscriberMayAct"
+    > => {
+      const stated = statedAccessPublication(snapshot);
+      return {
+        ...stated,
+        subscriberMayAct: subscriberMayActAfterSnapshot(
+          stated.accessVerdict,
+          snapshot.access.canAct,
+          get().subscriberMayAct,
+        ),
+      };
+    };
+    const statedAccessPublication = (snapshot: {
+      readonly access: ChatAccess;
+      readonly chatKind?: ChatKind | null;
+      readonly personWriteRefusal?: ChatPersonWriteRefusal | null;
+      readonly chatRole?: ChatRoleFact;
+      readonly accessVerdict?: ChatAccessVerdict;
+      readonly publication?: ChatPublicationFact;
+    }): Pick<
+      ChatSessionState,
       "chatRole" | "accessVerdict" | "publication" | "accessVerdictEpoch"
     > => {
       if (
@@ -12163,13 +12201,19 @@ export function createChatSessionStoreWithNotificationDependencies(
           current.accessVerdictEpoch === connectionEpoch &&
           current.access !== null
         ) {
+          const derived = derivePreV163AccessPublication({
+            servingHostId,
+            access: current.access,
+            personWrite: nextPersonWrite,
+          });
           set({
             personWrite: nextPersonWrite,
-            ...derivePreV163AccessPublication({
-              servingHostId,
-              access: current.access,
-              personWrite: nextPersonWrite,
-            }),
+            ...derived,
+            subscriberMayAct: subscriberMayActAfterSnapshot(
+              derived.accessVerdict,
+              current.access.canAct,
+              current.subscriberMayAct,
+            ),
           });
           return;
         }
@@ -12182,11 +12226,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (get().accessVerdictEpoch !== connectionEpoch) {
           return;
         }
-        set({
+        set((state) => ({
           chatRole: frame.chatRole,
           accessVerdict: frame.accessVerdict,
           publication: frame.publication,
-        });
+          // The frame carries no `access`: an `unavailable` verdict here
+          // leaves the last answer as it was.
+          subscriberMayAct: ownerControlAnswer(
+            frame.accessVerdict,
+            state.subscriberMayAct,
+          ),
+        }));
       },
       onChatHistoryChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -14944,6 +14994,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       accessVerdict: PENDING_CHAT_ACCESS_VERDICT,
       publication: null,
       accessVerdictEpoch: null,
+      subscriberMayAct: null,
       history: null,
       retryingHistoryFromRevision: null,
       fallbackChoiceLease: null,

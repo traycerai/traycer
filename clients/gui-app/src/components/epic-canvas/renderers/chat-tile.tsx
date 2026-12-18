@@ -336,6 +336,7 @@ import {
   type ChatSessionStoreHandle,
   type PreSnapshotRetryEvidence,
 } from "@/stores/chats/chat-session-store";
+import { ownerControlAnswer } from "@/stores/chats/subscriber-may-act";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import {
   queueEditWorktreeIntent,
@@ -2085,48 +2086,19 @@ function evictedSendAccessDisposition(
 }
 
 interface ChatTileAccessFlags {
-  readonly isOwner: boolean;
   readonly isViewer: boolean;
 }
 
 function chatTileAccessFlags(verdict: ChatAccessVerdict): ChatTileAccessFlags {
-  const isViewer =
-    verdict.kind === "inapplicable" ||
-    (verdict.kind === "refused" &&
-      (verdict.code === "not-owner" ||
-        verdict.code === "task-denied" ||
-        verdict.code === "not-live-owner" ||
-        verdict.code === "read-only-pool"));
   return {
-    isOwner: verdict.kind === "allowed",
-    isViewer,
+    isViewer:
+      verdict.kind === "inapplicable" ||
+      (verdict.kind === "refused" &&
+        (verdict.code === "not-owner" ||
+          verdict.code === "task-denied" ||
+          verdict.code === "not-live-owner" ||
+          verdict.code === "read-only-pool")),
   };
-}
-
-/**
- * Whether the signed-in owner may still stop turns, answer approvals, or
- * cancel/reorder queued items even when person writes (`messageInput`) are
- * closed by the verdict. Ownership refusals, pending, inapplicable, and
- * unavailable states still refuse every owner control.
- */
-function ownerMayControlChat(verdict: ChatAccessVerdict): boolean {
-  if (verdict.kind === "allowed") return true;
-  if (verdict.kind !== "refused") return false;
-  switch (verdict.code) {
-    case "agent":
-    case "updating":
-    case "unchecked-team":
-    case "unchecked-unreachable":
-    case "unchecked-no-evidence":
-    case "set-aside":
-    case "conflict":
-      return true;
-    case "not-owner":
-    case "task-denied":
-    case "not-live-owner":
-    case "read-only-pool":
-      return false;
-  }
 }
 
 interface BackgroundClickTarget {
@@ -4238,6 +4210,7 @@ function useChatTileSessionViewModel(
       access: s.access,
       accessVerdict: s.accessVerdict,
       accessVerdictEpoch: s.accessVerdictEpoch,
+      subscriberMayAct: s.subscriberMayAct,
       queue: s.queue,
       messageDelivery: s.messageDelivery,
       runStatus: s.runStatus,
@@ -4882,9 +4855,15 @@ function useChatTileSessionViewModel(
   const isPoolAtRest =
     accessVerdict.kind === "refused" && accessVerdict.code === "read-only-pool";
   const accessFlags = chatTileAccessFlags(accessVerdict);
+  // Owner controls (Stop, approvals, question cards, the queue, sandbox
+  // actions) follow the host's answer for this subscriber. `pending` and
+  // `unavailable` close only the message box: the last answer stays in force
+  // across a reconnect, and none before the first one is no right at all.
+  const ownerAnswer = ownerControlAnswer(accessVerdict, state.subscriberMayAct);
+  const servedByPool = handle.servingHostId === POOL_HOST_ID;
   const canAct = chatTileCanAct(
     state.connectionStatus,
-    handle.servingHostId !== POOL_HOST_ID && ownerMayControlChat(accessVerdict),
+    !servedByPool && ownerAnswer === true,
     profile !== null,
   );
   const stopPending = Object.values(state.pendingActions).some(
@@ -6499,8 +6478,9 @@ function useChatTileSessionViewModel(
     isAtRest &&
     accessVerdict.kind === "pending" &&
     state.snapshotLoaded &&
-    profile !== null;
-  const sandboxesReadOnly = !ownerMayControlChat(accessVerdict);
+    profile !== null &&
+    state.subscriberMayAct !== true;
+  const sandboxesReadOnly = servedByPool || ownerAnswer === false;
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
@@ -6879,7 +6859,7 @@ function useChatTileSessionViewModel(
     handle,
     node,
     chatHostId,
-    canUseSandboxSetup: accessFlags.isOwner && lowerAccess.canAct && !isCopy,
+    canUseSandboxSetup: lowerAccess.canAct && !isCopy,
     worktreeBinding: state.worktreeBinding,
     // The title the tab strip shows. `node.name` is the tile's persisted
     // opening-name snapshot, so a chat opened before its title was generated
