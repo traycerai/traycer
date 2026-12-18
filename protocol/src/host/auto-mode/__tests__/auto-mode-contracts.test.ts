@@ -263,12 +263,11 @@ describe("auto-mode protocol change", () => {
     }
   });
 
-  it("publishes the stored judge on the head providers.list line only", () => {
+  it("publishes the stored judge on the live providers.list line", () => {
     // `providers.setAutoJudge` writes; without this read half the Providers >
     // General switch could not show its own value after a reload.
-    const majorNine = hostRpcRegistry["providers.list"][9];
-    const head = majorNine.versions[majorNine.latestMinor].contract;
-    const frozen = majorNine.versions[0].contract;
+    const majorTen = hostRpcRegistry["providers.list"][10];
+    const head = majorTen.versions[majorTen.latestMinor].contract;
 
     const withJudge = {
       ...providerStateFixture(),
@@ -279,15 +278,6 @@ describe("auto-mode protocol change", () => {
       native: null,
     });
     expect(headParsed.providers[0].autoJudge).toBe("provider");
-
-    // 9.0 needs no bridge: a new KEY is STRIPPED by the within-major re-parse,
-    // unlike a new enum member, which would fail the whole response. That is
-    // the entire reason this rides a minor with no emission gating.
-    const frozenParsed = frozen.responseSchema.parse({
-      providers: [withJudge],
-      native: null,
-    });
-    expect(Object.hasOwn(frozenParsed.providers[0], "autoJudge")).toBe(false);
   });
 
   it("leaves `autoJudge` absent rather than defaulted", () => {

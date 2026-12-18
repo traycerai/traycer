@@ -49,7 +49,6 @@ import {
   antigravityCliCustomPathHeldReason,
   isBelowAntigravityCliMinVersion,
   providerCustomCliPathHeldReason,
-  useAntigravityCliPickerSupport,
 } from "./provider-cli-path-support";
 import { useProviderPackVersionManagerSupport } from "./provider-pack-version-manager-capability";
 import {
@@ -549,10 +548,7 @@ function CliBinaryMissingNotice({
   );
 }
 
-function resolveCliPickerCapabilities(
-  state: ProviderCliState,
-  hostSupportsCliPicker: boolean,
-): {
+function resolveCliPickerCapabilities(state: ProviderCliState): {
   readonly antigravityCliActive: boolean;
   readonly customPathHeldReason: string | null;
   readonly customPathSupported: boolean;
@@ -565,13 +561,10 @@ function resolveCliPickerCapabilities(
   const isServerPackTable =
     providerId === "antigravity" && state.antigravityCliPicker !== true;
   const antigravityCliActive =
-    providerId === "antigravity" && hostSupportsCliPicker && !isServerPackTable;
+    providerId === "antigravity" && !isServerPackTable;
   const customPathHeldReason =
     providerId === "antigravity"
-      ? antigravityCliCustomPathHeldReason({
-          hostSupportsCliPicker,
-          isServerPackTable,
-        })
+      ? antigravityCliCustomPathHeldReason({ isServerPackTable })
       : providerCustomCliPathHeldReason(providerId);
   return {
     antigravityCliActive,
@@ -622,10 +615,7 @@ export function ProviderCliCandidatesSection({
     customPathHeldReason,
     customPathSupported,
     retryPackRequest,
-  } = resolveCliPickerCapabilities(
-    state,
-    useAntigravityCliPickerSupport(hostId),
-  );
+  } = resolveCliPickerCapabilities(state);
   const effectiveAdding = canEdit && adding && customPathSupported;
   const focusDraftInput = useCallback((node: HTMLInputElement | null): void => {
     node?.focus();

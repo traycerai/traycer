@@ -159,7 +159,7 @@ export function JudgeTab(): ReactNode {
           >
             <AutoJudgeCard hostId={hostId} />
           </SettingsGroup>
-          <BuiltInReviewerPointer hostId={hostId} />
+          <BuiltInReviewerPointer />
         </div>
       )}
     </AutoModeHostGate>

@@ -91,17 +91,8 @@ export interface FallbackTierGroupsEditorProps {
   /** The catalogs each row's Model and Effort cells draw from; see `fallback-catalog-options.ts`. */
   readonly catalog: FallbackCatalogOptions;
   /**
-   * Whether the host reads tier rows as PATTERNS - `providers.fallbackPolicy.get`
-   * negotiated at 1.1 or later (`useFallbackPolicyPatternLines`). Below it the
-   * Model cell stays the select-only cell, the copy does not offer the
-   * pattern syntax the host would not read, and the populated list offers no
-   * Restore (see `RestoreDefaultTiers`).
-   */
-  readonly patternsSupported: boolean;
-  /**
    * Every model more than one tier of the draft claims
    * (`fallbackTierConflicts`) - drawn on the rows involved and never a gate.
-   * Empty on a host that does not read patterns.
    */
   readonly conflicts: readonly TierConflict[];
   readonly previewPending: boolean;
@@ -208,7 +199,6 @@ export function FallbackTierGroupsEditor(
     preview,
     labelFor,
     catalog,
-    patternsSupported,
     conflicts,
     previewPending,
     previewUnavailable,
@@ -341,21 +331,12 @@ export function FallbackTierGroupsEditor(
           <p className="max-w-[66ch] text-ui-sm text-muted-foreground">
             {/* Defines a TIER, which the rest of the tab then uses freely, and
                 says the try order is within the tier rather than across the
-                whole tab. The pattern sentences only where the host reads a
-                pattern - on an older host they would teach a syntax it
-                ignores. */}
+                whole tab. */}
             Put models you&apos;re happy to use in place of one another into the
             same tier. When one is blocked, Traycer tries the others in its
-            tier, top to bottom.
-            {patternsSupported ? (
-              <>
-                {" "}
-                Use <PatternCode>*</PatternCode> to cover several models at
-                once, like <PatternCode>*opus*</PatternCode> or{" "}
-                <PatternCode>*luna*</PatternCode>. A model can be in only one
-                tier.
-              </>
-            ) : null}
+            tier, top to bottom. Use <PatternCode>*</PatternCode> to cover
+            several models at once, like <PatternCode>*opus*</PatternCode> or{" "}
+            <PatternCode>*luna*</PatternCode>. A model can be in only one tier.
           </p>
           {headerAction}
         </div>
@@ -400,7 +381,6 @@ export function FallbackTierGroupsEditor(
                   preview={previewForGroup(preview, group.id, ambiguousNames)}
                   labelFor={labelFor}
                   catalog={catalog}
-                  patternsSupported={patternsSupported}
                   conflicts={conflicts}
                   onAnnounce={announce}
                   onGoToRow={goToRow}
@@ -499,13 +479,9 @@ export function FallbackTierGroupsEditor(
           >
             Add tier
           </Button>
-          {groups.length === 0 ||
-          !patternsSupported ||
-          noEnvironmentPolicy === true ? null : (
+          {groups.length === 0 || noEnvironmentPolicy === true ? null : (
             // The empty state carries its own direct Restore; this one sits
-            // over tiers the user has, so it confirms first. A pattern-era
-            // host only: see `RestoreDefaultTiers` for what a 1.0 host's
-            // restore does instead.
+            // over tiers the user has, so it confirms first.
             <RestoreDefaultTiers
               tierCount={groups.length}
               onRestoreDefaults={onRestoreDefaults}
@@ -961,16 +937,6 @@ function PatternCode(props: { readonly children: ReactNode }): ReactNode {
  * tier removal it has no Undo - there is no draft inverse for a list the host
  * built. So the confirm says exactly that, with the count the user is about to
  * lose.
- *
- * Offered only where `patternsSupported` - a host whose `get` line is 1.1 -
- * because the confirm is a claim about what the HOST writes, and the restore
- * request is the same empty `{}` everywhere. A 1.0 host restores its own older
- * seed and keeps the current default, so the confirm would promise tiers and a
- * default it never writes; and when that default names a tier of the user's
- * own, the host refuses the restore outright, since the tier is gone from the
- * list it writes. The released editor had no footer restore there, and a 1.0
- * host keeps that shape: its empty state still restores directly, and there
- * the default is always None, since there is no tier left for it to name.
  *
  * Focus comes back to this button afterwards. A cancel is the shared dialog's
  * own return. A confirm is the case it cannot cover: confirming closes the

@@ -14,7 +14,6 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import type {
   HostRpcError,
-  RequiredHostMethodVersion,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
@@ -25,7 +24,6 @@ import type {
   ProviderId,
   ProvidersNativeMutateRequestV15,
 } from "@traycer/protocol/host/provider-schemas";
-import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   addToConfigurationFailure,
   promoteRefusalText,
@@ -48,12 +46,6 @@ import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundar
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 
 const METHOD = "providers.nativeMutate";
-
-/** Below it the arm drops `intentOperationId` and no intent is recorded. */
-const PROMOTE_INTENT_REQUIRED_HOST_VERSION: RequiredHostMethodVersion = {
-  method: METHOD,
-  version: { major: 1, minor: 5 },
-};
 
 export interface PromoteToEnvironmentVariables {
   readonly providerId: ProviderId;
@@ -310,14 +302,7 @@ function takesIntent(client: HostRequester<HostRpcRegistry>): boolean {
   const hostId = client.getActiveHostId();
   if (hostId === null) return false;
   const version = readNegotiatedMethodVersion(hostId, METHOD);
-  return (
-    version !== null &&
-    version !== false &&
-    negotiatedVersionMeetsRequirement(
-      version,
-      PROMOTE_INTENT_REQUIRED_HOST_VERSION,
-    )
-  );
+  return version !== null && version !== false;
 }
 
 /** null when the computer cannot name its generation or authn did not hold the intent. */

@@ -17,10 +17,6 @@ import type {
   HostRpcError,
   RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host";
 import type {
   ProvidersMcpMutateAction,
   ProviderNativeAccountSelector,
@@ -214,8 +210,6 @@ export function useProvidersMcpMutate(
             }
             const hasAccount =
               variables.account !== undefined && variables.account !== null;
-            const requiresAccountFloor =
-              hasAccount || variables.providerId === "antigravity";
             const request: RequestOfMethod<
               HostRpcRegistry,
               "providers.nativeMutate"
@@ -241,15 +235,7 @@ export function useProvidersMcpMutate(
                 write,
                 "providers.nativeMutate",
                 null,
-                () =>
-                  requiresAccountFloor
-                    ? pressedClient.requestWithSignalRequiringHostMethodVersion(
-                        "providers.nativeMutate",
-                        request,
-                        undefined,
-                        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-                      )
-                    : pressedClient.request("providers.nativeMutate", request),
+                () => pressedClient.request("providers.nativeMutate", request),
               ),
             });
             // The list as this computer holds it once it has the service's value.
@@ -258,22 +244,11 @@ export function useProvidersMcpMutate(
             const savedByService = async (): Promise<McpMutateAnswer> => ({
               kind: "service",
               data: mapProvidersListToMcpServers({
-                response: await sendOnPress(
-                  write,
-                  "providers.list",
-                  null,
-                  () =>
-                    requiresAccountFloor
-                      ? pressedClient.requestWithSignalRequiringHostMethodVersion(
-                          "providers.list",
-                          nativeMcpListParams(listParams),
-                          undefined,
-                          ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-                        )
-                      : pressedClient.request(
-                          "providers.list",
-                          nativeMcpListParams(listParams),
-                        ),
+                response: await sendOnPress(write, "providers.list", null, () =>
+                  pressedClient.request(
+                    "providers.list",
+                    nativeMcpListParams(listParams),
+                  ),
                 ),
               }),
             });

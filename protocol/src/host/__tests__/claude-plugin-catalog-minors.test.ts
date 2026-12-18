@@ -11,16 +11,8 @@ import {
 import {
   providerCliStateSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV70,
-  providersListResponseSchemaV80,
-  providersListResponseSchemaV90,
-  providersListResponseSchemaV91,
-  providersListResponseSchemaV92,
-  providersListResponseSchemaV103Preimage,
-  providersListResponseSchemaV104Preimage,
 } from "@traycer/protocol/host/provider-schemas";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
-import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
 
 // A complete capability object as an old host sends it: the plugin block has
 // no `openChatsApplyNextMessage`. `satisfies` is the compile-time half of the
@@ -76,23 +68,7 @@ describe("Claude plugin and command catalog minors", () => {
     expect(row.nativeCapabilities.supportedTabs).toEqual(["plugins"]);
   });
 
-  it("keeps Kilo's published 10.3 and Claude's 10.4 on their preimages", () => {
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[3].contract.responseSchema,
-    ).toBe(providersListResponseSchemaV103Preimage);
-    expect(
-      hostRpcRegistry["providers.list"][10].versions[4].contract.responseSchema,
-    ).toBe(providersListResponseSchemaV104Preimage);
-    expect(
-      JSON.stringify(
-        toCanonicalJsonSchema(providersListResponseSchemaV103Preimage, {
-          unrepresentable: "any",
-        }),
-      ),
-    ).not.toContain("openChatsApplyNextMessage");
-  });
-
-  it("decodes an old-host row on the live 10.5 response and drops an explicit true on the frozen 10.3 one", () => {
+  it("decodes an old-host row and an explicit openChatsApplyNextMessage row on providersListResponseSchema", () => {
     const row = (nativeCapabilities: unknown) => ({
       providerId: "claude-code",
       enabled: true,
@@ -134,30 +110,6 @@ describe("Claude plugin and command catalog minors", () => {
         native: null,
       }).providers[0].nativeCapabilities.plugins?.openChatsApplyNextMessage,
     ).toBe(true);
-    const frozen = providersListResponseSchemaV103Preimage.parse({
-      providers: [row(advertised)],
-      native: null,
-    });
-    expect(
-      "openChatsApplyNextMessage" in
-        (frozen.providers[0].nativeCapabilities.plugins ?? {}),
-    ).toBe(false);
-  });
-
-  it("keeps the open-chat field out of released 7–9 provider responses", () => {
-    for (const schema of [
-      providersListResponseSchemaV70,
-      providersListResponseSchemaV80,
-      providersListResponseSchemaV90,
-      providersListResponseSchemaV91,
-      providersListResponseSchemaV92,
-    ]) {
-      expect(
-        JSON.stringify(
-          toCanonicalJsonSchema(schema, { unrepresentable: "any" }),
-        ),
-      ).not.toContain("openChatsApplyNextMessage");
-    }
   });
 
   it("defaults the 1.0 command request to ambient and keeps 1.0 parsing compatible", () => {

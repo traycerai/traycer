@@ -404,8 +404,8 @@ describe("Team provider action failures and result privacy", () => {
       "providers",
     );
     negotiateMethods({
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
     });
     await waitFor(() => {
       expect(useAuthStore.getState().contextMetadata?.userId).toBe(

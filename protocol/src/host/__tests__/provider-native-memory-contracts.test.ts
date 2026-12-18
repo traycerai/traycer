@@ -4,7 +4,6 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   providerCliStateSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV107Preimage,
   providersSetNativeMemoryRequestSchema,
   providersSetNativeMemoryResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
@@ -38,24 +37,6 @@ describe("native memory protocol surface", () => {
 
     expect(parsed.providers[0].nativeMemory).toBe(false);
     expect(parsed.providers[0].nativeMemorySupported).toBe(true);
-  });
-
-  it("strips both keys through the frozen providers.list@10.7 preimage", () => {
-    const row = {
-      ...providerStateFixture(),
-      nativeMemory: false,
-      nativeMemorySupported: true,
-    };
-
-    const frozen = providersListResponseSchemaV107Preimage.parse({
-      providers: [row],
-      native: null,
-    });
-
-    expect(Object.hasOwn(frozen.providers[0], "nativeMemory")).toBe(false);
-    expect(Object.hasOwn(frozen.providers[0], "nativeMemorySupported")).toBe(
-      false,
-    );
   });
 
   it("leaves nativeMemory absent rather than defaulted to true", () => {
@@ -108,23 +89,5 @@ describe("native memory protocol surface", () => {
     const entry = hostRpcRegistry["providers.setNativeMemory"];
     expect(entry.degrade).toEqual({ kind: "unsupported" });
     expect(entry[1].latestMinor).toBe(0);
-  });
-
-  it("upgrades 10.7 to 10.8 as identity, never synthesizing nativeMemorySupported", () => {
-    const majorTen = hostRpcRegistry["providers.list"][10];
-    const upgrade = majorTen.versions[8].upgradeFromPreviousVersion;
-    if (!upgrade) {
-      throw new Error("providers.list@10.8 must declare an upgrade from 10.7");
-    }
-
-    // The 10.7 response type is what the bridge is handed, so parse the
-    // fixture through the frozen preimage to get it.
-    const response = providersListResponseSchemaV107Preimage.parse({
-      providers: [providerStateFixture()],
-      native: null,
-    });
-    const upgraded = upgrade.upgradeResponse(response);
-
-    expect(upgraded).toBe(response);
   });
 });

@@ -701,7 +701,7 @@ function makeSaveHarness(overrides: {
     "environment.status": { major: 1, minor: 1 },
     "environment.host.read": { major: 1, minor: 1 },
     "environment.readNow": { major: 1, minor: 0 },
-    "providers.list": { major: 10, minor: 15 },
+    "providers.list": { major: 10, minor: 18 },
     "providers.setEnvOverride": { major: 2, minor: 2 },
     "providers.deleteEnvOverride": { major: 2, minor: 1 },
     "config.shell.get": { major: 1, minor: 1 },

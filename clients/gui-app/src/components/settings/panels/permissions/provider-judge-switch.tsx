@@ -18,17 +18,11 @@ import {
 } from "@/components/ui/select";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
-import {
-  useHostMethodSchemaVersion,
-  useHostMethodSupport,
-} from "@/hooks/host/use-host-supports-method";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useProvidersSetAutoJudge } from "@/hooks/providers/use-providers-set-auto-judge-mutation";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useGuiHarnessesQuery } from "@/hooks/harnesses/use-gui-harness-catalog";
-import {
-  providerAutoJudgeFor,
-  providersListReportsAutoJudge,
-} from "@/lib/providers/provider-auto-judge";
+import { providerAutoJudgeFor } from "@/lib/providers/provider-auto-judge";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 
 const LINE_CLASSNAME = "text-ui-sm text-muted-foreground";
@@ -49,12 +43,8 @@ const LINE_CLASSNAME = "text-ui-sm text-muted-foreground";
  * the catalog's minor, and `providers.setAutoJudge` is registered `degrade:
  * unsupported`, so a host can answer the catalog and not the write; the cost
  * of inferring one from the other is a live-looking selector whose every write
- * fails. The READ half is a third fact: `providers.list` older than the line
- * that reports `autoJudge` answers `"traycer"` for every provider whatever is
- * stored, and printing that would state a guess as the current setting. Each
- * of those is one line of its own. Every gate holds its render until it can
- * answer, so the control never flashes a read-only line at a provider about to
- * get the switch.
+ * fails. Every gate holds its render until it can answer, so the control never
+ * flashes a read-only line at a provider about to get the switch.
  *
  * Reads through the SURFACE's host - the re-provided binding of whichever
  * Settings page renders it - so the catalog it gates on and the host it writes
@@ -69,9 +59,6 @@ export function ProviderJudgeSwitch(props: {
   const setAutoJudgeSupported = useHostMethodSupport(
     hostId,
     "providers.setAutoJudge",
-  );
-  const judgeReadable = providersListReportsAutoJudge(
-    useHostMethodSchemaVersion(hostId, "providers.list"),
   );
   const harnessesQuery = useGuiHarnessesQuery({
     enabled: true,
@@ -125,17 +112,6 @@ export function ProviderJudgeSwitch(props: {
     return (
       <p className={LINE_CLASSNAME} data-testid="provider-auto-judge-readonly">
         Reviewed by Traycer&apos;s judge. Change it under Permissions.
-      </p>
-    );
-  }
-  if (!judgeReadable) {
-    return (
-      <p
-        className={LINE_CLASSNAME}
-        data-testid="provider-auto-judge-unreadable"
-      >
-        This host can&apos;t report who reviews {providerName}
-        &apos;s commands. Update it to see and change this.
       </p>
     );
   }

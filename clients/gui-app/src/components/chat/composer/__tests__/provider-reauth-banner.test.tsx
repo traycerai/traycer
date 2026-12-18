@@ -1775,7 +1775,7 @@ describe("<ProviderReauthBanner />", () => {
     ).toBeNull();
   });
 
-  function mountAntigravityReconnect(minor: 0 | 1, initialCount: number) {
+  function mountAntigravityReconnect(initialCount: number) {
     mocks.useRealAwaitLogin = true;
     mockStartLoginAlwaysSucceeds();
     const initial = antigravityState(CLAUDE_CAP);
@@ -1793,7 +1793,7 @@ describe("<ProviderReauthBanner />", () => {
     realKeyChangeRigs.push({ spine });
     mocks.realAwaitClient = client;
     recordNegotiatedHostManifest("host-1", {
-      "host.getRateLimitUsage": { major: 6, minor },
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
     });
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -1836,24 +1836,9 @@ describe("<ProviderReauthBanner />", () => {
     };
   }
 
-  it("aborts an unguarded Antigravity await on unmount", async () => {
-    const { queryClient, showBanner, wireWaits } = mountAntigravityReconnect(
-      0,
-      1,
-    );
-    await clickAuthenticate();
-    await waitFor(() => expect(wireWaits()).toHaveLength(1));
-    showBanner(false);
-    await waitFor(() =>
-      expect(
-        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
-      ).toBe(0),
-    );
-  });
-
   it("keeps a fresh banner attempt off all earlier detached waits", async () => {
     const { initial, queryClient, replies, showBanner, wireWaits } =
-      mountAntigravityReconnect(1, 2);
+      mountAntigravityReconnect(2);
     await act(() => {
       fireEvent.click(screen.getAllByRole("button", { name: "Sign in" })[0]);
       return Promise.resolve();
@@ -2037,9 +2022,28 @@ describe("<ProviderReauthBanner />", () => {
     ],
   ])("submits %s unchanged for Antigravity", async (_name, value) => {
     recordNegotiatedHostManifest("host-1", {
-      "providers.startLogin": { major: 1, minor: 6 },
+      "providers.startLogin": { major: 1, minor: 8 },
     });
-    mockStartLoginAlwaysSucceeds();
+    mocks.startLoginMutate.mockImplementation(
+      (
+        _vars: unknown,
+        opts: {
+          onSuccess: (data: {
+            url: string;
+            started: boolean;
+            profileId: string | null;
+            acceptsCode: boolean | null;
+          }) => void;
+        },
+      ) => {
+        opts.onSuccess({
+          url: "http://localhost:56988/callback",
+          started: true,
+          profileId: null,
+          acceptsCode: true,
+        });
+      },
+    );
     render(
       <ProviderReauthBanner
         epicId={null}
@@ -2078,7 +2082,7 @@ describe("<ProviderReauthBanner />", () => {
     "uses the Antigravity attempt marker %s in the banner",
     async (acceptsCode, visible) => {
       recordNegotiatedHostManifest("host-1", {
-        "providers.startLogin": { major: 1, minor: 7 },
+        "providers.startLogin": { major: 1, minor: 8 },
       });
       mocks.startLoginMutate.mockImplementation(
         (

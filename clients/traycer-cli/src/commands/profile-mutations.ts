@@ -41,8 +41,7 @@ import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";
 
 /**
- * Earlier minors strip unknown fields. The action requires 2.1 to avoid
- * enabling the provider by mistake, and a local binding guard requires 2.3.
+ * Earlier minors strip unknown fields; a local binding guard requires 2.3.
  */
 async function applyProfileAction(
   request: typeof callHostRpcWithDispatch,
@@ -58,10 +57,13 @@ async function applyProfileAction(
       { providerId, enabled: true, profileAction, ...binding },
       {
         ...PLAIN_DISPATCH,
-        requiredHostMethodVersion: {
-          method: "providers.setEnabled",
-          version: { major: 2, minor: binding === null ? 1 : 3 },
-        },
+        requiredHostMethodVersion:
+          binding === null
+            ? null
+            : {
+                method: "providers.setEnabled",
+                version: { major: 2, minor: 3 },
+              },
       },
     ),
   );

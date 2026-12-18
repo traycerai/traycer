@@ -10,7 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "../../../../shared/test-fixtures/authenticated-user";
 import { buildTaskCreateCommand } from "../task-create";
 import { resolveHostAuth } from "../../internal/host-auth";
@@ -33,7 +32,7 @@ import {
   TaskSandboxNeedsFreshKeyError,
 } from "../../internal/task-sandbox";
 import {
-  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
   HostTransportFailureError,
 } from "../../../../shared/host-transport/host-messenger";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
@@ -685,12 +684,13 @@ describe("task create --sandbox", () => {
     );
     rpcMock.mockImplementation(async (method) => {
       if (method === "agent.listHarnessModels") {
-        throw new HostMethodVersionUnsatisfiedError({
-          requirement: AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
-          negotiated: { major: 2, minor: 2 },
+        throw new HostRpcError({
+          code: "DOWNGRADE_UNSUPPORTED",
+          message:
+            "Host does not support agent.listHarnessModels@2.3 (negotiated 2.2)",
           requestId: "req-model-catalog",
           method: "agent.listHarnessModels",
-          hostId: "host-sbx-1",
+          fatalDetails: null,
         });
       }
       if (method === "providers.list") return { providers: [] };

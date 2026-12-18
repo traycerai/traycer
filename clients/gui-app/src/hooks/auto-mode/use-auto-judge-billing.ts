@@ -28,12 +28,10 @@ import {
   autoJudgeEffortLabel,
   autoJudgeGetKnowsReasoningEffort,
   autoJudgeTarget,
-  harnessHasNativeAutoJudge,
   providerRunsItsOwnJudge,
   type AutoJudgeBilling,
   type AutoJudgeTarget,
 } from "@/lib/auto-mode/auto-judge-billing";
-import { providersListReportsAutoJudge } from "@/lib/providers/provider-auto-judge";
 import { maxModeListedFor } from "@/components/home/data/model-max-mode";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
@@ -88,20 +86,14 @@ function billingInputsSettled(input: {
 /**
  * Whether the provider-native question - does this run's own provider review
  * its commands - has a settled answer: both catalogs it is read from have
- * succeeded, and the providers line is new enough to report the preference
- * where it matters. Every billing answer waits on it, and so does the judge's
- * model read, which a provider-native run never needs.
+ * succeeded. Every billing answer waits on it, and so does the judge's model
+ * read, which a provider-native run never needs.
  */
 function nativeJudgeQuestionDecided(input: {
   readonly providersSettled: boolean;
   readonly harnessesSettled: boolean;
-  readonly providerJudgeUnknown: boolean;
 }): boolean {
-  return (
-    input.providersSettled &&
-    input.harnessesSettled &&
-    !input.providerJudgeUnknown
-  );
+  return input.providersSettled && input.harnessesSettled;
 }
 
 /**
@@ -464,38 +456,13 @@ export function useAutoJudgeBilling(
     () => providerRunsItsOwnJudge({ harnessId, providers, harnesses }),
     [harnessId, providers, harnesses],
   );
-  // A THIRD unknown, alongside the two settled reads above, and it is a version
-  // rather than a status. `autoJudge` rides `providers.list@9.1`; a `9.0`
-  // response strips the key, so `providerAutoJudgeFor`'s `?? "traycer"` answers
-  // for every provider and `providerRunsItsOwnJudge` says `false` whatever the
-  // host has stored. That default is right for a host with no notion of the
-  // setting - and wrong for one that advertises `providers.setAutoJudge` on an
-  // older list line, which per-method negotiation permits: there the user's own
-  // choice of the provider's classifier reads back as Traycer's judge, and this
-  // row would bill their Traycer credits for a review the provider is doing.
-  //
-  // It only bites where the preference is CONSULTED, which is a harness with a
-  // classifier to delegate to. Everywhere else `false` is settled by the
-  // catalog alone and the list line is irrelevant - so the gate is the pair,
-  // not the version on its own, and the common host is unaffected.
-  //
-  // Read unconditionally - `&&` would make the hook call conditional - and
-  // folded with the catalog answer below.
-  const providersListVersion = useHostMethodSchemaVersion(
-    resolvedHostId,
-    "providers.list",
-  );
   const judgeGetVersion = useHostMethodSchemaVersion(
     resolvedHostId,
     "autoJudge.get",
   );
-  const providerJudgeUnknown =
-    harnessHasNativeAutoJudge(harnessId, harnesses) &&
-    !providersListReportsAutoJudge(providersListVersion);
   const nativeJudgeDecided = nativeJudgeQuestionDecided({
     providersSettled,
     harnessesSettled,
-    providerJudgeUnknown,
   });
   const selection = record?.selection ?? null;
   // WHICH judge the host would call for this run, from `effective`: the

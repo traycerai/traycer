@@ -21,7 +21,6 @@ import {
   type TuiHarnessId,
 } from "@traycer/protocol/host/agent/shared";
 import { autoJudgeKindSchema } from "@traycer/protocol/host/auto-mode/contracts";
-import { projectOntoFrozenLine } from "./frozen-line-projection";
 import {
   providerIdSchema,
   providerIdSchemaV10,
@@ -32,7 +31,6 @@ import {
 } from "./provider-ids";
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-  DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
   modelProviderAuthActionSchema,
   modelProviderAuthCancelContextSchema,
   modelProviderAuthPollContextSchema,
@@ -41,28 +39,13 @@ import {
   nativeAuthActionSchema,
   nativeAuthPollContextSchema,
   nativeAuthResultSchema,
-  nativeListQuerySchema,
   nativeListQuerySchemaV1016,
-  nativeListResultSchema,
   nativeListResultSchemaV1016,
-  nativeListResultSchemaBeforeMcpRemedies,
-  nativeListResultSchemaV101Preimage,
-  nativeListResultSchemaV70Preimage,
-  nativeMutationResultSchema,
-  nativeMutationResultSchemaV14,
   nativeMutationResultSchemaV15,
-  nativeMutationResultSchemaV10Preimage,
-  nativeMutationResultSchemaV11Preimage,
-  nativeMutationSchema,
   nativeMutationSchemaV12,
   nativeMutationSchemaV15,
-  nativeMutationSchemaV10Preimage,
   providerNativeAccountSelectorSchema,
   providerNativeCapabilitiesSchema,
-  providerNativeCapabilitiesSchemaBeforeOpenChatPlugins,
-  providerNativeCapabilitiesSchemaBeforeMcpRemedies,
-  providerNativeCapabilitiesSchemaV70,
-  providerNativeCapabilitiesSchemaV70Preimage,
   type ModelProviderAuthAction,
   type ModelProviderAuthCancelContext,
   type ModelProviderAuthPollContext,
@@ -76,8 +59,6 @@ import {
   type NativeMutation,
   type NativeMutationResult,
   type ProviderNativeCapabilities,
-  type ProviderNativeCapabilitiesBeforeOpenChatPlugins,
-  type ProviderNativeCapabilitiesV70Preimage,
 } from "./provider-native-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { opencodeLineSchema } from "@traycer/protocol/common/opencode-line";
@@ -91,33 +72,6 @@ export {
   type ProviderIdV10,
   type ProviderIdV20,
 };
-
-/**
- * Frozen provider id set as shipped in protocol v3.0 (with Amp, before Devin/Pi).
- * Used only by the frozen v3.0 `providers.list` response so an already-shipped
- * v3.0 client never receives post-v3.0 providers. Do not add new providers
- * here - extend the latest `providerIdSchema` and use the existing version
- * bridges instead.
- */
-export const providerIdSchemaV30 = lazySchema(() =>
-  z.enum([
-    "claude-code",
-    "codex",
-    "opencode",
-    "cursor",
-    "traycer",
-    "grok",
-    "qwen",
-    "kiro",
-    "droid",
-    "kimi",
-    "copilot",
-    "kilocode",
-    "openrouter",
-    "amp",
-  ]),
-);
-export type ProviderIdV30 = z.infer<typeof providerIdSchemaV30>;
 
 /**
  * Frozen provider id set as shipped in protocol v4.0 (with Devin/Pi, before
@@ -608,74 +562,6 @@ export type ProviderManagedInstallState = z.infer<
   typeof providerManagedInstallStateSchema
 >;
 
-/**
- * Frozen `providers.list@7.0` snapshot of
- * `providerManagedInstallErrorReasonSchema` - a hand-copy, NOT derived from the
- * live enum via `.extract()`/`.exclude()`, exactly like the frozen provider id
- * enums above. See the live enum's doc block for what each member means; this
- * copy exists to pin the MEMBER SET, not to restate the semantics.
- *
- * A reason added to the live enum must not appear here. It would reach a v7.0
- * peer whose released client has no copy for it, and because the field carries
- * `.catch(null)` that client normalizes the whole `managedInstallState` to
- * `null` - a stuck install renders as a silently-unavailable row with no
- * message, which is worse than the generic copy it would have shown for a
- * reason it did know.
- */
-export const providerManagedInstallErrorReasonSchemaV70 = lazySchema(() =>
-  z.enum([
-    "disk-full",
-    "network",
-    "verification",
-    "unknown",
-    "unrepairable",
-    "live-owner-stalled",
-    "trust-unavailable",
-    "local-storage-mismatch",
-  ]),
-);
-export type ProviderManagedInstallErrorReasonV70 = z.infer<
-  typeof providerManagedInstallErrorReasonSchemaV70
->;
-
-/**
- * PRE-IMAGE snapshot of `providerManagedInstallStateSchema` - a hand-copy of
- * the four arms as they stood before the version-manager work, for the same
- * reason `providerLoginCapabilitySchemaV40` is a hand-copy of the capability:
- * pinning a wire shape's KEYS while leaving one of them wired to a live
- * sub-schema leaves that sub-schema free to grow on the line it backs.
- *
- * That growth is no longer hypothetical - it happened. The managed-versions
- * work added the version a slot refers to onto the live `downloading` /
- * `installed` arms, and the collapse put those arms on v7.0 itself; this copy
- * is what stayed behind. Because the arms are plain (non-strict) `z.object`s
- * inside a discriminated union, a decode through this pre-image simply DROPS
- * the key it does not model - the same strip mechanism every downgrade bridge
- * in this file relies on.
- *
- * Do not add arms or fields here. Extend the live schema and let the next
- * `providers.list` major publish it.
- */
-export const providerManagedInstallStateSchemaV70Preimage = lazySchema(() =>
-  z.discriminatedUnion("status", [
-    z.object({ status: z.literal("absent") }),
-    z.object({
-      status: z.literal("downloading"),
-      percent: z.number().min(0).max(100).nullable(),
-    }),
-    z.object({ status: z.literal("installed") }),
-    z.object({
-      status: z.literal("error"),
-      reason: providerManagedInstallErrorReasonSchemaV70,
-      message: z.string(),
-      retryAtMs: z.number().int().nonnegative().nullable(),
-    }),
-  ]),
-);
-export type ProviderManagedInstallStateV70Preimage = z.infer<
-  typeof providerManagedInstallStateSchemaV70Preimage
->;
-
 // ── v7.0: per-pack managed version manager ─────────────────────────────────
 //
 // The single-slot `managedInstallState` above answers "what is the managed
@@ -846,46 +732,6 @@ export type ProviderManagedVersions = z.infer<
 >;
 
 /**
- * Frozen `providers.list@7.x` version-manager state: identical to the live
- * schema except `sharedWithProviders` is pinned to `providerIdSchemaV70`.
- *
- * This is the sub-schema freeze the `frozen-catalog-lines` fixture's own
- * instructions call for, and it is the second half of the v7.0 response
- * freeze. `providerCliStateBaseShapeV70` pins v7.0's KEY SET but deliberately
- * keeps live references for its leaf schemas, so the id enum reached the
- * already-released v7.0 wire THROUGH this one array - a host→client enum
- * addition at a released version, which the compat gate scores `breaking`.
- * Adding `reasonix` is what surfaced it: the deep dump went red on
- * `managedVersions.anyOf`, exactly as that fixture's comment predicted, and
- * the answer it prescribes is this freeze rather than a regenerate-to-green.
- *
- * The blast radius was real but narrow, which is worth stating so the next
- * reader does not conclude the freeze was ceremonial: `sharedWithProviders`
- * carries `.catch([])`, so a v7.0 client handed an unknown id degrades the
- * label to "shared with nobody" rather than throwing. Reasonix also ships its
- * own binary and joins no shared pack, so it can never actually appear here.
- * Neither fact is a reason to leave a released line tracking a growing enum -
- * the next id added may well be pack-sharing, and `.catch()` tolerance is
- * parse-time hardening, not a versioning mechanism.
- *
- * Do NOT widen this schema; extend the live one and let the next major
- * publish it.
- */
-export const providerManagedVersionsSchemaV70 = lazySchema(() =>
-  z.object({
-    autoDownload: z.boolean(),
-    pinnedVersion: z.string().nullable(),
-    updateAvailable: z.object({ version: z.string() }).nullable(),
-    sharedWithProviders: z.array(providerIdSchemaV70).catch([]),
-    totalSizeBytes: z.number().int().nonnegative().nullable(),
-    available: z.array(providerPackVersionSchema),
-  }),
-);
-export type ProviderManagedVersionsV70 = z.infer<
-  typeof providerManagedVersionsSchemaV70
->;
-
-/**
  * Why the version manager cannot be offered for a pack that HAS one.
  *
  * A null `managedVersions` used to be the whole story, and the panel simply
@@ -1018,9 +864,6 @@ export type ProviderAdvisory = z.infer<typeof providerAdvisorySchema>;
 export const PROVIDER_AUTH_STATUS_SCHEMA_V10 = lazySchema(() =>
   z.enum(["authenticated", "unauthenticated", "unknown"]),
 );
-export type ProviderAuthStatusV10 = z.infer<
-  typeof PROVIDER_AUTH_STATUS_SCHEMA_V10
->;
 
 export const PROVIDER_AUTH_SCHEMA_V10 = lazySchema(() =>
   z.object({
@@ -1213,22 +1056,18 @@ export const providerLoginCapabilitySchema = lazySchema(() =>
      * Shape carries no fields today - existence alone is the signal - but stays
      * an object for the same reason `codePaste` and `terminalLogin` do.
      *
-     * `.catch(null)` hardens a present-but-unrecognized value. Absence is a
-     * different question and is answered by the VERSION: this key rides
-     * `providers.list@9.2`, so any peer below that is parsed through its own
-     * frozen schema and filled by `providersListUpgradeV91ToV92`.
+     * `.catch(null)` hardens a present-but-unrecognized value. Absence is ruled
+     * out by construction on the current `providers.list` line (`10.18+`).
      *
      * So absence is ruled out by CONSTRUCTION rather than by validation, and the
      * difference matters: a same-version pairing takes the transport fast path
      * and returns the payload by cast, so `.catch(null)` never runs at all on
-     * the 9.2-to-9.2 leg. A reader is therefore right to fail CLOSED on an
+     * a same-version leg. A reader is therefore right to fail CLOSED on an
      * absent marker instead of assuming it cannot arrive; what it must not do is
      * read absence as a meaningful value. `Boolean(...)` in
      * `providerLoginIsRemoteSafe` is the sanctioned spelling for exactly that,
      * and `!== null` is the one to avoid - it reports an absent key as
-     * remote-safe, which is the fail-OPEN direction and is how these markers
-     * went unnoticed when they were briefly added to the already-released 9.1
-     * in place.
+     * remote-safe, which is the fail-OPEN direction.
      */
     remoteSafe: z.object({}).nullable().catch(null),
     /**
@@ -1276,8 +1115,8 @@ export const providerLoginCapabilitySchema = lazySchema(() =>
      * Kimi is the only provider that is both, which is exactly why one marker
      * could never have carried both facts.
      *
-     * Shape and `.catch(null)` follow `remoteSafe` above, as does the version
-     * that carries it: 9.2, filled for every older peer by the 9.1 -> 9.2 bridge.
+     * Shape and `.catch(null)` follow `remoteSafe` above; present on every
+     * current `providers.list` line (`10.18+`).
      */
     selfOpensBrowser: z.object({}).nullable().catch(null),
   }),
@@ -1337,51 +1176,6 @@ export const providerLoginCapabilitySchemaV40 = lazySchema(() =>
 );
 export type ProviderLoginCapabilityV40 = z.infer<
   typeof providerLoginCapabilitySchemaV40
->;
-
-/**
- * Frozen `providers.list@7.0` snapshot of `providerLoginCapabilitySchema`:
- * `oauthArgs` + `token` + `codePaste` + `terminalLogin`. Same hand-copy
- * discipline as the `V10`/`V40` snapshots above - NOT derived from the live
- * capability.
- *
- * The V40 snapshot exists because the base shape it backs kept pointing at the
- * LIVE capability while its own keys were pinned, so `terminalLogin` reached
- * four already-frozen shapes. `providerCliStateBaseShapeV70Preimage` points here for
- * exactly that reason, one line later: the fifth capability field must not
- * appear on v7.0 just because it appears on the live schema.
- *
- * That fifth field arrived - `remoteSafe` - and it is why this snapshot now
- * backs `providerCliStateBaseShapeV70` and `providerCliStateBaseShapeV80` as
- * well as the pre-image. Both of those kept pointing at the LIVE
- * capability, so both released lines would have grown the marker; re-pointing
- * them here was the whole fix, because this shape ALREADY held the four keys
- * they shipped. Nothing new had to be snapshotted.
- *
- * Do not add fields here. Extend the live `providerLoginCapabilitySchema`,
- * OPEN A NEW MINOR for it, and let the first bridge whose target models the new
- * field fill it for old hosts, the way the v6->v7 bridge fills `terminalLogin`.
- * That bridge is `providersListUpgradeV91ToV92` today: 7.0, 8.0, 9.0 and 9.1
- * are all pinned to this four-key shape, so 9.2 is the first line that models a
- * fifth key.
- *
- * This paragraph has now named three different hops (v7->v8, then v8->v9, then
- * this), and the last correction was needed because the shapes were re-pointed
- * and this text was not. The bridge MOVES; re-derive which target models your
- * field rather than copying the answer from here. Filling on a hop whose target
- * does not model the key is silently dropped, because `upgradeResponseToVersion`
- * chains the callbacks by cast with no re-parse.
- */
-export const providerLoginCapabilitySchemaV70 = lazySchema(() =>
-  z.object({
-    oauthArgs: z.array(z.string()).nullable(),
-    token: z.object({ vars: z.array(z.string()) }).nullable(),
-    codePaste: z.object({}).nullable().catch(null),
-    terminalLogin: z.object({}).nullable().catch(null),
-  }),
-);
-export type ProviderLoginCapabilityV70 = z.infer<
-  typeof providerLoginCapabilitySchemaV70
 >;
 
 /**
@@ -1717,13 +1511,6 @@ const providerProfileProjectionObjectSchemaV1010 = lazySchema(() =>
   }),
 );
 
-/** Frozen 10.10 read projection: a future row is one disabled, explained row. */
-const providerProfileProjectionSchemaV1010 = lazySchema(() =>
-  providerProfileProjectionObjectSchemaV1010.catch((context) =>
-    unreadableProjectedProfile(context.input),
-  ),
-);
-
 export const ANTIGRAVITY_LOGIN_METHODS = [
   "oauth-personal",
   "agent-platform",
@@ -1750,12 +1537,6 @@ const providerProfileProjectionObjectSchemaV1015 = lazySchema(() =>
     // Empty once a person has chosen one (`providers.answerProfileName`).
     otherNames: z.array(z.string().min(1)).optional().catch(undefined),
   }),
-);
-
-const providerProfileProjectionSchemaV1015 = lazySchema(() =>
-  providerProfileProjectionObjectSchemaV1015.catch((context) =>
-    unreadableProjectedProfile(context.input),
-  ),
 );
 
 /**
@@ -2339,9 +2120,10 @@ const providerCliStateBaseShapeV20 = {
 };
 
 /**
- * Provider list row through 10.12. Mutation echoes use their own frozen shape.
+ * Live `providers.list` row (line starts at 10.18). Mutation echoes use their
+ * own frozen shape.
  */
-const providerCliStateSchemaV1012Preimage = lazySchema(() =>
+export const providerCliStateSchema = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
     ...providerCliStateBaseShape,
@@ -2349,31 +2131,14 @@ const providerCliStateSchemaV1012Preimage = lazySchema(() =>
     nativeCapabilities: providerNativeCapabilitiesSchema.catch(
       DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
     ),
-  }),
-);
-/** List-only record routing; absent means the computer reports legacy key custody. */
-export const providerCliStateSchemaV1015Preimage = lazySchema(() =>
-  providerCliStateSchemaV1012Preimage.extend({
     apiKey: providerApiKeyStateSchema.extend({
       recordEnvironmentId: z.string().min(1).nullable().optional(),
     }),
-  }),
-);
-
-/** Frozen 10.16..10.17 provider row, before 10.18 added `antigravityCli`. */
-const providerCliStateSchemaV1017Preimage = lazySchema(() =>
-  providerCliStateSchemaV1015Preimage.extend({
     // True when this row projects Antigravity's `agy` CLI picker table
     // (`antigravity-cli` pack, PATH `agy`, custom `agy` paths) rather than the
     // legacy `agy_acp_server` table (`false`, e.g. on a team computer even when
-    // `packId` is `null`); absent on older hosts and on every other provider row.
+    // `packId` is `null`); absent on every other provider row.
     antigravityCliPicker: z.boolean().optional(),
-  }),
-);
-
-/** List-only record routing, the CLI picker flag and the observed Antigravity CLI. */
-export const providerCliStateSchema = lazySchema(() =>
-  providerCliStateSchemaV1017Preimage.extend({
     antigravityCli: z
       .object({
         path: z.string().min(1),
@@ -2387,387 +2152,8 @@ export const providerCliStateSchema = lazySchema(() =>
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
 
 /**
- * The provider row `providers.list@10.8` and `@10.9` published: without
- * `hiddenModelProviders`, which 10.10 added. 10.9 grew the envelope and the
- * profile projection but not this row, so the two lines share it. Every older
- * row derives from this one, so the key reaches no older reader.
- */
-const providerCliStateSchemaV109 = lazySchema(() =>
-  providerCliStateSchemaV1012Preimage.omit({ hiddenModelProviders: true }),
-);
-
-/**
- * The provider row `providers.list@10.7` published: without the native-memory
- * pair, which 10.8 added. Every older row derives from this one, so neither
- * key reaches an older reader.
- *
- * Derived from the 10.9 row rather than the live one, for the reason the 10.6
- * row gives.
- */
-const providerCliStateSchemaV107 = lazySchema(() =>
-  providerCliStateSchemaV109.omit({
-    nativeMemory: true,
-    nativeMemorySupported: true,
-  }),
-);
-
-/**
- * The provider row `providers.list@10.6` published: without `chatsFollow`,
- * which 10.7 added. Every older row derives from this one, so the key reaches
- * no older reader.
- *
- * Derived from the 10.7 row rather than the live one: a field added to the
- * live shape must reach this line only through an explicit freeze above, or
- * every older line silently widens with it.
- */
-const providerCliStateSchemaV106 = lazySchema(() =>
-  providerCliStateSchemaV107.omit({ chatsFollow: true }),
-);
-
-/**
- * The provider row `providers.list@10.5` published: without `managedLines`,
- * and with the selection before its bundled arm carried `line`, which 10.6
- * added. Every older row derives from this one, so neither reaches a released
- * reader.
- */
-const providerCliStateSchemaV105 = lazySchema(() =>
-  providerCliStateSchemaV106
-    .omit({ managedLines: true })
-    .extend({ selected: providerSelectionSchemaV10 }),
-);
-
-/**
- * The provider row as every `providers.list` line below 10.5 published it:
- * without `nativeSubagents`, which 10.5 added to the row. The 9.1 row and every
- * 10.0-10.4 preimage derive from this row, so a released reader of those lines
- * never sees the key, and `frozen-catalog-lines.test.ts` pins each line's serialized shape,
- * so the NEXT row key reddens there rather than widening these lines unseen.
- */
-const providerCliStateSchemaBeforeNativeSubagents = lazySchema(() =>
-  providerCliStateSchemaV105.omit({ nativeSubagents: true }),
-);
-
-/**
- * The profile row `providers.list@9.0` / `@9.1` shipped: v8.0's plus `apiKey`,
- * which landed while 9.x was still the unreleased head. Same hand-written
- * discipline and same reason as `providerIdSchemaV91` above.
- */
-export const providerProfileSchemaV91 = lazySchema(() =>
-  z.object({
-    ...providerProfileShapeV70,
-    enabled: z.boolean().default(true).catch(true),
-    apiKey: providerProfileApiKeyStateSchema.nullable().catch(null).optional(),
-    launchCommand: z
-      .object({
-        command: z.string(),
-        shell: z.enum(["posix", "powershell"]),
-      })
-      .nullable()
-      .catch(null)
-      .optional(),
-  }),
-);
-export type ProviderProfileV91 = z.infer<typeof providerProfileSchemaV91>;
-
-// ── Frozen leaves shared by every RELEASED providers.list line ─────────────
-//
-// `advisory`, `managedInstallState` and (on 9.1 only) `autoJudge` rode the live
-// schema on all four released rows until now. Each pin below is byte-identical
-// to its live original TODAY - deliberately, and it is the proof the pin is
-// right: `frozen-catalog-lines.test.ts` dumps every row, so a pin that captured
-// the wrong shape would redden it. They change nothing now and stop the next
-// member from landing on four shipped wires at once.
-//
-// Why these three and not the other fifty-odd leaves these rows can still
-// reach: see `__tests__/frozen-lines-reach-no-unreviewed-live-enum.test.ts`, which enumerates the
-// remainder as a reviewed list rather than leaving it to a reader to rediscover.
-
-/**
- * Frozen advisory row. Reuses nothing from the live schema on purpose - a
- * `z.object` spread of the live shape is what let the provider-pack fields grow
- * v5.0 and v6.0 after they shipped (see `providerCliStateSchemaV50`).
- */
-export const providerAdvisorySchemaV70 = lazySchema(() =>
-  z.object({
-    kind: z.enum([
-      "stale-channel",
-      "cannot-confirm-eligibility",
-      "yank-keep-running",
-      "yank-rollback",
-      "row-incompatibility",
-    ]),
-    detail: z.string().nullable(),
-  }),
-);
-export type ProviderAdvisoryV70 = z.infer<typeof providerAdvisorySchemaV70>;
-
-/**
- * Frozen managed-install state. Hand-listed arms, because a discriminated union
- * cannot be pinned with `.extend()` and a new `status` arm is exactly the growth
- * this has to refuse.
- *
- * The error arm reuses `providerManagedInstallErrorReasonSchemaV70`, which was
- * already frozen for the pre-image and is still byte-identical to the live enum,
- * so there is no second copy of that list to keep in step. Field-level reasoning
- * (why `percent` is nullable, why every `version` is `.catch(null).optional()`,
- * what a null `retryAtMs` means per reason) is NOT duplicated here - it lives on
- * `providerManagedInstallStateSchema` above and is one definition, not two.
- */
-export const providerManagedInstallStateSchemaV70 = lazySchema(() =>
-  z.discriminatedUnion("status", [
-    z.object({ status: z.literal("absent") }),
-    z.object({
-      status: z.literal("downloading"),
-      percent: z.number().min(0).max(100).nullable(),
-      version: z.string().nullable().catch(null).optional(),
-    }),
-    z.object({
-      status: z.literal("installed"),
-      version: z.string().nullable().catch(null).optional(),
-    }),
-    z.object({
-      status: z.literal("error"),
-      reason: providerManagedInstallErrorReasonSchemaV70,
-      version: z.string().nullable().catch(null).optional(),
-      message: z.string(),
-      retryAtMs: z.number().int().nonnegative().nullable(),
-    }),
-  ]),
-);
-export type ProviderManagedInstallStateV70 = z.infer<
-  typeof providerManagedInstallStateSchemaV70
->;
-
-/**
- * Frozen auto-judge kind for `providers.list@9.1`.
- *
- * Declared here rather than beside the live enum in `auto-mode/contracts.ts`
- * because this line is its only binder, and a freeze belongs with the contract
- * it freezes. 9.1 is the ONLY released line that carries the key at all - 9.0
- * omits it and 8.0 never had it - so unlike the two pins above there is no
- * shared declaration to make.
- */
-const autoJudgeKindSchemaV91 = lazySchema(() =>
-  z.enum(["provider", "traycer"]),
-);
-
-/**
- * Frozen `providers.list@9.0` / `@9.1` managed-versions row. V80's shape with
- * this line's id enum swapped in; the key set has not moved since V70.
- *
- * It exists for one leaf. `sharedWithProviders` is a host→client `providerId`
- * array, and `providerManagedVersionsSchemaV80`'s comment records what leaving
- * it live cost last time: "leaving it live let Antigravity reach a released
- * wire". A `.extend()` on the live row does not reach a nested schema, so
- * pinning `providerId` at the top level and stopping there leaves this one
- * reading the live enum - the same hole, one level down.
- */
-const providerManagedVersionsSchemaV91 = lazySchema(() =>
-  z.object({
-    autoDownload: z.boolean(),
-    pinnedVersion: z.string().nullable(),
-    updateAvailable: z.object({ version: z.string() }).nullable(),
-    sharedWithProviders: z.array(providerIdSchemaV91).catch([]),
-    totalSizeBytes: z.number().int().nonnegative().nullable(),
-    available: z.array(providerPackVersionSchema),
-  }),
-);
-
-/**
- * Frozen `providers.list@9.1` provider state: the live shape as it stood
- * before the login-capability markers.
- *
- * 9.1 stopped being the head line when 9.2 opened to publish `remoteSafe` and
- * `selfOpensBrowser`. It is frozen HERE, against the four-key login capability
- * it actually shipped, and that pin is the whole point of this declaration.
- *
- * `.omit()` states a delta against the live shape, which is the right tool
- * when the delta is a TOP-LEVEL key - but it is blind to a key added INSIDE a
- * nested schema the frozen alias still points at. That is exactly how these
- * two markers silently grew 9.0 and 9.1 after they had shipped: both lines
- * reached `providerLoginCapabilitySchema` by reference, so widening the live
- * capability widened two released lines with it, and the released host
- * `host-v1.3.2-staging.39.g3a73077` publishes a `protocol-surface.json`
- * advertising canonical 9.1 with only `oauthArgs` / `token` / `codePaste` /
- * `terminalLogin`. Pinning `loginCapability` to the four-key
- * `providerLoginCapabilitySchemaV70` is what makes this snapshot match the
- * bytes those hosts actually send.
- *
- * Do NOT add fields here, and do not let a field reach this shape through a
- * live nested schema either. Add them to `providerCliStateBaseShape` above,
- * which only 9.2 (the head line) publishes.
- *
- * WHAT THE FOUR PINS COVER, AND WHAT THEY DO NOT. `loginCapability` is the
- * leaf this freeze was written for; the other three are the leaves whose
- * growth has already moved a released line once. `providerId` and
- * `managedVersions.sharedWithProviders` are the two `providerId` enums - V70
- * froze the second for Reasonix and V80 again for Antigravity - and `profiles`
- * is the row `apiKey` and `launchCommand` were added to.
- *
- * Four more pins joined them afterwards, in the change that added
- * `frozen-line-projection.ts`: `nativeCapabilities` (for its `supportedTabs`
- * enum), `managedInstallState`, `advisory` and `autoJudge`. `autoJudge` is the
- * odd one - it exists only on 9.1 and 9.2, so V90 omits it and V80 has no such
- * key, and it has no precedent in either direction.
- *
- * WHY `nativeCapabilities` WAS THE ONE TO TAKE FIRST. Not because it carries a
- * `providerId` - it does not. Because of the GRANULARITY of the `.catch()`
- * standing between the leaf and the rest of the row: `nativeCapabilities` is
- * read through a WHOLE-OBJECT `.catch(DEFAULT)`, so a single unknown
- * `supportedTabs` member costs a peer its MCP, Plugins and Skills tabs at once,
- * where `sharedWithProviders`'s `.catch([])` degrades to one missing label.
- * `providerSettingsTabSchema` had also already grown once (`modelProviders`).
- * That is the question to ask of any future leaf, in place of "does it carry an
- * id".
- *
- * A PIN ALONE WOULD NOT HAVE HELPED. Freezing an enum that sits in an array
- * under a catch does not protect the peer - it moves where the collapse
- * happens. Unpinned, the host forwards the unknown member and the peer's own
- * copy of this schema discards the object; pinned, the host's own downgrade
- * discards it first. Same loss. What changes the outcome is
- * {@link projectOntoFrozenLine}, which drops the member and keeps its siblings,
- * and it can only do that for a leaf that is pinned - the two halves are one
- * mechanism and neither is worth much alone.
- *
- * THESE ARE STILL NOT EVERY LIVE SCHEMA THIS ROW REACHES, and that is no longer
- * a caveat a reader has to take on trust:
- * `__tests__/frozen-lines-reach-no-unreviewed-live-enum.test.ts` walks this row
- * and names every live enum still reachable from it, with the field path, and
- * fails if the set changes. Note what that test does that the frozen-catalog
- * snapshot cannot - a frozen hand-copy and a live alias dump IDENTICALLY, so
- * the snapshot stays green while a leaf silently tracks the head. Ablate any
- * pin below and the snapshot passes 38/38 while that test reddens on the exact
- * path.
- *
- * If you grow any of these, pin it here in the same change - the frozen-catalog
- * row will go red, and regenerating it instead of pinning is the mistake this
- * whole comment exists to prevent.
- */
-export const providerCliStateSchemaV91 = lazySchema(() =>
-  providerCliStateSchemaBeforeNativeSubagents
-    .omit({ macosRequirement: true })
-    .extend({
-      providerId: providerIdSchemaV91,
-      profiles: z.array(providerProfileSchemaV91).catch([]),
-      managedVersions: providerManagedVersionsSchemaV91
-        .nullable()
-        .catch(null)
-        .optional(),
-      loginCapability: providerLoginCapabilitySchemaV70.nullable().catch(null),
-      managedInstallState: providerManagedInstallStateSchemaV70
-        .nullable()
-        .catch(null)
-        .optional(),
-      advisory: providerAdvisorySchemaV70.nullable().catch(null).optional(),
-      autoJudge: autoJudgeKindSchemaV91.optional(),
-      nativeCapabilities: providerNativeCapabilitiesSchemaV70.catch(
-        DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-      ),
-    }),
-);
-export type ProviderCliStateV91 = z.infer<typeof providerCliStateSchemaV91>;
-
-export const providersListResponseSchemaV91 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV91),
-    native: nativeListResultSchemaBeforeMcpRemedies.nullable().default(null),
-  }),
-);
-export type ProvidersListResponseV91 = z.infer<
-  typeof providersListResponseSchemaV91
->;
-
-/**
- * Frozen `providers.list@9.0` provider state: 9.1's shape without `autoJudge`.
- *
- * Derived from the 9.1 snapshot rather than from the live shape, so the
- * capability pin above covers this line too - 9.0 shipped the same four-key
- * capability and the same released host advertises it that way.
- */
-export const providerCliStateSchemaV90 = lazySchema(() =>
-  providerCliStateSchemaV91.omit({
-    autoJudge: true,
-  }),
-);
-export type ProviderCliStateV90 = z.infer<typeof providerCliStateSchemaV90>;
-
-/**
- * Frozen `providers.list@9.2` provider state: 9.1's shape with the five-key
- * login capability 9.2 was opened to publish.
- *
- * 9.2 bound the live state while it was the head line. `1.5.0` shipped it, so
- * the next provider id would have widened it in place, which is what happened
- * to 8.0 with Antigravity. It is frozen here and major 10 carries the ids added
- * since.
- *
- * Derived from the 9.1 snapshot, so every pin that one took covers this line
- * too: both `providerId` enums (`providerIdSchemaV91`, twenty-one ids), the
- * profile row, `managedInstallState`, `advisory`, `autoJudge` and
- * `nativeCapabilities`. Only `loginCapability` differs, and it reads the live
- * capability by reference: 9.2 is the line that shipped `remoteSafe` and
- * `selfOpensBrowser`, and `frozen-catalog-lines.test.ts` pins this row's whole
- * serialized shape, so a key added to that capability reddens it rather than
- * widening this line unseen. When that happens, hand-freeze the capability
- * here; do not regenerate the fixture.
- *
- * Do NOT add fields or ids here. Add them to `providerCliStateBaseShape`
- * above, which only the head line (10.1 today) publishes.
- */
-export const providerCliStateSchemaV92 = lazySchema(() =>
-  providerCliStateSchemaV91.extend({
-    loginCapability: providerLoginCapabilitySchema.nullable().catch(null),
-  }),
-);
-export type ProviderCliStateV92 = z.infer<typeof providerCliStateSchemaV92>;
-
-export const providersListResponseSchemaV92 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV92),
-    native: nativeListResultSchemaBeforeMcpRemedies.nullable().default(null),
-  }),
-);
-export type ProvidersListResponseV92 = z.infer<
-  typeof providersListResponseSchemaV92
->;
-
-/**
- * Canonical (live) `providers.list` request. Optional `native` list/discover
- * query folds the mcp/plugins/skills list verbs onto this carrier. Callers on
- * any earlier line predate it, so the v6.0 -> v7.0 upgrade fills `native: null`
- * ("classic caller, no native query").
- *
- * `native` rides v7.0. It was authored against the live request object
- * while v6.0 was still unreleased, which silently grew the already-shipped
- * v4.0/v5.0/v6.0 request lines too; `host-v1.1.10` then froze those three
- * lines without it, because the commit that added it was not in the release
- * cherry-pick. Every line below v7.0 is pinned to
- * `providersListRequestSchemaBeforeV70` for that reason. v7.0 itself BINDS this
- * live schema (the release collapsed the unreleased v8.0 into it), so a request
- * field added here reaches the v7.0 wire immediately - it does not wait for a
- * new line. `providersListRequestSchemaV70` is the hand-frozen copy of that same
- * wire, and it keeps its `V70` name because it still earns it: the collapse
- * moved only the response, so the frozen request and this live one are the same
- * shape. It is not a contract pin - the contract binds this schema - but it is
- * a real freeze rather than a fixture.
- *
- * Nothing enforces that equality, which is the part to watch. Add a request
- * field here and v7.0's wire grows with it while the copy below does not,
- * turning `providersListRequestSchemaV70` into a name for a shape no line
- * serializes - exactly what the response side had to be renamed out of. See the
- * equality pin in `__tests__/provider-schemas-v70-pins.test.ts`.
- */
-export const providersListRequestSchema = lazySchema(() =>
-  z.object({
-    forceAuthRefresh: z.boolean().optional(),
-    native: nativeListQuerySchema.nullable().default(null),
-  }),
-);
-export type ProvidersListRequest = z.infer<typeof providersListRequestSchema>;
-
-/**
- * `providers.list@10.16` request: adds optional per-account targeting on the
- * `native` query arms while leaving `providersListRequestSchema` frozen for
- * `@7.0..@10.15`.
+ * `providers.list@10.18..10.19` request (optional per-account targeting on the
+ * `native` query arms).
  */
 export const providersListRequestSchemaV1016 = lazySchema(() =>
   z.object({
@@ -2775,164 +2161,9 @@ export const providersListRequestSchemaV1016 = lazySchema(() =>
     native: nativeListQuerySchemaV1016.nullable().default(null),
   }),
 );
-export type ProvidersListRequestV1016 = z.infer<
+export type ProvidersListRequest = z.infer<
   typeof providersListRequestSchemaV1016
 >;
-
-/**
- * Frozen request shape for every released `providers.list` line before v7.0
- * (v1.0 through v6.0 all shipped exactly this). Hand-pinned rather than
- * derived from the live schema via `.omit()` so a future request field cannot
- * leak into a shipped line the way `native` did.
- */
-export const providersListRequestSchemaBeforeV70 = lazySchema(() =>
-  z.object({
-    forceAuthRefresh: z.boolean().optional(),
-  }),
-);
-export type ProvidersListRequestBeforeV70 = z.infer<
-  typeof providersListRequestSchemaBeforeV70
->;
-
-/**
- * Frozen `providers.list@7.0` request: the pre-v7.0 shape plus `native`, which
- * is the only field this line added. A hand-copy of the live request as it
- * stands on v7.0, not `.extend()`ed from
- * `providersListRequestSchemaBeforeV70` and not aliased to
- * `providersListRequestSchema` - the alias is precisely the arrangement that
- * grew v4.0/v5.0/v6.0 with `native`, and an `.extend()` inherits whatever the
- * base grows next.
- *
- * `nativeListQuerySchema` is still the LIVE query schema, and that is a
- * deliberate stop rather than an oversight: this pin freezes v7.0's own key
- * set, and growth INSIDE the native query is caught by the deep JSON-Schema
- * snapshot in `__tests__/__fixtures__/frozen-catalog-lines.ts` rather than
- * silently. Same for the live sub-schemas the response shape below keeps.
- */
-export const providersListRequestSchemaV70 = lazySchema(() =>
-  z.object({
-    forceAuthRefresh: z.boolean().optional(),
-    native: nativeListQuerySchema.nullable().default(null),
-  }),
-);
-export type ProvidersListRequestV70 = z.infer<
-  typeof providersListRequestSchemaV70
->;
-
-/**
- * Frozen `providers.list@10.8` response, before credential home projections.
- * Its row is the frozen 10.9 one, so a key added to the live row cannot widen
- * this line.
- */
-export const providersListResponseSchemaV108Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV109),
-    native: nativeListResultSchema.nullable().default(null),
-    // Legacy flag for hosts that directed credential management to the
-    // account. Current hosts omit it and offer their own provider controls.
-    //
-    // A new KEY on `providers.list@10.5`. The frozen 10.0-10.4 responses strip
-    // it on the within-major re-parse, so no emission gate is needed.
-    // `.optional()` rather than defaulted, so it is not required on OUTPUT at
-    // the response's construction sites.
-    credentialsManagedInAccount: z.boolean().optional(),
-    // `"personal"` when this host serves its provider configuration from the
-    // person's Personal environment; `null` or absent on a host without
-    // environments. Another 10.5 KEY, stripped for an older peer the same way;
-    // `.optional()` for the same construction-site reason.
-    scope: z.literal("personal").nullable().optional(),
-    // The profiles that live on this host only, one entry each: "On <host>
-    // only, link to use everywhere". On the envelope rather than on the
-    // profile row because `providerProfileSchema` is shared by reference with
-    // every provider-state response, released lines included, so a row key
-    // would widen all of them. Open strings, so no id enum grows here.
-    onHostOnly: z
-      .array(
-        z.object({
-          providerId: z.string().min(1),
-          profileId: z.string().min(1),
-        }),
-      )
-      .optional(),
-  }),
-);
-/**
- * Frozen `providers.list@10.9` response: the 10.9 envelope and profile
- * projection over the 10.9 row (`providerCliStateSchemaV109`), before 10.10
- * added `hiddenModelProviders` to the row.
- */
-export const providersListResponseSchemaV109Preimage = lazySchema(() =>
-  providersListResponseSchemaV108Preimage.extend({
-    providers: z.array(
-      providerCliStateSchemaV109.extend({
-        usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchemaV1010).catch([]),
-      }),
-    ),
-  }),
-);
-
-/** Frozen `providers.list@10.10` response, so no 10.11 key reaches this line. */
-export const providersListResponseSchemaV1010Preimage = lazySchema(() =>
-  providersListResponseSchemaV108Preimage.extend({
-    providers: z.array(
-      providerCliStateSchemaV1012Preimage.extend({
-        usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchemaV1010).catch([]),
-      }),
-    ),
-  }),
-);
-
-/** Frozen `providers.list@10.11` response, before 10.12's `offersSignIns`. */
-export const providersListResponseSchemaV1011Preimage = lazySchema(() =>
-  providersListResponseSchemaV108Preimage.extend({
-    providers: z.array(
-      providerCliStateSchemaV1012Preimage.extend({
-        // Older hosts omit the key; current hosts report adapter capability.
-        usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
-      }),
-    ),
-    // The ids a person removed, never rows: the only source of "Was removed". An id in no
-    // row, no row's aliases and not here is unknown, not removed. Optional as `onHostOnly` is.
-    removedProfiles: z
-      .array(
-        z.object({
-          providerId: z.string().min(1),
-          profileId: z.string().min(1),
-          aliases: z.array(z.string().min(1)),
-        }),
-      )
-      .optional(),
-  }),
-);
-
-/** Frozen 10.12 envelope and rows, before key-record routing. */
-export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
-  providersListResponseSchemaV1011Preimage.extend({
-    // True only when the answering computer offers sign-ins by itself in a profile-sync
-    // environment; absent reads false. Optional, like `onHostOnly`, so no default is inserted.
-    offersSignIns: z.boolean().optional(),
-  }),
-);
-/** Frozen 10.13 list before the mirror environment witness. */
-export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
-  providersListResponseSchemaV1012Preimage.extend({
-    providers: z.array(
-      providerCliStateSchemaV1015Preimage.extend({
-        usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
-      }),
-    ),
-  }),
-);
-/** Frozen 10.14 list: carries the list’s mirror environment even if the mirror has no records. */
-export const providersListResponseSchemaV1014Preimage = lazySchema(() =>
-  providersListResponseSchemaV1013Preimage.extend({
-    profileRecordsEnvironmentId: z.string().min(1).optional(),
-  }),
-);
 
 /**
  * The item of the environment this computer runs that each of its own acts on an
@@ -2993,53 +2224,40 @@ export type ProvidersListEnvironmentItems = z.infer<
 >;
 
 /**
- * Frozen `providers.list@10.15` response: carries `environmentItems` before
- * 10.16 added `readOnly` to the `skills` native list result and per-account
- * Antigravity native tabs.
- */
-export const providersListResponseSchemaV1015Preimage = lazySchema(() =>
-  providersListResponseSchemaV1014Preimage.extend({
-    environmentItems: providersListEnvironmentItemsSchema.optional(),
-  }),
-);
-
-/**
- * Frozen `providers.list@10.16` response: carries, on `@10.16` native skills
- * reads, optional `readOnly`, before 10.17 added `antigravityCliPicker` on the
- * row.
- */
-export const providersListResponseSchemaV1016Preimage = lazySchema(() =>
-  providersListResponseSchemaV1015Preimage.extend({
-    native: nativeListResultSchemaV1016.nullable().default(null),
-  }),
-);
-
-/**
- * Frozen `providers.list@10.17` response: carries `antigravityCliPicker` on the
- * row, before 10.18 added `antigravityCli` on the row and
- * `antigravityAuthMethod` on the profile.
- */
-export const providersListResponseSchemaV1017Preimage = lazySchema(() =>
-  providersListResponseSchemaV1016Preimage.extend({
-    providers: z.array(
-      providerCliStateSchemaV1017Preimage.extend({
-        usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
-      }),
-    ),
-  }),
-);
-/**
- * Frozen 10.18 response before local material revisions were reported.
+ * Frozen `providers.list@10.18` response (line starts at 10.18, before 10.19
+ * reported local material revisions).
  */
 export const providersListResponseSchemaV1018Preimage = lazySchema(() =>
-  providersListResponseSchemaV1017Preimage.extend({
+  z.object({
     providers: z.array(
       providerCliStateSchema.extend({
         usageReporting: z.boolean().optional(),
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
     ),
+    native: nativeListResultSchemaV1016.nullable().default(null),
+    credentialsManagedInAccount: z.boolean().optional(),
+    scope: z.literal("personal").nullable().optional(),
+    onHostOnly: z
+      .array(
+        z.object({
+          providerId: z.string().min(1),
+          profileId: z.string().min(1),
+        }),
+      )
+      .optional(),
+    removedProfiles: z
+      .array(
+        z.object({
+          providerId: z.string().min(1),
+          profileId: z.string().min(1),
+          aliases: z.array(z.string().min(1)),
+        }),
+      )
+      .optional(),
+    offersSignIns: z.boolean().optional(),
+    profileRecordsEnvironmentId: z.string().min(1).optional(),
+    environmentItems: providersListEnvironmentItemsSchema.optional(),
   }),
 );
 /** Only a managed local listing can attest to the revision of the selected folder. */
@@ -3095,210 +2313,6 @@ export const providersListResponseSchema = lazySchema(() =>
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
 
 /**
- * Frozen `providers.list@10.7` response: the live envelope over the 10.7 row
- * (`providerCliStateSchemaV107`), before 10.8 added the native-memory pair.
- * 10.8 grew the ROW only, so the envelope here is the live one key for key - a
- * hand copy all the same, for the reason the 10.4 one gives: an `.omit()` of
- * the live envelope would let the next envelope key reach this line unseen.
- */
-export const providersListResponseSchemaV107Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV107),
-    native: nativeListResultSchema.nullable().default(null),
-    credentialsManagedInAccount: z.boolean().optional(),
-    scope: z.literal("personal").nullable().optional(),
-    onHostOnly: z
-      .array(
-        z.object({
-          providerId: z.string().min(1),
-          profileId: z.string().min(1),
-        }),
-      )
-      .optional(),
-  }),
-);
-
-/**
- * Frozen `providers.list@10.6` response: the live envelope over the 10.6 row
- * (`providerCliStateSchemaV106`), before 10.7 added `chatsFollow`. A hand copy
- * of the envelope for the reason the 10.4 one is.
- */
-export const providersListResponseSchemaV106Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV106),
-    native: nativeListResultSchema.nullable().default(null),
-    credentialsManagedInAccount: z.boolean().optional(),
-    scope: z.literal("personal").nullable().optional(),
-    onHostOnly: z
-      .array(
-        z.object({
-          providerId: z.string().min(1),
-          profileId: z.string().min(1),
-        }),
-      )
-      .optional(),
-  }),
-);
-
-/** The list@10.0 response before MCP remedies and notices were introduced. */
-export const providersListResponseSchemaV100Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(
-      providerCliStateSchemaBeforeNativeSubagents
-        .omit({ macosRequirement: true })
-        .extend({
-          nativeCapabilities:
-            providerNativeCapabilitiesSchemaBeforeMcpRemedies.catch(
-              DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-            ),
-        }),
-    ),
-    native: nativeListResultSchemaBeforeMcpRemedies.nullable().default(null),
-  }),
-);
-
-/** The released list@10.1 shape before the list-only macOS verdict. */
-export const providersListResponseSchemaV101Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(
-      providerCliStateSchemaBeforeNativeSubagents
-        .omit({ macosRequirement: true })
-        .extend({
-          nativeCapabilities:
-            providerNativeCapabilitiesSchemaBeforeOpenChatPlugins.catch(
-              DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-            ),
-        }),
-    ),
-    native: nativeListResultSchemaV101Preimage.nullable().default(null),
-  }),
-);
-
-/** The published list@10.2 shape, before MCP origin and coverage. */
-export const providersListResponseSchemaV102Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(
-      providerCliStateSchemaBeforeNativeSubagents.extend({
-        nativeCapabilities:
-          providerNativeCapabilitiesSchemaBeforeOpenChatPlugins.catch(
-            DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-          ),
-      }),
-    ),
-    native: nativeListResultSchemaV101Preimage.nullable().default(null),
-  }),
-);
-
-/** Kilo's published list@10.3 before the open-chat plugin capability. */
-export const providersListResponseSchemaV103Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(
-      providerCliStateSchemaBeforeNativeSubagents.extend({
-        nativeCapabilities:
-          providerNativeCapabilitiesSchemaBeforeOpenChatPlugins.catch(
-            DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-          ),
-      }),
-    ),
-    native: nativeListResultSchema.nullable().default(null),
-  }),
-);
-
-/**
- * Frozen `providers.list@10.4` response: the envelope before
- * `credentialsManagedInAccount`, `scope` and `onHostOnly` opened 10.5 above
- * it.
- *
- * A hand copy of the envelope rather than an `.omit()` of the live one, so the
- * next envelope key cannot reach it. The provider row is the pre-10.5 row
- * (`providerCliStateSchemaBeforeNativeSubagents`): 10.5 added `nativeSubagents`
- * to it, the two minors must share its id enums (no minor of a major may grow
- * a response enum over its predecessor), and `frozen-catalog-lines.test.ts`
- * pins this line's whole serialized shape, so the next key added to the row
- * reddens it rather than widening this line unseen. When that happens, freeze
- * the row again; do not regenerate the fixture.
- */
-export const providersListResponseSchemaV104Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaBeforeNativeSubagents),
-    native: nativeListResultSchema.nullable().default(null),
-  }),
-);
-
-/**
- * Frozen `providers.list@10.5` response: the 10.5 envelope over the 10.5 row
- * (`providerCliStateSchemaV105`), before 10.6 added `managedLines` and the
- * selection's `line`. A hand copy of the envelope for the reason the 10.4 one
- * is.
- */
-export const providersListResponseSchemaV105Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV105),
-    native: nativeListResultSchema.nullable().default(null),
-    credentialsManagedInAccount: z.boolean().optional(),
-    scope: z.literal("personal").nullable().optional(),
-    onHostOnly: z
-      .array(
-        z.object({
-          providerId: z.string().min(1),
-          profileId: z.string().min(1),
-        }),
-      )
-      .optional(),
-  }),
-);
-
-/**
- * Frozen `providers.list@9.0` response - the pre-`autoJudge` provider state.
- *
- * A 9.0 peer needs no bridge to reach it: `autoJudge` is a new KEY, and a
- * within-major re-parse through this shape strips an unknown key rather than
- * rejecting it (unlike a new ENUM MEMBER, which is what forced
- * `responseGrowthProjectionGated` on `agent.gui.listHarnesses@9.1`). The
- * cross-major bridges get it free for the same reason: every one of them
- * re-parses through a frozen `providerCliStateSchemaV*`.
- */
-export const providersListResponseSchemaV90 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV90),
-    native: nativeListResultSchemaBeforeMcpRemedies.nullable().default(null),
-  }),
-);
-export type ProvidersListResponseV90 = z.infer<
-  typeof providersListResponseSchemaV90
->;
-
-// ── Frozen protocol-v2.0 provider state + list response (before Amp) ───────
-// `providers.list` always returns every provider; v2.0 shipped without Amp, so
-// it is frozen here as actually shipped. The v3.0 line adds Amp and a v3→v2
-// (and v3→v1) downgrade bridge filters it for older callers. Do not add new
-// providers here - use the existing v3 bridge. Frozen WITHOUT
-// nativeCapabilities (that rides @3.1 / @2.1). `providerIdSchemaV20` is ONLY
-// for this list@2.0 response shape — mutation @2.0 responses are amp-inclusive
-// (tag-exact host-v1.1.5); see providerMutationCliStateSchemaV20 below.
-//
-// Built from the hand-frozen `providerCliStateBaseShapeV20` - NOT
-// `.extend()` on the live `providerCliStateSchema` - so this type never
-// silently absorbs a future field the live shape grows (see that shape's
-// comment; `profiles[]` is the concrete case this guards against).
-export const providerCliStateSchemaV20 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchemaV20,
-    ...providerCliStateBaseShapeV20,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-  }),
-);
-export type ProviderCliStateV20 = z.infer<typeof providerCliStateSchemaV20>;
-export const providersListResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV20),
-  }),
-);
-export type ProvidersListResponseV20 = z.infer<
-  typeof providersListResponseSchemaV20
->;
-
-/**
  * Tag-exact host-v1.1.5 shape for state-returning mutation @2.0 responses.
  * Amp-inclusive (the released @2.0 mutation surface accepted amp); no
  * `nativeCapabilities` (@2.1-only). Distinct from list@2.0's pre-amp freeze.
@@ -3314,56 +2328,6 @@ export const providerMutationCliStateSchemaV20 = lazySchema(() =>
 );
 export type ProviderMutationCliStateV20 = z.infer<
   typeof providerMutationCliStateSchemaV20
->;
-
-// ── Frozen protocol-v3.0 provider state + list response (with Amp, before ──
-// Devin/Pi). `providers.list` always returns every provider; v3.0 shipped with
-// Amp and WITHOUT `profiles` - multi-profile landed mid-line but never reached
-// a released host on this line, so `profiles` belongs to the v4.0 cut and the
-// v3→v4 upgrade fills `profiles: []` for v3.0 hosts. The v4.0 line also adds
-// Devin/Pi, and the v4→v3 (and v4→v2 / v4→v1) downgrade bridges filter them
-// for older callers. Do not add new providers or fields here - use the
-// existing version bridges.
-//
-// Built as a hand-frozen snapshot of the base shape as actually released on
-// the v3.0 line, with the frozen v3.0 provider-id enum - NOT derived via
-// `.extend()` from the live schema, so future live-only fields do not leak
-// into the v3.0 wire for already-shipped clients. The plain (non-strict)
-// `z.object` built from this shape also silently DROPS an unmodeled
-// `profiles` key, so the v4.0->v3.0 downgrade strips profile identity
-// (email, label) off the wire for v3.0 callers that never negotiated profile
-// support - same mechanism as `providerCliStateBaseShapeV20`.
-const providerCliStateBaseShapeV30 = {
-  enabled: lazySchema(() => z.boolean()),
-  disabledBy: lazySchema(() => providerDisabledBySchema.nullable()),
-  selected: providerSelectionSchemaV10,
-  candidates: lazySchema(() => z.array(providerCliCandidateSchema)),
-  authPending: lazySchema(() => z.boolean()),
-  checkedAt: lazySchema(() => z.number().nullable()),
-  apiKey: providerApiKeyStateSchema,
-  terminalAgentArgs: lazySchema(() => z.string().catch("")),
-  envOverrides: lazySchema(() => z.array(providerEnvOverrideSchema).catch([])),
-  loginCapability: lazySchema(() =>
-    providerLoginCapabilitySchemaV10.nullable().catch(null),
-  ),
-  availabilityPending: lazySchema(() => z.boolean().catch(false)),
-};
-
-export const providerCliStateSchemaV30 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchemaV30,
-    ...providerCliStateBaseShapeV30,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-  }),
-);
-export type ProviderCliStateV30 = z.infer<typeof providerCliStateSchemaV30>;
-export const providersListResponseSchemaV30 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV30),
-  }),
-);
-export type ProvidersListResponseV30 = z.infer<
-  typeof providersListResponseSchemaV30
 >;
 
 // ── Frozen protocol-v4.0 provider state + list response (with Devin/Pi, ────
@@ -3401,383 +2365,6 @@ const providerCliStateBaseShapeV40 = {
   profiles: lazySchema(() => z.array(providerProfileSchemaV70).catch([])),
 };
 
-export const providerCliStateSchemaV40 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchemaV40,
-    ...providerCliStateBaseShapeV40,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-  }),
-);
-export type ProviderCliStateV40 = z.infer<typeof providerCliStateSchemaV40>;
-export const providersListResponseSchemaV40 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV40),
-  }),
-);
-
-/**
- * Frozen `providers.list` response as shipped in protocol v5.0.
- *
- * Both halves are pinned - the id enum AND the base shape. Pinning only the
- * enum is not enough: this schema originally spread the LIVE base shape, whose
- * comment ("so a future `.extend()` cannot silently leak back") described the
- * intent but not the effect. A field ADDED to the live base shape leaks in the
- * same way an `.extend()` would, and the provider-pack-registry fields did
- * exactly that - `managedInstallState`, `versionVisibility` and `advisory`
- * appeared on this already-shipped line and grew it.
- *
- * `providerCliStateBaseShapeV40` is the right pin: v4.0 and v5.0 differ only by
- * the id enum, so the twelve keys below are precisely what `cli-v1.1.8` shipped
- * on v5.0. The registry fields live on the live shape and therefore reach
- * clients only through v7.0 (they briefly rode v6.0 - see
- * `providerCliStateSchemaV60` for why that line is now pinned too).
- */
-export const providerCliStateSchemaV50 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchemaV50,
-    ...providerCliStateBaseShapeV40,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-  }),
-);
-export type ProviderCliStateV50 = z.infer<typeof providerCliStateSchemaV50>;
-
-export const providersListResponseSchemaV50 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV50),
-  }),
-);
-
-/**
- * Frozen `providers.list` response as shipped in protocol v6.0.
- *
- * `cli-v1.1.9` (tagged 2026-07-29) shipped v6.0, which froze it - and the
- * provider-pack-registry fields were still growing it, exactly as they grew
- * v5.0 before `cli-v1.1.8` froze that line. Same defect, one version later:
- * v6.0 pointed at the LIVE response schema, so every field added to the live
- * base shape landed on an already-released line.
- *
- * Pinned the same way v5.0 is: `providerCliStateBaseShapeV40` is the twelve
- * keys v6.0 actually shipped, since v6.0 differs from v5.0 only by the omp id.
- * The registry fields live on the live shape and now reach clients only
- * through v7.0; the v7->v6 downgrade drops them by reparsing through this
- * schema, which strips keys it does not model.
- */
-export const providerCliStateSchemaV60 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchemaV60,
-    ...providerCliStateBaseShapeV40,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-  }),
-);
-export type ProviderCliStateV60 = z.infer<typeof providerCliStateSchemaV60>;
-
-export const providersListResponseSchemaV60 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV60),
-  }),
-);
-export type ProvidersListResponseV60 = z.infer<
-  typeof providersListResponseSchemaV60
->;
-export type ProvidersListResponseV40 = z.infer<
-  typeof providersListResponseSchemaV40
->;
-
-// ── Historical v7.0 pre-image ─────────────────────────────────────────────
-// This shape backs no wire contract. The v6 -> v7 upgrade uses it as a first
-// normalization pass before filling the version-manager fields that shipped in
-// v7.0. Its hand-copied key set and deep compatibility snapshot keep that
-// historical upgrade stable while the live v8.0 shape grows.
-const providerCliStateBaseShapeV70Preimage = {
-  enabled: lazySchema(() => z.boolean()),
-  disabledBy: lazySchema(() => providerDisabledBySchema.nullable()),
-  selected: providerSelectionSchemaV10,
-  candidates: lazySchema(() => z.array(providerCliCandidateSchema)),
-  authPending: lazySchema(() => z.boolean()),
-  checkedAt: lazySchema(() => z.number().nullable()),
-  apiKey: providerApiKeyStateSchema,
-  terminalAgentArgs: lazySchema(() => z.string().catch("")),
-  envOverrides: lazySchema(() => z.array(providerEnvOverrideSchema).catch([])),
-  loginCapability: lazySchema(() =>
-    providerLoginCapabilitySchemaV70.nullable().catch(null),
-  ),
-  availabilityPending: lazySchema(() => z.boolean().catch(false)),
-  profiles: lazySchema(() => z.array(providerProfileSchemaV70).catch([])),
-  // `.optional()` on top of `.catch(null)` is copied deliberately, not
-  // tidied away: it is what lets a host-side construction site omit the key
-  // entirely, and dropping it here would turn "an old host omitted this" from
-  // `undefined` into a parse failure. See the live shape's comments.
-  managedInstallState: lazySchema(() =>
-    providerManagedInstallStateSchemaV70Preimage
-      .nullable()
-      .catch(null)
-      .optional(),
-  ),
-  versionVisibility: lazySchema(() =>
-    providerVersionVisibilitySchema.nullable().catch(null).optional(),
-  ),
-  advisory: lazySchema(() =>
-    providerAdvisorySchema.nullable().catch(null).optional(),
-  ),
-  cliBinaryResolved: lazySchema(() => z.boolean().catch(true).optional()),
-};
-
-export const providerCliStateSchemaV70Preimage = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchemaV70,
-    ...providerCliStateBaseShapeV70Preimage,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-    // Hand-frozen since the live descriptor grew `modelProviders` (and its
-    // `supportedTabs` member) past this line - the "hand-freeze the sub-schema
-    // that grew" step the deep snapshot demands. The `.catch()` keeps the
-    // pre-image default so this shape decodes byte-for-byte the way it did at
-    // the freeze cut.
-    nativeCapabilities: providerNativeCapabilitiesSchemaV70Preimage.catch(
-      DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
-    ),
-  }),
-);
-export type ProviderCliStateV70Preimage = z.infer<
-  typeof providerCliStateSchemaV70Preimage
->;
-
-export const providersListResponseSchemaV70Preimage = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV70Preimage),
-    native: nativeListResultSchemaV70Preimage.nullable().default(null),
-  }),
-);
-export type ProvidersListResponseV70Preimage = z.infer<
-  typeof providersListResponseSchemaV70Preimage
->;
-
-// ── Frozen protocol-v7.0 provider state + list response ────────────────────
-//
-// THE REAL v7.0 FREEZE, taken under the `V70` names `registry.ts` reserved for
-// it, standing beside (not replacing) the `*V70Preimage` shapes above - those
-// remain the v6 -> v7 bridge's first-pass target and the compat suites' v7-era
-// shape. Do not collapse the two: they model different things. The pre-image
-// is v7.0 BEFORE the version-manager group; this is v7.0 as it actually
-// serializes, version-manager group included.
-//
-// Why it was taken now, and why the new enablement fields ride v7.1 rather
-// than widening v7.0 in place: `registry.ts`'s head-line note licenses an
-// UNRELEASED line to widen in place, and by `scripts/compat/support-floor.json`
-// (`includeReleaseCandidates: false`) v7.0 is formally unreleased. That is a
-// compat-FLOOR policy, not evidence that no peer speaks 7.0 -
-// `cli-v1.2.0-rc.1` / `host-v1.2.0-rc.1` (2026-08-19) ship it. Widening in
-// place would put two different shapes under one version number, which
-// negotiation cannot detect and these strict-parsing schemas cannot tolerate:
-// an rc peer that negotiated 7.0 and receives 7.1 keys can reject the whole
-// response. Freezing here lets the v7.1 -> v7.0 contract parse strip the new
-// keys honestly instead. Do not "simplify" this back to a widen-in-place.
-//
-// Like `providersListRequestSchemaV70`, this pin freezes v7.0's own KEY SET.
-// Several leaves are frozen beneath it as well, each because a later line grew
-// it or was going to: the profile leaf, because v8.0 adds profile eligibility
-// there; the login capability, because major 9 adds `remoteSafe`; and
-// `nativeCapabilities` / `managedInstallState` / `advisory`, taken with
-// `frozen-line-projection.ts` - see `providerCliStateSchemaV91`'s docblock for
-// why a pin on one of those is only half a fix without the projection.
-//
-// Growth inside any of them is caught by the deep `z.toJSONSchema` snapshot in
-// `__tests__/__fixtures__/frozen-catalog-lines.ts`, which pins this shape - and
-// when it goes red, hand-freeze the sub-schema that grew rather than
-// regenerating the fixture. What the snapshot canNOT catch is a leaf that is
-// still LIVE while dumping identically to a frozen copy; that is
-// `__tests__/frozen-lines-reach-no-unreviewed-live-enum.test.ts`, which lists
-// every live enum this row still reaches, by path.
-const providerCliStateBaseShapeV70 = {
-  enabled: lazySchema(() => z.boolean()),
-  disabledBy: lazySchema(() => providerDisabledBySchema.nullable()),
-  selected: providerSelectionSchemaV10,
-  candidates: lazySchema(() => z.array(providerCliCandidateSchema)),
-  authPending: lazySchema(() => z.boolean()),
-  checkedAt: lazySchema(() => z.number().nullable()),
-  apiKey: providerApiKeyStateSchema,
-  terminalAgentArgs: lazySchema(() => z.string().catch("")),
-  envOverrides: lazySchema(() => z.array(providerEnvOverrideSchema).catch([])),
-  // Pinned to `providerLoginCapabilitySchemaV70` - the four keys v7.0 actually
-  // shipped - rather than to the live capability. It pointed live until
-  // `remoteSafe` landed, which is the same defect the `V40` snapshot fixed for
-  // the v4.0/v5.0/v6.0 lines: a released wire must not grow a capability field
-  // the moment the live schema does. No new snapshot was needed; the v7.0 one
-  // was already sitting one screen up, referenced only by the pre-image.
-  loginCapability: lazySchema(() =>
-    providerLoginCapabilitySchemaV70.nullable().catch(null),
-  ),
-  availabilityPending: lazySchema(() => z.boolean().catch(false)),
-  profiles: lazySchema(() => z.array(providerProfileSchemaV70).catch([])),
-  // `.optional()` on top of `.catch(null)` is copied deliberately, not tidied
-  // away - see the live shape's comments for what each half does.
-  managedInstallState: lazySchema(() =>
-    providerManagedInstallStateSchemaV70.nullable().catch(null).optional(),
-  ),
-  versionVisibility: lazySchema(() =>
-    providerVersionVisibilitySchema.nullable().catch(null).optional(),
-  ),
-  advisory: lazySchema(() =>
-    providerAdvisorySchemaV70.nullable().catch(null).optional(),
-  ),
-  cliBinaryResolved: lazySchema(() => z.boolean().catch(true).optional()),
-  packId: lazySchema(() => z.string().nullable().catch(null).optional()),
-  // The ONE leaf this shape does not keep live - see
-  // `providerManagedVersionsSchemaV70`. Its `sharedWithProviders` array is a
-  // host→client `providerId` enum, so leaving it live let every id added after
-  // v7.0 shipped reach an already-released wire through this key.
-  managedVersions: lazySchema(() =>
-    providerManagedVersionsSchemaV70.nullable().catch(null).optional(),
-  ),
-  managedVersionsUnavailable: lazySchema(() =>
-    providerManagedVersionsUnavailableSchema.nullable().catch(null).optional(),
-  ),
-  nextRunBinary: lazySchema(() =>
-    providerNextRunBinarySchema.nullable().catch(null).optional(),
-  ),
-};
-
-export const providerCliStateSchemaV70 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchemaV70,
-    ...providerCliStateBaseShapeV70,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-    nativeCapabilities: providerNativeCapabilitiesSchemaV70.catch(
-      DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-    ),
-  }),
-);
-export type ProviderCliStateV70 = z.infer<typeof providerCliStateSchemaV70>;
-
-export const providersListResponseSchemaV70 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV70),
-    native: nativeListResultSchemaBeforeMcpRemedies.nullable().default(null),
-  }),
-);
-export type ProvidersListResponseV70 = z.infer<
-  typeof providersListResponseSchemaV70
->;
-
-// ── Frozen protocol-v8.0 provider state + list response ────────────────────
-//
-// v8.0 shipped in `cli-v1.3.0` / `host-v1.3.0` and bound the LIVE schema on
-// the (then true) reading that it was the unreleased head line. Two things
-// reached it afterwards and both are host→client:
-//
-//   - `antigravity`, on `providerId` and on `managedVersions`'
-//     `sharedWithProviders` array;
-//   - `profiles[].apiKey`, added by the per-profile API-key work, which the
-//     release branch predates.
-//
-// The key set is hand-listed off `providerCliStateBaseShapeV70` (identical to
-// the live shape's keys at this cut) rather than spread from the live shape,
-// for the reason `providerCliStateBaseShapeV20`'s comment gives: a released
-// line must not absorb a field the live shape grows later.
-const providerManagedVersionsSchemaV80 = lazySchema(() =>
-  z.object({
-    autoDownload: z.boolean(),
-    pinnedVersion: z.string().nullable(),
-    updateAvailable: z.object({ version: z.string() }).nullable(),
-    // The one leaf that differs from live - same reasoning as
-    // `providerManagedVersionsSchemaV70`: this is a host→client `providerId`
-    // enum, and leaving it live let Antigravity reach a released wire.
-    sharedWithProviders: z.array(providerIdSchemaV80).catch([]),
-    totalSizeBytes: z.number().int().nonnegative().nullable(),
-    available: z.array(providerPackVersionSchema),
-  }),
-);
-
-/**
- * Frozen `providers.list@8.0` profile row: the live profile as 1.3.0 shipped
- * it, i.e. WITHOUT `apiKey`.
- *
- * `apiKey` is `.catch(null).optional()`, so a v8.0 client tolerates its
- * presence at parse time - but tolerance is not a versioning mechanism, and
- * the gate scores an added host→client property on a released line breaking
- * for the reason the finding states: a released peer never sends the key, so a
- * consumer that assumes it is populated reads `undefined`. `launchCommand`
- * stays, because it DID ship in 1.3.0.
- */
-export const providerProfileSchemaV80 = lazySchema(() =>
-  z.object({
-    ...providerProfileShapeV70,
-    enabled: z.boolean().default(true).catch(true),
-    launchCommand: z
-      .object({
-        command: z.string(),
-        shell: z.enum(["posix", "powershell"]),
-      })
-      .nullable()
-      .catch(null)
-      .optional(),
-  }),
-);
-export type ProviderProfileV80 = z.infer<typeof providerProfileSchemaV80>;
-
-const providerCliStateBaseShapeV80 = {
-  enabled: lazySchema(() => z.boolean()),
-  disabledBy: lazySchema(() => providerDisabledBySchema.nullable()),
-  selected: providerSelectionSchemaV10,
-  candidates: lazySchema(() => z.array(providerCliCandidateSchema)),
-  authPending: lazySchema(() => z.boolean()),
-  checkedAt: lazySchema(() => z.number().nullable()),
-  apiKey: providerApiKeyStateSchema,
-  terminalAgentArgs: lazySchema(() => z.string().catch("")),
-  envOverrides: lazySchema(() => z.array(providerEnvOverrideSchema).catch([])),
-  // Same pin, same reason as `providerCliStateBaseShapeV70` above: v8.0 shipped
-  // the four-key capability in `cli-v1.3.0` / `host-v1.3.0`, so `remoteSafe`
-  // must not reach it. Both released list lines share the v7.0 snapshot because
-  // both released exactly that key set - this is a field freeze, not a second
-  // pre-image.
-  loginCapability: lazySchema(() =>
-    providerLoginCapabilitySchemaV70.nullable().catch(null),
-  ),
-  availabilityPending: lazySchema(() => z.boolean().catch(false)),
-  profiles: lazySchema(() => z.array(providerProfileSchemaV80).catch([])),
-  managedInstallState: lazySchema(() =>
-    providerManagedInstallStateSchemaV70.nullable().catch(null).optional(),
-  ),
-  versionVisibility: lazySchema(() =>
-    providerVersionVisibilitySchema.nullable().catch(null).optional(),
-  ),
-  advisory: lazySchema(() =>
-    providerAdvisorySchemaV70.nullable().catch(null).optional(),
-  ),
-  cliBinaryResolved: lazySchema(() => z.boolean().catch(true).optional()),
-  packId: lazySchema(() => z.string().nullable().catch(null).optional()),
-  managedVersions: lazySchema(() =>
-    providerManagedVersionsSchemaV80.nullable().catch(null).optional(),
-  ),
-  managedVersionsUnavailable: lazySchema(() =>
-    providerManagedVersionsUnavailableSchema.nullable().catch(null).optional(),
-  ),
-  nextRunBinary: lazySchema(() =>
-    providerNextRunBinarySchema.nullable().catch(null).optional(),
-  ),
-};
-
-export const providerCliStateSchemaV80 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchemaV80,
-    ...providerCliStateBaseShapeV80,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-    nativeCapabilities: providerNativeCapabilitiesSchemaV70.catch(
-      DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-    ),
-  }),
-);
-export type ProviderCliStateV80 = z.infer<typeof providerCliStateSchemaV80>;
-
-export const providersListResponseSchemaV80 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV80),
-    native: nativeListResultSchemaBeforeMcpRemedies.nullable().default(null),
-  }),
-);
-export type ProvidersListResponseV80 = z.infer<
-  typeof providersListResponseSchemaV80
->;
-
 // THERE IS NO `providers.list@7.1`. One was opened for the auth-aware
 // enablement pair (`enablementMode` / `enablementSource`) and removed with
 // them, before either reached a tag: those two optional fields were the
@@ -3804,21 +2391,10 @@ export const providerCliStateSchemaV10 = lazySchema(() =>
   }),
 );
 export type ProviderCliStateV10 = z.infer<typeof providerCliStateSchemaV10>;
-export const providersListResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    providers: z.array(providerCliStateSchemaV10),
-  }),
-);
-export type ProvidersListResponseV10 = z.infer<
-  typeof providersListResponseSchemaV10
->;
 
 export {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-  DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
-  providerNativeCapabilitiesSchemaV70Preimage,
   type ProviderNativeCapabilities,
-  type ProviderNativeCapabilitiesV70Preimage,
 };
 
 // ── Frozen major-2.1 mutation-response provider state (pre-registry) ───────
@@ -3866,23 +2442,6 @@ export const providersSetSelectionRequestSchema = lazySchema(() =>
     selection: providerSelectionSchema,
   }),
 );
-/**
- * Frozen `providers.setSelection@2.0` / `@2.1` request: the selection before
- * `line`. A 2.2 caller re-parsed through it loses `line`, which a host on those
- * lines could not act on anyway.
- */
-export const providersSetSelectionRequestSchemaV21 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    selection: providerSelectionSchemaV10,
-  }),
-);
-export const providersSetSelectionRequestSchemaV10 = lazySchema(() =>
-  z.strictObject({
-    providerId: providerIdSchemaV10,
-    selection: providerSelectionSchemaV10,
-  }),
-);
 export type ProvidersSetSelectionRequest = z.infer<
   typeof providersSetSelectionRequestSchema
 >;
@@ -3899,22 +2458,6 @@ export const providersSetSelectionResponseSchema = lazySchema(() =>
     }),
   }),
 );
-/** Frozen `providers.setSelection@2.1` response: the selection before `line`. */
-export const providersSetSelectionResponseSchemaV21 = lazySchema(() =>
-  z.object({
-    state: providerMutationCliStateSchemaV21,
-  }),
-);
-export const providersSetSelectionResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    state: providerMutationCliStateSchemaV20,
-  }),
-);
-export const providersSetSelectionResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    state: providerCliStateSchemaV10,
-  }),
-);
 export type ProvidersSetSelectionResponse = z.infer<
   typeof providersSetSelectionResponseSchema
 >;
@@ -3922,12 +2465,6 @@ export type ProvidersSetSelectionResponse = z.infer<
 export const providersAddCustomPathRequestSchema = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
-    path: z.string().min(1),
-  }),
-);
-export const providersAddCustomPathRequestSchemaV10 = lazySchema(() =>
-  z.strictObject({
-    providerId: providerIdSchemaV10,
     path: z.string().min(1),
   }),
 );
@@ -3940,16 +2477,6 @@ export const providersAddCustomPathResponseSchema = lazySchema(() =>
     state: providerMutationCliStateSchemaV21,
   }),
 );
-export const providersAddCustomPathResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    state: providerMutationCliStateSchemaV20,
-  }),
-);
-export const providersAddCustomPathResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    state: providerCliStateSchemaV10,
-  }),
-);
 export type ProvidersAddCustomPathResponse = z.infer<
   typeof providersAddCustomPathResponseSchema
 >;
@@ -3957,12 +2484,6 @@ export type ProvidersAddCustomPathResponse = z.infer<
 export const providersRemoveCustomPathRequestSchema = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
-    path: z.string().min(1),
-  }),
-);
-export const providersRemoveCustomPathRequestSchemaV10 = lazySchema(() =>
-  z.strictObject({
-    providerId: providerIdSchemaV10,
     path: z.string().min(1),
   }),
 );
@@ -3975,31 +2496,8 @@ export const providersRemoveCustomPathResponseSchema = lazySchema(() =>
     state: providerMutationCliStateSchemaV21,
   }),
 );
-export const providersRemoveCustomPathResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    state: providerMutationCliStateSchemaV20,
-  }),
-);
-export const providersRemoveCustomPathResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    state: providerCliStateSchemaV10,
-  }),
-);
 export type ProvidersRemoveCustomPathResponse = z.infer<
   typeof providersRemoveCustomPathResponseSchema
->;
-
-/**
- * Frozen `providers.setEnabled@2.0` request (classic enable/disable only).
- */
-export const providersSetEnabledRequestSchemaV20 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    enabled: z.boolean(),
-  }),
-);
-export type ProvidersSetEnabledRequestV20 = z.infer<
-  typeof providersSetEnabledRequestSchemaV20
 >;
 
 /**
@@ -4018,12 +2516,6 @@ export const providersSetEnabledRequestSchema = lazySchema(() =>
     enabled: z.boolean(),
   }),
 );
-export const providersSetEnabledRequestSchemaV10 = lazySchema(() =>
-  z.strictObject({
-    providerId: providerIdSchemaV10,
-    enabled: z.boolean(),
-  }),
-);
 export type ProvidersSetEnabledRequest = z.infer<
   typeof providersSetEnabledRequestSchema
 >;
@@ -4038,39 +2530,8 @@ export const providersSetEnabledResponseSchema = lazySchema(() =>
     state: providerMutationCliStateSchemaV21,
   }),
 );
-export const providersSetEnabledResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    state: providerMutationCliStateSchemaV20,
-  }),
-);
-export const providersSetEnabledResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    state: providerCliStateSchemaV10,
-  }),
-);
 export type ProvidersSetEnabledResponse = z.infer<
   typeof providersSetEnabledResponseSchema
->;
-
-/**
- * `providers.setEnabled@2.1` request - folds profile rename/remove/recolor onto this
- * existing method rather than new `providers.renameProfile` /
- * `removeProfile` / `recolorProfile` methods (see that contract in `registry.ts` for the full
- * rationale). `profileAction: null` is today's plain enable/disable request,
- * byte-identical to `providersSetEnabledRequestSchema` - old clients are
- * unaffected. The 2.1 response is the live shape
- * (`providersSetEnabledResponseSchema`, whose `state.profiles[]` reflects the
- * rename/removal/recolor); the released 2.0 response is frozen pre-profiles
- * (`providersSetEnabledResponseSchemaV20`) and the 2.0→2.1 upgrade fills
- * `profiles: []`.
- */
-export const providersSetEnabledRequestSchemaV21 = lazySchema(() =>
-  providersSetEnabledRequestSchema.extend({
-    profileAction: providerProfileActionSchema.nullable().default(null),
-  }),
-);
-export type ProvidersSetEnabledRequestV21 = z.infer<
-  typeof providersSetEnabledRequestSchemaV21
 >;
 
 export const providersSetEnabledRequestSchemaV22 = lazySchema(() =>
@@ -4329,21 +2790,6 @@ export type ProvidersDeleteEnvOverrideResponse = z.infer<
   typeof providersDeleteEnvOverrideResponseSchema
 >;
 
-/** Frozen `providers.detectVersion@1.0` request. */
-export const providersDetectVersionRequestSchemaV10 = lazySchema(() =>
-  z.object({
-    candidatePath: z.string().min(1),
-  }),
-);
-
-/** Frozen `providers.detectVersion@1.0` response. */
-export const providersDetectVersionResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    executable: z.boolean(),
-    version: z.string().nullable(),
-  }),
-);
-
 /**
  * `providers.detectVersion@1.1` names the provider the path is for. A provider
  * whose save checks the binary's identity (Antigravity's `agy`) is previewed
@@ -4375,28 +2821,6 @@ export type ProvidersDetectVersionResponse = z.infer<
 >;
 
 /**
- * Frozen `providers.startLogin@1.0` request/response (classic provider OAuth).
- */
-export const providersStartLoginRequestSchemaV10 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-  }),
-);
-export type ProvidersStartLoginRequestV10 = z.infer<
-  typeof providersStartLoginRequestSchemaV10
->;
-
-export const providersStartLoginResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    url: z.string().nullable(),
-    started: z.boolean(),
-  }),
-);
-export type ProvidersStartLoginResponseV10 = z.infer<
-  typeof providersStartLoginResponseSchemaV10
->;
-
-/**
  * `providers.startLogin@1.1` handles classic provider login.
  * MCP authentication uses the optional `providers.mcpAuth@1.0` method.
  */
@@ -4420,18 +2844,6 @@ export const providersStartLoginResponseSchema = lazySchema(() =>
 );
 export type ProvidersStartLoginResponse = z.infer<
   typeof providersStartLoginResponseSchema
->;
-
-/**
- * Frozen `providers.awaitLogin@2.0` request (classic provider-child await).
- */
-export const providersAwaitLoginRequestSchemaV20 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-  }),
-);
-export type ProvidersAwaitLoginRequestV20 = z.infer<
-  typeof providersAwaitLoginRequestSchemaV20
 >;
 
 /**
@@ -4486,9 +2898,6 @@ export const providersStartLoginRequestSchemaV14 = lazySchema(() =>
     holderId: z.string().min(1).max(128).nullable().default(null),
   }),
 );
-export type ProvidersStartLoginRequestV14 = z.infer<
-  typeof providersStartLoginRequestSchemaV14
->;
 
 /** A destination target is never inferred from an ordinary profile id. */
 export const providerLoginTargetSchema = lazySchema(() =>
@@ -4515,16 +2924,6 @@ export const providersStartLoginRequestSchemaV15 = lazySchema(() =>
 export type ProvidersStartLoginRequestV15 = z.infer<
   typeof providersStartLoginRequestSchemaV15
 >;
-
-/** The first start line that validates a listed target at its route claim. */
-export const PROVIDERS_LISTED_SIGN_IN_START_MINOR = 6;
-
-/** The first `providers.startLogin` minor that accepts `antigravityMethod`. */
-export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR = 8;
-export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION = {
-  major: 1,
-  minor: PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
-} as const;
 
 /**
  * `providers.startLogin@1.8` request - adds `antigravityMethod` so an
@@ -4564,9 +2963,6 @@ export const providersStartLoginResponseSchemaV11 = lazySchema(() =>
     profileId: z.string().nullable().default(null),
   }),
 );
-export type ProvidersStartLoginResponseV11 = z.infer<
-  typeof providersStartLoginResponseSchemaV11
->;
 
 /**
  * Why a headless login did not start, when `started` is false for a reason
@@ -4599,9 +2995,6 @@ export const providersStartLoginResponseSchemaV12 = lazySchema(() =>
     failure: providerLoginFailureSchema.nullable().default(null),
   }),
 );
-export type ProvidersStartLoginResponseV12 = z.infer<
-  typeof providersStartLoginResponseSchemaV12
->;
 
 /**
  * Why `started` is false when the sign-in has NOT failed: the host is still
@@ -4729,13 +3122,8 @@ export type ProvidersStartLoginResponseV17 = z.infer<
  * status. MCP auth polling is NOT folded onto this released carrier; it uses
  * the dedicated optional `providers.awaitMcpAuth@1.0` method.
  */
-// `profileId` mirrors `providers.startLogin@1.1`'s request field so the
-// caller awaits the same profile-scoped login child it started. Ships with
-// `providers.awaitLogin@2.1` (originally landed as a bare additive/defaulted
-// field on the released 2.0 line; the 2.0 shapes are frozen without it below
-// and the 2.0→2.1 upgrade fills `null`). The v2->v1 downgrade bridge in
-// registry.ts explicitly drops it before the strict v1.0 parse (see
-// `providersAwaitLoginDowngradeV22ToV10`).
+// `profileId` mirrors `providers.startLogin`'s request field so the caller
+// awaits the same profile-scoped login child it started.
 export const providersAwaitLoginRequestSchemaV22 = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
@@ -4757,11 +3145,6 @@ export const providersAwaitLoginRequestSchema = lazySchema(() =>
   z.object({
     ...providersAwaitLoginRequestSchemaV23.shape,
     recordedOperationId: z.uuid().nullable().optional(),
-  }),
-);
-export const providersAwaitLoginRequestSchemaV10 = lazySchema(() =>
-  z.strictObject({
-    providerId: providerIdSchemaV10,
   }),
 );
 export type ProvidersAwaitLoginRequest = z.infer<
@@ -4979,16 +3362,6 @@ export const providersAwaitLoginResponseSchema = lazySchema(() =>
       .catch(null),
   }),
 );
-export const providersAwaitLoginResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    state: providerMutationCliStateSchemaV20.nullable(),
-  }),
-);
-export const providersAwaitLoginResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    state: providerCliStateSchemaV10.nullable(),
-  }),
-);
 export type ProvidersAwaitLoginResponse = z.infer<
   typeof providersAwaitLoginResponseSchema
 >;
@@ -5144,24 +3517,6 @@ export type ProvidersAwaitMcpAuthResponse = z.infer<
 >;
 
 /**
- * `providers.nativeMutate@1.1` request - MCP/plugins/skills mutations, with
- * the MCP remedies. The scope tuple and its `scope`/`workspaceRoot` invariant
- * live inside `nativeMutationSchema`, so no XOR refinement is needed on this
- * envelope.
- *
- * Frozen when 1.3 opened above it; 1.3 below is the live request.
- */
-export const providersNativeMutateRequestSchemaV11 = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    mutation: nativeMutationSchema,
-  }),
-);
-export type ProvidersNativeMutateRequestV11 = z.infer<
-  typeof providersNativeMutateRequestSchemaV11
->;
-
-/**
  * Released @1.3/@1.4 requests retain their inert grant carrier so a nonnull
  * legacy body reaches the historical refusal. @1.5 keeps that field for
  * additive minor negotiation; current callers send null and no host reads it.
@@ -5171,12 +3526,6 @@ export const providersNativeMutateRequestSchema = lazySchema(() =>
     providerId: providerIdSchema,
     mutation: nativeMutationSchemaV12,
     executableWriteGrant: releasedExecutableWriteGrantSchema,
-  }),
-);
-export const providersNativeMutateRequestSchemaV10Preimage = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    mutation: nativeMutationSchemaV10Preimage,
   }),
 );
 export type ProvidersNativeMutateRequest = z.infer<
@@ -5220,35 +3569,6 @@ export const providersNativeMutateRequestSchemaV16 = lazySchema(() =>
 );
 export type ProvidersNativeMutateRequestV16 = z.infer<
   typeof providersNativeMutateRequestSchemaV16
->;
-
-/**
- * `providers.nativeMutate@1.0` response. Returns only the mutated native
- * collection: the old `setEnabled` carrier also echoed the full
- * `ProviderCliState`, but no client ever read it on the native arm, and
- * recomputing a whole provider catalog for a tool toggle is pure overhead.
- */
-export const providersNativeMutateResponseSchema = lazySchema(() =>
-  z.object({
-    result: nativeMutationResultSchema,
-  }),
-);
-export const providersNativeMutateResponseSchemaV10Preimage = lazySchema(() =>
-  z.object({ result: nativeMutationResultSchemaV10Preimage }),
-);
-export const providersNativeMutateResponseSchemaV11Preimage = lazySchema(() =>
-  z.object({ result: nativeMutationResultSchemaV11Preimage }),
-);
-export type ProvidersNativeMutateResponse = z.infer<
-  typeof providersNativeMutateResponseSchema
->;
-
-/** `providers.nativeMutate@1.4` response: the result may be `environment_mismatch`. */
-export const providersNativeMutateResponseSchemaV14 = lazySchema(() =>
-  z.object({ result: nativeMutationResultSchemaV14 }),
-);
-export type ProvidersNativeMutateResponseV14 = z.infer<
-  typeof providersNativeMutateResponseSchemaV14
 >;
 
 /** `providers.nativeMutate@1.5` response: the promote arm's seven codes. */
@@ -5580,28 +3900,6 @@ export type ProvidersStartTerminalLoginResponse = z.infer<
 >;
 
 /**
- * User-initiated "get this provider's managed pack ready". A NON-BLOCKING
- * kick: the host promotes the pack to the front of its install queue, clears
- * the cell's exponential backoff (this is a human pressing retry, not an
- * automatic poll), and returns the pack's CURRENT state immediately - it never
- * awaits the download. Poll `providers.list` for progress.
- *
- * The user-initiated flag is not on the wire because it is not the client's to
- * assert: reaching the host through THIS method is what makes a call
- * user-initiated. `providers.list` and boot convergence take the automatic
- * arm, which honors backoff and may not quarantine an unverifiable version
- * dir; only this method's arm may.
- */
-export const providersEnsurePackRequestSchema = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-  }),
-);
-export type ProvidersEnsurePackRequest = z.infer<
-  typeof providersEnsurePackRequestSchema
->;
-
-/**
  * `providers.ensurePack@1.1` adds an optional `pack` filter so a multi-pack
  * provider picker (such as Antigravity's `agy` CLI table, which manages only
  * `antigravity-cli`) can retry that specific pack without touching the legacy
@@ -5909,14 +4207,6 @@ export const providersUsePackVersionResultSchemaV10 = lazySchema(() =>
     }),
   ]),
 );
-export type ProvidersUsePackVersionResultV10 = z.infer<
-  typeof providersUsePackVersionResultSchemaV10
->;
-
-/** Frozen 1.0 response; never let a new refusal arm widen it in place. */
-export const providersUsePackVersionResponseSchemaV10 = lazySchema(() =>
-  z.object({ result: providersUsePackVersionResultSchemaV10 }),
-);
 
 export const providersUsePackVersionResultSchema = lazySchema(() =>
   z.union([
@@ -5942,15 +4232,6 @@ export const providersUsePackVersionResponseSchema = lazySchema(() =>
 export type ProvidersUsePackVersionResponse = z.infer<
   typeof providersUsePackVersionResponseSchema
 >;
-
-/** 1.0 peers can truthfully say only that the requested pin was not kept. */
-export function projectUsePackVersionResultToV10(
-  result: ProvidersUsePackVersionResult,
-): ProvidersUsePackVersionResultV10 {
-  return !result.ok && result.code === "macos-ineligible"
-    ? { ok: false, code: "verification-failed", detail: null }
-    : result;
-}
 
 /**
  * Set the per-pack auto-download policy. Default on, which is today's
@@ -6254,120 +4535,42 @@ export function downgradeProviderAuthV20ToV10(
   }
 }
 
-// Accepts any latest-shaped state and downgrades it to the frozen v1.0 shape.
-// A provider outside v1.0's id set (ACP GUI harnesses, Amp) simply fails the
-// `providerCliStateSchemaV10` parse below and is filtered by the caller.
-// Accepts the live (latest) state or any of the frozen v2.0/v3.0 states -
-// those already lack `profiles`/`nativeCapabilities` (see
-// `providerCliStateBaseShapeV20`), so both are typed optional here rather
-// than requiring callers to conjure one (the provider-pack-registry fields -
-// `managedInstallState`, `versionVisibility`, `advisory` - are already
-// optional on `ProviderCliState` itself, so no extra typing is needed for
-// those). `providersListDowngradeV2ToV1` (v2.0/mutation-v2.0 sources) and the
-// v3.0/latest downgrade paths (live source) share this one stripping
-// function.
-// `loginCapability` is typed as the live OR either frozen capability shape for
-// the same reason: the v2.0/v3.0 frozen states carry the pre-`codePaste` shape
-// (`providerLoginCapabilitySchemaV10`) and `ProviderMutationCliStateV21` carries
-// the pre-`terminalLogin` one (`providerLoginCapabilitySchemaV40`), neither of
-// them live. All three are fine here since the strict v1.0 parse below only
-// keeps `oauthArgs`/`token` regardless.
-// Exported so `registry.ts` names the same shape instead of restating it: the
-// two definitions had already been written twice, identically, and the widened
-// `loginCapability` below is exactly the kind of detail that drifts when only
-// one copy gets updated.
-//
-// A union of the real source shapes rather than a single `Omit<ProviderCliState>`:
-// the frozen v2.0/v3.0/mutation-v2.0 states genuinely lack `nativeCapabilities`
-// and the provider-pack-registry fields, so those are widened to optional here.
-// That keeps them destructurable in the strip below no matter which side fed
-// this call.
-//
-// `ProviderCliStateV80` is a member because `providersListDowngradeV8ToV1`
-// genuinely feeds this function v8.0 rows. It was absent while
-// `enabledProviderProfilesOnly` was declared over the live state, which
-// re-typed those rows on the way in - v8.0 was structurally assignable to live
-// until its capability leaf was pinned for `remoteSafe`. It is not assignable
-// to `ProviderCliStateV70` either: v8.0 added `antigravity`, so its
-// `providerId` union is WIDER than v7.0's, not narrower.
+// Accepts the live state or either frozen mutation-v2.0/v2.1 state and
+// downgrades it to the frozen v1.0 shape for the unswept mutation v2->v1
+// bridges. A provider outside v1.0's id set fails `providerCliStateSchemaV10`
+// and returns `null`.
 export type DowngradableToV10ProviderState = (
   | ProviderCliState
-  | ProviderCliStateV80
-  | ProviderCliStateV70
-  | ProviderCliStateV70Preimage
-  | ProviderCliStateV60
-  | ProviderCliStateV50
-  | ProviderCliStateV40
-  | ProviderCliStateV30
-  | ProviderCliStateV20
   | ProviderMutationCliStateV20
   | ProviderMutationCliStateV21
 ) & {
   profiles?:
     | ProviderCliState["profiles"]
-    | ProviderCliStateV80["profiles"]
-    | ProviderCliStateV70["profiles"];
-  // Widened to the pre-image capability shape as well as the live one for
-  // the same reason `loginCapability` below is widened across its own frozen
-  // snapshots: callers reach this function holding either shape, and the
-  // strict v1.0 parse strips the field either way.
-  nativeCapabilities?:
-    | ProviderNativeCapabilities
-    | ProviderNativeCapabilitiesBeforeOpenChatPlugins
-    | ProviderNativeCapabilitiesV70Preimage;
-  // Widened to the live OR the pre-image union once the version-manager work
-  // grew the live arms with `version`. `providersListDowngradeV7ToV1` feeds
-  // this function pre-image rows, which no longer satisfy the live type - both
-  // are
-  // both fine here for the same reason the widened `loginCapability` below is:
-  // the strict v1.0 parse discards this field either way. Without the
-  // widening the v7->v1 bridge simply stops compiling, which is the good
-  // outcome; the bad one would have been a shared type loose enough to hide it.
-  managedInstallState?:
-    | ProviderCliState["managedInstallState"]
-    | ProviderManagedInstallStateV70Preimage
-    | null;
+    | ProviderMutationCliStateV21["profiles"];
+  nativeCapabilities?: ProviderNativeCapabilities;
+  managedInstallState?: ProviderCliState["managedInstallState"] | null;
   versionVisibility?: ProviderCliState["versionVisibility"];
   advisory?: ProviderCliState["advisory"];
   cliBinaryResolved?: ProviderCliState["cliBinaryResolved"];
-  // v7.0 fields, present only when the source is a live-shaped row.
   packId?: ProviderCliState["packId"];
   managedVersions?: ProviderCliState["managedVersions"];
   managedVersionsUnavailable?: ProviderCliState["managedVersionsUnavailable"];
   nextRunBinary?: ProviderCliState["nextRunBinary"];
-  // (v9.1) the auto-mode judge. Optional here for the same reason as the rest:
-  // a caller may hold a row from any released line, and only a 9.1 row has it.
   autoJudge?: ProviderCliState["autoJudge"];
-  // (v10.2) list-only host facts, absent from every earlier released carrier.
   macosRequirement?: ProviderCliState["macosRequirement"];
-  // (v10.5) per-provider native subagent setting, absent from earlier rows.
   nativeSubagents?: ProviderCliState["nativeSubagents"];
-  // (v10.6) OpenCode's per-line managed packs, absent from earlier rows.
   managedLines?: ProviderCliState["managedLines"];
-  // (v10.7) whether existing chats follow the selection, absent from earlier rows.
   chatsFollow?: ProviderCliState["chatsFollow"];
-  // (v10.8) the per-provider native-memory switch and whether this host can
-  // enforce it, absent from earlier rows.
   nativeMemory?: ProviderCliState["nativeMemory"];
   nativeMemorySupported?: ProviderCliState["nativeMemorySupported"];
-  // (v10.10) the model providers hidden from Traycer's pickers, absent from
-  // earlier rows.
   hiddenModelProviders?: ProviderCliState["hiddenModelProviders"];
-  // (v10.17) which Antigravity table the row projects, absent from earlier rows.
   antigravityCliPicker?: ProviderCliState["antigravityCliPicker"];
-  // (v10.18) the observed Antigravity CLI, absent from earlier rows.
   antigravityCli?: ProviderCliState["antigravityCli"];
-  // List-only fields with no representation on v1.0.
   usageReporting?: boolean;
   localSignIn?: ProviderLocalSignIn;
-  // `V70` is named explicitly rather than left to ride the `V10` arm on the
-  // strength of structural width: the v7.0 and v8.0 list lines are pinned to
-  // `providerLoginCapabilitySchemaV70`, so that is the concrete shape those
-  // rows carry, and stating it keeps this union readable as "every capability
-  // snapshot a caller can hold" instead of "whatever happens to be assignable".
   loginCapability:
     | ProviderLoginCapability
-    | ProviderLoginCapabilityV70
+    | ProviderLoginCapabilityV40
     | ProviderLoginCapabilityV10
     | null;
 };
@@ -6465,103 +4668,11 @@ export function downgradeProviderCliStateToV10(
 }
 
 /**
- * The shared body of every `downgradeProviderCliStateListTo*` below: project
- * each row onto the frozen line, then keep the rows that survive it.
- *
- * The filter half is the rule these bridges have always applied - a row whose
- * `providerId` is not in the frozen enum simply does not survive the parse, and
- * that is how post-vN providers stay off an already-shipped wire. What
- * {@link projectOntoFrozenLine} adds is the same rule one level DOWN: before
- * this round decides whether to drop the whole row, it drops the individual
- * array members the frozen line cannot represent, so a single unknown enum
- * member costs that member rather than its enclosing object (or the row).
- *
- * Written once rather than seven times deliberately. These helpers were seven
- * copies of one body, and a policy that has to be re-typed per line is a policy
- * that eventually differs per line.
- */
-function projectRowsOntoFrozenLine<T extends z.ZodType>(
-  frozen: T,
-  states: readonly unknown[],
-): z.infer<T>[] {
-  return states.flatMap((state) => {
-    const parsed = frozen.safeParse(projectOntoFrozenLine(frozen, state));
-    return parsed.success ? [parsed.data] : [];
-  });
-}
-
-/**
- * Parse a whole `providers.list` response onto a frozen line, projecting first.
- *
- * The row helper above covers `providers[]`. This covers the response's OTHER
- * half - `native`, the optional MCP/plugins/skills query result - which no row
- * helper touches. Of the TWELVE catch-less enum leaves on `providers.list@7.0`,
- * eight are under `native`, and growth in any of them fails the ENTIRE
- * `providers.list` response rather than degrading part of it. FIVE sit under an
- * array and so are repairable by dropping - `servers[].status`,
- * `servers[].statusSource`, `servers[].tools[].denySources[]`,
- * `skills[].source`, and `server.tools[].denySources[]` on the single-server
- * arm. The other three are scalars (`server.status` and `server.statusSource`
- * on that same arm, plus the error arm's `code`); dropping cannot rescue those,
- * and they want a `.catch()` rather than a pin. Calling this instead of a bare
- * `.safeParse` is what puts the five inside the projection's reach.
- *
- * The remaining four catch-less leaves are on the row itself and reach the
- * projection through `projectRowsOntoFrozenLine` above, where an unrepresentable
- * value drops its row - already the shipped behaviour.
- *
- * Reach, not effect: like the row helper, this only acts on a leaf the frozen
- * line pins STRICTLY NARROWER than the head, because the host has already
- * parsed the value against the head before any downgrade runs. None of the
- * eight is pinned narrower today - see the module docblock on
- * `frozen-line-projection.ts` - so this is currently a parse with a walk in
- * front of it, waiting on the first of those enums to move.
- */
-export function parseProvidersListResponseForFrozenLine<T extends z.ZodType>(
-  frozen: T,
-  response: unknown,
-): z.infer<T> {
-  return frozen.parse(projectOntoFrozenLine(frozen, response));
-}
-
-// Downgrades a latest-shaped provider-state list to the frozen v2.0 shape,
-// dropping Amp/Devin/Pi (or any post-v2.0 provider) and stripping
-// `nativeCapabilities` so an already-shipped v2.0 client's decode never sees
-// them. Zod object parse strips unknown keys, so this is a pure filter+reparse
-// - no field remapping needed (unlike the v1.0 downgrade above). LIST only —
-// mutations use {@link downgradeProviderCliStateToMutationV20}.
-export function downgradeProviderCliStateListToV20(
-  states: readonly unknown[],
-): ProviderCliStateV20[] {
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV20, states);
-}
-
-// Downgrades a latest-shaped provider-state list to the frozen v3.0 shape,
-// dropping Devin/Pi (or any future post-v3.0 provider) so an already-shipped
-// v3.0 client's strict decode never sees it. The reparse also strips
-// `profiles`/`nativeCapabilities` - the frozen v3.0 object doesn't model
-// them - keeping profile identity (email, label) off the wire for callers
-// that never negotiated profile support.
-export function downgradeProviderCliStateListToV30(
-  states: readonly unknown[],
-): ProviderCliStateV30[] {
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV30, states);
-}
-
-// Downgrades latest state to frozen list@2.0 (drops Amp/Devin/Pi + nativeCapabilities).
-export function downgradeProviderCliStateToV20(
-  state: ProviderCliState | ProviderCliStateV30,
-): ProviderCliStateV20 | null {
-  const parsed = providerCliStateSchemaV20.safeParse(state);
-  return parsed.success ? parsed.data : null;
-}
-
-/**
  * Downgrades latest state to tag-exact mutation@2.0 (amp-inclusive, no
  * nativeCapabilities). Used by state-returning mutation 2.1→2.0 bridges.
  */
 export function downgradeProviderCliStateToMutationV20(
-  state: ProviderCliState | ProviderCliStateV30 | ProviderMutationCliStateV21,
+  state: ProviderCliState | ProviderMutationCliStateV21,
 ): ProviderMutationCliStateV20 {
   // No destructure-and-cast to strip `nativeCapabilities`:
   // `providerMutationCliStateSchemaV20` is a plain (non-strict) `z.object`, so
@@ -6569,219 +4680,6 @@ export function downgradeProviderCliStateToMutationV20(
   // the same mechanism the v4.0->v3.0 bridge relies on to keep `profiles` off
   // the wire - keep this schema non-strict or unmodeled fields start leaking.
   return providerMutationCliStateSchemaV20.parse(state);
-}
-
-// Downgrades a latest-shaped provider-state list to the frozen v4.0 shape,
-// dropping Hermes/omp (or any future post-v4.0 provider) so an already-shipped
-// v4.0 client's strict decode never sees them.
-export function downgradeProviderCliStateListToV40(
-  states: readonly unknown[],
-): ProviderCliStateV40[] {
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV40, states);
-}
-
-/**
- * Drop post-v5.0 providers (currently `omp`) for an already-shipped v5.0
- * client. Same filter-by-reparse shape as the older bridges: an entry whose
- * id is not in the frozen v5.0 enum simply does not survive the parse.
- */
-export function downgradeProviderCliStateListToV50(
-  states: readonly unknown[],
-): ProviderCliStateV50[] {
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV50, states);
-}
-
-/**
- * Lift a frozen v6.0 state onto the v7.0 PRE-IMAGE shape (not the live one).
- *
- * This is the v6 -> v7 hop's FIRST PASS, not the whole hop: the version-manager
- * fields land on top of what this returns, in the caller (see
- * `providersListUpgradeV6ToV7` in `registry.ts`). Pointing it at the live shape
- * instead would have the bridge emit whatever the live capability object
- * happens to be, which stays correct only while the two agree.
- * `DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE` is the same "old host
- * never had this feature" reading its live counterpart carries - a v6.0 host
- * advertised no native capabilities at all.
- */
-export function upgradeProviderCliStateToV70Preimage(
-  state:
-    | ProviderCliStateV20
-    | ProviderCliStateV30
-    | ProviderMutationCliStateV20,
-): ProviderCliStateV70Preimage {
-  return providerCliStateSchemaV70Preimage.parse({
-    ...state,
-    nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
-  });
-}
-
-export function upgradeProviderCliStateListToV70Preimage(
-  states: readonly (
-    | ProviderCliStateV20
-    | ProviderCliStateV30
-    | ProviderMutationCliStateV20
-  )[],
-): ProviderCliStateV70Preimage[] {
-  return states.map(upgradeProviderCliStateToV70Preimage);
-}
-
-/**
- * v7.0 clients cannot render disabled profiles safely. Omit those rows, then
- * reparse through the frozen v7.0 profile shape to strip `enabled` from the
- * remaining rows without disturbing the rest of the catalog.
- */
-function parseProviderStateWithEnabledProfiles(state: unknown) {
-  const current = providerCliStateSchema
-    .extend({ providerId: z.string() })
-    .safeParse(state);
-  if (!current.success) return null;
-  return {
-    ...current.data,
-    profiles: current.data.profiles.filter(isProfileEnabled),
-  };
-}
-
-export function downgradeProviderCliStateListToV70(
-  states: readonly unknown[],
-): ProviderCliStateV70[] {
-  // The enabled-profiles pre-pass runs FIRST and stays separate: omitting a
-  // disabled profile is a v7.0 PRODUCT rule (that line cannot render one
-  // safely), not a question of what the frozen shape can represent. Folding it
-  // into the projection would file a deliberate omission under "the line could
-  // not hold it", which is the kind of conflation that makes a bridge's
-  // behaviour impossible to reason about later.
-  const enabledProfilesOnly = states.flatMap((state) => {
-    const current = parseProviderStateWithEnabledProfiles(state);
-    return current === null ? [] : [current];
-  });
-  return projectRowsOntoFrozenLine(
-    providerCliStateSchemaV70,
-    enabledProfilesOnly,
-  );
-}
-
-/**
- * Drop post-v8.0 providers (currently `antigravity`) for an already-shipped
- * v8.0 client, and strip `profiles[].apiKey`, which the frozen v8.0 profile
- * does not model.
- *
- * Both fall out of the same reparse: `providerCliStateSchemaV80` is a plain
- * (non-strict) object, so the added key is stripped, while an id outside the
- * frozen enum fails the parse and the row is dropped. No `enabledProfilesOnly`
- * pre-pass, unlike the v7.0 helper - v8.0 is the line that introduced
- * `profiles[].enabled`, so it can carry a disabled row itself.
- */
-export function downgradeProviderCliStateListToV80(
-  states: readonly unknown[],
-): ProviderCliStateV80[] {
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV80, states);
-}
-
-/**
- * Resets Antigravity's `nativeCapabilities` to the pre-10.16 default
- * (`["general", "env", "usage"]`, `mcp/plugins/skills: null`) so peers below
- * `providers.list@10.16` never render accountless MCP/Plugins/Skills tabs that
- * cannot pass an explicit `account` selector.
- */
-export function stripAntigravityNativeCapabilitiesForPreV1016<
-  T extends {
-    readonly providerId: unknown;
-    readonly nativeCapabilities?: unknown;
-  },
->(state: T): T {
-  if (state.providerId !== "antigravity") return state;
-  return {
-    ...state,
-    nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-  };
-}
-
-/**
- * Drop the providers major 9 cannot spell for an already-shipped major-9
- * client, and keep Antigravity's pre-10.16 tab set.
- */
-export function downgradeProviderCliStateListToV92(
-  states: readonly unknown[],
-): ProviderCliStateV92[] {
-  const projected = states.map((row) =>
-    row !== null && typeof row === "object" && "providerId" in row
-      ? stripAntigravityNativeCapabilitiesForPreV1016(row)
-      : row,
-  );
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV92, projected);
-}
-
-/**
- * Drop post-v6.0 providers (currently `huggingface`) for an already-shipped
- * v6.0 client, and strip the provider-pack-registry fields the frozen v6.0
- * state does not model. Same filter-by-reparse shape as the older bridges: an
- * entry whose id is not in the frozen v6.0 enum simply does not survive the
- * parse.
- */
-export function downgradeProviderCliStateListToV60(
-  states: readonly unknown[],
-): ProviderCliStateV60[] {
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV60, states);
-}
-
-// Upgrades a v1.0 state to the frozen v2.0 shape - used only by
-// `providers.list`'s v1.0 -> v2.0 bridge, whose response is pinned to
-// `providerCliStateSchemaV20` (narrower `providerId`, no `profiles`). Every
-// other provider.* mutation's v1.0 -> v2.0 bridge upgrades to the frozen
-// major-2 mutation shape instead - see
-// `upgradeProviderCliStateV10ToMutationV20` below.
-export function upgradeProviderCliStateV10ToV20(
-  state: ProviderCliStateV10,
-): ProviderCliStateV20 {
-  return providerCliStateSchemaV20.parse({
-    ...state,
-    availabilityPending: false,
-  });
-}
-
-/**
- * Upgrade a tag-exact mutation@2.0 state (amp-inclusive) to latest by attaching
- * the default descriptor.
- */
-export function upgradeProviderMutationCliStateV20ToLatest(
-  state: ProviderMutationCliStateV20,
-): ProviderCliState {
-  return providerCliStateSchema.parse({
-    ...state,
-    nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-  });
-}
-
-// The `providers.list` fills are `upgradeProviderCliStateToV70Preimage` /
-// `...ListToV70Preimage`, named for their TARGET SHAPE rather than for
-// "latest". A bridge aims at a fixed shape: the moment a v8.0 opens above v7.0,
-// a fill named "latest" silently means a shape v7.0 cannot carry. What these
-// two aim at is a stage INSIDE the v6 -> v7 hop rather than a line of its own,
-// which is why they are named for the pre-image and not for v7.0 - the
-// version-manager fill that finishes the hop runs after them. The latest-named
-// fills below aim at the HEAD line and move with it.
-
-/** Upgrade frozen list@2.0 / v3.0 state to latest by attaching the default descriptor. */
-export function upgradeProviderCliStateToLatest(
-  state:
-    | ProviderCliStateV20
-    | ProviderCliStateV30
-    | ProviderMutationCliStateV20,
-): ProviderCliState {
-  return providerCliStateSchema.parse({
-    ...state,
-    nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-  });
-}
-
-export function upgradeProviderCliStateListToLatest(
-  states: readonly (
-    | ProviderCliStateV20
-    | ProviderCliStateV30
-    | ProviderMutationCliStateV20
-  )[],
-): ProviderCliState[] {
-  return states.map(upgradeProviderCliStateToLatest);
 }
 
 // Upgrades a v1.0 state to the frozen major-2 mutation-response shape - used

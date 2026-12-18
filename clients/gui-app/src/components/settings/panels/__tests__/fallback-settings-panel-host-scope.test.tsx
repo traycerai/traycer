@@ -197,16 +197,9 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersList: () => ({ data: undefined }),
 }));
 
-/**
- * Pin 6's own line: a 1.0-negotiated host, explicit rather than left to the
- * real hook's "no manifest yet" default so the case says what it means.
- */
-const patternLines = vi.hoisted(
-  (): { patterns: boolean; blankPreviewRows: boolean } => ({
-    patterns: false,
-    blankPreviewRows: false,
-  }),
-);
+const patternLines = vi.hoisted((): { blankPreviewRows: boolean } => ({
+  blankPreviewRows: false,
+}));
 
 vi.mock("@/hooks/providers/use-fallback-policy-pattern-lines", () => ({
   useFallbackPolicyPatternLines: () => patternLines,
@@ -262,7 +255,8 @@ function groupNameInput(): HTMLInputElement {
  * off the trigger is this suite's way of seeing WHICH host's policy is on
  * screen, now that the value used to live in a plain textbox. */
 function modelTriggerText(): string {
-  return screen.getByRole("combobox", { name: "Model" }).textContent;
+  return screen.getByRole("combobox", { name: /^Model or pattern/ })
+    .textContent;
 }
 
 beforeEach(() => {
@@ -277,7 +271,6 @@ beforeEach(() => {
   scopeMocks.setMutateAsync.mockResolvedValue({
     policy: { ...createDefaultFallbackPolicy(), enabled: true },
   });
-  patternLines.patterns = false;
   patternLines.blankPreviewRows = false;
   catalogsByHarnessFixture.value = new Map();
 });
@@ -424,53 +417,8 @@ describe("FallbackSettingsPanel - a draft cannot travel to another host", () => 
   });
 });
 
-describe("FallbackSettingsPanel - Pin 6: a 1.0-negotiated host stays on the old fallback cell", () => {
-  it('renders the Select-only Model cell, draws no conflict block even over a conflicting stored policy, and offers "Add model"', () => {
-    // On this 1.0-negotiated host (`patternLines.patterns === false`) the
-    // panel computes `conflicts` as `NO_TIER_CONFLICTS` regardless
-    // (fallback-settings-panel.tsx's `useMemo` for `conflicts`), so nothing
-    // should render it - even though the codex catalog below (containing
-    // Terra) makes the stored policy a GENUINE "one model, one tier" conflict
-    // under the pattern rule, the same fixture the inverse control renders it
-    // for on a 1.1 host.
-    catalogsByHarnessFixture.value = new Map([["codex", [GPT_TERRA]]]);
-    scopeMocks.queryData = respond({ tierGroups: conflictingTierGroups() });
-    renderPanel();
-    openFallbackTab("equivalentModels");
-
-    // Falsification: hard-code `patternsSupported={true}` (or drop the prop)
-    // in `FallbackPolicyEditor`'s render of `FallbackTierGroupsEditor`
-    // (fallback-settings-panel.tsx) - the Model cell would then render as the
-    // pattern combobox instead of the plain Select this asserts. Matched by
-    // prefix, not the exact string: the pattern trigger's accessible name is
-    // never exactly "Model or pattern" (it always carries the stored value
-    // and the match-count pill after it), so an exact match here would stay
-    // null regardless of which cell rendered - see the inverse control below.
-    expect(
-      screen.getAllByRole("combobox", { name: "Model" }).length,
-    ).toBeGreaterThan(0);
-    expect(
-      screen.queryByRole("combobox", { name: /^Model or pattern/ }),
-    ).toBeNull();
-
-    // No conflict block, despite the stored policy above genuinely
-    // conflicting under the pattern rule.
-    expect(screen.queryByTestId("fallback-tier-conflict")).toBeNull();
-
-    // The 1.0 add-row affordance, not the pattern-aware wording.
-    expect(
-      screen.getAllByRole("button", { name: "Add model" }).length,
-    ).toBeGreaterThan(0);
-    expect(
-      screen.queryByRole("button", { name: "Add model or pattern" }),
-    ).toBeNull();
-  });
-
-  it("INVERSE CONTROL: the same fixture on a 1.1-negotiated host draws the pattern cell and both conflict blocks", () => {
-    // Same catalog, same stored policy as the test above - only
-    // `patternLines.patterns` differs. This is what proves the 1.0 test's
-    // negatives are not vacuous: they would fail here instead.
-    patternLines.patterns = true;
+describe("FallbackSettingsPanel - pattern cell and conflict blocks", () => {
+  it("draws the pattern cell, both conflict blocks, and Add model or pattern", () => {
     catalogsByHarnessFixture.value = new Map([["codex", [GPT_TERRA]]]);
     scopeMocks.queryData = respond({ tierGroups: conflictingTierGroups() });
     renderPanel();

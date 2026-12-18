@@ -345,7 +345,7 @@ function renderPage(
   const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
   recordNegotiatedHostManifest(HOST_ID, {
     "environment.status": { major: 1, minor: 1 },
-    "providers.nativeMutate": { major: 1, minor: 1 },
+    "providers.nativeMutate": { major: 1, minor: 6 },
   });
   hostMock.client = client;
   hostMock.binding = null;

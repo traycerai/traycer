@@ -13,7 +13,10 @@ import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
-import type { ProvidersNativeMutateResponseV14 } from "@traycer/protocol/host/provider-schemas";
+import {
+  providersNativeMutateRequestSchemaV15,
+  type ProvidersNativeMutateResponseV15,
+} from "@traycer/protocol/host/provider-schemas";
 import { EnvironmentProviderMcpTab } from "@/components/settings/environment/environment-provider-mcp-tab";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
@@ -26,6 +29,7 @@ import {
   providerState,
   reachableHost,
   teamEnvironments,
+  WINDOW_HOST_ID,
 } from "./mcp-skills-test-support";
 import {
   mountTeamPage,
@@ -85,7 +89,8 @@ function negotiate(): void {
   negotiateMethods({
     "environment.configuration.mcpServers.list": { major: 1, minor: 0 },
     "environment.configuration.items.put": { major: 1, minor: 0 },
-    "providers.nativeMutate": { major: 1, minor: 3 },
+    "environment.host.read": { major: 1, minor: 1 },
+    "providers.nativeMutate": { major: 1, minor: 6 },
   });
 }
 
@@ -93,7 +98,7 @@ function handlers(options: {
   readonly servers: readonly EnvironmentMcpServerDeclaration[];
   /** What Claude Code holds in its global settings on the viewing host. */
   readonly hostServers: readonly ProviderMcpServer[];
-  readonly promote: ProvidersNativeMutateResponseV14;
+  readonly promote: ProvidersNativeMutateResponseV15;
 }): MockHandlerMap<HostRpcRegistry> {
   return {
     "environment.configuration.mcpServers.list": () => ({
@@ -104,6 +109,20 @@ function handlers(options: {
       revision: 5,
     }),
     "providers.nativeMutate": () => options.promote,
+    "environment.host.read": () => ({
+      hostId: WINDOW_HOST_ID,
+      environment: {
+        environmentId: "env-a",
+        ownerKind: "organization" as const,
+        ownerId: "team-a",
+        roomId: "room-a",
+        label: "Acme",
+      },
+      explicit: true,
+      enrolledByUserId: "u-1",
+      canUnbind: false,
+      sharingGeneration: 7,
+    }),
     "environment.host.list": () => ({ hosts: [reachableHost] }),
     "environment.list": () => teamEnvironments,
     "providers.list": (request) =>
@@ -123,7 +142,7 @@ function handlers(options: {
   };
 }
 
-const PROMOTED: ProvidersNativeMutateResponseV14 = {
+const PROMOTED: ProvidersNativeMutateResponseV15 = {
   result: { ok: true, kind: "mcp", servers: [] },
 };
 
@@ -324,12 +343,11 @@ describe("A provider's MCP tab on Personal or a team", () => {
     );
 
     await waitFor(() => {
-      expect(harness.paramsOf("providers.nativeMutate")).toEqual([
+      expect(harness.paramsOf("providers.nativeMutate")).toMatchObject([
         {
           providerId: "claude-code",
           mutation: {
             kind: "promoteToPersonal",
-            intentOperationId: null,
             entryKind: "mcp",
             scope: "global",
             workspaceRoot: null,
@@ -340,6 +358,14 @@ describe("A provider's MCP tab on Personal or a team", () => {
         },
       ]);
     });
+    const sent = providersNativeMutateRequestSchemaV15.parse(
+      harness.paramsOf("providers.nativeMutate")[0],
+    );
+    expect(
+      sent.mutation.kind === "promoteToPersonal"
+        ? sent.mutation.intentOperationId
+        : null,
+    ).toMatch(/^[0-9a-f-]{36}$/iu);
   });
 
   it("shows a refusal the host words beside the button, as it reads", async () => {

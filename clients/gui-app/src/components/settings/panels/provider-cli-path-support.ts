@@ -1,16 +1,4 @@
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import {
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderId,
-} from "@traycer/protocol/host/provider-schemas";
-import {
-  PROVIDERS_ADD_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-  PROVIDERS_ENSURE_PACK_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-  PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-  PROVIDERS_REMOVE_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-  PROVIDERS_SET_SELECTION_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host/registry";
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 
 export const ANTIGRAVITY_CLI_MIN_VERSION = "1.5.31";
 
@@ -20,10 +8,8 @@ export const ANTIGRAVITY_CLI_MIN_VERSION = "1.5.31";
  *
  * A deliberate mirror of the host's `providerSupportsCustomCliPath`
  * (`traycer-host/src/domain/providers/provider-cli-path-support.ts`). Every
- * provider supports custom CLI paths on personal hosts; for Antigravity, the
- * GUI additionally gates its `agy` CLI picker on the negotiated host RPC floors
- * ({@link useAntigravityCliPickerSupport}) and on personal hosts (a team host
- * continues to serve `packId: "antigravity"`).
+ * provider supports custom CLI paths on personal hosts; a team host continues
+ * to serve `packId: "antigravity"`.
  */
 export function providerSupportsCustomCliPath(
   _providerId: ProviderId,
@@ -61,77 +47,13 @@ export function providerCustomCliPathHeldReason(
   return null;
 }
 
-function versionAtLeast(
-  negotiated: SchemaVersion | null,
-  required: SchemaVersion,
-): boolean {
-  if (negotiated === null) return false;
-  return (
-    negotiated.major > required.major ||
-    (negotiated.major === required.major && negotiated.minor >= required.minor)
-  );
-}
-
-/**
- * True when `hostId` has completed a handshake advertising every RPC floor in
- * `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS`.
- */
-export function useAntigravityCliPickerSupport(hostId: string | null): boolean {
-  const listVersion = useHostMethodSchemaVersion(
-    hostId,
-    PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.method,
-  );
-  const setSelectionVersion = useHostMethodSchemaVersion(
-    hostId,
-    PROVIDERS_SET_SELECTION_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.method,
-  );
-  const addCustomPathVersion = useHostMethodSchemaVersion(
-    hostId,
-    PROVIDERS_ADD_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.method,
-  );
-  const removeCustomPathVersion = useHostMethodSchemaVersion(
-    hostId,
-    PROVIDERS_REMOVE_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.method,
-  );
-  const ensurePackVersion = useHostMethodSchemaVersion(
-    hostId,
-    PROVIDERS_ENSURE_PACK_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.method,
-  );
-  return (
-    versionAtLeast(
-      listVersion,
-      PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.version,
-    ) &&
-    versionAtLeast(
-      setSelectionVersion,
-      PROVIDERS_SET_SELECTION_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.version,
-    ) &&
-    versionAtLeast(
-      addCustomPathVersion,
-      PROVIDERS_ADD_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.version,
-    ) &&
-    versionAtLeast(
-      removeCustomPathVersion,
-      PROVIDERS_REMOVE_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.version,
-    ) &&
-    versionAtLeast(
-      ensurePackVersion,
-      PROVIDERS_ENSURE_PACK_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION.version,
-    )
-  );
-}
-
 /**
  * Why "Add custom path" is held for Antigravity on the current host, or null
  * when the `agy` CLI picker is active.
  */
 export function antigravityCliCustomPathHeldReason(input: {
-  readonly hostSupportsCliPicker: boolean;
   readonly isServerPackTable: boolean;
 }): string | null {
-  if (!input.hostSupportsCliPicker) {
-    return `${PROVIDER_DISPLAY_NAMES.antigravity} runs only its own ACP server (\`agy_acp_server\`), not the \`agy\` CLI, so a custom CLI path isn't supported.`;
-  }
   if (input.isServerPackTable) {
     return "Custom CLI paths aren't available on a team computer.";
   }

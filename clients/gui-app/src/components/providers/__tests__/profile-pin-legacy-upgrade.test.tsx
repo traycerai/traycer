@@ -110,22 +110,14 @@ function upgradedAnswer() {
     ],
     native: null,
   };
-  const parsed = listLine.versions[10].contract.responseSchema.parse(older);
+  const parsed = listLine.versions[18].contract.responseSchema.parse(older);
   const upgraded = upgradeResponseToVersion(
     hostRpcRegistry["providers.list"],
-    { major: 10, minor: 10 },
-    { major: 10, minor: 11 },
+    { major: 10, minor: 18 },
+    { major: 10, minor: 20 },
     parsed,
   );
-  return listLine.versions[11].contract.responseSchema.parse(upgraded);
-}
-
-function requiredRemovedProfiles<T>(removed: readonly T[] | undefined): T[] {
-  expect(removed).toBeDefined();
-  if (removed === undefined) {
-    throw new Error("a 10.11 providers.list answer includes removedProfiles");
-  }
-  return [...removed];
+  return listLine.versions[20].contract.responseSchema.parse(upgraded);
 }
 
 function mountDropdown(profileId: string | null): ProfileListHost {
@@ -135,7 +127,7 @@ function mountDropdown(profileId: string | null): ProfileListHost {
     answer: {
       providers: [provider],
       native: null,
-      removedProfiles: requiredRemovedProfiles(answer.removedProfiles),
+      removedProfiles: answer.removedProfiles ?? [],
     },
     answerProfileName: (request) => ({ label: request.label }),
     failSetEnabled: false,
@@ -165,23 +157,13 @@ function mountDropdown(profileId: string | null): ProfileListHost {
   return host;
 }
 
-describe("a 10.10 answer upgraded to 10.11", () => {
+describe("a 10.18 answer upgraded to 10.20", () => {
   afterEach(() => {
     holder.client = null;
     cleanup();
   });
 
   it("shows the named row, and the first row with nothing checked for an unknown id", () => {
-    const answer = upgradedAnswer();
-    const provider = answer.providers[0];
-    const ambient = provider.profiles[0];
-    const managed = provider.profiles[1];
-    expect(answer.removedProfiles).toEqual([]);
-    expect(ambient.terminalOnThisComputer).toBe(true);
-    expect(managed.terminalOnThisComputer).toBe(false);
-    expect(ambient.aliases).toEqual([]);
-    expect(managed.otherNames).toEqual([]);
-
     mountDropdown("work-row");
     expect(
       screen
@@ -211,7 +193,7 @@ describe("a 10.10 answer upgraded to 10.11", () => {
       answer: {
         providers: [provider],
         native: null,
-        removedProfiles: requiredRemovedProfiles(answer.removedProfiles),
+        removedProfiles: answer.removedProfiles ?? [],
       },
       answerProfileName: (request) => ({ label: request.label }),
       failSetEnabled: false,

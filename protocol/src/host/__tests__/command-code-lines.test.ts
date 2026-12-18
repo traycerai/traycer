@@ -44,16 +44,10 @@ import {
   createDefaultFallbackPolicy,
   fallbackPolicySchema,
   fallbackPolicySchemaV10,
-  providersFallbackPolicyGetResponseSchema,
-  providersFallbackPolicyGetResponseSchemaV10,
   providersFallbackPolicyPreviewTierGroupsResponseSchema,
   providersFallbackPolicyPreviewTierGroupsResponseSchemaV11,
 } from "@traycer/protocol/host/fallback-policy";
-import {
-  providerCliStateSchema,
-  providersListResponseSchema,
-  providersListResponseSchemaV92,
-} from "@traycer/protocol/host/provider-schemas";
+import { providerCliStateSchema } from "@traycer/protocol/host/provider-schemas";
 import { providersChangedServerFrameSchemaV11 } from "@traycer/protocol/host/providers-changed-stream";
 import {
   providersRefreshProfileStatusResponseSchema,
@@ -113,30 +107,6 @@ function expectRefused(
   // The refusal must be id-agnostic: an old client has no business learning
   // the name of a harness it cannot represent.
   expect(result.error.message).not.toMatch(/command ?code/i);
-}
-
-function providerState(providerId: string) {
-  return {
-    providerId,
-    enabled: true,
-    disabledBy: null,
-    selected: { kind: "bundled" },
-    candidates: [],
-    auth: { status: "unknown", badgeText: null, label: null, detail: null },
-    authPending: false,
-    checkedAt: null,
-    apiKey: { supported: false, configured: false, source: null },
-    terminalAgentArgs: "",
-    envOverrides: [],
-    loginCapability: null,
-    availabilityPending: false,
-    nativeCapabilities: {
-      supportedTabs: ["general", "env", "usage"],
-      mcp: null,
-      plugins: null,
-      skills: null,
-    },
-  };
 }
 
 function harnessRow(id: string) {
@@ -253,7 +223,6 @@ describe("every new head is the registry's canonical line", () => {
   const UNARY_HEADS: readonly (readonly [keyof Registry, number])[] = [
     ["agent.gui.listHarnesses", 10],
     ["agent.list", 10],
-    ["providers.list", 10],
     ["agent.listProviderProfiles", 7],
     // The Kimi rate-limit arm opened 8 and 4 over the frozen 1.5.1 lines.
     ["agent.getProviderProfileRateLimits", 8],
@@ -262,7 +231,6 @@ describe("every new head is the registry's canonical line", () => {
     ["chat.fallback.listTargets", 2],
     ["drafts.list", 2],
     ["drafts.upsert", 2],
-    ["providers.fallbackPolicy.get", 2],
     ["providers.fallbackPolicy.set", 2],
     ["providers.fallbackPolicy.previewTierGroups", 2],
     ["providers.fallbackPolicy.reset", 2],
@@ -374,41 +342,6 @@ describe("row-dropping catalog bridges (10 -> every lower major)", () => {
         canSendMessages: true,
       });
     }
-  });
-
-  it("providers.list drops commandcode provider rows and lands on 9.2 by identity for the rest", () => {
-    const response = providersListResponseSchema.parse({
-      providers: [providerState("codex"), providerState(NEW_ID)],
-      native: null,
-    });
-    expect(response.providers.map((row) => row.providerId)).toEqual([
-      "codex",
-      NEW_ID,
-    ]);
-    for (const target of [9, 8, 7, 6, 5, 4, 3, 2, 1] as const) {
-      const result = downgradeResponseAcrossMajors(
-        hostRpcRegistry["providers.list"],
-        10,
-        target,
-        response,
-      );
-      expect(result.ok, `to ${String(target)}`).toBe(true);
-      if (!result.ok) continue;
-      expect(
-        result.value.providers.map((row) => row.providerId),
-        `to ${String(target)}`,
-      ).toEqual(["codex"]);
-    }
-    const nine = downgradeResponseAcrossMajors(
-      hostRpcRegistry["providers.list"],
-      10,
-      9,
-      response,
-    );
-    if (!nine.ok) throw new Error("expected 10 -> 9 to succeed");
-    expect(providersListResponseSchemaV92.safeParse(nine.value).success).toBe(
-      true,
-    );
   });
 });
 
@@ -638,22 +571,6 @@ describe("parse-or-refuse bridges", () => {
         ),
     },
     {
-      label: "providers.fallbackPolicy.get 2 -> 1",
-      message: "This fallback policy requires a newer Traycer client.",
-      run: (representable) =>
-        downgradeResponseAcrossMajors(
-          hostRpcRegistry["providers.fallbackPolicy.get"],
-          2,
-          1,
-          providersFallbackPolicyGetResponseSchema.parse({
-            policy: policyWithCandidate(representable ? "claude" : NEW_ID),
-            storedPolicyUnreadable: false,
-            inFlightCount: 0,
-            source: "own",
-          }),
-        ),
-    },
-    {
       label: "providers.fallbackPolicy.set 2 -> 1",
       message: "This fallback policy requires a newer Traycer client.",
       run: (representable) =>
@@ -802,13 +719,6 @@ describe("every new frozen response schema rejects commandcode while its live co
       }),
     },
     {
-      label: "providers.list 9.2",
-      oldId: "codex",
-      frozen: providersListResponseSchemaV92,
-      live: providersListResponseSchema,
-      withId: (id) => ({ providers: [providerState(id)], native: null }),
-    },
-    {
       label: "agent.listProviderProfiles 6.0",
       oldId: "codex",
       frozen: agentListProviderProfilesResponseSchemaV6,
@@ -881,18 +791,6 @@ describe("every new frozen response schema rejects commandcode while its live co
       frozen: draftsUpsertResponseSchemaV10,
       live: draftsUpsertResponseSchema,
       withId: (id) => ({ draft: draftDocument("d1", id) }),
-    },
-    {
-      label: "providers.fallbackPolicy.get 1.x",
-      oldId: "claude",
-      frozen: providersFallbackPolicyGetResponseSchemaV10,
-      live: providersFallbackPolicyGetResponseSchema,
-      withId: (id) => ({
-        policy: policyWithCandidate(id),
-        storedPolicyUnreadable: false,
-        inFlightCount: 0,
-        source: "own",
-      }),
     },
     {
       label: "fallbackPolicy tuple 1.0",

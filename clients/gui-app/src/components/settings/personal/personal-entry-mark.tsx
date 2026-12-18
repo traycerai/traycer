@@ -2,8 +2,6 @@ import { useState, type ReactNode } from "react";
 import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
-import { PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
-import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { addToConfigurationLabel } from "@/components/settings/environment/mcp-skills-copy";
 import {
@@ -90,9 +88,8 @@ export function PersonalEntryMark(props: {
 
 /**
  * "Add to <name>", for the environment this host serves. Shown only where the
- * host takes `promoteToPersonal` (`PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION`,
- * nativeMutate 1.3), and only to someone who may change that environment. A
- * host on 1.2 or older refuses it.
+ * host advertises `providers.nativeMutate`, and only to someone who may change
+ * that environment.
  */
 export function AddToPersonalButton(props: {
   readonly entryKind: "mcp";
@@ -107,13 +104,7 @@ export function AddToPersonalButton(props: {
   const promote = useProvidersPromoteToPersonal(props.environmentName);
   const mayChange = useMayChangeServedEnvironment();
   const [refusal, setRefusal] = useState<string | null>(null);
-  const supported =
-    version !== null &&
-    version !== false &&
-    negotiatedVersionMeetsRequirement(
-      version,
-      PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
-    );
+  const supported = version !== null && version !== false;
   if (props.providerId === "antigravity" || !supported || !mayChange) {
     return null;
   }

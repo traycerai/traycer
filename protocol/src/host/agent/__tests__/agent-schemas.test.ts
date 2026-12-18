@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { downgradeRequestAcrossMajors } from "@traycer/protocol/framework/index";
 import {
   agentListDowngradeV9ToV1,
   agentListDowngradeV9ToV2,
@@ -9,7 +8,6 @@ import {
   agentListDowngradeV9ToV6,
   agentListDowngradeV9ToV7,
   agentListDowngradeV9ToV8,
-  agentListHarnessModelsDowngradeV2ToV1,
   agentListDowngradeV10ToV9,
   agentListUpgradeV102ToV103,
   agentListUpgradeV91ToV92,
@@ -57,8 +55,7 @@ import {
   hostRpcRegistry,
   getGuiAgentPlanRequestSchema,
   getGuiAgentPlanResponseSchema,
-  listHarnessModelsRequestSchemaV10,
-  listHarnessModelsRequestSchemaV20,
+  listHarnessModelsRequestSchema,
   listHarnessModelsResponseSchema,
   listAgentsResponseSchema,
   listGuiAgentCommandsRequestSchema,
@@ -110,116 +107,15 @@ describe("agent host schemas", () => {
     });
   });
 
-  it("defaults agent.listHarnessModels context fields to null", () => {
+  it("defaults agent.listHarnessModels context fields to null on the live schema", () => {
     expect(
-      listHarnessModelsRequestSchemaV20.parse({
+      listHarnessModelsRequestSchema.parse({
         harnessId: "codex",
       }),
     ).toEqual({
       epicId: null,
       senderAgentId: null,
       harnessId: "codex",
-    });
-  });
-
-  it("keeps agent.listHarnessModels v1.0 request context required", () => {
-    expect(
-      listHarnessModelsRequestSchemaV10.safeParse({
-        epicId: null,
-        senderAgentId: null,
-        harnessId: "codex",
-      }).success,
-    ).toBe(false);
-    expect(
-      listHarnessModelsRequestSchemaV10.parse({
-        epicId: "epic-1",
-        senderAgentId: "agent-1",
-        harnessId: "codex",
-      }),
-    ).toEqual({
-      epicId: "epic-1",
-      senderAgentId: "agent-1",
-      harnessId: "codex",
-    });
-  });
-
-  it("downgrades contextual agent.listHarnessModels v2.0 requests to v1.0", () => {
-    expect(
-      agentListHarnessModelsDowngradeV2ToV1.downgradeRequest({
-        epicId: "epic-1",
-        senderAgentId: "agent-1",
-        harnessId: "codex",
-      }),
-    ).toEqual({
-      ok: true,
-      value: {
-        epicId: "epic-1",
-        senderAgentId: "agent-1",
-        harnessId: "codex",
-      },
-    });
-  });
-
-  it("downgrades contextual agent.listHarnessModels through the host registry", () => {
-    expect(
-      downgradeRequestAcrossMajors(
-        hostRpcRegistry["agent.listHarnessModels"],
-        2,
-        1,
-        {
-          epicId: "epic-1",
-          senderAgentId: "agent-1",
-          harnessId: "codex",
-        },
-      ),
-    ).toEqual({
-      ok: true,
-      value: {
-        epicId: "epic-1",
-        senderAgentId: "agent-1",
-        harnessId: "codex",
-      },
-    });
-  });
-
-  it("rejects no-context agent.listHarnessModels v2.0 downgrades", () => {
-    expect(
-      agentListHarnessModelsDowngradeV2ToV1.downgradeRequest({
-        epicId: null,
-        senderAgentId: null,
-        harnessId: "codex",
-      }),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "DOWNGRADE_UNSUPPORTED" },
-    });
-    expect(
-      agentListHarnessModelsDowngradeV2ToV1.downgradeRequest({
-        epicId: "epic-1",
-        senderAgentId: null,
-        harnessId: "codex",
-      }),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "DOWNGRADE_UNSUPPORTED" },
-    });
-  });
-
-  it("rejects no-context agent.listHarnessModels registry downgrades", () => {
-    expect(
-      downgradeRequestAcrossMajors(
-        hostRpcRegistry["agent.listHarnessModels"],
-        2,
-        1,
-        {
-          epicId: null,
-          senderAgentId: null,
-          harnessId: "codex",
-        },
-      ),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "DOWNGRADE_UNSUPPORTED" },
     });
   });
 
@@ -540,7 +436,7 @@ describe("agent host schemas", () => {
     ).toBe(true);
   });
 
-  it("registers agent A2A methods at version 1.0", () => {
+  it("registers agent A2A methods at their floor versions", () => {
     expect(
       hostRpcRegistry["agent.create"][1].versions[0].contract.schemaVersion,
     ).toEqual({ major: 1, minor: 0 });
@@ -549,13 +445,9 @@ describe("agent host schemas", () => {
         .schemaVersion,
     ).toEqual({ major: 1, minor: 0 });
     expect(
-      hostRpcRegistry["agent.listHarnessModels"][1].versions[0].contract
+      hostRpcRegistry["agent.listHarnessModels"][2].versions[3].contract
         .schemaVersion,
-    ).toEqual({ major: 1, minor: 0 });
-    expect(
-      hostRpcRegistry["agent.listHarnessModels"][2].versions[0].contract
-        .schemaVersion,
-    ).toEqual({ major: 2, minor: 0 });
+    ).toEqual({ major: 2, minor: 3 });
     expect(
       hostRpcRegistry["agent.list"][1].versions[0].contract.schemaVersion,
     ).toEqual({ major: 1, minor: 0 });

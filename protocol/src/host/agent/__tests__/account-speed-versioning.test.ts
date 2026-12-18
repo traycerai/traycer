@@ -7,13 +7,7 @@ import {
   agentForkUpgradeV10ToV11,
   agentForkV10,
   agentForkV11,
-  agentListHarnessModelsDowngradeV2ToV1,
-  agentListHarnessModelsUpgradeV20ToV21,
-  agentListHarnessModelsV20,
-  agentListHarnessModelsV21,
-  agentListHarnessModelsV22,
   agentListHarnessModelsV23,
-  agentListHarnessModelsUpgradeV21ToV22,
 } from "../contracts";
 import {
   agentRunConfigSchema,
@@ -25,16 +19,9 @@ import {
   harnessModelSummarySchema,
   listHarnessModelsRequestSchema,
   listHarnessModelsResponseSchema,
-  listHarnessModelsResponseSchemaV20,
-  listHarnessModelsResponseSchemaV21,
 } from "../shared";
+import { agentGuiListModelsV12 } from "../gui/contracts";
 import {
-  agentGuiListModelsUpgradeV11ToV12,
-  agentGuiListModelsV11,
-  agentGuiListModelsV12,
-} from "../gui/contracts";
-import {
-  listGuiAgentModelsRequestSchemaV11,
   listGuiAgentModelsRequestSchemaV12,
   listGuiAgentModelsResponseSchema,
 } from "../gui/unary-schemas";
@@ -91,12 +78,6 @@ describe("per-account speed protocol versions", () => {
     expect(
       hostRpcRegistry["agent.listHarnessModels"][2].versions[3].contract,
     ).toBe(agentListHarnessModelsV23);
-    expect(
-      hostRpcRegistry["agent.listHarnessModels"][2].versions[2].contract,
-    ).toBe(agentListHarnessModelsV22);
-    expect(
-      hostRpcRegistry["agent.listHarnessModels"][2].versions[1].contract,
-    ).toBe(agentListHarnessModelsV21);
     expect(hostRpcRegistry["agent.gui.listModels"][1].latestMinor).toBe(2);
     expect(
       hostRpcRegistry["agent.gui.listModels"][1].versions[2].contract,
@@ -188,35 +169,6 @@ describe("per-account speed protocol versions", () => {
         profileId: null,
       }).profileId,
     ).toBeNull();
-    const parsedHarnessModelsResponse =
-      listHarnessModelsResponseSchemaV20.parse(harnessModelsResponse);
-    expect(
-      agentListHarnessModelsUpgradeV20ToV21.upgradeResponse(
-        parsedHarnessModelsResponse,
-      ),
-    ).toEqual({
-      harnessId: "codex",
-      profileId: null,
-      models: [{ ...harnessModelsResponse.models[0], serviceTiers: [] }],
-    });
-    expect(
-      listHarnessModelsResponseSchemaV20.parse(harnessModelsResponse).models[0],
-    ).not.toHaveProperty("serviceTiers");
-    const frozenV21 = listHarnessModelsResponseSchemaV21.parse({
-      harnessId: "codex",
-      profileId: null,
-      models: [{ ...harnessModelsResponse.models[0], serviceTiers: [] }],
-    });
-    expect(frozenV21.models[0]).not.toHaveProperty("resolvedModel");
-    expect(
-      agentListHarnessModelsUpgradeV21ToV22.upgradeResponse(frozenV21).models,
-    ).toEqual([
-      {
-        ...harnessModelsResponse.models[0],
-        serviceTiers: [],
-        resolvedModel: null,
-      },
-    ]);
     expect(
       listHarnessModelsResponseSchema.parse({
         ...harnessModelsResponse,
@@ -230,53 +182,22 @@ describe("per-account speed protocol versions", () => {
         ],
       }).profileId,
     ).toBe("profile-work");
-    const oldRequest = {
-      epicId: "epic-1",
-      senderAgentId: "agent-1",
-      harnessId: "codex",
-    } as const;
-    expect(
-      agentListHarnessModelsDowngradeV2ToV1.downgradeRequest({
-        ...oldRequest,
-        profileId: null,
-      }),
-    ).toMatchObject({ ok: true });
-    expect(
-      agentListHarnessModelsDowngradeV2ToV1.downgradeRequest({
-        ...oldRequest,
-        profileId: "ambient",
-      }),
-    ).toMatchObject({ ok: true });
-    expect(
-      agentListHarnessModelsDowngradeV2ToV1.downgradeRequest({
-        ...oldRequest,
-        profileId: "profile-work",
-      }),
-    ).toMatchObject({ ok: false, error: { code: "DOWNGRADE_UNSUPPORTED" } });
   });
 
-  it("adds profile selection to GUI model catalog requests at 1.2", () => {
+  it("carries profile selection and models response on GUI model catalog @1.2", () => {
     const request = {
       harnessId: "codex",
       workingDirectory: null,
     } as const;
-    expect(
-      listGuiAgentModelsRequestSchemaV11.parse({
-        ...request,
-        profileId: "profile-work",
-      }),
-    ).not.toHaveProperty("profileId");
     expect(
       listGuiAgentModelsRequestSchemaV12.parse({
         ...request,
         profileId: "profile-work",
       }).profileId,
     ).toBe("profile-work");
-    expect(
-      agentGuiListModelsUpgradeV11ToV12.upgradeResponse(
-        listGuiAgentModelsResponseSchema.parse(guiModelsResponse),
-      ),
-    ).toEqual(guiModelsResponse);
+    expect(listGuiAgentModelsResponseSchema.parse(guiModelsResponse)).toEqual(
+      guiModelsResponse,
+    );
   });
 
   it("adds nullable serviceTier to current run configuration while preserving the released line", () => {

@@ -14,10 +14,5 @@ export function useProvidersLoginOwnershipForClient(
   const hostId = useRequesterHostId(client);
   const start = useHostMethodSchemaVersion(hostId, "providers.startLogin");
   const cancel = useHostMethodSchemaVersion(hostId, "providers.cancelLogin");
-  return (
-    start?.major === 1 &&
-    start.minor >= 4 &&
-    cancel?.major === 1 &&
-    cancel.minor >= 2
-  );
+  return start !== null && cancel?.major === 1 && cancel.minor >= 2;
 }

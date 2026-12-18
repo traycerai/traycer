@@ -1,6 +1,5 @@
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
-import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import {
   createContext,
@@ -62,8 +61,6 @@ import { useTeamProviderSignInRead } from "./team-provider-records";
 import { usePickedTeamLabel } from "./team-pick-label";
 import { teamSignInRefusalText } from "./team-profile-login-copy";
 import { TeamProfileLoginResult } from "./team-profile-login-result";
-
-const TEAM_SIGN_IN_AWAIT_LOGIN_MINOR = 5;
 
 interface TeamLoginProps {
   readonly providerId: ProviderId;
@@ -287,10 +284,7 @@ function teamComputerTooOld(input: {
   if (input.client === null) return true;
   if (input.startVersion === null || input.awaitVersion === null) return false;
   if (input.awaitVersion === false) return true;
-  return (
-    !providerLoginDestinationSupported(input.client) ||
-    input.awaitVersion.minor < TEAM_SIGN_IN_AWAIT_LOGIN_MINOR
-  );
+  return !providerLoginDestinationSupported(input.client);
 }
 
 function TeamProfileReauthDialog(
@@ -303,7 +297,6 @@ function TeamProfileReauthDialog(
   },
 ): ReactNode {
   const client = props.client;
-  const startLoginHostId = useRequesterHostId(client);
   const openLink = useOpenLink();
   const startLogin = useProvidersStartLoginForClient(client, undefined);
   const awaitLogin = useProvidersDestinationAwaitLoginForClient(
@@ -327,7 +320,6 @@ function TeamProfileReauthDialog(
     {
       hostBlock: null,
       supportsLoginOwnership,
-      startLoginHostId,
       mode: "reauth",
       providerId: props.providerId,
       existingProfileId: null,

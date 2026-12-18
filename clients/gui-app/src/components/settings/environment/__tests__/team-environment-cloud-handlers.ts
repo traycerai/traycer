@@ -121,6 +121,7 @@ export function createTeamEnvironmentCloudHandlers(
   const responses: TeamEnvironmentCloudResponses = new Map();
   const declarationToggles = new Map<string, AuthnMcpServer["toolToggles"]>();
   const conflictHistory = new Map<string, EnvironmentHistoryResponse>();
+  const promoteIntents = new Set<string>();
   let environments: readonly EnvironmentDescriptorV11[] = [];
 
   function viewerRole(environmentId: string): "admin" | "editor" | "viewer" {
@@ -386,9 +387,19 @@ export function createTeamEnvironmentCloudHandlers(
     const environmentId = decodeURIComponent(match[1]);
     const route = match[2];
     const read = readRoutes.get(route);
-    return read === undefined
-      ? answerSecret(request, environmentId, route)
-      : read(environmentId, url);
+    if (read !== undefined) return read(environmentId, url);
+    if (route.startsWith("mcp-servers/promote-intents/")) {
+      const operationId = decodeURIComponent(
+        route.slice("mcp-servers/promote-intents/".length),
+      );
+      return promoteIntents.has(JSON.stringify([environmentId, operationId]))
+        ? jsonEnvironmentAnswer({
+            state: "consumed",
+            mcpServerId: "00000000-0000-4000-8000-000000000002",
+          })
+        : null;
+    }
+    return answerSecret(request, environmentId, route);
   }
 
   function itemWriteAnswer(
@@ -605,6 +616,11 @@ export function createTeamEnvironmentCloudHandlers(
     route: string,
     body: Record<string, unknown>,
   ): Promise<EnvironmentTransportAnswer | null> {
+    if (route === "mcp-servers/promote-intents" && request.method === "POST") {
+      const operationId = z.uuid().parse(body.operationId);
+      promoteIntents.add(JSON.stringify([environmentId, operationId]));
+      return jsonEnvironmentAnswer({ operationId, endsAt: 2_000_000_000 });
+    }
     if (
       route.startsWith("mcp-servers/") &&
       request.method === "PATCH" &&

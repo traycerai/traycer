@@ -69,10 +69,6 @@ import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
 import { chatDraftPrestartSubscribeV10 } from "./agent/gui/draft-prestart";
 import { courierLastSendsV10 } from "./courier/last-sends";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
-import type {
-  NativeListResult,
-  NativeListResultV1016,
-} from "./provider-native-schemas";
 import {
   environmentChatsSubscribeV10,
   environmentChatsSubscribeV11,
@@ -133,16 +129,7 @@ import {
   agentCreateUpgradeV20ToV30,
   agentCreateUpgradeV30ToV31,
   agentGetTranscriptV10,
-  agentListHarnessModelsDowngradeV2ToV1,
-  agentListHarnessModelsV10,
-  agentListHarnessModelsV20,
-  agentListHarnessModelsV21,
-  agentListHarnessModelsV22,
   agentListHarnessModelsV23,
-  agentListHarnessModelsUpgradeV22ToV23,
-  agentListHarnessModelsUpgradeV21ToV22,
-  agentListHarnessModelsUpgradeV20ToV21,
-  agentListHarnessModelsUpgradeV1ToV2,
   agentListDowngradeV2ToV1,
   agentListDowngradeV3ToV1,
   agentListDowngradeV3ToV2,
@@ -460,11 +447,7 @@ import {
   agentGuiListHarnessesV92,
   agentGuiListHarnessesV100,
   agentGuiListHarnessesV101,
-  agentGuiListModelsV10,
-  agentGuiListModelsV11,
   agentGuiListModelsV12,
-  agentGuiListModelsUpgradeV10ToV11,
-  agentGuiListModelsUpgradeV11ToV12,
   chatSubscribeV10,
   chatSubscribeV11,
   chatSubscribeV12,
@@ -554,14 +537,7 @@ import {
   hostRestartV13,
 } from "@traycer/protocol/host/restart/contracts";
 import {
-  providersFallbackPolicyGetUpgradeV10ToV11,
-  providersFallbackPolicyGetV10,
-  providersFallbackPolicyGetV11,
-  providersFallbackPolicyGetV20,
-  providersFallbackPolicyGetUpgradeV11ToV20,
   providersFallbackPolicyGetV21,
-  providersFallbackPolicyGetUpgradeV20ToV21,
-  providersFallbackPolicyGetDowngradeV21ToV11,
   providersFallbackPolicyPreviewTierGroupsUpgradeV10ToV11,
   providersFallbackPolicyPreviewTierGroupsV10,
   providersFallbackPolicyPreviewTierGroupsV11,
@@ -821,40 +797,7 @@ import {
   hostWorkItemsReadV10,
 } from "@traycer/protocol/host/factory-dashboard/contracts";
 import {
-  hostGetRateLimitUsageV10,
-  hostGetRateLimitUsageV11,
-  hostGetRateLimitUsageV12,
-  hostGetRateLimitUsageV20,
-  hostGetRateLimitUsageV21,
-  hostGetRateLimitUsageV30,
-  hostGetRateLimitUsageV40,
-  hostGetRateLimitUsageV50,
-  hostGetRateLimitUsageV60,
   hostGetRateLimitUsageV61,
-  hostGetRateLimitUsageUpgradeV60ToV61,
-  hostGetRateLimitUsageUpgradeV10ToV11,
-  hostGetRateLimitUsageUpgradeV11ToV12,
-  hostGetRateLimitUsageUpgradeV12ToV20,
-  hostGetRateLimitUsageUpgradeV20ToV21,
-  hostGetRateLimitUsageUpgradeV21ToV30,
-  hostGetRateLimitUsageUpgradeV30ToV40,
-  hostGetRateLimitUsageUpgradeV40ToV50,
-  hostGetRateLimitUsageUpgradeV50ToV60,
-  hostGetRateLimitUsageDowngradeV2ToV1,
-  hostGetRateLimitUsageDowngradeV3ToV2,
-  hostGetRateLimitUsageDowngradeV3ToV1,
-  hostGetRateLimitUsageDowngradeV4ToV1,
-  hostGetRateLimitUsageDowngradeV4ToV2,
-  hostGetRateLimitUsageDowngradeV4ToV3,
-  hostGetRateLimitUsageDowngradeV5ToV1,
-  hostGetRateLimitUsageDowngradeV5ToV2,
-  hostGetRateLimitUsageDowngradeV5ToV3,
-  hostGetRateLimitUsageDowngradeV5ToV4,
-  hostGetRateLimitUsageDowngradeV6ToV1,
-  hostGetRateLimitUsageDowngradeV6ToV2,
-  hostGetRateLimitUsageDowngradeV6ToV3,
-  hostGetRateLimitUsageDowngradeV6ToV4,
-  hostGetRateLimitUsageDowngradeV6ToV5,
   providersConsumeRateLimitResetCreditV10,
   providersReadModelRoutesV10,
   providersRefreshProfileStatusV10,
@@ -1583,24 +1526,9 @@ import {
 } from "@traycer/protocol/host/snapshot-schemas";
 import {
   providersAddCustomPathRequestSchema,
-  providersAddCustomPathRequestSchemaV10,
   providersAddCustomPathResponseSchema,
-  providersAddCustomPathResponseSchemaV10,
-  providersAddCustomPathResponseSchemaV20,
   providersAwaitLoginRequestSchema,
-  providersAwaitLoginRequestSchemaV22,
-  providersAwaitLoginRequestSchemaV23,
-  providersAwaitLoginRequestSchemaV10,
-  providersAwaitLoginRequestSchemaV20,
   providersAwaitLoginResponseSchema,
-  providersAwaitLoginResponseSchemaV22,
-  providersAwaitLoginResponseSchemaV23,
-  providersAwaitLoginResponseSchemaV24,
-  providersAwaitLoginResponseSchemaV25,
-  providersAwaitLoginResponseSchemaV26,
-  providersAwaitLoginResponseSchemaV10,
-  providersAwaitLoginResponseSchemaV20,
-  providersAwaitLoginResponseSchemaV21,
   providersCancelLoginRequestSchemaV10,
   providersAwaitMcpAuthRequestSchema,
   providersAwaitMcpAuthResponseSchema,
@@ -1609,16 +1537,7 @@ import {
   providersCancelLoginResponseSchema,
   providersMcpAuthRequestSchema,
   providersMcpAuthResponseSchema,
-  providersNativeMutateRequestSchema,
-  providersNativeMutateRequestSchemaV10Preimage,
-  providersNativeMutateRequestSchemaV11,
-  providersNativeMutateRequestSchemaV14,
-  providersNativeMutateRequestSchemaV15,
   providersNativeMutateRequestSchemaV16,
-  providersNativeMutateResponseSchema,
-  providersNativeMutateResponseSchemaV10Preimage,
-  providersNativeMutateResponseSchemaV11Preimage,
-  providersNativeMutateResponseSchemaV14,
   providersNativeMutateResponseSchemaV15,
   providersCancelLoginResponseSchemaV10,
   providersClearApiKeyRequestSchema,
@@ -1632,19 +1551,8 @@ import {
   providersDeleteEnvOverrideResponseSchemaV10,
   providersDeleteEnvOverrideResponseSchemaV20,
   providersDetectVersionRequestSchema,
-  providersDetectVersionRequestSchemaV10,
   providersDetectVersionResponseSchema,
-  providersDetectVersionResponseSchemaV10,
-  providersStartLoginRequestSchemaV10,
-  providersStartLoginRequestSchemaV11,
-  providersStartLoginRequestSchemaV14,
-  providersStartLoginRequestSchemaV15,
   providersStartLoginRequestSchemaV18,
-  providersStartLoginResponseSchemaV10,
-  providersStartLoginResponseSchemaV11,
-  providersStartLoginResponseSchemaV12,
-  providersStartLoginResponseSchemaV13,
-  providersStartLoginResponseSchemaV15,
   providersStartLoginResponseSchemaV17,
   providersSubmitLoginCodeRequestSchema,
   providersSubmitLoginCodeResponseSchema,
@@ -1653,48 +1561,15 @@ import {
   providersStartTerminalLoginRequestSchema,
   providersStartTerminalLoginRequestSchemaV20,
   providersStartTerminalLoginResponseSchema,
-  providersEnsurePackRequestSchema,
   providersEnsurePackRequestSchemaV11,
   providersEnsurePackResponseSchema,
   // The canonical schemas back the v8.0 head; every older line names a frozen
   // shape.
-  providersListRequestSchema,
   providersListRequestSchemaV1016,
   providersListRequestSchemaV1020,
   providersListResponseSchema,
-  providersListResponseSchemaV100Preimage,
-  providersListResponseSchemaV101Preimage,
-  providersListResponseSchemaV102Preimage,
-  providersListResponseSchemaV103Preimage,
-  providersListResponseSchemaV104Preimage,
-  providersListResponseSchemaV105Preimage,
-  providersListResponseSchemaV106Preimage,
-  providersListResponseSchemaV107Preimage,
-  providersListResponseSchemaV108Preimage,
-  providersListResponseSchemaV109Preimage,
-  providersListResponseSchemaV1010Preimage,
-  providersListResponseSchemaV1011Preimage,
-  providersListResponseSchemaV1012Preimage,
-  providersListResponseSchemaV1013Preimage,
-  providersListResponseSchemaV1014Preimage,
-  providersListResponseSchemaV1015Preimage,
-  providersListResponseSchemaV1016Preimage,
-  providersListResponseSchemaV1017Preimage,
   providersListResponseSchemaV1018Preimage,
   providersListResponseSchemaV1019Preimage,
-  providersListResponseSchemaV80,
-  providersListResponseSchemaV90,
-  providersListResponseSchemaV91,
-  providersListResponseSchemaV92,
-  providersListRequestSchemaBeforeV70,
-  providersListResponseSchemaV10,
-  providersListResponseSchemaV20,
-  providersListResponseSchemaV30,
-  providersListResponseSchemaV40,
-  providersListResponseSchemaV50,
-  providersListResponseSchemaV60,
-  providersListResponseSchemaV70,
-  isProfileEnabled,
   providersListModelProvidersRequestSchema,
   providersListModelProvidersResponseSchema,
   providersModelProviderAuthRequestSchema,
@@ -1704,25 +1579,13 @@ import {
   providersCancelModelProviderAuthRequestSchema,
   providersCancelModelProviderAuthResponseSchema,
   downgradeProviderCliStateToV10,
-  downgradeProviderCliStateListToV20,
-  downgradeProviderCliStateListToV30,
   downgradeProviderCliStateToMutationV20,
-  downgradeProviderCliStateListToV40,
-  downgradeProviderCliStateListToV50,
-  downgradeProviderCliStateListToV60,
-  downgradeProviderCliStateListToV70,
-  downgradeProviderCliStateListToV80,
-  downgradeProviderCliStateListToV92,
-  parseProvidersListResponseForFrozenLine,
   providersInstallPackVersionRequestSchema,
   providersInstallPackVersionResponseSchema,
   providersRemovePackVersionRequestSchema,
   providersRemovePackVersionResponseSchema,
-  providersUsePackVersionRequestSchema,
   providersUsePackVersionRequestSchemaV12,
   providersUsePackVersionResponseSchema,
-  providersUsePackVersionResponseSchemaV10,
-  providersSetPackPolicyRequestSchema,
   providersSetPackPolicyRequestSchemaV11,
   providersSetPackPolicyResponseSchema,
   providersClaudeAgentLaunchGetRequestSchema,
@@ -1739,14 +1602,9 @@ import {
   providersSetNativeSubagentsResponseSchema,
   providersRefreshPackDiscoveryRequestSchema,
   providersRefreshPackDiscoveryResponseSchema,
-  upgradeProviderCliStateV10ToV20,
-  upgradeProviderCliStateListToV70Preimage,
   upgradeProviderCliStateV10ToMutationV20,
   providersRemoveCustomPathRequestSchema,
-  providersRemoveCustomPathRequestSchemaV10,
   providersRemoveCustomPathResponseSchema,
-  providersRemoveCustomPathResponseSchemaV10,
-  providersRemoveCustomPathResponseSchemaV20,
   providersSetApiKeyRequestSchema,
   providersBeginApiKeyChangeRequestSchema,
   providersBeginApiKeyChangeResponseSchema,
@@ -1756,16 +1614,9 @@ import {
   providersSetApiKeyResponseSchema,
   providersSetApiKeyResponseSchemaV10,
   providersSetApiKeyResponseSchemaV20,
-  providersSetEnabledRequestSchemaV10,
-  providersSetEnabledRequestSchemaV20,
-  providersSetEnabledRequestSchemaV21,
   providersSetEnabledRequestSchemaV22,
   providersSetEnabledRequestSchemaV23,
-  type ProviderProfileAction,
-  type ProviderProfileActionV22,
   providersSetEnabledResponseSchema,
-  providersSetEnabledResponseSchemaV10,
-  providersSetEnabledResponseSchemaV20,
   providersClearProfileApiKeyRequestSchema,
   providersClearProfileApiKeyResponseSchema,
   providersSetProfileApiKeyRequestSchema,
@@ -1784,24 +1635,16 @@ import {
   providersSetEnvOverrideResponseSchemaV10,
   providersSetEnvOverrideResponseSchemaV20,
   providersSetSelectionRequestSchema,
-  providersSetSelectionRequestSchemaV10,
-  providersSetSelectionRequestSchemaV21,
   providersSetSelectionResponseSchema,
-  providersSetSelectionResponseSchemaV10,
-  providersSetSelectionResponseSchemaV21,
-  providersSetSelectionResponseSchemaV20,
   type DowngradableToV10ProviderState,
   type ProviderCliState,
   type ProviderCliStateV10,
   type ProviderMutationCliStateV20,
-  type ProviderLoginCapability,
   type ProviderLoginCapabilityV10,
   type ProviderLoginCapabilityV40,
-  type ProviderLoginCapabilityV70,
 } from "@traycer/protocol/host/provider-schemas";
 
 export { hostRebindLocalStoreV10 };
-export { hostGetRateLimitUsageV10 };
 export { hostUsageSummaryV10, hostUsageSummaryV20, hostUsageSummaryV30 };
 
 /**
@@ -2523,27 +2366,6 @@ export const worktreeGetBindingV10 = defineRpcContract({
   responseSchema: worktreeGetBindingResponseSchema,
 });
 
-// `providers.*@1.0` - per-device provider CLI resolution. Lists each
-// provider's resolved binary path + version, lets the user override the
-// binary per provider, and previews a candidate-path version without
-// committing it. Schemas live in `protocol/host/provider-schemas.ts`.
-// `providers.list` always returns every provider; v1.0 is frozen without the
-// ACP GUI harness providers, v2.0 carries them, and the v2→v1 bridge drops them
-// for v1.0 clients.
-export const providersListV10 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersListRequestSchemaBeforeV70,
-  responseSchema: providersListResponseSchemaV10,
-});
-
-export const providersListV20 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersListRequestSchemaBeforeV70,
-  responseSchema: providersListResponseSchemaV20,
-});
-
 function unsupportedProviderStateDowngrade(
   providerId: ProviderCliState["providerId"],
 ): DowngradeResult<never> {
@@ -2556,11 +2378,8 @@ function unsupportedProviderStateDowngrade(
   };
 }
 
-// `DowngradableToV10ProviderState` (imported) accepts either the live (latest)
-// state or the frozen v2.0 state - see `downgradeProviderCliStateToV10`'s
-// comment, which owns the shape. `providersListDowngradeV2ToV1` downgrades from
-// v2.0 (already `profiles`-free); every other caller downgrades from the live
-// state.
+// `DowngradableToV10ProviderState` accepts the live state or either frozen
+// mutation-v2.0/v2.1 state - see `downgradeProviderCliStateToV10`.
 function downgradeProviderStateForV10(
   state: DowngradableToV10ProviderState,
 ): DowngradeResult<ProviderCliStateV10> {
@@ -2571,19 +2390,8 @@ function downgradeProviderStateForV10(
   return { ok: true, value: downgraded };
 }
 
-function downgradeProviderStateListForV10(
-  states: readonly DowngradableToV10ProviderState[],
-): ProviderCliStateV10[] {
-  return states.flatMap((state) => {
-    const downgraded = downgradeProviderCliStateToV10(state);
-    return downgraded === null ? [] : [downgraded];
-  });
-}
-
-// Upgrades a v1.0 state to the frozen major-2 mutation-response shape -
-// shared by every provider.* state-echo mutation's v1.0 -> v2.0 bridge
-// (`providers.list` freezes its own v2.0 shape and upgrades via
-// `upgradeProviderCliStateV10ToV20` inline below instead). Like the v1.0
+// Upgrades a v1.0 state to the frozen major-2 mutation-response shape for the
+// unswept provider.* state-echo mutation v1.0 -> v2.0 bridges. Like the v1.0
 // host itself, the frozen 2.0 shape predates `profiles`; each method's
 // 2.0 -> 2.1 upgrade fills `profiles: []` for the caller's canonical.
 function upgradeProviderStateFromV10(
@@ -2591,24 +2399,6 @@ function upgradeProviderStateFromV10(
 ): ProviderMutationCliStateV20 {
   return upgradeProviderCliStateV10ToMutationV20(state);
 }
-
-// Applied where `providers.list`'s pre-v4.0 line upgrades to the live shape,
-// alongside the existing `profiles: []` fill. An old host predates the
-// provider pack registry entirely, so it has no managed-install lifecycle, no
-// other-session version-visibility signal, and no Phase-2 advisory to report -
-// "nothing to show" is the honest projection, matching how `profiles: []`
-// reads "old host never had this feature."
-//
-// `providers.list` is the ONLY carrier: the provider.* mutation echoes are
-// pinned to the frozen `providerMutationCliStateSchemaV21`, which does not
-// model these fields at all (a state echo cannot change what is installed -
-// see that schema's comment), so their 2.0 -> 2.1 upgrades must not fill
-// them.
-const PROVIDER_LIVE_FIELDS_PRE_REGISTRY = {
-  managedInstallState: null,
-  versionVisibility: null,
-  advisory: null,
-} as const;
 
 // Fills the code-paste capability slot a frozen pre-`codePaste` state (v1.0,
 // v2.0, v3.0) never carries - same "old host never had this feature"
@@ -2626,98 +2416,6 @@ function upgradeLoginCapabilityFromV10(
     : { ...loginCapability, codePaste: null };
 }
 
-// Fills the terminal-login capability slot a frozen V40-shaped state (the
-// v4.0/v5.0/v6.0 list lines and every @2.1 mutation echo) never carries -
-// same "old host never had this feature" semantics as the `codePaste` fill
-// above, one line later. `terminalLogin` ships with the v7.0 line, so a v6.0
-// host either predates it or never reported it, and "sign in from a terminal
-// is not offered" is the honest projection.
-//
-// Filling this MATTERS on the client, not just for type completeness: a
-// client decodes an old host's payload through the negotiated FROZEN schema,
-// so the live `.catch(null)` never runs and the key comes out of the DECODE
-// absent. This bridge is what turns that into `null` before any GUI code sees
-// it, on the only hop that lands on the live shape. GUI gates still spell
-// their check `!== null && !== undefined`, but for their own reason - a
-// provider whose whole `loginCapability` is null makes the optional chain
-// yield `undefined` - not because an old host's payload reaches them with the
-// key missing. It does not.
-//
-// The return type is `ProviderLoginCapabilityV70`, NOT the live capability,
-// and that is not a tidy-up: this helper's only hop lands on
-// `providersListResponseSchemaV70Preimage`, whose capability leaf is the
-// hand-frozen four-key v7.0 snapshot. It could be annotated live only while
-// `providerCliStateBaseShapeV70` still pointed at the live schema, which made
-// the two types the same object. Pinning that base shape for `remoteSafe`
-// separated them, and the honest type is the one the target actually models -
-// filling a fifth key here would be dropped by that target anyway (these
-// callbacks are chained BY CAST, with no re-parse to apply `.catch(null)`).
-function upgradeLoginCapabilityFromV40(
-  loginCapability: ProviderLoginCapabilityV40 | null,
-): ProviderLoginCapabilityV70 | null {
-  return loginCapability === null
-    ? null
-    : { ...loginCapability, terminalLogin: null };
-}
-
-// Fills the login-capability markers that a frozen pre-9.2 state never
-// carries - the third and fourth repetitions of the same "old host never had
-// this feature" fill, after `codePaste` and `terminalLogin` above.
-//
-// One function for both because they ride the same line and the same hop, not
-// because they mean related things: `remoteSafe` is "this flow needs no
-// loopback callback on the host" and `selfOpensBrowser` is "the child opens a
-// browser itself". Kimi is the only provider that is both, which is the
-// concrete reason they are two keys.
-//
-// The two keys are NOT filled the same way, because the old line carries a
-// sound proxy for one of them and none for the other.
-//
-// `remoteSafe` gets that proxy: `--device-auth` in the legacy `oauthArgs`
-// means the flow prints a device code instead of listening on a loopback
-// callback, which is exactly what remote-safety asks about. It is also the
-// literal predicate the GUI used to evaluate itself before this marker
-// existed, so projecting it here reproduces an old host's previous behaviour
-// key for key. Dropping it to `null` instead would REGRESS those hosts: a
-// signed-out user on a remote pre-9.2 host would lose in-app Codex recovery
-// and be told to use a local host, for a flow that has always worked. A
-// compatibility bridge exists to carry old behaviour forward, not to withhold
-// it - and the honest projection of "this old host ran a device-auth flow" is
-// `remoteSafe`, not silence. Anything without that flag stays `null` and
-// fail-closed, so the widening is bounded by the legacy signal.
-//
-// `selfOpensBrowser` has no such proxy - `--device-auth` says nothing about
-// whether the child opens a browser, which is the whole reason these are two
-// keys rather than one - so it stays `null`. That is also its safe direction:
-// a null `selfOpensBrowser` makes the GUI open the browser itself, which costs
-// a duplicate tab at worst and never strands a user at a waiting step with
-// nothing opened.
-//
-// This sits on the 9.1 -> 9.2 hop and NOT on the v8 -> v9 one, even though the
-// older lines are equally marker-less. Every peer below 9.2 is upgraded along
-// the chain, so an 8.0 host's payload reaches this fill by passing through
-// 9.0 and 9.1 first - one fill covers them all, and putting a second copy on
-// the earlier hop would be filling a key those target shapes do not model.
-//
-// Filling them MATTERS on the client, not just for type completeness - the same
-// argument `upgradeLoginCapabilityFromV40` spells out one function up. A client
-// decodes an old host's payload through the NEGOTIATED FROZEN schema, so the
-// live `.catch(null)` never runs and the keys come out of the decode absent;
-// this bridge is what turns that into a real value before any GUI code sees
-// it. A test that exercises only the live schema passes while that bug ships.
-function upgradeLoginCapabilityFromV91(
-  loginCapability: ProviderLoginCapabilityV70 | null,
-): ProviderLoginCapability | null {
-  if (loginCapability === null) return null;
-  const legacyDeviceAuth =
-    loginCapability.oauthArgs !== null &&
-    loginCapability.oauthArgs.includes("--device-auth");
-  return {
-    ...loginCapability,
-    remoteSafe: legacyDeviceAuth ? {} : null,
-    selfOpensBrowser: null,
-  };
-}
 function downgradeProviderRequestForV10<T>(
   schema: {
     safeParse: (
@@ -2735,744 +2433,16 @@ function downgradeProviderRequestForV10<T>(
   return { ok: true, value: parsed.data };
 }
 
-export const providersListUpgradeV1ToV2 = defineUpgradePath<
-  typeof providersListV10,
-  typeof providersListV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    providers: response.providers.map(upgradeProviderCliStateV10ToV20),
-  }),
-});
-
-export const providersListDowngradeV2ToV1 = defineDowngradePath<
-  typeof providersListV20,
-  typeof providersListV10
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: downgradeProviderStateListForV10(response.providers),
-    }),
-  }),
-});
-
-export const providersListV30 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 3, minor: 0 } as const,
-  requestSchema: providersListRequestSchemaBeforeV70,
-  responseSchema: providersListResponseSchemaV30,
-});
-
-export const providersListUpgradeV2ToV3 = defineUpgradePath<
-  typeof providersListV20,
-  typeof providersListV30
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 3, minor: 0 },
-  // A v2.0 response without Amp is a valid v3.0 response, and the request
-  // shape is identical - both upgrades are identity. (`profiles` belongs to
-  // the v4.0 line; the v3→v4 upgrade below fills it.)
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersListDowngradeV3ToV2 = defineDowngradePath<
-  typeof providersListV30,
-  typeof providersListV20
->({
-  from: { major: 3, minor: 0 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV20.parse({
-      providers: downgradeProviderCliStateListToV20(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV3ToV1 = defineDowngradePath<
-  typeof providersListV30,
-  typeof providersListV10
->({
-  from: { major: 3, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: downgradeProviderStateListForV10(response.providers),
-    }),
-  }),
-});
-
-// v4.0 adds `profiles` (multi-profile management), `nativeCapabilities` (per-
-// provider MCP/plugins/skills facts), Devin/Pi, and folds native list/discover
-// onto optional `native` request/response fields. A genuine major: v3.0
-// predates `profiles` entirely (it never reached a released host on that
-// line - see `providerCliStateBaseShapeV30`'s comment), so growing the
-// response with a new non-optional-shaped field is a breaking change per
-// `assertSchemaCompatibility`, not something a minor bump can carry.
-export const providersListV40 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 4, minor: 0 } as const,
-  // Frozen: `cli-v1.1.4` shipped this line, and `host-v1.1.10` re-froze it
-  // without `native`. It pointed at the live request schema until then, which
-  // is how the native list/discover carrier grew three already-released
-  // request lines at once - the response side of this same method was frozen
-  // per line for the identical reason (see `providersListV50`/`V60`).
-  requestSchema: providersListRequestSchemaBeforeV70,
-  responseSchema: providersListResponseSchemaV40,
-});
-
-export const providersListUpgradeV3ToV4 = defineUpgradePath<
-  typeof providersListV30,
-  typeof providersListV40
->({
-  from: { major: 3, minor: 0 },
-  to: { major: 4, minor: 0 },
-  // The request shape is identical - the request upgrade is identity. The
-  // response gains `profiles`, which ships with the v4.0 line: every host on
-  // the v3.0 line (and below) predates it, so its providers upgrade to
-  // `profiles: []` (same "old host never had this feature" semantics as the
-  // v1.0 -> v2.0 `availabilityPending` fill above). Devin/Pi absence needs no
-  // transform - a v3.0 provider set is a valid v4.0 subset.
-  //
-  // The provider-pack-registry fields are deliberately NOT filled here. This
-  // bridge's target, `providersListResponseSchemaV40`, is frozen and does not
-  // model them, so a fill here is discarded - they are filled on the
-  // v6.0 -> v7.0 hop instead, the first hop whose target models them. (That
-  // fill has moved twice as each line was frozen in turn: v3->v4, then v5->v6,
-  // now v6->v7. Exactly ONE bridge targets the live shape at any time - the
-  // one into the head line, today v7->v8 - and every other target is a frozen
-  // schema. So "the target is the live shape" identifies the head hop, never a
-  // reason a fill lands on a middle hop.)
-  //
-  // The request upgrade is identity: v3.0 and v4.0 are both pinned to
-  // `providersListRequestSchemaBeforeV70`. `native` rides v7.0 alone and is
-  // filled on the v6.0 -> v7.0 hop, the first bridge whose target models it.
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    providers: response.providers.map((provider) => ({
-      ...provider,
-      profiles: [],
-      loginCapability: upgradeLoginCapabilityFromV10(provider.loginCapability),
-    })),
-  }),
-});
-
-export const providersListDowngradeV4ToV3 = defineDowngradePath<
-  typeof providersListV40,
-  typeof providersListV30
->({
-  from: { major: 4, minor: 0 },
-  to: { major: 3, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV30.parse({
-      providers: downgradeProviderCliStateListToV30(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV4ToV2 = defineDowngradePath<
-  typeof providersListV40,
-  typeof providersListV20
->({
-  from: { major: 4, minor: 0 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV20.parse({
-      providers: downgradeProviderCliStateListToV20(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV4ToV1 = defineDowngradePath<
-  typeof providersListV40,
-  typeof providersListV10
->({
-  from: { major: 4, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: downgradeProviderStateListForV10(response.providers),
-    }),
-  }),
-});
-
-export const providersListV50 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 5, minor: 0 } as const,
-  // Frozen without `native` for the same reason as the v4.0 line above:
-  // `host-v1.1.10` shipped this request shape.
-  requestSchema: providersListRequestSchemaBeforeV70,
-  // Frozen: `cli-v1.1.8` shipped this line, so it must serve the v5.0 id set
-  // rather than the live one. Before that release it pointed at the canonical
-  // schema, which is exactly how `omp` first tried to ride v5.0.
-  responseSchema: providersListResponseSchemaV50,
-});
-
-export const providersListV60 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 6, minor: 0 } as const,
-  // Frozen without `native` for the same reason as the v4.0 line above:
-  // `host-v1.1.10` shipped this request shape.
-  requestSchema: providersListRequestSchemaBeforeV70,
-  // Frozen: `cli-v1.1.9` shipped this line. It pointed at the canonical schema
-  // until then, which is how the provider-pack-registry fields grew an
-  // already-released version - the same way `omp` first tried to ride v5.0.
-  responseSchema: providersListResponseSchemaV60,
-});
-
-// v7.0 carries the per-pack managed-version manager:
-// `packId`, `managedVersions`, `managedVersionsUnavailable`, `nextRunBinary`,
-// and a `version` on `managedInstallState`'s non-`absent` arms. Those fields
-// opened a v8.0 while v7.0 was still unreleased; both lines were tree-only, so
-// the release collapsed them back into one rather than negotiating a major that
-// no peer had ever seen. The v8.0 line's schemas, bridges and tests are what
-// this line now is - only its number changed.
-//
-// This line originally pointed at the CANONICAL schemas, which is what "head"
-// meant here:
-// exactly one line tracks live at any time, and an UNRELEASED line widens in
-// place instead of minting a new major for every field (see
-// `providersSetEnabledRequestSchemaV21`). The defect the v4.0/v5.0/v6.0 freezes
-// fixed was never "a line points at live", it was "a line that has STOPPED
-// being the head still points at live".
-//
-// So the rule to carry forward is unchanged: FREEZE LINE N WHEN LINE N+1 OPENS,
-// or before N ships, whichever comes first. The pre-ship half of that is
-// mechanized - `__tests__/__fixtures__/frozen-catalog-lines.ts` pins this
-// line's ENTIRE serialized shape, so any growth of the live schemas (or of any
-// sub-schema they reach) fails `frozen-catalog-lines.test.ts` in a plain
-// `bun run test`, with no tags to resolve. When it fails, do not regenerate to
-// green: hand-freeze THIS line, then open v8.0 against the live shape, and
-// only then let the new field land.
-//
-// Mind which line the freeze names. A `VN0` schema is the shape line N.0
-// SERIALIZES - that is what `providerIdSchemaV40` / `V50` / `V60` each are. The
-// line that stops being head when v8.0 opens is v7.0, so the freeze that has to
-// be taken is a v7.0 one and takes `V70` names. `V80` names belong to the new
-// head, which keeps pointing at the canonical schemas; freezing under `V80`
-// would leave v7.0 bound to a schema that keeps moving.
-//
-// The response-side `V70` names are FREE for that freeze. They were occupied
-// until this line's pre-image was renamed out of the way: the
-// `*V70Preimage` exports (`providersListResponseSchemaV70Preimage`,
-// `providerCliStateSchemaV70Preimage` and the leaves they reach) are the shape
-// this line had BEFORE the version-manager fields arrived, back when those
-// fields sat on a v8.0 above it. No peer ever negotiated that shape and no
-// contract binds it.
-//
-// It is not dead code, so do not delete it to make room: the v6 -> v7 bridge's
-// FIRST pass re-parses every row through it before the version-manager fill
-// lands on top (see `upgradeProviderCliStateListToV70Preimage` below), and the
-// provider compat suites share it as their v7-era shape. Take the real v7.0
-// freeze under the `V70` names and leave the pre-image beside it - do not add a
-// third naming scheme.
-//
-// The REQUEST side needs no such work. The collapse moved only the response, so
-// `providersListRequestSchemaV70` still equals what v7.0 serializes and is
-// already the real freeze; `providersListRequestSchemaBeforeV70` covers
-// v1.0-v6.0. Only the response ever diverged.
-// THE FREEZE DESCRIBED ABOVE HAS NOW BEEN TAKEN, one line earlier than that
-// text anticipates and for a reason it explicitly discounts. Read both.
-//
-// A v7.1 opened for the auth-aware enablement fields (`enablementMode`,
-// `enablementSource` on `providerCliStateBaseShape`), so v7.0 stopped being the
-// head and is pinned to `providersListResponseSchemaV70` - the real v7.0
-// freeze, taken under the `V70` names reserved for it above, sitting beside the
-// untouched `*V70Preimage` shapes exactly as instructed. THE FREEZE STANDS; the
-// 7.1 line above it does not. Those two fields were that minor's entire delta,
-// and they were removed with the tri-state enablement model before any tag
-// shipped them, which left an empty minor - so v8.0 upgrades straight from
-// v7.0. The v7.0 pin is unaffected: it is what the rc peers negotiate, whatever
-// sits above it.
-//
-// The head-line note above says an UNRELEASED line widens in place, and by
-// `scripts/compat/support-floor.json` (`includeReleaseCandidates: false`) v7.0
-// is formally unreleased. That is a compat-FLOOR policy - it decides which tags
-// CI must stay compatible with - not evidence that no peer speaks 7.0.
-// `cli-v1.2.0-rc.1` / `host-v1.2.0-rc.1` (2026-08-19) ship it. Widening in
-// place would leave two different shapes negotiating as "7.0", which the
-// handshake cannot distinguish and these strict-parsing schemas cannot absorb:
-// an rc peer that negotiated 7.0 and is handed 7.1 keys can reject the response
-// outright. That is the failure class `frozen-catalog-lines.test.ts`'s "do not
-// regenerate to green" exists to stop, so the fixture was NOT regenerated over
-// this line - v7.0's row now names the frozen schema and dumps identically.
-//
-// Profile eligibility then opened v8.0, which is a real major (the response
-// grows a per-profile `enabled` a v7 peer must not silently ignore) and is now
-// the sole live response line. v7.0 is the last frozen line under it.
-export const providersListV70 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 7, minor: 0 } as const,
-  // The REQUEST is deliberately still the live schema: the freeze moved only
-  // the response, and `providersListRequestSchemaV70` remains the hand-copy
-  // that `provider-schemas-v70-pins.test.ts` holds equal to it. A request field
-  // added to the live schema would still reach this line - unchanged from
-  // before, and still the part to watch.
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV70,
-});
-
-export const providersListV80 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 8, minor: 0 } as const,
-  requestSchema: providersListRequestSchema,
-  // Frozen: `cli-v1.3.0` / `host-v1.3.0` shipped this line. It bound the live
-  // schema while it was the unreleased head, which is how `antigravity` and
-  // `profiles[].apiKey` both reached a wire already in the field. v9.0 is the
-  // head line now.
-  responseSchema: providersListResponseSchemaV80,
-});
-
-export const providersListV90 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 9, minor: 0 } as const,
-  requestSchema: providersListRequestSchema,
-  // Frozen at the pre-`autoJudge` provider state when 9.1 opened, exactly as
-  // 8.0 froze when 9.0 opened. See `providersListResponseSchemaV90`.
-  responseSchema: providersListResponseSchemaV90,
-});
-
-export const providersListUpgradeV80ToV90 = defineUpgradePath<
-  typeof providersListV80,
-  typeof providersListV90
->({
-  from: { major: 8, minor: 0 },
-  to: { major: 9, minor: 0 },
-  // Request shape is identical. `apiKey` is deliberately NOT filled: it is
-  // `.optional()` precisely so "this host has no per-profile key method" stays
-  // distinguishable from a concrete state, and a v8.0 host IS such a host.
-  upgradeRequest: (request) => request,
-  // The response IS identity. 9.0 is pinned to the four-key
-  // `providerLoginCapabilitySchemaV70` exactly as 7.0 and 8.0 are, so this
-  // target does not model the login-capability markers and a fill here would
-  // be silently dropped. They are filled on the 9.1 -> 9.2 hop, the first
-  // whose target models them, and an 8.0 peer reaches that fill by being
-  // upgraded along the chain rather than by a second copy of it here.
-  //
-  // The fill's home MOVES as shapes are re-pointed; re-derive it from which
-  // target models the key rather than from an analogy. Filling on the wrong
-  // hop is not cosmetic: `upgradeResponseToVersion` chains these callbacks by
-  // cast with no re-parse, so a fill onto a frozen target is simply dropped -
-  // and a fill that never happens leaves the key genuinely ABSENT in a client
-  // that decoded an old host through the frozen schema, where `.catch(null)`
-  // never ran.
-  upgradeResponse: (response) => response,
-});
-
 /**
- * `providers.list@9.1` - publishes the per-provider auto-mode judge.
- *
- * `providers.setAutoJudge` writes the value; nothing read it back, so the
- * Providers > General switch could not show its own stored state after a
- * reload. This is the read half, and `providers.list` is its only possible
- * carrier: the `providers.set*` state ECHOES are pinned to frozen shapes on
- * purpose (`providerMutationCliStateSchemaV21`'s note - "add them to the live
- * `providerCliStateBaseShape` and let `providers.list` publish them"), and an
- * echo cannot answer a question the caller did not just ask anyway.
- *
- * A MINOR, with no `responseGrowthProjectionGated`: `autoJudge` is a new KEY,
- * which a within-major re-parse strips for a 9.0 peer. Only a new ENUM MEMBER
- * needs the emission-gated annotation, which is why
- * `agent.gui.listHarnesses@9.1` carries one and this does not.
+ * The `providers.list` line starts at 10.18, the minor every peer that passes
+ * the compatibility epoch speaks (observed Antigravity CLI on the row and the
+ * stored sign-in method on each profile).
  */
-export const providersListV91 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 9, minor: 1 } as const,
-  requestSchema: providersListRequestSchema,
-  // Frozen at the pre-marker capability when 9.2 opened. NOT the live response
-  // schema: 9.1 is released, and pointing a released line at a live nested
-  // schema is what grew the markers onto it in the first place.
-  responseSchema: providersListResponseSchemaV91,
-});
-
-export const providersListUpgradeV90ToV91 = defineUpgradePath<
-  typeof providersListV90,
-  typeof providersListV91
->({
-  from: { major: 9, minor: 0 },
-  to: { major: 9, minor: 1 },
-  upgradeRequest: (request) => request,
-  // Nothing to fill: `autoJudge` is optional on 9.1, and a 9.0 host genuinely
-  // has no judge preference to report. Absent stays absent, and the reader's
-  // `?? "traycer"` supplies the documented default - which is the whole reason
-  // the field is `.optional()` rather than defaulted.
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `providers.list@9.2` - the login-capability markers `remoteSafe` and
- * `selfOpensBrowser`.
- *
- * A MINOR, because both are new KEYS: a within-major re-parse strips an
- * unknown key for a 9.0/9.1 peer, so no `responseGrowthProjectionGated` is
- * needed (that is for a new ENUM MEMBER).
- *
- * This line exists because the markers were first added to 9.1 IN PLACE, and
- * 9.1 was already released - `host-v1.3.2-staging.39.g3a73077` publishes a
- * protocol surface advertising canonical 9.1 with the four-key capability. A
- * client and such a host both negotiate 9.1, and the response decoders skip
- * the parse entirely when the peers agree on the major and the client's minor
- * is not ahead (`clientCanonical.minor <= hostCanonical.minor`), returning the
- * payload BY CAST. So on that pairing no schema and no bridge ever ran, the
- * keys arrived absent, and a reader that trusted the declared type was reading
- * a promise the wire did not keep. Giving the markers their own minor is what
- * makes the client's minor ahead of that host's, which is what puts the
- * payload back through 9.1's schema and then through the fill below.
- */
-export const providersListV92 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 9, minor: 2 } as const,
-  requestSchema: providersListRequestSchema,
-  // Frozen when 10.0 opened: `1.5.0` shipped major 9, so this line serves the
-  // twenty-one provider ids those peers negotiate. It bound the live schema
-  // while it was the head, which is how Antigravity reached 8.0. See
-  // `providerCliStateSchemaV92`.
-  responseSchema: providersListResponseSchemaV92,
-});
-
-// ── Major 10: the head line, where Command Code rides ──────────────────────
-//
-// Major 9 froze above because `1.5.0` shipped it. Only the latest v10 line
-// binds the live response; the v10 bridges below are the v9 bridges one major up.
-export const providersListV100 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 0 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV100Preimage,
-});
-
-export const providersListV101 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 1 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV101Preimage,
-});
-
-export const providersListV102 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 2 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV102Preimage,
-});
-
-export const providersListV103 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 3 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV103Preimage,
-});
-
-export const providersListV104 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 4 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV104Preimage,
-});
-
-/**
- * `providers.list@10.5` - the envelope's legacy `credentialsManagedInAccount`
- * flag, `scope` and `onHostOnly`, and the row's `nativeSubagents` switch
- * (added while 10.5 was still unreleased, so
- * it widened this line rather than opening 10.6).
- *
- * A MINOR, with no `responseGrowthProjectionGated`: each is a new KEY, which the
- * within-major re-parse strips for an older peer. Its own minor rather than a
- * widening of 10.4, for the reason 9.2 was one: two peers that both negotiate
- * a released line skip the response parse by cast.
- */
-export const providersListV105 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 5 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV105Preimage,
-});
-
-/**
- * `providers.list@10.6` - the row's `managedLines` (OpenCode's Managed 1.x and
- * Managed 2.x, each with its own install state and version panel) and the
- * selection's `line`.
- *
- * A MINOR with no `responseGrowthProjectionGated`: both are new KEYS, stripped
- * for an older peer by the within-major re-parse, which keeps such a client on
- * its single Managed row. A client at this minor is also what tells the host a
- * plain `{ kind: "bundled" }` selection means Managed 2.x for its new chats.
- */
-export const providersListV106 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 6 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV106Preimage,
-});
-
-/**
- * `providers.list@10.7` - the row's `chatsFollow`: whether existing chats
- * follow the stored selection's line, because a caller on
- * `providers.setSelection@2.3` saved it. A Managed row is checked in Settings
- * only when it is true.
- *
- * A MINOR with no `responseGrowthProjectionGated`: a new KEY, stripped for an
- * older peer by the within-major re-parse.
- */
-export const providersListV107 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 7 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV107Preimage,
-});
-
-/**
- * `providers.list@10.8` - the row's native-memory pair: `nativeMemory`,
- * whether the provider's own memory is left as it ships for the sessions
- * Traycer launches, and `nativeMemorySupported`, whether this host can
- * actually enforce that switch for this provider. Settings renders the
- * control only when the second is true, so a provider Traycer cannot drive
- * shows none rather than one that does nothing.
- *
- * A MINOR with no `responseGrowthProjectionGated`: two new KEYS, stripped for
- * an older peer by the within-major re-parse.
- */
-export const providersListV108 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 8 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV108Preimage,
-});
-
-/** Additive credential bindings, home facts and per-row unreadable projections. */
-export const providersListV109 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 9 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV109Preimage,
-});
-export const providersListUpgradeV108ToV109 = defineUpgradePath<
-  typeof providersListV108,
-  typeof providersListV109
->({
-  from: { major: 10, minor: 8 },
-  to: { major: 10, minor: 9 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `providers.list@10.10` - the row's `hiddenModelProviders`: the upstream
- * model providers whose models Traycer's pickers leave out, on the row of a
- * provider with a Model Providers tab.
- *
- * A MINOR with no `responseGrowthProjectionGated`: a new KEY, stripped for an
- * older peer by the within-major re-parse.
- */
-export const providersListV1010 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 10 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV1010Preimage,
-});
-export const providersListUpgradeV109ToV1010 = defineUpgradePath<
-  typeof providersListV109,
-  typeof providersListV1010
->({
-  from: { major: 10, minor: 9 },
-  to: { major: 10, minor: 10 },
-  upgradeRequest: (request) => request,
-  // Nothing to fill: a host below 10.10 stores no hidden list, so the key
-  // stays absent and the client hides nothing and offers no switch.
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `providers.list@10.11`: new keys only, stripped for an older peer by the re-parse
- * through the frozen 10.10 projection and envelope, so no `responseGrowthProjectionGated`.
- */
-export const providersListV1011 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 11 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV1011Preimage,
-});
-export const providersListUpgradeV1010ToV1011 = defineUpgradePath<
-  typeof providersListV1010,
-  typeof providersListV1011
->({
-  from: { major: 10, minor: 10 },
-  to: { major: 10, minor: 11 },
-  upgradeRequest: (request) => request,
-  // A host below 10.11 folds and removes nothing.
-  upgradeResponse: (response) => ({
-    ...response,
-    providers: response.providers.map((provider) => ({
-      ...provider,
-      profiles: provider.profiles.map((profile) => ({
-        ...profile,
-        aliases: [],
-        personNotice: null,
-        terminalOnThisComputer: profile.kind === "ambient",
-        otherNames: [],
-      })),
-    })),
-    removedProfiles: [],
-  }),
-});
-
-/** `providers.list@10.12`: a new optional envelope key an older peer's frozen parse strips. */
-export const providersListV1012 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 12 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV1012Preimage,
-});
-export const providersListUpgradeV1011ToV1012 = defineUpgradePath<
-  typeof providersListV1011,
-  typeof providersListV1012
->({
-  from: { major: 10, minor: 11 },
-  to: { major: 10, minor: 12 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({ ...response, offersSignIns: false }),
-});
-
-/** The environment whose record holds each provider-wide key. */
-export const providersListV1013 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 13 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV1013Preimage,
-});
-export const providersListUpgradeV1012ToV1013 = defineUpgradePath<
-  typeof providersListV1012,
-  typeof providersListV1013
->({
-  from: { major: 10, minor: 12 },
-  to: { major: 10, minor: 13 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    ...response,
-    providers: response.providers.map((provider) => ({
-      ...provider,
-      apiKey: { ...provider.apiKey, recordEnvironmentId: null },
-    })),
-  }),
-});
-
-export const providersListV1014 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 14 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV1014Preimage,
-});
-export const providersListUpgradeV1013ToV1014 = defineUpgradePath<
-  typeof providersListV1013,
-  typeof providersListV1014
->({
-  from: { major: 10, minor: 13 },
-  to: { major: 10, minor: 14 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/** The environment item each account's and MCP server's acts edit; a 10.14 computer names none. */
-export const providersListV1015 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 15 } as const,
-  requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchemaV1015Preimage,
-});
-export const providersListUpgradeV1014ToV1015 = defineUpgradePath<
-  typeof providersListV1014,
-  typeof providersListV1015
->({
-  from: { major: 10, minor: 14 },
-  to: { major: 10, minor: 15 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/** Account-scoped Antigravity MCP / Plugins / Skills tabs and read-only skills flag. */
-export const providersListV1016 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 16 } as const,
-  requestSchema: providersListRequestSchemaV1016,
-  responseSchema: providersListResponseSchemaV1016Preimage,
-});
-export const providersListUpgradeV1015ToV1016 = defineUpgradePath<
-  typeof providersListV1015,
-  typeof providersListV1016
->({
-  from: { major: 10, minor: 15 },
-  to: { major: 10, minor: 16 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `providers.list@10.17`: carries `antigravityCliPicker` on the Antigravity row
- * (`true` when the host projects the `agy` CLI picker table, `false` when it
- * projects the `agy_acp_server` table, e.g. on a team computer even when
- * `packId` is `null`).
- */
-export const providersListV1017 = defineRpcContract({
-  method: "providers.list",
-  schemaVersion: { major: 10, minor: 17 } as const,
-  requestSchema: providersListRequestSchemaV1016,
-  responseSchema: providersListResponseSchemaV1017Preimage,
-});
-export const providersListUpgradeV1016ToV1017 = defineUpgradePath<
-  typeof providersListV1016,
-  typeof providersListV1017
->({
-  from: { major: 10, minor: 16 },
-  to: { major: 10, minor: 17 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/** Observed Antigravity CLI on the row and the stored sign-in method on each profile. */
 export const providersListV1018 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 18 } as const,
   requestSchema: providersListRequestSchemaV1016,
   responseSchema: providersListResponseSchemaV1018Preimage,
-});
-export const providersListUpgradeV1017ToV1018 = defineUpgradePath<
-  typeof providersListV1017,
-  typeof providersListV1018
->({
-  from: { major: 10, minor: 17 },
-  to: { major: 10, minor: 18 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
 });
 
 export const providersListV1019 = defineRpcContract({
@@ -3507,1383 +2477,24 @@ export const providersListUpgradeV1019ToV1020 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const providersListUpgradeV102ToV103 = defineUpgradePath<
-  typeof providersListV102,
-  typeof providersListV103
->({
-  from: { major: 10, minor: 2 },
-  to: { major: 10, minor: 3 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersListUpgradeV103ToV104 = defineUpgradePath<
-  typeof providersListV103,
-  typeof providersListV104
->({
-  from: { major: 10, minor: 3 },
-  to: { major: 10, minor: 4 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    ...response,
-    providers: response.providers.map((provider) => ({
-      ...provider,
-      nativeCapabilities: {
-        ...provider.nativeCapabilities,
-        plugins:
-          provider.nativeCapabilities.plugins === null
-            ? null
-            : {
-                ...provider.nativeCapabilities.plugins,
-                openChatsApplyNextMessage: false,
-              },
-      },
-    })),
-  }),
-});
-
-export const providersListUpgradeV101ToV102 = defineUpgradePath<
-  typeof providersListV101,
-  typeof providersListV102
->({
-  from: { major: 10, minor: 1 },
-  to: { major: 10, minor: 2 },
-  upgradeRequest: (request) => request,
-  // Upgrades chain by cast, without another parse to supply missing keys.
-  upgradeResponse: (response) => ({
-    ...response,
-    providers: response.providers.map((provider) => ({
-      ...provider,
-      macosRequirement: null,
-    })),
-  }),
-});
-
-export const providersListUpgradeV100ToV101 = defineUpgradePath<
-  typeof providersListV100,
-  typeof providersListV101
->({
-  from: { major: 10, minor: 0 },
-  to: { major: 10, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersListUpgradeV104ToV105 = defineUpgradePath<
-  typeof providersListV104,
-  typeof providersListV105
->({
-  from: { major: 10, minor: 4 },
-  to: { major: 10, minor: 5 },
-  upgradeRequest: (request) => request,
-  // Nothing to fill: the three keys are optional on 10.5 and absent means a
-  // host that is not a sandbox and serves no Personal environment.
-  upgradeResponse: (response) => response,
-});
-
-export const providersListUpgradeV105ToV106 = defineUpgradePath<
-  typeof providersListV105,
-  typeof providersListV106
->({
-  from: { major: 10, minor: 5 },
-  to: { major: 10, minor: 6 },
-  upgradeRequest: (request) => request,
-  // Nothing to fill: a host below 10.6 offers one Managed row, which is what an
-  // absent `managedLines` and a line-less selection already say.
-  upgradeResponse: (response) => response,
-});
-
-export const providersListUpgradeV106ToV107 = defineUpgradePath<
-  typeof providersListV106,
-  typeof providersListV107
->({
-  from: { major: 10, minor: 6 },
-  to: { major: 10, minor: 7 },
-  upgradeRequest: (request) => request,
-  // Nothing to fill: an absent `chatsFollow` reads as false, which is all a
-  // host below 10.7 can say.
-  upgradeResponse: (response) => response,
-});
-
-export const providersListUpgradeV107ToV108 = defineUpgradePath<
-  typeof providersListV107,
-  typeof providersListV108
->({
-  from: { major: 10, minor: 7 },
-  to: { major: 10, minor: 8 },
-  upgradeRequest: (request) => request,
-  // Nothing to fill, and nothing may be invented: a host below 10.8 cannot
-  // say whether it enforces the switch, so `nativeMemorySupported` stays
-  // absent and the client hides the control. Filling it with `true` here
-  // would offer a switch against a host that does not implement it, which is
-  // the cosmetic switch this whole minor exists to avoid.
-  upgradeResponse: (response) => response,
-});
-
-export const providersListUpgradeV92ToV100 = defineUpgradePath<
-  typeof providersListV92,
-  typeof providersListV100
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 10, minor: 0 },
-  // Request shape is identical, and a 9.2 response is a valid 10.0 response
-  // (only the provider id enum grows), so both upgrades are identity.
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersListUpgradeV91ToV92 = defineUpgradePath<
-  typeof providersListV91,
-  typeof providersListV92
->({
-  from: { major: 9, minor: 1 },
-  to: { major: 9, minor: 2 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    ...response,
-    providers: response.providers.map((provider) => ({
-      ...provider,
-      loginCapability: upgradeLoginCapabilityFromV91(provider.loginCapability),
-    })),
-  }),
-});
-
-export const providersListUpgradeV70ToV80 = defineUpgradePath<
-  typeof providersListV70,
-  typeof providersListV80
->({
-  from: { major: 7, minor: 0 },
-  to: { major: 8, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    ...response,
-    providers: response.providers.map((provider) => ({
-      ...provider,
-      profiles: provider.profiles.map((profile) => ({
-        ...profile,
-        enabled: true,
-      })),
-    })),
-  }),
-});
-
-export const providersListUpgradeV5ToV6 = defineUpgradePath<
-  typeof providersListV50,
-  typeof providersListV60
->({
-  from: { major: 5, minor: 0 },
-  to: { major: 6, minor: 0 },
-  // Purely additive: a v5.0 provider set is already a valid v6.0 one (omp
-  // simply never appears).
-  //
-  // NOTHING is filled here - not the provider-pack-registry fields, not
-  // `native`, not per-provider `nativeCapabilities`. Once `cli-v1.1.9` froze
-  // v6.0, `providersListResponseSchemaV60` stopped modelling any of them, and
-  // `upgradeResponseToVersion` chains these callbacks by cast with no re-parse
-  // - so a fill onto a frozen target is simply dropped. They are all filled on
-  // the v6.0 -> v7.0 hop instead, whose target
-  // (`providersListResponseSchemaV70Preimage`) is the first one that models them. That
-  // target is now frozen too, which does not move the fill: v7.0 models these
-  // fields, and freezing a shape pins what it models rather than removing it.
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersListUpgradeV6ToV7 = defineUpgradePath<
-  typeof providersListV60,
-  typeof providersListV70
->({
-  from: { major: 6, minor: 0 },
-  to: { major: 7, minor: 0 },
-  // The fill's home for the registry fields, `native`, and per-provider
-  // `nativeCapabilities` alike, moved up one line for the same reason the
-  // registry fields moved from v3->v4 to v5->v6 before: this is now the first
-  // bridge whose TARGET schema actually models them. It is also the LAST hop,
-  // so the fill stops moving here.
-  //
-  // It absorbed a second fill when v8.0 collapsed into v7.0. That hop's job -
-  // the version-manager fields and `modelProviders` - is now the second half of
-  // `upgradeResponse` below, applied AFTER the v7-era projection rather than
-  // instead of it, so the composition a v6 -> v7 -> v8 chain used to perform
-  // survives verbatim in one hop. Deleting a version is never just deleting its
-  // contract: whatever its bridge did has to land on the surviving hop.
-  //
-  // A v6.0 host either predates the registry and the native surface or never
-  // reported them on this line, so "no managed packs / served no native
-  // result" is the honest projection - same "old host never had this feature"
-  // semantics as the `profiles: []` fill on the v3->v4 hop.
-  //
-  // `terminalLogin` is filled here for the same reason and on the same hop:
-  // this is the first bridge whose target models it. Stated explicitly rather
-  // than left to `upgradeProviderCliStateListToV70Preimage`'s live re-parse, whose
-  // job is `nativeCapabilities` - the fill must not silently depend on a
-  // re-parse that exists for another field. See
-  // `upgradeLoginCapabilityFromV40`.
-  //
-  // The REQUEST is not identity either, and for the same reason: v7.0 is the
-  // first line whose request models the `native` list/discover carrier, so a
-  // v6.0-or-older caller upgrades to `native: null` ("classic caller, no
-  // native query"). This fill used to sit on the v3.0 -> v4.0 hop, back when
-  // v4.0/v5.0/v6.0 were still pinned to the live request schema.
-  upgradeRequest: (request) => ({ ...request, native: null }),
-  // Two passes, in order, and the order is load-bearing.
-  //
-  // `upgradeProviderCliStateListToV70Preimage` first: it re-parses each row through the
-  // v7-era shape, which is what normalizes a v6.0 row (dropping what v6.0 alone
-  // carried, applying the `.catch()` defaults) before anything is added on top.
-  // Running the version-manager fill first and this second would strip the very
-  // keys the fill just added, because that re-parse keeps only what its own
-  // schema models.
-  //
-  // Then the fields v8.0 introduced, filled with "this host never had the
-  // feature" - the same honest projection every upgrade in this file applies. A
-  // v6.0 host predates the version manager, so it has no pack identity to
-  // report (`packId: null`), no version list (`managedVersions: null`) and no
-  // next-run simulation (`nextRunBinary: null`).
-  //
-  // `managedInstallState` is filled `null` rather than lifted arm by arm, and
-  // that is a REDUCTION the collapse earned rather than a shortcut. While v8.0
-  // existed, its bridge's source was a v7.0 peer whose state could carry a
-  // populated (version-less) arm, so it had to map each arm onto the live one -
-  // the live arms require `version` (nullable, not optional) and
-  // `upgradeResponseToVersion` chains these callbacks BY CAST with no re-parse,
-  // so a pass-through would surface as a failed decode on some later consumer
-  // rather than here. With v8.0 collapsed away, v6.0 is the only source this
-  // hop ever has, and `PROVIDER_LIVE_FIELDS_PRE_REGISTRY` nulls the slot
-  // unconditionally (it spreads AFTER the row), so no arm can reach this point.
-  // The unconditional `null` is what that mapping already evaluated to.
-  upgradeResponse: (response) => ({
-    providers: upgradeProviderCliStateListToV70Preimage(
-      response.providers.map((provider) => ({
-        ...provider,
-        ...PROVIDER_LIVE_FIELDS_PRE_REGISTRY,
-        loginCapability: upgradeLoginCapabilityFromV40(
-          provider.loginCapability,
-        ),
-      })),
-    ).map((provider) => ({
-      ...provider,
-      packId: null,
-      managedVersions: null,
-      nextRunBinary: null,
-      managedInstallState: null,
-      // The v7-era capability descriptor predates `modelProviders`; the live
-      // shape requires the key, so the same honest fill applies.
-      nativeCapabilities: {
-        ...provider.nativeCapabilities,
-        modelProviders: null,
-      },
-    })),
-    native: null,
-  }),
-});
-
-export const providersListDowngradeV6ToV5 = defineDowngradePath<
-  typeof providersListV60,
-  typeof providersListV50
->({
-  from: { major: 6, minor: 0 },
-  to: { major: 5, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop omp so an already-shipped v5.0 client's strict decode never sees it.
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV50.parse({
-      providers: downgradeProviderCliStateListToV50(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV6ToV4 = defineDowngradePath<
-  typeof providersListV60,
-  typeof providersListV40
->({
-  from: { major: 6, minor: 0 },
-  to: { major: 4, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV40.parse({
-      providers: downgradeProviderCliStateListToV40(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV6ToV3 = defineDowngradePath<
-  typeof providersListV60,
-  typeof providersListV30
->({
-  from: { major: 6, minor: 0 },
-  to: { major: 3, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV30.parse({
-      providers: downgradeProviderCliStateListToV30(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV6ToV2 = defineDowngradePath<
-  typeof providersListV60,
-  typeof providersListV20
->({
-  from: { major: 6, minor: 0 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV20.parse({
-      providers: downgradeProviderCliStateListToV20(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV6ToV1 = defineDowngradePath<
-  typeof providersListV60,
-  typeof providersListV10
->({
-  from: { major: 6, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: downgradeProviderStateListForV10(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV7ToV6 = defineDowngradePath<
-  typeof providersListV70,
-  typeof providersListV60
->({
-  from: { major: 7, minor: 0 },
-  to: { major: 6, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  // Two jobs on the response: drop post-v6.0 providers (`huggingface`) and
-  // strip the provider-pack-registry fields the frozen v6.0 state does not
-  // model. The shared filter-by-reparse helper does both - a row whose id is
-  // not in the frozen v6.0 enum does not survive its parse, and the keys v6.0
-  // never modelled are dropped from the rows that do. A straight pass-through
-  // would throw the WHOLE response away on the first Hugging Face row.
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV60.parse({
-      providers: downgradeProviderCliStateListToV60(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV7ToV5 = defineDowngradePath<
-  typeof providersListV70,
-  typeof providersListV50
->({
-  from: { major: 7, minor: 0 },
-  to: { major: 5, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV50.parse({
-      providers: downgradeProviderCliStateListToV50(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV7ToV4 = defineDowngradePath<
-  typeof providersListV70,
-  typeof providersListV40
->({
-  from: { major: 7, minor: 0 },
-  to: { major: 4, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV40.parse({
-      providers: downgradeProviderCliStateListToV40(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV7ToV3 = defineDowngradePath<
-  typeof providersListV70,
-  typeof providersListV30
->({
-  from: { major: 7, minor: 0 },
-  to: { major: 3, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV30.parse({
-      providers: downgradeProviderCliStateListToV30(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV7ToV2 = defineDowngradePath<
-  typeof providersListV70,
-  typeof providersListV20
->({
-  from: { major: 7, minor: 0 },
-  to: { major: 2, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV20.parse({
-      providers: downgradeProviderCliStateListToV20(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV7ToV1 = defineDowngradePath<
-  typeof providersListV70,
-  typeof providersListV10
->({
-  from: { major: 7, minor: 0 },
-  to: { major: 1, minor: 0 },
-  // v7.x is the only line whose request models `native`; every target below
-  // it is pinned to `providersListRequestSchemaBeforeV70`. Re-parsed field by
-  // field rather than passed through, so the carrier can never reach a peer
-  // whose schema does not model it.
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse({
-      forceAuthRefresh: request.forceAuthRefresh,
-    }),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: downgradeProviderStateListForV10(response.providers),
-    }),
-  }),
-});
-
-// Generic over the row shape, and that is a correction rather than a
-// generalization for its own sake. It was declared `readonly ProviderCliState[]
-// -> ProviderCliState[]`, which compiled for the SIX `providers.list@8.0`
-// downgrade sources below only because `ProviderCliStateV80` happened to be
-// structurally assignable to the live state - so those v8.0 rows were LAUNDERED
-// into the live type on the way through, and `providersListDowngradeV8ToV1`
-// then handed `downgradeProviderCliStateToV10` a row whose real type is not in
-// its accepted union.
-//
-// Pinning the v8.0 capability leaf for `remoteSafe` ends that coincidence: a
-// frozen four-key capability is not a live five-key one, so the laundering
-// stops type-checking. Preserving the caller's row type is the honest fix, and
-// it is what makes the v8->v1 hop declare the shape it actually downgrades (see
-// `ProviderCliStateV80` in `DowngradableToV10ProviderState`). The constraint is
-// deliberately the minimum this function touches - `isProfileEnabled` reads one
-// optional boolean - so no future row shape has to be added here.
-function enabledProviderProfilesOnly<
-  TProvider extends {
-    readonly profiles: readonly { readonly enabled?: boolean }[];
-  },
->(providers: readonly TProvider[]): TProvider[] {
-  return providers.map((provider) => ({
-    ...provider,
-    profiles: provider.profiles.filter(isProfileEnabled),
-  }));
-}
-
-export const providersListDowngradeV9ToV8 = defineDowngradePath<
-  typeof providersListV92,
-  typeof providersListV80
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 8, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchema.parse(request),
-  }),
-  // Drops Antigravity rows and strips `profiles[].apiKey` - see the helper.
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: parseProvidersListResponseForFrozenLine(
-      providersListResponseSchemaV80,
-      {
-        ...response,
-        providers: downgradeProviderCliStateListToV80(response.providers),
-      },
-    ),
-  }),
-});
-
-export const providersListDowngradeV9ToV7 = defineDowngradePath<
-  typeof providersListV92,
-  typeof providersListV70
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 7, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchema.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: parseProvidersListResponseForFrozenLine(
-      providersListResponseSchemaV70,
-      {
-        ...response,
-        providers: downgradeProviderCliStateListToV70(response.providers),
-      },
-    ),
-  }),
-});
-
-export const providersListDowngradeV9ToV6 = defineDowngradePath<
-  typeof providersListV92,
-  typeof providersListV60
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 6, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV60.parse({
-      providers: downgradeProviderCliStateListToV60(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV9ToV5 = defineDowngradePath<
-  typeof providersListV92,
-  typeof providersListV50
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 5, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV50.parse({
-      providers: downgradeProviderCliStateListToV50(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV9ToV4 = defineDowngradePath<
-  typeof providersListV92,
-  typeof providersListV40
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 4, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV40.parse({
-      providers: downgradeProviderCliStateListToV40(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV9ToV3 = defineDowngradePath<
-  typeof providersListV92,
-  typeof providersListV30
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 3, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV30.parse({
-      providers: downgradeProviderCliStateListToV30(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV9ToV2 = defineDowngradePath<
-  typeof providersListV92,
-  typeof providersListV20
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV20.parse({
-      providers: downgradeProviderCliStateListToV20(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV9ToV1 = defineDowngradePath<
-  typeof providersListV92,
-  typeof providersListV10
->({
-  from: { major: 9, minor: 2 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: enabledProviderProfilesOnly(response.providers).flatMap(
-        (provider) => {
-          const downgraded = downgradeProviderCliStateToV10(provider);
-          return downgraded === null ? [] : [downgraded];
-        },
-      ),
-    }),
-  }),
-});
-
-/** Preserve a useful native refusal on peers with the published error enum. */
-export function downgradeNativeListErrorForPublishedLines(
-  native: NativeListResultV1016 | null,
-): NativeListResult | null {
-  if (native === null) return null;
-  if (native.ok) {
-    if (native.kind === "skills" && "readOnly" in native) {
-      const { readOnly: _readOnly, ...rest } = native;
-      return rest;
-    }
-    return native;
-  }
-  if (native.code !== "server_not_found" && native.code !== "change_shadowed") {
-    return native;
-  }
-  return { ...native, code: "unsupported_action" };
-}
-
-export const providersListDowngradeV10ToV9 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV92
->({
-  from: { major: 10, minor: 20 },
-  // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
-  // contract parse then strips the keys its minor predates.
-  to: { major: 9, minor: 2 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchema.parse(request),
-  }),
-  // Drops the rows on a provider major 9 cannot spell - see the helper.
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: parseProvidersListResponseForFrozenLine(
-      providersListResponseSchemaV92,
-      {
-        ...response,
-        native: downgradeNativeListErrorForPublishedLines(response.native),
-        providers: downgradeProviderCliStateListToV92(response.providers),
-      },
-    ),
-  }),
-});
-
-export const providersListDowngradeV10ToV8 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV80
->({
-  from: { major: 10, minor: 20 },
-  to: { major: 8, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchema.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: parseProvidersListResponseForFrozenLine(
-      providersListResponseSchemaV80,
-      {
-        ...response,
-        native: downgradeNativeListErrorForPublishedLines(response.native),
-        providers: downgradeProviderCliStateListToV80(response.providers),
-      },
-    ),
-  }),
-});
-
-export const providersListDowngradeV10ToV7 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV70
->({
-  from: { major: 10, minor: 20 },
-  to: { major: 7, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchema.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: parseProvidersListResponseForFrozenLine(
-      providersListResponseSchemaV70,
-      {
-        ...response,
-        native: downgradeNativeListErrorForPublishedLines(response.native),
-        providers: downgradeProviderCliStateListToV70(response.providers),
-      },
-    ),
-  }),
-});
-
-export const providersListDowngradeV10ToV6 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV60
->({
-  from: { major: 10, minor: 20 },
-  to: { major: 6, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV60.parse({
-      providers: downgradeProviderCliStateListToV60(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV10ToV5 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV50
->({
-  from: { major: 10, minor: 20 },
-  to: { major: 5, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV50.parse({
-      providers: downgradeProviderCliStateListToV50(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV10ToV4 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV40
->({
-  from: { major: 10, minor: 20 },
-  to: { major: 4, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV40.parse({
-      providers: downgradeProviderCliStateListToV40(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV10ToV3 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV30
->({
-  from: { major: 10, minor: 20 },
-  to: { major: 3, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV30.parse({
-      providers: downgradeProviderCliStateListToV30(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV10ToV2 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV20
->({
-  from: { major: 10, minor: 20 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV20.parse({
-      providers: downgradeProviderCliStateListToV20(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV10ToV1 = defineDowngradePath<
-  typeof providersListV1020,
-  typeof providersListV10
->({
-  from: { major: 10, minor: 20 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: enabledProviderProfilesOnly(response.providers).flatMap(
-        (provider) => {
-          const downgraded = downgradeProviderCliStateToV10(provider);
-          return downgraded === null ? [] : [downgraded];
-        },
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV8ToV7 = defineDowngradePath<
-  typeof providersListV80,
-  typeof providersListV70
->({
-  from: { major: 8, minor: 0 },
-  to: { major: 7, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchema.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: parseProvidersListResponseForFrozenLine(
-      providersListResponseSchemaV70,
-      {
-        ...response,
-        providers: downgradeProviderCliStateListToV70(response.providers),
-      },
-    ),
-  }),
-});
-
-export const providersListDowngradeV8ToV6 = defineDowngradePath<
-  typeof providersListV80,
-  typeof providersListV60
->({
-  from: { major: 8, minor: 0 },
-  to: { major: 6, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV60.parse({
-      providers: downgradeProviderCliStateListToV60(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV8ToV5 = defineDowngradePath<
-  typeof providersListV80,
-  typeof providersListV50
->({
-  from: { major: 8, minor: 0 },
-  to: { major: 5, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV50.parse({
-      providers: downgradeProviderCliStateListToV50(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV8ToV4 = defineDowngradePath<
-  typeof providersListV80,
-  typeof providersListV40
->({
-  from: { major: 8, minor: 0 },
-  to: { major: 4, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV40.parse({
-      providers: downgradeProviderCliStateListToV40(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV8ToV3 = defineDowngradePath<
-  typeof providersListV80,
-  typeof providersListV30
->({
-  from: { major: 8, minor: 0 },
-  to: { major: 3, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV30.parse({
-      providers: downgradeProviderCliStateListToV30(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV8ToV2 = defineDowngradePath<
-  typeof providersListV80,
-  typeof providersListV20
->({
-  from: { major: 8, minor: 0 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV20.parse({
-      providers: downgradeProviderCliStateListToV20(
-        enabledProviderProfilesOnly(response.providers),
-      ),
-    }),
-  }),
-});
-
-export const providersListDowngradeV8ToV1 = defineDowngradePath<
-  typeof providersListV80,
-  typeof providersListV10
->({
-  from: { major: 8, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersListRequestSchemaBeforeV70.parse(request),
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: enabledProviderProfilesOnly(response.providers).flatMap(
-        (provider) => {
-          const downgraded = downgradeProviderCliStateToV10(provider);
-          return downgraded === null ? [] : [downgraded];
-        },
-      ),
-    }),
-  }),
-});
-
-export const providersListUpgradeV4ToV5 = defineUpgradePath<
-  typeof providersListV40,
-  typeof providersListV50
->({
-  from: { major: 4, minor: 0 },
-  to: { major: 5, minor: 0 },
-  // A v4.0 response without Hermes is a valid v5.0 response (purely
-  // additive), and both lines are pinned to the same frozen pre-v7.0 request
-  // schema - both upgrades are identity.
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersListDowngradeV5ToV4 = defineDowngradePath<
-  typeof providersListV50,
-  typeof providersListV40
->({
-  from: { major: 5, minor: 0 },
-  to: { major: 4, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Hermes so an already-shipped v4.0 client's strict decode never
-  // sees it.
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV40.parse({
-      providers: downgradeProviderCliStateListToV40(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV5ToV3 = defineDowngradePath<
-  typeof providersListV50,
-  typeof providersListV30
->({
-  from: { major: 5, minor: 0 },
-  to: { major: 3, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV30.parse({
-      providers: downgradeProviderCliStateListToV30(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV5ToV2 = defineDowngradePath<
-  typeof providersListV50,
-  typeof providersListV20
->({
-  from: { major: 5, minor: 0 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV20.parse({
-      providers: downgradeProviderCliStateListToV20(response.providers),
-    }),
-  }),
-});
-
-export const providersListDowngradeV5ToV1 = defineDowngradePath<
-  typeof providersListV50,
-  typeof providersListV10
->({
-  from: { major: 5, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: providersListResponseSchemaV10.parse({
-      providers: downgradeProviderStateListForV10(response.providers),
-    }),
-  }),
-});
-
-export const providersSetSelectionV10 = defineRpcContract({
-  method: "providers.setSelection",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersSetSelectionRequestSchemaV10,
-  responseSchema: providersSetSelectionResponseSchemaV10,
-});
-
-export const providersSetSelectionV20 = defineRpcContract({
-  method: "providers.setSelection",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersSetSelectionRequestSchemaV21,
-  responseSchema: providersSetSelectionResponseSchemaV20,
-});
-
-export const providersSetSelectionUpgradeV1ToV2 = defineUpgradePath<
-  typeof providersSetSelectionV10,
-  typeof providersSetSelectionV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: upgradeProviderStateFromV10(response.state),
-  }),
-});
-
-// v2.1 carries the live state shape - `profiles` ships with the 2.1 line
-// (the released 2.0 response above is frozen pre-profiles), so a released
-// 2.0 host's response upgrades to `profiles: []` ("old host never had this
-// feature"). The request is unchanged.
-export const providersSetSelectionV21 = defineRpcContract({
-  method: "providers.setSelection",
-  schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersSetSelectionRequestSchemaV21,
-  responseSchema: providersSetSelectionResponseSchemaV21,
-});
-
-export const providersSetSelectionUpgradeV20ToV21 = defineUpgradePath<
-  typeof providersSetSelectionV20,
-  typeof providersSetSelectionV21
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 2, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: {
-      ...response.state,
-      profiles: [],
-      loginCapability: upgradeLoginCapabilityFromV10(
-        response.state.loginCapability,
-      ),
-    },
-  }),
-});
-
-export const providersSetSelectionDowngradeV21ToV20 = defineDowngradePath<
-  typeof providersSetSelectionV21,
-  typeof providersSetSelectionV20
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => {
-    const state = downgradeProviderCliStateToMutationV20(response.state);
-    return {
-      ok: true,
-      value: providersSetSelectionResponseSchemaV20.parse({ state }),
-    };
-  },
-});
-
 /**
- * `providers.setSelection@2.2`: the selection's bundled arm carries `line`,
- * which picks OpenCode's Managed 1.x or Managed 2.x row. 2.1 is released, so
- * the key opens a minor; a 2.2 request to a 2.x host below it is re-parsed onto
- * that line's non-strict request, which strips the key. Such a host offers one
- * Managed row, so a current client never has a line to send it.
- */
-export const providersSetSelectionV22 = defineRpcContract({
-  method: "providers.setSelection",
-  schemaVersion: { major: 2, minor: 2 } as const,
-  requestSchema: providersSetSelectionRequestSchema,
-  responseSchema: providersSetSelectionResponseSchema,
-});
-
-export const providersSetSelectionUpgradeV21ToV22 = defineUpgradePath<
-  typeof providersSetSelectionV21,
-  typeof providersSetSelectionV22
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 2 },
-  // A selection without `line` is already a valid 2.2 selection.
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `providers.setSelection@2.3` has 2.2's request and response. Its meaning is
- * the minor: a selection naming a Managed line, saved by a caller on 2.3, moves
- * the caller's existing OpenCode-family chats to that line from their next
- * message. The same selection saved below 2.3 keeps its earlier meaning, which
- * is new chats only. The host reads the caller's minor from the connection
- * manifest, so the request needs no field for it.
- */
-export const providersSetSelectionV23 = defineRpcContract({
-  method: "providers.setSelection",
-  schemaVersion: { major: 2, minor: 3 } as const,
-  requestSchema: providersSetSelectionV22.requestSchema,
-  responseSchema: providersSetSelectionV22.responseSchema,
-});
-
-export const providersSetSelectionUpgradeV22ToV23 = defineUpgradePath<
-  typeof providersSetSelectionV22,
-  typeof providersSetSelectionV23
->({
-  from: { major: 2, minor: 2 },
-  to: { major: 2, minor: 3 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `providers.setSelection@2.4` has 2.3's request and response. On a personal
- * host and a caller satisfying {@link ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS},
- * `providerId === "antigravity"` updates `antigravityCli.selected` (Managed,
- * PATH `agy`, or a verified custom `agy` binary) without touching the legacy
- * `agy_acp_server` selection.
+ * The line starts at 2.4, the minor every peer that passes the compatibility
+ * epoch speaks. On a personal host, `providerId === "antigravity"` updates
+ * `antigravityCli.selected` (Managed, PATH `agy`, or a verified custom `agy`
+ * binary).
  */
 export const providersSetSelectionV24 = defineRpcContract({
   method: "providers.setSelection",
   schemaVersion: { major: 2, minor: 4 } as const,
-  requestSchema: providersSetSelectionV23.requestSchema,
-  responseSchema: providersSetSelectionV23.responseSchema,
-});
-
-export const providersSetSelectionUpgradeV23ToV24 = defineUpgradePath<
-  typeof providersSetSelectionV23,
-  typeof providersSetSelectionV24
->({
-  from: { major: 2, minor: 3 },
-  to: { major: 2, minor: 4 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
+  requestSchema: providersSetSelectionRequestSchema,
+  responseSchema: providersSetSelectionResponseSchema,
 });
 
 /**
- * The cross-major downgrade from the head to the 1.0 line. The 1.0 request is
- * strict at the top level only; its selection arm is a plain object, so the
- * parse strips `line` rather than refusing it.
- */
-export const providersSetSelectionDowngradeV24ToV10 = defineDowngradePath<
-  typeof providersSetSelectionV24,
-  typeof providersSetSelectionV10
->({
-  from: { major: 2, minor: 4 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    downgradeProviderRequestForV10(
-      providersSetSelectionRequestSchemaV10,
-      request,
-    ),
-  downgradeResponse: (response) => {
-    const state = downgradeProviderStateForV10(response.state);
-    if (!state.ok) return state;
-    return {
-      ok: true,
-      value: providersSetSelectionResponseSchemaV10.parse({
-        state: state.value,
-      }),
-    };
-  },
-});
-
-export const providersAddCustomPathV10 = defineRpcContract({
-  method: "providers.addCustomPath",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersAddCustomPathRequestSchemaV10,
-  responseSchema: providersAddCustomPathResponseSchemaV10,
-});
-
-export const providersAddCustomPathV20 = defineRpcContract({
-  method: "providers.addCustomPath",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersAddCustomPathRequestSchema,
-  responseSchema: providersAddCustomPathResponseSchemaV20,
-});
-
-export const providersAddCustomPathUpgradeV1ToV2 = defineUpgradePath<
-  typeof providersAddCustomPathV10,
-  typeof providersAddCustomPathV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: upgradeProviderStateFromV10(response.state),
-  }),
-});
-
-// v2.1 carries the live state shape - `profiles` ships with the 2.1 line
-// (the released 2.0 response above is frozen pre-profiles), so a released
-// 2.0 host's response upgrades to `profiles: []` ("old host never had this
-// feature"). The request is unchanged.
-export const providersAddCustomPathV21 = defineRpcContract({
-  method: "providers.addCustomPath",
-  schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersAddCustomPathRequestSchema,
-  responseSchema: providersAddCustomPathResponseSchema,
-});
-
-export const providersAddCustomPathUpgradeV20ToV21 = defineUpgradePath<
-  typeof providersAddCustomPathV20,
-  typeof providersAddCustomPathV21
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 2, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: {
-      ...response.state,
-      profiles: [],
-      loginCapability: upgradeLoginCapabilityFromV10(
-        response.state.loginCapability,
-      ),
-    },
-  }),
-});
-
-export const providersAddCustomPathDowngradeV21ToV20 = defineDowngradePath<
-  typeof providersAddCustomPathV21,
-  typeof providersAddCustomPathV20
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => {
-    const state = downgradeProviderCliStateToMutationV20(response.state);
-    return {
-      ok: true,
-      value: providersAddCustomPathResponseSchemaV20.parse({ state }),
-    };
-  },
-});
-
-/**
- * `providers.addCustomPath@2.2`: semantic minor with 2.1's request and
- * response. On a personal host and a caller satisfying
- * {@link ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS},
- * `providerId === "antigravity"` verifies the executable as `agy >= 1.5.31`
- * (`--version` + `acp --help` `--gemini-dir`) and records it under
- * `antigravityCli.customPaths`. Callers below the floor continue to receive
- * the legacy `agy_acp_server` custom-path refusal.
+ * The line starts at 2.2, the minor every peer that passes the compatibility
+ * epoch speaks. On a personal host, `providerId === "antigravity"` verifies
+ * the executable as `agy >= 1.5.31` (`--version` + `acp --help`
+ * `--gemini-dir`) and records it under `antigravityCli.customPaths`.
  */
 export const providersAddCustomPathV22 = defineRpcContract({
   method: "providers.addCustomPath",
@@ -4892,114 +2503,9 @@ export const providersAddCustomPathV22 = defineRpcContract({
   responseSchema: providersAddCustomPathResponseSchema,
 });
 
-export const providersAddCustomPathUpgradeV21ToV22 = defineUpgradePath<
-  typeof providersAddCustomPathV21,
-  typeof providersAddCustomPathV22
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 2 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersAddCustomPathDowngradeV22ToV10 = defineDowngradePath<
-  typeof providersAddCustomPathV22,
-  typeof providersAddCustomPathV10
->({
-  from: { major: 2, minor: 2 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    downgradeProviderRequestForV10(
-      providersAddCustomPathRequestSchemaV10,
-      request,
-    ),
-  downgradeResponse: (response) => {
-    const state = downgradeProviderStateForV10(response.state);
-    if (!state.ok) return state;
-    return {
-      ok: true,
-      value: providersAddCustomPathResponseSchemaV10.parse({
-        state: state.value,
-      }),
-    };
-  },
-});
-
-export const providersRemoveCustomPathV10 = defineRpcContract({
-  method: "providers.removeCustomPath",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersRemoveCustomPathRequestSchemaV10,
-  responseSchema: providersRemoveCustomPathResponseSchemaV10,
-});
-
-export const providersRemoveCustomPathV20 = defineRpcContract({
-  method: "providers.removeCustomPath",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersRemoveCustomPathRequestSchema,
-  responseSchema: providersRemoveCustomPathResponseSchemaV20,
-});
-
-export const providersRemoveCustomPathUpgradeV1ToV2 = defineUpgradePath<
-  typeof providersRemoveCustomPathV10,
-  typeof providersRemoveCustomPathV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: upgradeProviderStateFromV10(response.state),
-  }),
-});
-
-// v2.1 carries the live state shape - `profiles` ships with the 2.1 line
-// (the released 2.0 response above is frozen pre-profiles), so a released
-// 2.0 host's response upgrades to `profiles: []` ("old host never had this
-// feature"). The request is unchanged.
-export const providersRemoveCustomPathV21 = defineRpcContract({
-  method: "providers.removeCustomPath",
-  schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersRemoveCustomPathRequestSchema,
-  responseSchema: providersRemoveCustomPathResponseSchema,
-});
-
-export const providersRemoveCustomPathUpgradeV20ToV21 = defineUpgradePath<
-  typeof providersRemoveCustomPathV20,
-  typeof providersRemoveCustomPathV21
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 2, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: {
-      ...response.state,
-      profiles: [],
-      loginCapability: upgradeLoginCapabilityFromV10(
-        response.state.loginCapability,
-      ),
-    },
-  }),
-});
-
-export const providersRemoveCustomPathDowngradeV21ToV20 = defineDowngradePath<
-  typeof providersRemoveCustomPathV21,
-  typeof providersRemoveCustomPathV20
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => {
-    const state = downgradeProviderCliStateToMutationV20(response.state);
-    return {
-      ok: true,
-      value: providersRemoveCustomPathResponseSchemaV20.parse({ state }),
-    };
-  },
-});
-
 /**
- * `providers.removeCustomPath@2.2`: semantic minor with 2.1's request and
- * response, removing custom `agy` paths from `antigravityCli.customPaths` for
- * callers satisfying {@link ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS}.
+ * The line starts at 2.2, the minor every peer that passes the compatibility
+ * epoch speaks, removing custom `agy` paths from `antigravityCli.customPaths`.
  */
 export const providersRemoveCustomPathV22 = defineRpcContract({
   method: "providers.removeCustomPath",
@@ -5008,49 +2514,9 @@ export const providersRemoveCustomPathV22 = defineRpcContract({
   responseSchema: providersRemoveCustomPathResponseSchema,
 });
 
-export const providersRemoveCustomPathUpgradeV21ToV22 = defineUpgradePath<
-  typeof providersRemoveCustomPathV21,
-  typeof providersRemoveCustomPathV22
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 2 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersRemoveCustomPathDowngradeV22ToV10 = defineDowngradePath<
-  typeof providersRemoveCustomPathV22,
-  typeof providersRemoveCustomPathV10
->({
-  from: { major: 2, minor: 2 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    downgradeProviderRequestForV10(
-      providersRemoveCustomPathRequestSchemaV10,
-      request,
-    ),
-  downgradeResponse: (response) => {
-    const state = downgradeProviderStateForV10(response.state);
-    if (!state.ok) return state;
-    return {
-      ok: true,
-      value: providersRemoveCustomPathResponseSchemaV10.parse({
-        state: state.value,
-      }),
-    };
-  },
-});
-
-export const providersDetectVersionV10 = defineRpcContract({
-  method: "providers.detectVersion",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersDetectVersionRequestSchemaV10,
-  responseSchema: providersDetectVersionResponseSchemaV10,
-});
-
-// v1.1 names the provider so a path its save would refuse previews with the
-// save's own refusal. A 1.0 caller names none and keeps the plain probe; a 1.0
-// host's answer has no refusal to report.
+// The line starts at 1.1, the minor every peer that passes the compatibility
+// epoch speaks: names the provider so a path its save would refuse previews
+// with the save's own refusal.
 export const providersDetectVersionV11 = defineRpcContract({
   method: "providers.detectVersion",
   schemaVersion: { major: 1, minor: 1 } as const,
@@ -5058,184 +2524,8 @@ export const providersDetectVersionV11 = defineRpcContract({
   responseSchema: providersDetectVersionResponseSchema,
 });
 
-export const providersDetectVersionUpgradeV10ToV11 = defineUpgradePath<
-  typeof providersDetectVersionV10,
-  typeof providersDetectVersionV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => ({ ...request, providerId: null }),
-  upgradeResponse: (response) => ({ ...response, refusal: null }),
-});
-
-export const providersStartLoginV10 = defineRpcContract({
-  method: "providers.startLogin",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersStartLoginRequestSchemaV10,
-  responseSchema: providersStartLoginResponseSchemaV10,
-});
-
-// v1.1 adds `profileId` / `createProfile` to the request and `profileId` to
-// the response - re-authenticate an existing managed profile, or mint a
-// brand-new one, instead of a standalone `providers.createProfile` method (a
-// new method name fatally fails the released-peer equal-set handshake, see
-// `worktree.listBindingsForEpic@1.1`'s note and the multi-profile decision
-// log). Shipped as a minor (not an in-place edit to v1.0): both new fields
-// default to `null`, which is byte-identical to today's request/response, so
-// a v1.0.0 host still negotiates and old clients are unaffected. MCP auth does
-// NOT ride this carrier - see `providers.mcpAuth@1.0` below.
-export const providersStartLoginV11 = defineRpcContract({
-  method: "providers.startLogin",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: providersStartLoginRequestSchemaV11,
-  responseSchema: providersStartLoginResponseSchemaV11,
-});
-
-export const providersStartLoginUpgradeV10ToV11 = defineUpgradePath<
-  typeof providersStartLoginV10,
-  typeof providersStartLoginV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => ({
-    ...request,
-    profileId: null,
-    createProfile: null,
-  }),
-  upgradeResponse: (response) => ({
-    ...response,
-    profileId: null,
-  }),
-});
-
-export const providersStartLoginV12 = defineRpcContract({
-  method: "providers.startLogin",
-  schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: providersStartLoginRequestSchemaV11,
-  responseSchema: providersStartLoginResponseSchemaV12,
-});
-
-export const providersStartLoginUpgradeV11ToV12 = defineUpgradePath<
-  typeof providersStartLoginV11,
-  typeof providersStartLoginV12
->({
-  from: { major: 1, minor: 1 },
-  to: { major: 1, minor: 2 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    ...response,
-    userCode: null,
-    failure: null,
-  }),
-});
-
-// v1.3 adds `pending` and `pack` to the response. `pending`: `started: false`
-// because the host is still getting there (the managed pack is downloading,
-// or the login child is running and has not printed its sign-in URL yet), as
-// opposed to because the attempt is over. `pack`: the managed pack's state
-// when the pack is why nothing was spawned, a failed install included. New
-// KEYS rather than more members of `failure`, for two reasons. `failure` means
-// the attempt ended, and `pending` means it has not. And `@1.2` is a released
-// line: growing its enum would change a frozen schema, while a key a v1.2
-// caller has never heard of is dropped by that caller's own parse - so neither
-// needs `responseGrowthProjectionGated`.
-export const providersStartLoginV13 = defineRpcContract({
-  method: "providers.startLogin",
-  schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: providersStartLoginRequestSchemaV11,
-  responseSchema: providersStartLoginResponseSchemaV13,
-});
-
-export const providersStartLoginUpgradeV12ToV13 = defineUpgradePath<
-  typeof providersStartLoginV12,
-  typeof providersStartLoginV13
->({
-  from: { major: 1, minor: 2 },
-  to: { major: 1, minor: 3 },
-  upgradeRequest: (request) => request,
-  // A v1.2 host never keeps a child alive past its own wait and never reports
-  // a pack, so nothing it answers is pending.
-  upgradeResponse: (response) => ({
-    ...response,
-    pending: null,
-    pack: null,
-  }),
-});
-
-// Ownership is negotiated on both start@1.4 and cancel@1.2. Older callers
-// acquire an anonymous claim, preserving their scope-keyed cancellation.
-export const providersStartLoginV14 = defineRpcContract({
-  method: "providers.startLogin",
-  schemaVersion: { major: 1, minor: 4 } as const,
-  requestSchema: providersStartLoginRequestSchemaV14,
-  responseSchema: providersStartLoginResponseSchemaV13,
-});
-
-export const providersStartLoginUpgradeV13ToV14 = defineUpgradePath<
-  typeof providersStartLoginV13,
-  typeof providersStartLoginV14
->({
-  from: { major: 1, minor: 3 },
-  to: { major: 1, minor: 4 },
-  upgradeRequest: (request) => ({ ...request, holderId: null }),
-  upgradeResponse: (response) => response,
-});
-
-export const providersStartLoginV15 = defineRpcContract({
-  method: "providers.startLogin",
-  schemaVersion: { major: 1, minor: 5 } as const,
-  requestSchema: providersStartLoginRequestSchemaV15,
-  responseSchema: providersStartLoginResponseSchemaV15,
-});
-
-export const providersStartLoginUpgradeV14ToV15 = defineUpgradePath<
-  typeof providersStartLoginV14,
-  typeof providersStartLoginV15
->({
-  from: { major: 1, minor: 4 },
-  to: { major: 1, minor: 5 },
-  upgradeRequest: (request) => ({ ...request, target: null }),
-  upgradeResponse: (response) => ({ ...response, targetRefusal: null }),
-});
-
-// v1.6 advertises claim-time validation for a listed sign-in. Its selected
-// ID and environment destination already fit the v1.5 request shape.
-export const providersStartLoginV16 = defineRpcContract({
-  method: "providers.startLogin",
-  schemaVersion: { major: 1, minor: 6 } as const,
-  requestSchema: providersStartLoginRequestSchemaV15,
-  responseSchema: providersStartLoginResponseSchemaV15,
-});
-
-export const providersStartLoginUpgradeV15ToV16 = defineUpgradePath<
-  typeof providersStartLoginV15,
-  typeof providersStartLoginV16
->({
-  from: { major: 1, minor: 5 },
-  to: { major: 1, minor: 6 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-// v1.7 reports the actual login attempt's code-paste capability.
-export const providersStartLoginV17 = defineRpcContract({
-  method: "providers.startLogin",
-  schemaVersion: { major: 1, minor: 7 } as const,
-  requestSchema: providersStartLoginRequestSchemaV15,
-  responseSchema: providersStartLoginResponseSchemaV17,
-});
-
-export const providersStartLoginUpgradeV16ToV17 = defineUpgradePath<
-  typeof providersStartLoginV16,
-  typeof providersStartLoginV17
->({
-  from: { major: 1, minor: 6 },
-  to: { major: 1, minor: 7 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({ ...response, acceptsCode: null }),
-});
-
-// v1.8 selects an explicit Antigravity CLI sign-in method.
+// The line starts at 1.8, the minor every peer that passes the compatibility
+// epoch speaks (selects an explicit Antigravity CLI sign-in method).
 export const providersStartLoginV18 = defineRpcContract({
   method: "providers.startLogin",
   schemaVersion: { major: 1, minor: 8 } as const,
@@ -5243,320 +2533,13 @@ export const providersStartLoginV18 = defineRpcContract({
   responseSchema: providersStartLoginResponseSchemaV17,
 });
 
-export const providersStartLoginUpgradeV17ToV18 = defineUpgradePath<
-  typeof providersStartLoginV17,
-  typeof providersStartLoginV18
->({
-  from: { major: 1, minor: 7 },
-  to: { major: 1, minor: 8 },
-  upgradeRequest: (request) => ({ ...request, antigravityMethod: null }),
-  upgradeResponse: (response) => response,
-});
-
-export const providersAwaitLoginV10 = defineRpcContract({
-  method: "providers.awaitLogin",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersAwaitLoginRequestSchemaV10,
-  responseSchema: providersAwaitLoginResponseSchemaV10,
-});
-
-export const providersAwaitLoginV20 = defineRpcContract({
-  method: "providers.awaitLogin",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersAwaitLoginRequestSchemaV20,
-  responseSchema: providersAwaitLoginResponseSchemaV20,
-});
-
-export const providersAwaitLoginUpgradeV1ToV2 = defineUpgradePath<
-  typeof providersAwaitLoginV10,
-  typeof providersAwaitLoginV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  // Frozen v2.0 request/response are byte-identical to v1.0's shape (plus the
-  // state upgrade) - `profileId`/`existingProfileId` are v2.1-only additions,
-  // see `providersAwaitLoginUpgradeV20ToV21` below.
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state:
-      response.state === null
-        ? null
-        : upgradeProviderStateFromV10(response.state),
-  }),
-});
-
-// v2.1 adds `profileId` to the request (await the same profile-scoped login
-// child `providers.startLogin@1.1` started) and, on the response, `profiles`
-// on the echoed state plus `existingProfileId` (duplicate-account detection
-// for create-profile logins). The released 2.0 shapes above are frozen
-// without all three; this upgrade fills the "old host never had this
-// feature" defaults.
-export const providersAwaitLoginV21 = defineRpcContract({
-  method: "providers.awaitLogin",
-  schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersAwaitLoginRequestSchemaV22,
-  responseSchema: providersAwaitLoginResponseSchemaV21,
-});
-
-export const providersAwaitLoginUpgradeV20ToV21 = defineUpgradePath<
-  typeof providersAwaitLoginV20,
-  typeof providersAwaitLoginV21
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 2, minor: 1 },
-  upgradeRequest: (request) => ({
-    ...request,
-    profileId: null,
-  }),
-  upgradeResponse: (response) => ({
-    state:
-      response.state === null
-        ? null
-        : {
-            ...response.state,
-            profiles: [],
-            loginCapability: upgradeLoginCapabilityFromV10(
-              response.state.loginCapability,
-            ),
-          },
-    existingProfileId: null,
-    codeRejected: false,
-  }),
-});
-
-// v2.2 adds `refusal` to the response: the provider turned the sign-in away
-// after the browser leg, in its own words, with the link it sends the user to.
-// A key a v2.1 caller has never heard of is dropped by that caller's own
-// parse, and the host answers a refusal with a null `state`, which a v2.1
-// caller already reads as "the sign-in did not complete".
-export const providersAwaitLoginV22 = defineRpcContract({
-  method: "providers.awaitLogin",
-  schemaVersion: { major: 2, minor: 2 } as const,
-  requestSchema: providersAwaitLoginRequestSchemaV22,
-  responseSchema: providersAwaitLoginResponseSchemaV22,
-});
-
-export const providersAwaitLoginUpgradeV21ToV22 = defineUpgradePath<
-  typeof providersAwaitLoginV21,
-  typeof providersAwaitLoginV22
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 2 },
-  upgradeRequest: (request) => request,
-  // A v2.1 host never read the provider's refusal, so it has none to report.
-  upgradeResponse: (response) => ({ ...response, refusal: null }),
-});
-
-export const providersAwaitLoginV23 = defineRpcContract({
-  method: "providers.awaitLogin",
-  schemaVersion: { major: 2, minor: 3 } as const,
-  requestSchema: providersAwaitLoginRequestSchemaV23,
-  responseSchema: providersAwaitLoginResponseSchemaV23,
-});
-
-export const providersAwaitLoginUpgradeV22ToV23 = defineUpgradePath<
-  typeof providersAwaitLoginV22,
-  typeof providersAwaitLoginV23
->({
-  from: { major: 2, minor: 2 },
-  to: { major: 2, minor: 3 },
-  upgradeRequest: (request) => ({ ...request, lastSeenReaderCount: null }),
-  upgradeResponse: (response) => ({ ...response, installation: null }),
-});
-
-export const providersAwaitLoginV24 = defineRpcContract({
-  method: "providers.awaitLogin",
-  schemaVersion: { major: 2, minor: 4 } as const,
-  requestSchema: providersAwaitLoginRequestSchemaV23,
-  responseSchema: providersAwaitLoginResponseSchemaV24,
-});
-
-export const providersAwaitLoginUpgradeV23ToV24 = defineUpgradePath<
-  typeof providersAwaitLoginV23,
-  typeof providersAwaitLoginV24
->({
-  from: { major: 2, minor: 3 },
-  to: { major: 2, minor: 4 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({ ...response, profileOutcome: null }),
-});
-
-// A 2.4 computer never asks for a recording, and a 2.4 caller never records one.
-export const providersAwaitLoginV25 = defineRpcContract({
-  method: "providers.awaitLogin",
-  schemaVersion: { major: 2, minor: 5 } as const,
-  requestSchema: providersAwaitLoginRequestSchema,
-  responseSchema: providersAwaitLoginResponseSchemaV25,
-});
-
-export const providersAwaitLoginUpgradeV24ToV25 = defineUpgradePath<
-  typeof providersAwaitLoginV24,
-  typeof providersAwaitLoginV25
->({
-  from: { major: 2, minor: 4 },
-  to: { major: 2, minor: 5 },
-  upgradeRequest: (request) => ({ ...request, recordedOperationId: null }),
-  upgradeResponse: (response) => ({ ...response, signInRequest: null }),
-});
-
-export const providersAwaitLoginV26 = defineRpcContract({
-  method: "providers.awaitLogin",
-  schemaVersion: { major: 2, minor: 6 } as const,
-  requestSchema: providersAwaitLoginRequestSchema,
-  responseSchema: providersAwaitLoginResponseSchemaV26,
-});
-
-export const providersAwaitLoginUpgradeV25ToV26 = defineUpgradePath<
-  typeof providersAwaitLoginV25,
-  typeof providersAwaitLoginV26
->({
-  from: { major: 2, minor: 5 },
-  to: { major: 2, minor: 6 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
+// The line starts at 2.7, the minor every peer that passes the compatibility
+// epoch speaks.
 export const providersAwaitLoginV27 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 2, minor: 7 } as const,
   requestSchema: providersAwaitLoginRequestSchema,
   responseSchema: providersAwaitLoginResponseSchema,
-});
-
-export const providersAwaitLoginUpgradeV26ToV27 = defineUpgradePath<
-  typeof providersAwaitLoginV26,
-  typeof providersAwaitLoginV27
->({
-  from: { major: 2, minor: 6 },
-  to: { major: 2, minor: 7 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersAwaitLoginDowngradeV21ToV20 = defineDowngradePath<
-  typeof providersAwaitLoginV21,
-  typeof providersAwaitLoginV20
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersAwaitLoginRequestSchemaV20.parse({
-      providerId: request.providerId,
-    }),
-  }),
-  downgradeResponse: (response) => {
-    if (response.state === null) {
-      return {
-        ok: true,
-        value: providersAwaitLoginResponseSchemaV20.parse({ state: null }),
-      };
-    }
-    const state = downgradeProviderCliStateToMutationV20(response.state);
-    return {
-      ok: true,
-      value: providersAwaitLoginResponseSchemaV20.parse({ state }),
-    };
-  },
-});
-
-export const providersAwaitLoginDowngradeV22ToV10 = defineDowngradePath<
-  typeof providersAwaitLoginV22,
-  typeof providersAwaitLoginV10
->({
-  from: { major: 2, minor: 2 },
-  to: { major: 1, minor: 0 },
-  // Drop `profileId` before the parse: `providersAwaitLoginRequestSchemaV10`
-  // is a strict object that never learned it, so passing the full request
-  // through would fail the strict parse and drop the whole downgrade.
-  downgradeRequest: (request) => {
-    const { profileId, ...legacyRequest } = request;
-    return downgradeProviderRequestForV10(
-      providersAwaitLoginRequestSchemaV10,
-      legacyRequest,
-    );
-  },
-  downgradeResponse: (response) => {
-    if (response.state === null) {
-      return {
-        ok: true,
-        value: providersAwaitLoginResponseSchemaV10.parse({ state: null }),
-      };
-    }
-    const state = downgradeProviderStateForV10(response.state);
-    if (!state.ok) return state;
-    return {
-      ok: true,
-      value: providersAwaitLoginResponseSchemaV10.parse({
-        state: state.value,
-      }),
-    };
-  },
-});
-
-export const providersAwaitLoginDowngradeV23ToV10 = defineDowngradePath<
-  typeof providersAwaitLoginV23,
-  typeof providersAwaitLoginV10
->({
-  from: { major: 2, minor: 3 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    providersAwaitLoginDowngradeV22ToV10.downgradeRequest({
-      providerId: request.providerId,
-      profileId: request.profileId,
-    }),
-  downgradeResponse: (response) =>
-    providersAwaitLoginDowngradeV22ToV10.downgradeResponse(response),
-});
-
-export const providersAwaitLoginDowngradeV24ToV10 = defineDowngradePath<
-  typeof providersAwaitLoginV24,
-  typeof providersAwaitLoginV10
->({
-  from: { major: 2, minor: 4 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    providersAwaitLoginDowngradeV23ToV10.downgradeRequest(request),
-  downgradeResponse: (response) =>
-    providersAwaitLoginDowngradeV23ToV10.downgradeResponse(response),
-});
-
-export const providersAwaitLoginDowngradeV25ToV10 = defineDowngradePath<
-  typeof providersAwaitLoginV25,
-  typeof providersAwaitLoginV10
->({
-  from: { major: 2, minor: 5 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    providersAwaitLoginDowngradeV24ToV10.downgradeRequest(request),
-  downgradeResponse: (response) =>
-    providersAwaitLoginDowngradeV24ToV10.downgradeResponse(response),
-});
-
-export const providersAwaitLoginDowngradeV26ToV10 = defineDowngradePath<
-  typeof providersAwaitLoginV26,
-  typeof providersAwaitLoginV10
->({
-  from: { major: 2, minor: 6 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    providersAwaitLoginDowngradeV25ToV10.downgradeRequest(request),
-  downgradeResponse: (response) =>
-    providersAwaitLoginDowngradeV25ToV10.downgradeResponse(response),
-});
-
-export const providersAwaitLoginDowngradeV27ToV10 = defineDowngradePath<
-  typeof providersAwaitLoginV27,
-  typeof providersAwaitLoginV10
->({
-  from: { major: 2, minor: 7 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    providersAwaitLoginDowngradeV26ToV10.downgradeRequest(request),
-  downgradeResponse: (response) =>
-    providersAwaitLoginDowngradeV26ToV10.downgradeResponse(
-      providersAwaitLoginResponseSchemaV26.parse(response),
-    ),
 });
 
 export const providersCancelLoginV10 = defineRpcContract({
@@ -5636,133 +2619,10 @@ export const providersAwaitMcpAuthV10 = defineRpcContract({
   responseSchema: providersAwaitMcpAuthResponseSchema,
 });
 
-/** MCP/plugins/skills mutations. */
-export const providersNativeMutateV10 = defineRpcContract({
-  method: "providers.nativeMutate",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersNativeMutateRequestSchemaV10Preimage,
-  responseSchema: providersNativeMutateResponseSchemaV10Preimage,
-});
-
-/** `providers.nativeMutate@1.1`: the MCP remedies. Frozen when 1.2 opened. */
-export const providersNativeMutateV11 = defineRpcContract({
-  method: "providers.nativeMutate",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: providersNativeMutateRequestSchemaV11,
-  responseSchema: providersNativeMutateResponseSchemaV11Preimage,
-});
-
 /**
- * `providers.nativeMutate@1.2`: the typed refusal codes and MCP origin,
- * coverage and decision on the response. Frozen when 1.3 opened; its request
- * is still the 1.1 request.
- */
-export const providersNativeMutateV12 = defineRpcContract({
-  method: "providers.nativeMutate",
-  schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: providersNativeMutateRequestSchemaV11,
-  responseSchema: providersNativeMutateResponseSchema,
-});
-
-/**
- * `providers.nativeMutate@1.3`: `promoteToPersonal` and the executable-write
- * grant. 1.2 is the line below, so both open a minor. A 1.3 request to a 1.2
- * host is re-parsed onto 1.2: the grant key is stripped, and a
- * `promoteToPersonal` mutation fails the parse (`DOWNGRADE_UNSUPPORTED`)
- * rather than being dropped. The response is 1.2's: a promotion answers the
- * resulting `mcp` or `skills` collection.
- */
-export const providersNativeMutateV13 = defineRpcContract({
-  method: "providers.nativeMutate",
-  schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: providersNativeMutateRequestSchema,
-  responseSchema: providersNativeMutateResponseSchema,
-});
-
-/**
- * `providers.nativeMutate@1.4`: `expectedEnvironmentId`, which fences a team
- * configuration's edit to the host serving that environment, and the
- * `environment_mismatch` refusal it answers otherwise.
- */
-export const providersNativeMutateV14 = defineRpcContract({
-  method: "providers.nativeMutate",
-  schemaVersion: { major: 1, minor: 4 } as const,
-  requestSchema: providersNativeMutateRequestSchemaV14,
-  responseSchema: providersNativeMutateResponseSchemaV14,
-});
-
-export const providersNativeMutateUpgradeV10ToV11 = defineUpgradePath<
-  typeof providersNativeMutateV10,
-  typeof providersNativeMutateV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersNativeMutateUpgradeV11ToV12 = defineUpgradePath<
-  typeof providersNativeMutateV11,
-  typeof providersNativeMutateV12
->({
-  from: { major: 1, minor: 1 },
-  to: { major: 1, minor: 2 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersNativeMutateUpgradeV12ToV13 = defineUpgradePath<
-  typeof providersNativeMutateV12,
-  typeof providersNativeMutateV13
->({
-  from: { major: 1, minor: 2 },
-  to: { major: 1, minor: 3 },
-  upgradeRequest: (request) => ({ ...request, executableWriteGrant: null }),
-  upgradeResponse: (response) => response,
-});
-
-export const providersNativeMutateUpgradeV13ToV14 = defineUpgradePath<
-  typeof providersNativeMutateV13,
-  typeof providersNativeMutateV14
->({
-  from: { major: 1, minor: 3 },
-  to: { major: 1, minor: 4 },
-  upgradeRequest: (request) => ({ ...request, expectedEnvironmentId: null }),
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `responseGrowthProjectionGated`: the seven codes never reach a `@1.4` caller. A
- * `@1.5` request re-parses onto `@1.4`, whose non-strict arm strips the key.
- */
-export const providersNativeMutateV15 = defineRpcContract({
-  method: "providers.nativeMutate",
-  schemaVersion: { major: 1, minor: 5 } as const,
-  requestSchema: providersNativeMutateRequestSchemaV15,
-  responseSchema: providersNativeMutateResponseSchemaV15,
-});
-
-/** A `@1.4` caller states no intent: its promote arm gains null. */
-export const providersNativeMutateUpgradeV14ToV15 = defineUpgradePath<
-  typeof providersNativeMutateV14,
-  typeof providersNativeMutateV15
->({
-  from: { major: 1, minor: 4 },
-  to: { major: 1, minor: 5 },
-  upgradeRequest: (request) => ({
-    ...request,
-    mutation:
-      request.mutation.kind === "promoteToPersonal"
-        ? { ...request.mutation, intentOperationId: null }
-        : request.mutation,
-  }),
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `providers.nativeMutate@1.6`: adds optional per-account targeting so
- * account-scoped providers (Antigravity) never fall through to an implicit
- * Terminal account.
+ * The line starts at 1.6, the minor every peer that passes the compatibility
+ * epoch speaks (optional per-account targeting so account-scoped providers
+ * such as Antigravity never fall through to an implicit Terminal account).
  */
 export const providersNativeMutateV16 = defineRpcContract({
   method: "providers.nativeMutate",
@@ -5771,65 +2631,7 @@ export const providersNativeMutateV16 = defineRpcContract({
   responseSchema: providersNativeMutateResponseSchemaV15,
 });
 
-export const providersNativeMutateUpgradeV15ToV16 = defineUpgradePath<
-  typeof providersNativeMutateV15,
-  typeof providersNativeMutateV16
->({
-  from: { major: 1, minor: 5 },
-  to: { major: 1, minor: 6 },
-  upgradeRequest: (request) => ({ ...request, account: null }),
-  upgradeResponse: (response) => response,
-});
-
-/**
- * Floors attached to account-scoped Antigravity native reads and writes so a
- * host below them refuses pre-send without falling through to the Terminal
- * account.
- */
-export const ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "providers.list",
-    version: { major: 10, minor: 16 },
-  };
-
-export const ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "providers.nativeMutate",
-    version: { major: 1, minor: 6 },
-  };
-
-/**
- * The floor a `promoteToPersonal` call attaches as its
- * `requiredHostMethodVersion`: a host below it refuses the call pre-send
- * with `HostMethodVersionUnsatisfiedError`, whose `requirement` is this
- * constant, so the GUI names the refusal ("update this host to add it to
- * Personal") rather than showing a generic unsupported.
- */
-export const PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "providers.nativeMutate",
-    version: { major: 1, minor: 3 },
-  };
-
 /** Pin feature floors to the minor that introduced each request field. */
-export const AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "agent.gui.listModels",
-    version: { major: 1, minor: 2 },
-  };
-
-export const AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "agent.listHarnessModels",
-    version: { major: 2, minor: 1 },
-  };
-
-export const AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "agent.listHarnessModels",
-    version: { major: 2, minor: 3 },
-  };
-
 export const AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "agent.create",
@@ -5859,50 +2661,6 @@ export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMe
     method: "host.agent.createFromRemoteSender",
     version: { major: 1, minor: 3 },
   };
-
-export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "providers.list",
-    version: { major: 10, minor: 17 },
-  };
-
-export const PROVIDERS_SET_SELECTION_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "providers.setSelection",
-    version: { major: 2, minor: 4 },
-  };
-
-export const PROVIDERS_ADD_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "providers.addCustomPath",
-    version: { major: 2, minor: 2 },
-  };
-
-export const PROVIDERS_REMOVE_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "providers.removeCustomPath",
-    version: { major: 2, minor: 2 },
-  };
-
-export const PROVIDERS_ENSURE_PACK_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
-  {
-    method: "providers.ensurePack",
-    version: { major: 1, minor: 1 },
-  };
-
-/**
- * Negotiated host floors required for Antigravity's Settings CLI table to
- * manage the `agy` CLI (`antigravity-cli` pack, PATH `agy`, custom `agy`
- * paths) instead of the legacy `agy_acp_server` table.
- */
-export const ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS: readonly RequiredHostMethodVersion[] =
-  [
-    PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-    PROVIDERS_SET_SELECTION_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-    PROVIDERS_ADD_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-    PROVIDERS_REMOVE_CUSTOM_PATH_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-    PROVIDERS_ENSURE_PACK_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION,
-  ];
 
 // ── Per-pack version-manager methods + the on-demand discovery refresh ─────
 //
@@ -5938,42 +2696,9 @@ export const providersRemovePackVersionV10 = defineRpcContract({
   responseSchema: providersRemovePackVersionResponseSchema,
 });
 
-/** Pin the pack to a version, or clear the pin (`version: null`). */
-export const providersUsePackVersionV10 = defineRpcContract({
-  method: "providers.usePackVersion",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersUsePackVersionRequestSchema,
-  responseSchema: providersUsePackVersionResponseSchemaV10,
-});
-
-export const providersUsePackVersionV11 = defineRpcContract({
-  method: "providers.usePackVersion",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: providersUsePackVersionRequestSchema,
-  responseSchema: providersUsePackVersionResponseSchema,
-});
-
-export const providersUsePackVersionUpgradeV10ToV11 = defineUpgradePath<
-  typeof providersUsePackVersionV10,
-  typeof providersUsePackVersionV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/** Set the per-pack auto-download policy. */
-export const providersSetPackPolicyV10 = defineRpcContract({
-  method: "providers.setPackPolicy",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersSetPackPolicyRequestSchema,
-  responseSchema: providersSetPackPolicyResponseSchema,
-});
-
-// Pack policy: an older caller states none (the upgrade fills null); a newer request
-// to an older host re-parses onto it, whose non-strict object strips the key.
-
+// The pack-policy lines start at 1.2 (`providers.usePackVersion`) and 1.1
+// (`providers.setPackPolicy`), the minors every peer that passes the
+// compatibility epoch speaks.
 export const providersUsePackVersionV12 = defineRpcContract({
   method: "providers.usePackVersion",
   schemaVersion: { major: 1, minor: 2 } as const,
@@ -5981,31 +2706,11 @@ export const providersUsePackVersionV12 = defineRpcContract({
   responseSchema: providersUsePackVersionResponseSchema,
 });
 
-export const providersUsePackVersionUpgradeV11ToV12 = defineUpgradePath<
-  typeof providersUsePackVersionV11,
-  typeof providersUsePackVersionV12
->({
-  from: { major: 1, minor: 1 },
-  to: { major: 1, minor: 2 },
-  upgradeRequest: (request) => ({ ...request, policy: null }),
-  upgradeResponse: (response) => response,
-});
-
 export const providersSetPackPolicyV11 = defineRpcContract({
   method: "providers.setPackPolicy",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: providersSetPackPolicyRequestSchemaV11,
   responseSchema: providersSetPackPolicyResponseSchema,
-});
-
-export const providersSetPackPolicyUpgradeV10ToV11 = defineUpgradePath<
-  typeof providersSetPackPolicyV10,
-  typeof providersSetPackPolicyV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => ({ ...request, policy: null }),
-  upgradeResponse: (response) => response,
 });
 
 /**
@@ -6241,103 +2946,13 @@ export const providersStartTerminalLoginDowngradeV20ToV10 = defineDowngradePath<
   downgradeResponse: (response) => ({ ok: true, value: response }),
 });
 
-/**
- * Brand-new v1.0 method (outside `RELEASED_FLOOR_METHOD_NAMES` - a new method
- * NAME is handshake-fatal against a released peer, so it rides the optional-
- * capability channel with `degrade: { kind: "unsupported" }`, exactly like
- * `providers.submitLoginCode`/`touchLogin` above).
- *
- * Missing-peer behavior: a host that predates the provider pack registry has
- * no managed packs to ensure, so there is nothing for the client to do about
- * `E_HOST_UNSUPPORTED` here beyond not offering the retry affordance - which
- * it already will not, because such a host reports `managedInstallState: null`
- * and the affordance only exists on the `downloading`/`error` arms.
- *
- * That last clause used to be the WHOLE safety argument, and
- * `trust-unavailable` retired it: a host whose keyring could not be verified
- * now reports the `error` arm, so "null means no affordance" no longer covers
- * every host this method cannot serve. Two mechanisms replace it, and both are
- * load-bearing - neither is defence in depth for the other. The client must not
- * draw a retry affordance for `trust-unavailable` (see
- * `providerManagedInstallErrorReasonSchema`), and a host with no install
- * machinery must REFUSE this call with a typed error rather than answering
- * `managedInstallState: null`, which is indistinguishable from success on a
- * pack that is simply absent and turns a click into a silent no-op forever.
- */
-export const providersEnsurePackV10 = defineRpcContract({
-  method: "providers.ensurePack",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersEnsurePackRequestSchema,
-  responseSchema: providersEnsurePackResponseSchema,
-});
-
+// The line starts at 1.1, the minor every peer that passes the compatibility
+// epoch speaks.
 export const providersEnsurePackV11 = defineRpcContract({
   method: "providers.ensurePack",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: providersEnsurePackRequestSchemaV11,
   responseSchema: providersEnsurePackResponseSchema,
-});
-
-export const providersEnsurePackUpgradeV10ToV11 = defineUpgradePath<
-  typeof providersEnsurePackV10,
-  typeof providersEnsurePackV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const providersSetEnabledV10 = defineRpcContract({
-  method: "providers.setEnabled",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersSetEnabledRequestSchemaV10,
-  responseSchema: providersSetEnabledResponseSchemaV10,
-});
-
-export const providersSetEnabledV20 = defineRpcContract({
-  method: "providers.setEnabled",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersSetEnabledRequestSchemaV20,
-  responseSchema: providersSetEnabledResponseSchemaV20,
-});
-
-export const providersSetEnabledUpgradeV1ToV2 = defineUpgradePath<
-  typeof providersSetEnabledV10,
-  typeof providersSetEnabledV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    state: upgradeProviderStateFromV10(response.state),
-  }),
-});
-
-// v2.1 adds `profileAction` (discriminated rename/remove/recolor of a profile) to
-// the request - folded onto this existing "administer this provider's
-// configuration" mutation instead of standalone `providers.renameProfile` /
-// `removeProfile` / `recolorProfile` methods, because a new method name fatally fails the
-// released-peer equal-set handshake (see `worktree.listBindingsForEpic@1.1`'s
-// note and `released-surface-compat.test.ts`). Chosen over the other
-// provider.* mutations because its response already returns the full
-// `ProviderCliState` (so the mutated `profiles[]` is visible for free) and
-// it is already the closest thing to a generic per-provider admin action -
-// the CLI-path (`setSelection`/`addCustomPath`), credential
-// (`setApiKey`/`clearApiKey`), and login-lifecycle (`startLogin`/
-// `awaitLogin`/`cancelLogin`) methods all have narrower, unrelated
-// semantics. `recolor` rides the same profile-management surface because
-// profile colors are host-owned profile metadata. That surface is no longer
-// unreleased - `providers.setEnabled` and `providers.setProfileEnabled` are
-// both in `released-baseline-surface.json` - so it grows by new minors,
-// never in place. `profileAction:
-// null` is byte-identical to today's plain enable/disable request, so a v2.0
-// client is unaffected.
-export const providersSetEnabledV21 = defineRpcContract({
-  method: "providers.setEnabled",
-  schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersSetEnabledRequestSchemaV21,
-  responseSchema: providersSetEnabledResponseSchema,
 });
 
 export const providersSignOutProfileV10 = defineRpcContract({
@@ -6412,29 +3027,9 @@ export const providersClearProfileApiKeyV10 = defineRpcContract({
   responseSchema: providersClearProfileApiKeyResponseSchema,
 });
 
-export const providersSetEnabledUpgradeV20ToV21 = defineUpgradePath<
-  typeof providersSetEnabledV20,
-  typeof providersSetEnabledV21
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 2, minor: 1 },
-  upgradeRequest: (request) => ({
-    ...request,
-    profileAction: null,
-  }),
-  upgradeResponse: (response) => ({
-    state: {
-      ...response.state,
-      profiles: [],
-      loginCapability: upgradeLoginCapabilityFromV10(
-        response.state.loginCapability,
-      ),
-    },
-  }),
-});
-
-// A 2.1 caller names no environment profile: the upgrade fills null and the app
-// expects no proposal. A 2.2 request re-parses onto 2.1, whose actions strip the key.
+// The line starts at 2.2, the minor every peer that passes the compatibility
+// epoch speaks (environment-profile selection); 2.3 adds the post-boundary
+// growth.
 export const providersSetEnabledV22 = defineRpcContract({
   method: "providers.setEnabled",
   schemaVersion: { major: 2, minor: 2 } as const,
@@ -6457,137 +3052,6 @@ export const providersSetEnabledUpgradeV22ToV23 = defineUpgradePath<
   to: { major: 2, minor: 3 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
-});
-
-function profileActionV22(
-  action: ProviderProfileAction,
-): ProviderProfileActionV22 {
-  switch (action.type) {
-    case "rename":
-    case "recolor":
-      return { ...action, environmentProfileId: null };
-    case "remove":
-    case "acknowledgeAmbientDrift":
-      return action;
-  }
-}
-
-export const providersSetEnabledUpgradeV21ToV22 = defineUpgradePath<
-  typeof providersSetEnabledV21,
-  typeof providersSetEnabledV22
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 2 },
-  upgradeRequest: (request) => ({
-    ...request,
-    profileAction:
-      request.profileAction === null
-        ? null
-        : profileActionV22(request.profileAction),
-  }),
-  upgradeResponse: (response) => response,
-});
-
-// Used directly by
-// `provider-profiles-compat.test.ts` to assert `profileAction` never reaches a
-// v1.0 caller; the registered `downgradePathsFromLatest` bridge is
-// `providersSetEnabledDowngradeV23ToV10` below.
-export const providersSetEnabledDowngradeV2ToV1 = defineDowngradePath<
-  typeof providersSetEnabledV21,
-  typeof providersSetEnabledV10
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 1, minor: 0 },
-  // Drop `profileAction` before the parse: `providersSetEnabledRequestSchemaV10`
-  // is a strict object that never learned it, so passing the full request
-  // through would fail the strict parse and drop the whole downgrade.
-  downgradeRequest: (request) => {
-    const { profileAction, ...legacyRequest } = request;
-    return downgradeProviderRequestForV10(
-      providersSetEnabledRequestSchemaV10,
-      legacyRequest,
-    );
-  },
-  downgradeResponse: (response) => {
-    const state = downgradeProviderStateForV10(response.state);
-    if (!state.ok) return state;
-    return {
-      ok: true,
-      value: providersSetEnabledResponseSchemaV10.parse({
-        state: state.value,
-      }),
-    };
-  },
-});
-
-export const providersSetEnabledDowngradeV21ToV20 = defineDowngradePath<
-  typeof providersSetEnabledV21,
-  typeof providersSetEnabledV20
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: providersSetEnabledRequestSchemaV20.parse({
-      providerId: request.providerId,
-      enabled: request.enabled,
-    }),
-  }),
-  downgradeResponse: (response) => {
-    const state = downgradeProviderCliStateToMutationV20(response.state);
-    return {
-      ok: true,
-      value: providersSetEnabledResponseSchemaV20.parse({ state }),
-    };
-  },
-});
-
-// 1.0's strict request refuses any key but `providerId` and `enabled`.
-export const providersSetEnabledDowngradeV22ToV10 = defineDowngradePath<
-  typeof providersSetEnabledV22,
-  typeof providersSetEnabledV10
->({
-  from: { major: 2, minor: 2 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
-    downgradeProviderRequestForV10(providersSetEnabledRequestSchemaV10, {
-      providerId: request.providerId,
-      enabled: request.enabled,
-    }),
-  downgradeResponse: (response) => {
-    const state = downgradeProviderStateForV10(response.state);
-    if (!state.ok) return state;
-    return {
-      ok: true,
-      value: providersSetEnabledResponseSchemaV10.parse({
-        state: state.value,
-      }),
-    };
-  },
-});
-
-export const providersSetEnabledDowngradeV23ToV10 = defineDowngradePath<
-  typeof providersSetEnabledV23,
-  typeof providersSetEnabledV10
->({
-  from: { major: 2, minor: 3 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => {
-    if (
-      request.expectedLocalBindingVersion !== undefined ||
-      request.expectedLocalMaterialRevision !== undefined
-    ) {
-      return {
-        ok: false,
-        error: {
-          code: "DOWNGRADE_UNSUPPORTED",
-          message: "The host cannot verify the local profile binding.",
-        },
-      };
-    }
-    return providersSetEnabledDowngradeV22ToV10.downgradeRequest(request);
-  },
-  downgradeResponse: providersSetEnabledDowngradeV22ToV10.downgradeResponse,
 });
 
 export const providersBeginApiKeyChangeV10 = defineRpcContract({
@@ -9088,17 +5552,9 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
     1: {
       latestMinor: 2,
       versions: {
-        0: {
-          contract: agentGuiListModelsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentGuiListModelsV11,
-          upgradeFromPreviousVersion: agentGuiListModelsUpgradeV10ToV11,
-        },
         2: {
           contract: agentGuiListModelsV12,
-          upgradeFromPreviousVersion: agentGuiListModelsUpgradeV11ToV12,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -9253,39 +5709,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   },
   "agent.listHarnessModels": {
     degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
+    2: {
+      latestMinor: 3,
       versions: {
-        0: {
-          contract: agentListHarnessModelsV10,
+        3: {
+          contract: agentListHarnessModelsV23,
           upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: agentListHarnessModelsV20,
-          upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV1ToV2,
-        },
-        1: {
-          contract: agentListHarnessModelsV21,
-          upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV20ToV21,
-        },
-        2: {
-          contract: agentListHarnessModelsV22,
-          upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV21ToV22,
-        },
-        3: {
-          contract: agentListHarnessModelsV23,
-          upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV22ToV23,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: agentListHarnessModelsDowngradeV2ToV1,
-      },
     },
   },
   "agent.resolveMessagePeer": {
@@ -13283,12 +9715,8 @@ const HOST_RPC_NOTIFICATION_METHODS = {
 /**
  * The `providers.*` family, split out of the base definition purely to keep
  * declaration emit under `tsc`'s serialization ceiling (TS7056) - the same
- * reason `HOST_RPC_EDITING_REGISTRY_DEFINITION` exists. `providers.list`
- * alone carried seven majors and their bridges when this literal was cut, and
- * the inferred type of one object literal holding every method crossed the
- * limit as this family grew. It has since grown past this literal too:
- * `providers.list` lives in `HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION` and
- * the `providers.fallbackPolicy.*` methods in
+ * reason `HOST_RPC_EDITING_REGISTRY_DEFINITION` exists. The
+ * `providers.fallbackPolicy.*` methods live in
  * `HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION`.
  *
  * Purely a compile-time seam: the definitions are intersected into one
@@ -13296,111 +9724,64 @@ const HOST_RPC_NOTIFICATION_METHODS = {
  * or negotiation changes.
  */
 const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
-  "providers.setSelection": {
+  "providers.list": {
     degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
+    10: {
+      latestMinor: 20,
       versions: {
-        0: {
-          contract: providersSetSelectionV10,
+        18: {
+          contract: providersListV1018,
           upgradeFromPreviousVersion: null,
+        },
+        19: {
+          contract: providersListV1019,
+          upgradeFromPreviousVersion: providersListUpgradeV1018ToV1019,
+        },
+        20: {
+          contract: providersListV1020,
+          upgradeFromPreviousVersion: providersListUpgradeV1019ToV1020,
         },
       },
       downgradePathsFromLatest: {},
     },
+  },
+  "providers.setSelection": {
+    degrade: { kind: "unsupported" },
     2: {
       latestMinor: 4,
       versions: {
-        0: {
-          contract: providersSetSelectionV20,
-          upgradeFromPreviousVersion: providersSetSelectionUpgradeV1ToV2,
-        },
-        1: {
-          contract: providersSetSelectionV21,
-          upgradeFromPreviousVersion: providersSetSelectionUpgradeV20ToV21,
-        },
-        2: {
-          contract: providersSetSelectionV22,
-          upgradeFromPreviousVersion: providersSetSelectionUpgradeV21ToV22,
-        },
-        3: {
-          contract: providersSetSelectionV23,
-          upgradeFromPreviousVersion: providersSetSelectionUpgradeV22ToV23,
-        },
         4: {
           contract: providersSetSelectionV24,
-          upgradeFromPreviousVersion: providersSetSelectionUpgradeV23ToV24,
+          upgradeFromPreviousVersion: null,
         },
       },
-      downgradePathsFromLatest: {
-        1: providersSetSelectionDowngradeV24ToV10,
-      },
+      downgradePathsFromLatest: {},
     },
   },
   "providers.addCustomPath": {
     degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
+    2: {
+      latestMinor: 2,
       versions: {
-        0: {
-          contract: providersAddCustomPathV10,
+        2: {
+          contract: providersAddCustomPathV22,
           upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: providersAddCustomPathV20,
-          upgradeFromPreviousVersion: providersAddCustomPathUpgradeV1ToV2,
-        },
-        1: {
-          contract: providersAddCustomPathV21,
-          upgradeFromPreviousVersion: providersAddCustomPathUpgradeV20ToV21,
-        },
-        2: {
-          contract: providersAddCustomPathV22,
-          upgradeFromPreviousVersion: providersAddCustomPathUpgradeV21ToV22,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersAddCustomPathDowngradeV22ToV10,
-      },
     },
   },
   "providers.removeCustomPath": {
     degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
+    2: {
+      latestMinor: 2,
       versions: {
-        0: {
-          contract: providersRemoveCustomPathV10,
+        2: {
+          contract: providersRemoveCustomPathV22,
           upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: providersRemoveCustomPathV20,
-          upgradeFromPreviousVersion: providersRemoveCustomPathUpgradeV1ToV2,
-        },
-        1: {
-          contract: providersRemoveCustomPathV21,
-          upgradeFromPreviousVersion: providersRemoveCustomPathUpgradeV20ToV21,
-        },
-        2: {
-          contract: providersRemoveCustomPathV22,
-          upgradeFromPreviousVersion: providersRemoveCustomPathUpgradeV21ToV22,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersRemoveCustomPathDowngradeV22ToV10,
-      },
     },
   },
   "providers.detectVersion": {
@@ -13408,13 +9789,9 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     1: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: providersDetectVersionV10,
-          upgradeFromPreviousVersion: null,
-        },
         1: {
           contract: providersDetectVersionV11,
-          upgradeFromPreviousVersion: providersDetectVersionUpgradeV10ToV11,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -13425,41 +9802,9 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     1: {
       latestMinor: 8,
       versions: {
-        0: {
-          contract: providersStartLoginV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: providersStartLoginV11,
-          upgradeFromPreviousVersion: providersStartLoginUpgradeV10ToV11,
-        },
-        2: {
-          contract: providersStartLoginV12,
-          upgradeFromPreviousVersion: providersStartLoginUpgradeV11ToV12,
-        },
-        3: {
-          contract: providersStartLoginV13,
-          upgradeFromPreviousVersion: providersStartLoginUpgradeV12ToV13,
-        },
-        4: {
-          contract: providersStartLoginV14,
-          upgradeFromPreviousVersion: providersStartLoginUpgradeV13ToV14,
-        },
-        5: {
-          contract: providersStartLoginV15,
-          upgradeFromPreviousVersion: providersStartLoginUpgradeV14ToV15,
-        },
-        6: {
-          contract: providersStartLoginV16,
-          upgradeFromPreviousVersion: providersStartLoginUpgradeV15ToV16,
-        },
-        7: {
-          contract: providersStartLoginV17,
-          upgradeFromPreviousVersion: providersStartLoginUpgradeV16ToV17,
-        },
         8: {
           contract: providersStartLoginV18,
-          upgradeFromPreviousVersion: providersStartLoginUpgradeV17ToV18,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -13467,56 +9812,15 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.awaitLogin": {
     degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
+    2: {
+      latestMinor: 7,
       versions: {
-        0: {
-          contract: providersAwaitLoginV10,
+        7: {
+          contract: providersAwaitLoginV27,
           upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 7,
-      versions: {
-        0: {
-          contract: providersAwaitLoginV20,
-          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV1ToV2,
-        },
-        1: {
-          contract: providersAwaitLoginV21,
-          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV20ToV21,
-        },
-        2: {
-          contract: providersAwaitLoginV22,
-          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV21ToV22,
-        },
-        3: {
-          contract: providersAwaitLoginV23,
-          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV22ToV23,
-        },
-        4: {
-          contract: providersAwaitLoginV24,
-          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV23ToV24,
-        },
-        5: {
-          contract: providersAwaitLoginV25,
-          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV24ToV25,
-        },
-        6: {
-          contract: providersAwaitLoginV26,
-          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV25ToV26,
-        },
-        7: {
-          contract: providersAwaitLoginV27,
-          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV26ToV27,
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersAwaitLoginDowngradeV27ToV10,
-      },
     },
   },
   "providers.cancelLogin": {
@@ -13640,40 +9944,9 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     1: {
       latestMinor: 6,
       versions: {
-        0: {
-          contract: providersNativeMutateV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: providersNativeMutateV11,
-          upgradeFromPreviousVersion: providersNativeMutateUpgradeV10ToV11,
-        },
-        2: {
-          contract: providersNativeMutateV12,
-          upgradeFromPreviousVersion: providersNativeMutateUpgradeV11ToV12,
-          responseGrowthProjectionGated: true,
-        },
-        3: {
-          contract: providersNativeMutateV13,
-          upgradeFromPreviousVersion: providersNativeMutateUpgradeV12ToV13,
-        },
-        // `environment_mismatch` is a code `@1.3` cannot carry: the host
-        // never answers it to a `@1.3` caller.
-        4: {
-          contract: providersNativeMutateV14,
-          upgradeFromPreviousVersion: providersNativeMutateUpgradeV13ToV14,
-          responseGrowthProjectionGated: true,
-        },
-        // The promote arm's seven codes are codes `@1.4` cannot carry: the
-        // host never answers them to a `@1.4` caller.
-        5: {
-          contract: providersNativeMutateV15,
-          upgradeFromPreviousVersion: providersNativeMutateUpgradeV14ToV15,
-          responseGrowthProjectionGated: true,
-        },
         6: {
           contract: providersNativeMutateV16,
-          upgradeFromPreviousVersion: providersNativeMutateUpgradeV15ToV16,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -13766,19 +10039,9 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     1: {
       latestMinor: 2,
       versions: {
-        0: {
-          contract: providersUsePackVersionV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: providersUsePackVersionV11,
-          upgradeFromPreviousVersion: providersUsePackVersionUpgradeV10ToV11,
-          // Host dispatch projects the new refusal for a 1.0 peer.
-          responseGrowthProjectionGated: true,
-        },
         2: {
           contract: providersUsePackVersionV12,
-          upgradeFromPreviousVersion: providersUsePackVersionUpgradeV11ToV12,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -13789,13 +10052,9 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     1: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: providersSetPackPolicyV10,
-          upgradeFromPreviousVersion: null,
-        },
         1: {
           contract: providersSetPackPolicyV11,
-          upgradeFromPreviousVersion: providersSetPackPolicyUpgradeV10ToV11,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -13874,13 +10133,9 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     1: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: providersEnsurePackV10,
-          upgradeFromPreviousVersion: null,
-        },
         1: {
           contract: providersEnsurePackV11,
-          upgradeFromPreviousVersion: providersEnsurePackUpgradeV10ToV11,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -14187,39 +10442,19 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.setEnabled": {
     degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersSetEnabledV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
     2: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: providersSetEnabledV20,
-          upgradeFromPreviousVersion: providersSetEnabledUpgradeV1ToV2,
-        },
-        1: {
-          contract: providersSetEnabledV21,
-          upgradeFromPreviousVersion: providersSetEnabledUpgradeV20ToV21,
-        },
         2: {
           contract: providersSetEnabledV22,
-          upgradeFromPreviousVersion: providersSetEnabledUpgradeV21ToV22,
+          upgradeFromPreviousVersion: null,
         },
         3: {
           contract: providersSetEnabledV23,
           upgradeFromPreviousVersion: providersSetEnabledUpgradeV22ToV23,
         },
       },
-      downgradePathsFromLatest: {
-        1: providersSetEnabledDowngradeV23ToV10,
-      },
+      downgradePathsFromLatest: {},
     },
   },
 } as const;
@@ -14798,35 +11033,15 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
   },
   "providers.fallbackPolicy.get": {
     degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: providersFallbackPolicyGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: providersFallbackPolicyGetV11,
-          upgradeFromPreviousVersion: providersFallbackPolicyGetUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
     2: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: providersFallbackPolicyGetV20,
-          upgradeFromPreviousVersion: providersFallbackPolicyGetUpgradeV11ToV20,
-        },
         1: {
           contract: providersFallbackPolicyGetV21,
-          upgradeFromPreviousVersion: providersFallbackPolicyGetUpgradeV20ToV21,
+          upgradeFromPreviousVersion: null,
         },
       },
-      downgradePathsFromLatest: {
-        1: providersFallbackPolicyGetDowngradeV21ToV11,
-      },
+      downgradePathsFromLatest: {},
     },
   },
   "providers.fallbackPolicy.set": {
@@ -15016,390 +11231,6 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
 } as const;
 
 /**
- * `providers.list` major 10, named. Its minors and nine bridges inline
- * push `HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION` over TS7056's
- * declaration-serialization ceiling; a named slot type is emitted by name,
- * as `HostRpcNotificationMethodMap` is. The literal below is checked against
- * it, so the slot keeps every exact contract and bridge.
- */
-type ProvidersListMajor10 = {
-  readonly latestMinor: 20;
-  readonly versions: {
-    readonly 0: {
-      readonly contract: typeof providersListV100;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV92ToV100;
-    };
-    readonly 1: {
-      readonly contract: typeof providersListV101;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV100ToV101;
-    };
-    readonly 2: {
-      readonly contract: typeof providersListV102;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV101ToV102;
-    };
-    readonly 3: {
-      readonly contract: typeof providersListV103;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV102ToV103;
-      /** See `VersionEntry.responseGrowthProjectionGated`. */
-      readonly responseGrowthProjectionGated: true;
-    };
-    readonly 4: {
-      readonly contract: typeof providersListV104;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV103ToV104;
-    };
-    readonly 5: {
-      readonly contract: typeof providersListV105;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV104ToV105;
-    };
-    readonly 6: {
-      readonly contract: typeof providersListV106;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV105ToV106;
-    };
-    readonly 7: {
-      readonly contract: typeof providersListV107;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV106ToV107;
-    };
-    readonly 8: {
-      readonly contract: typeof providersListV108;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV107ToV108;
-    };
-    readonly 9: {
-      readonly contract: typeof providersListV109;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV108ToV109;
-    };
-    readonly 10: {
-      readonly contract: typeof providersListV1010;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV109ToV1010;
-    };
-    readonly 11: {
-      readonly contract: typeof providersListV1011;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1010ToV1011;
-    };
-    readonly 12: {
-      readonly contract: typeof providersListV1012;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1011ToV1012;
-    };
-    readonly 13: {
-      readonly contract: typeof providersListV1013;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1012ToV1013;
-    };
-    readonly 14: {
-      readonly contract: typeof providersListV1014;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1013ToV1014;
-    };
-    readonly 15: {
-      readonly contract: typeof providersListV1015;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1014ToV1015;
-    };
-    readonly 16: {
-      readonly contract: typeof providersListV1016;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1015ToV1016;
-    };
-    readonly 17: {
-      readonly contract: typeof providersListV1017;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1016ToV1017;
-    };
-    readonly 18: {
-      readonly contract: typeof providersListV1018;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1017ToV1018;
-    };
-    readonly 19: {
-      readonly contract: typeof providersListV1019;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1018ToV1019;
-    };
-    readonly 20: {
-      readonly contract: typeof providersListV1020;
-      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1019ToV1020;
-    };
-  };
-  readonly downgradePathsFromLatest: {
-    readonly 1: typeof providersListDowngradeV10ToV1;
-    readonly 2: typeof providersListDowngradeV10ToV2;
-    readonly 3: typeof providersListDowngradeV10ToV3;
-    readonly 4: typeof providersListDowngradeV10ToV4;
-    readonly 5: typeof providersListDowngradeV10ToV5;
-    readonly 6: typeof providersListDowngradeV10ToV6;
-    readonly 7: typeof providersListDowngradeV10ToV7;
-    readonly 8: typeof providersListDowngradeV10ToV8;
-    readonly 9: typeof providersListDowngradeV10ToV9;
-  };
-};
-
-const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
-  latestMinor: 20,
-  versions: {
-    0: {
-      contract: providersListV100,
-      upgradeFromPreviousVersion: providersListUpgradeV92ToV100,
-    },
-    1: {
-      contract: providersListV101,
-      upgradeFromPreviousVersion: providersListUpgradeV100ToV101,
-    },
-    2: {
-      contract: providersListV102,
-      upgradeFromPreviousVersion: providersListUpgradeV101ToV102,
-      // A new key; no response value-growth projection gate is needed.
-    },
-    3: {
-      contract: providersListV103,
-      upgradeFromPreviousVersion: providersListUpgradeV102ToV103,
-      responseGrowthProjectionGated: true,
-    },
-    4: {
-      contract: providersListV104,
-      upgradeFromPreviousVersion: providersListUpgradeV103ToV104,
-      // A new optional key; no response value-growth gate is needed.
-    },
-    // `credentialsManagedInAccount`, `scope` and `onHostOnly` on the envelope.
-    // New KEYS, stripped for an older peer by the within-major re-parse, so
-    // no annotation.
-    5: {
-      contract: providersListV105,
-      upgradeFromPreviousVersion: providersListUpgradeV104ToV105,
-    },
-    // `managedLines` on the row and `line` on the selection: new KEYS again.
-    6: {
-      contract: providersListV106,
-      upgradeFromPreviousVersion: providersListUpgradeV105ToV106,
-    },
-    // `chatsFollow` on the row: a new KEY again.
-    7: {
-      contract: providersListV107,
-      upgradeFromPreviousVersion: providersListUpgradeV106ToV107,
-    },
-    // `nativeMemory` / `nativeMemorySupported` on the row: new KEYS again.
-    8: {
-      contract: providersListV108,
-      upgradeFromPreviousVersion: providersListUpgradeV107ToV108,
-    },
-    // Credential bindings, home facts and unreadable projections: new keys.
-    9: {
-      contract: providersListV109,
-      upgradeFromPreviousVersion: providersListUpgradeV108ToV109,
-    },
-    // `hiddenModelProviders` on the row: a new KEY again.
-    10: {
-      contract: providersListV1010,
-      upgradeFromPreviousVersion: providersListUpgradeV109ToV1010,
-    },
-    // Four keys on the profile row and `removedProfiles` on the envelope: new
-    // KEYS again.
-    11: {
-      contract: providersListV1011,
-      upgradeFromPreviousVersion: providersListUpgradeV1010ToV1011,
-    },
-    // `offersSignIns` on the envelope: a new KEY again.
-    12: {
-      contract: providersListV1012,
-      upgradeFromPreviousVersion: providersListUpgradeV1011ToV1012,
-    },
-    13: {
-      contract: providersListV1013,
-      upgradeFromPreviousVersion: providersListUpgradeV1012ToV1013,
-    },
-    14: {
-      contract: providersListV1014,
-      upgradeFromPreviousVersion: providersListUpgradeV1013ToV1014,
-    },
-    15: {
-      contract: providersListV1015,
-      upgradeFromPreviousVersion: providersListUpgradeV1014ToV1015,
-    },
-    16: {
-      contract: providersListV1016,
-      upgradeFromPreviousVersion: providersListUpgradeV1015ToV1016,
-    },
-    17: {
-      contract: providersListV1017,
-      upgradeFromPreviousVersion: providersListUpgradeV1016ToV1017,
-    },
-    18: {
-      contract: providersListV1018,
-      upgradeFromPreviousVersion: providersListUpgradeV1017ToV1018,
-    },
-    19: {
-      contract: providersListV1019,
-      upgradeFromPreviousVersion: providersListUpgradeV1018ToV1019,
-    },
-    20: {
-      contract: providersListV1020,
-      upgradeFromPreviousVersion: providersListUpgradeV1019ToV1020,
-    },
-  },
-  downgradePathsFromLatest: {
-    1: providersListDowngradeV10ToV1,
-    2: providersListDowngradeV10ToV2,
-    3: providersListDowngradeV10ToV3,
-    4: providersListDowngradeV10ToV4,
-    5: providersListDowngradeV10ToV5,
-    6: providersListDowngradeV10ToV6,
-    7: providersListDowngradeV10ToV7,
-    8: providersListDowngradeV10ToV8,
-    9: providersListDowngradeV10ToV9,
-  },
-};
-
-/**
- * `providers.list` on its own, for the same TS7056 reason: ten majors and
- * their bridges are more than any literal it shares can hold under the
- * ceiling.
- */
-const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
-  "providers.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersListV20,
-          upgradeFromPreviousVersion: providersListUpgradeV1ToV2,
-        },
-      },
-      downgradePathsFromLatest: { 1: providersListDowngradeV2ToV1 },
-    },
-    3: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersListV30,
-          upgradeFromPreviousVersion: providersListUpgradeV2ToV3,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersListDowngradeV3ToV1,
-        2: providersListDowngradeV3ToV2,
-      },
-    },
-    4: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersListV40,
-          upgradeFromPreviousVersion: providersListUpgradeV3ToV4,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersListDowngradeV4ToV1,
-        2: providersListDowngradeV4ToV2,
-        3: providersListDowngradeV4ToV3,
-      },
-    },
-    5: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersListV50,
-          upgradeFromPreviousVersion: providersListUpgradeV4ToV5,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersListDowngradeV5ToV1,
-        2: providersListDowngradeV5ToV2,
-        3: providersListDowngradeV5ToV3,
-        4: providersListDowngradeV5ToV4,
-      },
-    },
-    6: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersListV60,
-          upgradeFromPreviousVersion: providersListUpgradeV5ToV6,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersListDowngradeV6ToV1,
-        2: providersListDowngradeV6ToV2,
-        3: providersListDowngradeV6ToV3,
-        4: providersListDowngradeV6ToV4,
-        5: providersListDowngradeV6ToV5,
-      },
-    },
-    7: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersListV70,
-          upgradeFromPreviousVersion: providersListUpgradeV6ToV7,
-        },
-      },
-      // Every older major needs its own entry: `downgradePathsFromLatest` is
-      // keyed by TARGET major and the framework applies exactly one hop, so a
-      // missing key is not a slower path, it is an unbridgeable peer.
-      // `two-sided-release-invariant.test.ts` is what catches an omission.
-      downgradePathsFromLatest: {
-        1: providersListDowngradeV7ToV1,
-        2: providersListDowngradeV7ToV2,
-        3: providersListDowngradeV7ToV3,
-        4: providersListDowngradeV7ToV4,
-        5: providersListDowngradeV7ToV5,
-        6: providersListDowngradeV7ToV6,
-      },
-    },
-    8: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersListV80,
-          upgradeFromPreviousVersion: providersListUpgradeV70ToV80,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersListDowngradeV8ToV1,
-        2: providersListDowngradeV8ToV2,
-        3: providersListDowngradeV8ToV3,
-        4: providersListDowngradeV8ToV4,
-        5: providersListDowngradeV8ToV5,
-        6: providersListDowngradeV8ToV6,
-        7: providersListDowngradeV8ToV7,
-      },
-    },
-    9: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: providersListV90,
-          upgradeFromPreviousVersion: providersListUpgradeV80ToV90,
-        },
-        1: {
-          contract: providersListV91,
-          upgradeFromPreviousVersion: providersListUpgradeV90ToV91,
-        },
-        2: {
-          contract: providersListV92,
-          upgradeFromPreviousVersion: providersListUpgradeV91ToV92,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: providersListDowngradeV9ToV1,
-        2: providersListDowngradeV9ToV2,
-        3: providersListDowngradeV9ToV3,
-        4: providersListDowngradeV9ToV4,
-        5: providersListDowngradeV9ToV5,
-        6: providersListDowngradeV9ToV6,
-        7: providersListDowngradeV9ToV7,
-        8: providersListDowngradeV9ToV8,
-      },
-    },
-    // Major 10 carries the provider ids added since `1.5.0` shipped major 9,
-    // whose three minors are frozen at the twenty-one ids that release
-    // negotiated.
-    10: PROVIDERS_LIST_MAJOR_10,
-  },
-} as const;
-
-/**
  * A fourth cut for the TS7056 declaration-emit reason given on
  * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
  * ceiling again when the Kimi rate-limit arm opened a new major on the three
@@ -15409,99 +11240,15 @@ const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
 const HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION = {
   "host.getRateLimitUsage": {
     degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: hostGetRateLimitUsageV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: hostGetRateLimitUsageV11,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV10ToV11,
-        },
-        2: {
-          contract: hostGetRateLimitUsageV12,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: hostGetRateLimitUsageV20,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV12ToV20,
-        },
-        1: {
-          contract: hostGetRateLimitUsageV21,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV20ToV21,
-        },
-      },
-      downgradePathsFromLatest: { 1: hostGetRateLimitUsageDowngradeV2ToV1 },
-    },
-    3: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostGetRateLimitUsageV30,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV21ToV30,
-        },
-      },
-      downgradePathsFromLatest: {
-        2: hostGetRateLimitUsageDowngradeV3ToV2,
-        1: hostGetRateLimitUsageDowngradeV3ToV1,
-      },
-    },
-    4: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostGetRateLimitUsageV40,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV30ToV40,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: hostGetRateLimitUsageDowngradeV4ToV1,
-        2: hostGetRateLimitUsageDowngradeV4ToV2,
-        3: hostGetRateLimitUsageDowngradeV4ToV3,
-      },
-    },
-    5: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostGetRateLimitUsageV50,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV40ToV50,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: hostGetRateLimitUsageDowngradeV5ToV1,
-        2: hostGetRateLimitUsageDowngradeV5ToV2,
-        3: hostGetRateLimitUsageDowngradeV5ToV3,
-        4: hostGetRateLimitUsageDowngradeV5ToV4,
-      },
-    },
     6: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: hostGetRateLimitUsageV60,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV50ToV60,
-        },
         1: {
           contract: hostGetRateLimitUsageV61,
-          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV60ToV61,
+          upgradeFromPreviousVersion: null,
         },
       },
-      downgradePathsFromLatest: {
-        1: hostGetRateLimitUsageDowngradeV6ToV1,
-        2: hostGetRateLimitUsageDowngradeV6ToV2,
-        3: hostGetRateLimitUsageDowngradeV6ToV3,
-        4: hostGetRateLimitUsageDowngradeV6ToV4,
-        5: hostGetRateLimitUsageDowngradeV6ToV5,
-      },
+      downgradePathsFromLatest: {},
     },
   },
   "providers.refreshProfileStatus": {
@@ -15865,7 +11612,6 @@ type DuplicateHostRpcMethodNames =
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_NOTIFICATION_METHODS
       | keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION
     >
   | Extract<
       keyof HostRpcEnvironmentRedesignMethods,
@@ -15876,20 +11622,9 @@ type DuplicateHostRpcMethodNames =
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_NOTIFICATION_METHODS
       | keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION
     >
   | Extract<
       keyof HostRpcEnvironmentMethods,
-      | keyof HostRpcBaseMethods
-      | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_NOTIFICATION_METHODS
-      | keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
       | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
@@ -15970,7 +11705,6 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
   typeof HOST_RPC_EDITING_REGISTRY_DEFINITION &
   typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION &
   typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION &
-  typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION &
   typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION &
   HostRpcNotificationMethodMap &
   Record<AssertNever<DuplicateHostRpcMethodNames>, never>;
@@ -15985,7 +11719,6 @@ const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_EDITING_REGISTRY_DEFINITION,
   ...HOST_RPC_DRAFTS_REGISTRY_DEFINITION,
   ...HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION,
-  ...HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
   ...HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
   ...HOST_RPC_NOTIFICATION_METHODS,
 };

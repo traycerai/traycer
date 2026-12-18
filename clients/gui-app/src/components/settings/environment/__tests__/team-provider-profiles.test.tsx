@@ -277,12 +277,12 @@ describe("EnvironmentProviderSource profiles", () => {
     ).toHaveLength(2);
   });
 
-  it("keeps the negotiated 10.11 computer provider path separate from team profile reads", async () => {
+  it("keeps the computer provider path separate from team profile reads", async () => {
     teamProfileRecordHttpBoundary.list = {
       status: 200,
       body: { enabled: false },
     };
-    negotiateMethods({ "providers.list": { major: 10, minor: 11 } });
+    negotiateMethods({ "providers.list": { major: 10, minor: 18 } });
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       {
@@ -308,7 +308,7 @@ describe("EnvironmentProviderSource profiles", () => {
           native: null,
         }),
       },
-      { "providers.list": { major: 10, minor: 11 } },
+      { "providers.list": { major: 10, minor: 18 } },
     );
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 

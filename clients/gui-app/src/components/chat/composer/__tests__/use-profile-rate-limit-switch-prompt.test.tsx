@@ -54,9 +54,9 @@ import {
 
 const FABLE = model("claude-fable-5[1m]", "Fable");
 
-function clientForUsageVersion(minor: number) {
+function clientForUsageVersion() {
   recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
-    "host.getRateLimitUsage": { major: 6, minor },
+    "host.getRateLimitUsage": { major: 6, minor: 1 },
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -204,10 +204,7 @@ describe("useProfileRateLimitSwitchPrompt", () => {
     expect(result.current.kind).toBe("hidden");
   });
 
-  it.each([
-    ["hides the cached Antigravity hard limit of a 6.0 host", 0, "hidden"],
-    ["warns about an Antigravity hard limit from a 6.1 host", 1, "visible"],
-  ] as const)("%s", (_name, minor, kind) => {
+  it("warns about an Antigravity hard limit from a 6.1 host", () => {
     const current = profile({
       profileId: "current",
       kind: "managed",
@@ -231,10 +228,10 @@ describe("useProfileRateLimitSwitchPrompt", () => {
     const { result } = currentPromptForHarness(
       "current",
       "antigravity",
-      clientForUsageVersion(minor),
+      clientForUsageVersion(),
     );
 
-    expect(result.current.kind).toBe(kind);
+    expect(result.current.kind).toBe("visible");
   });
 
   it("projects a visible near-limit warning with ordered destinations and the first KNOWN-healthy primary", () => {

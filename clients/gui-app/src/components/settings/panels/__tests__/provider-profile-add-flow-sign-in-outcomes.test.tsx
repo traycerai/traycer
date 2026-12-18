@@ -103,36 +103,7 @@ describe("Add a profile around one sign-in", () => {
     expect(within(signIn).getByText(SIGN_IN_TEXT)).toBeTruthy();
   });
 
-  it("keeps today's Add dialog on a computer negotiating providers.list 10.11", async () => {
-    const harness = renderAddFlow({
-      ...ADD_FLOW_DEFAULTS,
-      offers: "10.11",
-      profilesBefore: [],
-      profilesAfter: [],
-      outcome: null,
-    });
-    expect(
-      await screen.findByRole("heading", {
-        name: "Add new Claude Code profile",
-      }),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "Add a profile" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    await waitFor(() => {
-      expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
-    });
-    const start = harness.calls.find(
-      (call) => call.method === "providers.startLogin",
-    );
-    expect(start?.params).toMatchObject({
-      profileId: null,
-      createProfile: { label: "New profile" },
-    });
-    expect(start?.params).toHaveProperty("target", null);
-  });
-
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "does not submit a pasted code again when Enter follows with offersSignIns %s",
     async (offers) => {
       const harness = renderAddFlow({
@@ -180,36 +151,26 @@ describe("Add a profile around one sign-in", () => {
 
   it.each([
     {
-      label: "CLI on a new host",
-      startMinor: 7,
+      label: "CLI",
       acceptsCode: true,
       codePaste: false,
       visible: true,
     },
     {
-      label: "server on a new host",
-      startMinor: 7,
+      label: "server",
       acceptsCode: false,
       codePaste: true,
       visible: false,
     },
     {
-      label: "unknown attempt on a new host",
-      startMinor: 7,
+      label: "unknown attempt",
       acceptsCode: null,
       codePaste: true,
       visible: false,
     },
-    {
-      label: "older host",
-      startMinor: 5,
-      acceptsCode: null,
-      codePaste: true,
-      visible: true,
-    },
   ] as const)(
     "uses the attempted route for $label",
-    async ({ startMinor, acceptsCode, codePaste, visible }) => {
+    async ({ acceptsCode, codePaste, visible }) => {
       renderAddFlow({
         ...ADD_FLOW_DEFAULTS,
         harness: "antigravity",
@@ -218,7 +179,6 @@ describe("Add a profile around one sign-in", () => {
         profilesAfter: [],
         outcome: null,
         codePaste,
-        startMinor,
         acceptsCode,
         holdAwait: true,
       });
@@ -247,6 +207,7 @@ describe("Add a profile around one sign-in", () => {
         profilesAfter: [],
         outcome: null,
         codePaste: true,
+        acceptsCode: true,
         holdAwait: true,
       });
       await pressAccount();
@@ -263,7 +224,7 @@ describe("Add a profile around one sign-in", () => {
     },
   );
 
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "copies the active sign-in link from the real Add dialog with offersSignIns %s",
     async (offers) => {
       const clipboardDescriptor = Object.getOwnPropertyDescriptor(
@@ -306,7 +267,7 @@ describe("Add a profile around one sign-in", () => {
     },
   );
 
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "opens the active sign-in link from the real Add dialog with offersSignIns %s",
     async (offers) => {
       const harness = renderAddFlow({
@@ -342,7 +303,7 @@ describe("Add a profile around one sign-in", () => {
     },
   );
 
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "cancels an in-progress sign-in through providers.cancelLogin with offersSignIns %s",
     async (offers) => {
       const harness = renderAddFlow({

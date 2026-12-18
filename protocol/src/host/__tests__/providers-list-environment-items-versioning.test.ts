@@ -1,15 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { hostRpcRegistry } from "@traycer/protocol/host/registry";
-import {
-  providersListResponseSchema,
-  providersListResponseSchemaV1014Preimage,
-} from "@traycer/protocol/host/provider-schemas";
+import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 
 /**
- * `providers.list@10.15`: the envelope's `environmentItems`, the item each
- * account's and MCP server's acts edit. A new KEY: a 10.14 peer's frozen parse
- * strips it, and a 10.14 computer's answer arrives without it, which the app
- * reads as every such act staying that computer's own.
+ * `providers.list` carries the envelope's `environmentItems`, identifying the
+ * environment item each account and MCP server edits.
  */
 
 const ENVIRONMENT_ITEMS = {
@@ -32,30 +26,18 @@ const ENVIRONMENT_ITEMS = {
   ],
 };
 
-describe("providers.list@10.15 environment items", () => {
-  it("keeps a full list's items", () => {
+describe("providers.list environment items", () => {
+  it("keeps a full list's items and leaves them absent when omitted", () => {
     const parsed = providersListResponseSchema.parse({
       providers: [],
       environmentItems: ENVIRONMENT_ITEMS,
     });
     expect(parsed.environmentItems).toEqual(ENVIRONMENT_ITEMS);
-  });
-
-  it("strips the items from a frozen 10.14 parse", () => {
-    const parsed = providersListResponseSchemaV1014Preimage.parse({
-      providers: [],
-      environmentItems: ENVIRONMENT_ITEMS,
-    });
-    expect(Object.hasOwn(parsed, "environmentItems")).toBe(false);
-  });
-
-  it("upgrades a 10.14 answer without items", () => {
-    const bridge =
-      hostRpcRegistry["providers.list"][10].versions[15]
-        .upgradeFromPreviousVersion;
-    const upgraded = bridge.upgradeResponse(
-      providersListResponseSchemaV1014Preimage.parse({ providers: [] }),
-    );
-    expect(Object.hasOwn(upgraded, "environmentItems")).toBe(false);
+    expect(
+      Object.hasOwn(
+        providersListResponseSchema.parse({ providers: [] }),
+        "environmentItems",
+      ),
+    ).toBe(false);
   });
 });

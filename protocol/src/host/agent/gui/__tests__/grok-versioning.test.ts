@@ -92,44 +92,10 @@ import {
   PROVIDER_AUTH_STATUS_SCHEMA_V10,
   providerCliStateSchemaV10,
   providersListResponseSchema,
-  providersListResponseSchemaV10,
-  providersListResponseSchemaV20,
-  providersListResponseSchemaV30,
-  providersListResponseSchemaV40,
-  providersListResponseSchemaV50,
-  providersListResponseSchemaV60,
-  providersListResponseSchemaV70,
-  providersListResponseSchemaV80,
-  providersListResponseSchemaV92,
   providersSetApiKeyResponseSchemaV10,
 } from "@traycer/protocol/host/provider-schemas";
-// Construction is structural-only. The full schema-compatibility pass over
-// the lines this file exercises is the explicit `validateVersionedRpcRegistry`
-// below, which holds the v2.0–v9.0 lines and their upgrade/downgrade bridges.
 import {
   hostRpcRegistry,
-  providersAwaitLoginDowngradeV22ToV10,
-  providersListDowngradeV2ToV1,
-  providersListDowngradeV4ToV1,
-  providersListDowngradeV4ToV2,
-  providersListDowngradeV4ToV3,
-  providersListDowngradeV5ToV1,
-  providersListDowngradeV5ToV2,
-  providersListDowngradeV5ToV3,
-  providersListDowngradeV5ToV4,
-  providersListDowngradeV6ToV1,
-  providersListDowngradeV6ToV2,
-  providersListDowngradeV6ToV3,
-  providersListDowngradeV6ToV4,
-  providersListDowngradeV6ToV5,
-  providersListDowngradeV9ToV1,
-  providersListDowngradeV9ToV2,
-  providersListDowngradeV9ToV3,
-  providersListDowngradeV9ToV4,
-  providersListDowngradeV9ToV5,
-  providersListDowngradeV9ToV6,
-  providersListDowngradeV9ToV7,
-  providersListDowngradeV9ToV8,
   providersSetApiKeyDowngradeV21ToV10,
 } from "@traycer/protocol/host/registry";
 
@@ -258,33 +224,7 @@ describe("post-v1.0 GUI harness non-breaking v2→v1 downgrade bridges", () => {
     ).not.toThrow();
   });
 
-  it("drops post-v1.0 providers from providers.list for v1.0 callers", () => {
-    const v2Response = providersListResponseSchemaV20.parse({
-      providers: [
-        providerState("cursor", "unknown"),
-        providerState("grok", "unknown"),
-        providerState("qwen", "unknown"),
-        providerState("kiro", "unknown"),
-        providerState("kimi", "unknown"),
-        providerState("droid", "unknown"),
-        providerState("copilot", "unknown"),
-        providerState("kilocode", "unknown"),
-      ],
-    });
-
-    const result = providersListDowngradeV2ToV1.downgradeResponse(v2Response);
-
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(
-      result.value.providers.map((provider) => provider.providerId),
-    ).toEqual(["cursor"]);
-    expect(() =>
-      providersListResponseSchemaV10.parse(result.value),
-    ).not.toThrow();
-  });
-
-  it("widens provider auth in v2 and downgrades new statuses for v1.0 callers", () => {
+  it("widens provider auth beyond v1.0", () => {
     expect(PROVIDER_AUTH_STATUS_SCHEMA.safeParse("configured").success).toBe(
       true,
     );
@@ -297,27 +237,6 @@ describe("post-v1.0 GUI harness non-breaking v2→v1 downgrade bridges", () => {
     expect(
       PROVIDER_AUTH_STATUS_SCHEMA_V10.safeParse("unavailable").success,
     ).toBe(false);
-
-    const v2Response = providersListResponseSchemaV20.parse({
-      providers: [
-        providerState("cursor", "configured"),
-        providerState("grok", "unavailable"),
-      ],
-    });
-
-    expect(providersListResponseSchemaV10.safeParse(v2Response).success).toBe(
-      false,
-    );
-    const result = providersListDowngradeV2ToV1.downgradeResponse(v2Response);
-
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.providers).toHaveLength(1);
-    expect(result.value.providers[0]?.providerId).toBe("cursor");
-    expect(result.value.providers[0]?.auth.status).toBe("unknown");
-    expect(() =>
-      providersListResponseSchemaV10.parse(result.value),
-    ).not.toThrow();
   });
 
   it("downgrades provider-state mutation responses for v1.0 callers", () => {
@@ -334,25 +253,6 @@ describe("post-v1.0 GUI harness non-breaking v2→v1 downgrade bridges", () => {
     expect(() =>
       providersSetApiKeyResponseSchemaV10.parse(setApiKey.value),
     ).not.toThrow();
-
-    const awaitLogin = providersAwaitLoginDowngradeV22ToV10.downgradeResponse({
-      state,
-      existingProfileId: null,
-      codeRejected: false,
-      refusal: null,
-    });
-    expect(awaitLogin.ok).toBe(true);
-    if (!awaitLogin.ok) return;
-    expect(awaitLogin.value.state?.auth.status).toBe("unknown");
-
-    expect(
-      providersAwaitLoginDowngradeV22ToV10.downgradeResponse({
-        state: null,
-        existingProfileId: null,
-        codeRejected: false,
-        refusal: null,
-      }),
-    ).toEqual({ ok: true, value: { state: null } });
   });
 
   it("rejects post-v1.0 provider mutation requests during v2→v1 downgrade", () => {
@@ -493,48 +393,9 @@ describe("post-v2.0 Amp non-breaking v3→v2 / v3→v1 downgrade bridges", () =>
     ]);
     expect(() => listAgentsResponseSchemaV10.parse(toV1.value)).not.toThrow();
   });
-
-  it("drops the Amp provider from providers.list for v3.0, v2.0, and v1.0 callers", () => {
-    const liveResponse = providersListResponseSchemaV92.parse({
-      providers: [
-        providerState("cursor", "unknown"),
-        providerState("amp", "unknown"),
-      ],
-    });
-
-    const toV3 = providersListDowngradeV9ToV3.downgradeResponse(liveResponse);
-    expect(toV3.ok).toBe(true);
-    if (!toV3.ok) return;
-    expect(toV3.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor", "amp"],
-    );
-    expect(() =>
-      providersListResponseSchemaV30.parse(toV3.value),
-    ).not.toThrow();
-
-    const toV2 = providersListDowngradeV9ToV2.downgradeResponse(liveResponse);
-    expect(toV2.ok).toBe(true);
-    if (!toV2.ok) return;
-    expect(toV2.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor"],
-    );
-    expect(() =>
-      providersListResponseSchemaV20.parse(toV2.value),
-    ).not.toThrow();
-
-    const toV1 = providersListDowngradeV9ToV1.downgradeResponse(liveResponse);
-    expect(toV1.ok).toBe(true);
-    if (!toV1.ok) return;
-    expect(toV1.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor"],
-    );
-    expect(() =>
-      providersListResponseSchemaV10.parse(toV1.value),
-    ).not.toThrow();
-  });
 });
 
-describe("post-v3.0 Devin/Pi downgrade bridges (agent.gui.listHarnesses/agent.list v4, providers.list v4.0)", () => {
+describe("post-v3.0 Devin/Pi downgrade bridges (agent.gui.listHarnesses/agent.list v4)", () => {
   it("drops Devin/Pi from agent.gui.listHarnesses for v3.0, v2.0, and v1.0 callers", () => {
     const v4Response = listGuiHarnessesResponseSchemaV40.parse({
       harnesses: [
@@ -624,47 +485,6 @@ describe("post-v3.0 Devin/Pi downgrade bridges (agent.gui.listHarnesses/agent.li
       "a-null",
     ]);
     expect(() => listAgentsResponseSchemaV10.parse(toV1.value)).not.toThrow();
-  });
-
-  it("drops Devin/Pi from providers.list for v3.0, v2.0, and v1.0 callers", () => {
-    const v4Response = providersListResponseSchemaV40.parse({
-      providers: [
-        providerState("cursor", "unknown"),
-        providerState("amp", "unknown"),
-        providerState("devin", "unknown"),
-        providerState("pi", "unknown"),
-      ],
-    });
-
-    const toV3 = providersListDowngradeV4ToV3.downgradeResponse(v4Response);
-    expect(toV3.ok).toBe(true);
-    if (!toV3.ok) return;
-    expect(toV3.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor", "amp"],
-    );
-    expect(() =>
-      providersListResponseSchemaV30.parse(toV3.value),
-    ).not.toThrow();
-
-    const toV2 = providersListDowngradeV4ToV2.downgradeResponse(v4Response);
-    expect(toV2.ok).toBe(true);
-    if (!toV2.ok) return;
-    expect(toV2.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor"],
-    );
-    expect(() =>
-      providersListResponseSchemaV20.parse(toV2.value),
-    ).not.toThrow();
-
-    const toV1 = providersListDowngradeV4ToV1.downgradeResponse(v4Response);
-    expect(toV1.ok).toBe(true);
-    if (!toV1.ok) return;
-    expect(toV1.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor"],
-    );
-    expect(() =>
-      providersListResponseSchemaV10.parse(toV1.value),
-    ).not.toThrow();
   });
 });
 
@@ -975,122 +795,6 @@ describe("post-v6.0 Hugging Face/Reasonix/Antigravity non-breaking downgrade bri
       true,
     );
     expect(() => listAgentsResponseSchemaV10.parse(toV1.value)).not.toThrow();
-  });
-
-  it("drops Hugging Face/Reasonix/Antigravity from providers.list for every released caller down to v1.0", () => {
-    // `cli-v1.1.9` shipped v6.0 and `cli-v1.2.0` shipped v7.0, so none of
-    // `huggingface`, `reasonix`, or `antigravity` could join the line below
-    // it. `cli-v1.3.0` then shipped v8.0 carrying `huggingface` and
-    // `reasonix` - but from a branch cut before Antigravity landed, so v8.0
-    // is now frozen too. Driven from v9.0, the newest (still unreleased)
-    // line, which is the only one that carries all three.
-    const v9Response = providersListResponseSchemaV92.parse({
-      providers: [
-        providerState("cursor", "unknown"),
-        providerState("amp", "unknown"),
-        providerState("devin", "unknown"),
-        providerState("pi", "unknown"),
-        providerState("hermes", "unknown"),
-        providerState("omp", "unknown"),
-        providerState("huggingface", "unknown"),
-        providerState("reasonix", "unknown"),
-        providerState("antigravity", "unknown"),
-      ],
-    });
-
-    // The new adjacent hop: v8.0 shipped with both Hugging Face and Reasonix,
-    // so both survive; only Antigravity, which predates v8.0, goes.
-    const toV8 = providersListDowngradeV9ToV8.downgradeResponse(v9Response);
-    expect(toV8.ok).toBe(true);
-    if (!toV8.ok) return;
-    expect(toV8.value.providers.map((provider) => provider.providerId)).toEqual(
-      [
-        "cursor",
-        "amp",
-        "devin",
-        "pi",
-        "hermes",
-        "omp",
-        "huggingface",
-        "reasonix",
-      ],
-    );
-    expect(() =>
-      providersListResponseSchemaV80.parse(toV8.value),
-    ).not.toThrow();
-
-    // Major 7 keeps Hugging Face and loses Reasonix and Antigravity alike;
-    // the bridge lands on 7.0, major 7's only (and therefore latest)
-    // installed minor.
-    const toV7 = providersListDowngradeV9ToV7.downgradeResponse(v9Response);
-    expect(toV7.ok).toBe(true);
-    if (!toV7.ok) return;
-    expect(toV7.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor", "amp", "devin", "pi", "hermes", "omp", "huggingface"],
-    );
-    expect(() =>
-      providersListResponseSchemaV70.parse(toV7.value),
-    ).not.toThrow();
-
-    const toV6 = providersListDowngradeV9ToV6.downgradeResponse(v9Response);
-    expect(toV6.ok).toBe(true);
-    if (!toV6.ok) return;
-    expect(toV6.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor", "amp", "devin", "pi", "hermes", "omp"],
-    );
-    expect(() =>
-      providersListResponseSchemaV60.parse(toV6.value),
-    ).not.toThrow();
-
-    const toV5 = providersListDowngradeV9ToV5.downgradeResponse(v9Response);
-    expect(toV5.ok).toBe(true);
-    if (!toV5.ok) return;
-    expect(toV5.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor", "amp", "devin", "pi", "hermes"],
-    );
-    expect(() =>
-      providersListResponseSchemaV50.parse(toV5.value),
-    ).not.toThrow();
-
-    const toV4 = providersListDowngradeV9ToV4.downgradeResponse(v9Response);
-    expect(toV4.ok).toBe(true);
-    if (!toV4.ok) return;
-    expect(toV4.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor", "amp", "devin", "pi"],
-    );
-    expect(() =>
-      providersListResponseSchemaV40.parse(toV4.value),
-    ).not.toThrow();
-
-    const toV3 = providersListDowngradeV9ToV3.downgradeResponse(v9Response);
-    expect(toV3.ok).toBe(true);
-    if (!toV3.ok) return;
-    expect(toV3.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor", "amp"],
-    );
-    expect(() =>
-      providersListResponseSchemaV30.parse(toV3.value),
-    ).not.toThrow();
-
-    const toV2 = providersListDowngradeV9ToV2.downgradeResponse(v9Response);
-    expect(toV2.ok).toBe(true);
-    if (!toV2.ok) return;
-    expect(toV2.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor"],
-    );
-    expect(() =>
-      providersListResponseSchemaV20.parse(toV2.value),
-    ).not.toThrow();
-
-    const toV1 = providersListDowngradeV9ToV1.downgradeResponse(v9Response);
-    expect(toV1.ok).toBe(true);
-    if (!toV1.ok) return;
-    expect(toV1.value.providers.map((provider) => provider.providerId)).toEqual(
-      ["cursor"],
-    );
-    expect(() =>
-      providersListResponseSchemaV10.parse(toV1.value),
-    ).not.toThrow();
   });
 });
 

@@ -16,7 +16,7 @@ import type {
 } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   ProviderCliState,
-  ProvidersNativeMutateResponseV14,
+  ProvidersNativeMutateResponseV15,
 } from "@traycer/protocol/host/provider-schemas";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import { GLOBAL_ONLY_NATIVE_SCOPE } from "@/components/settings/panels/__tests__/provider-native-scope-test-mocks";
@@ -25,11 +25,9 @@ import { useProvidersSkillsList } from "@/hooks/providers/use-providers-skills-l
 import { useProvidersSkillsMutate } from "@/hooks/providers/use-providers-skills-mutate-mutation";
 import {
   mountTeamPage,
-  mountTeamPageNegotiating,
   poolSource,
   requireTeamHostClient,
   resetTeamPageHarness,
-  type TeamPageHarness,
 } from "./team-configuration-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -97,7 +95,7 @@ const EDIT: ProvidersSkillsMutateAction = {
 const MISMATCH_COPY = "This host no longer runs this team. Pick another host.";
 
 function nativeHandlers(
-  mutate: (params: unknown) => ProvidersNativeMutateResponseV14,
+  mutate: (params: unknown) => ProvidersNativeMutateResponseV15,
   counts: { list: number; hostList: number },
 ) {
   return {
@@ -116,7 +114,7 @@ function nativeHandlers(
   };
 }
 
-function mismatch(detail: string): ProvidersNativeMutateResponseV14 {
+function mismatch(detail: string): ProvidersNativeMutateResponseV15 {
   return {
     result: {
       ok: false,
@@ -126,14 +124,8 @@ function mismatch(detail: string): ProvidersNativeMutateResponseV14 {
   };
 }
 
-function removed(): ProvidersNativeMutateResponseV14 {
+function removed(): ProvidersNativeMutateResponseV15 {
   return { result: { ok: true, kind: "skills", skills: [] } };
-}
-
-function floorOfMutate(harness: TeamPageHarness): unknown {
-  return harness.messenger.calls.find(
-    (call) => call.method === "providers.nativeMutate",
-  )?.requiredHostMethodVersion;
 }
 
 describe("useProvidersSkillsMutate on a team", () => {
@@ -141,7 +133,7 @@ describe("useProvidersSkillsMutate on a team", () => {
     ["remove", REMOVE],
     ["edit", EDIT],
   ] as const)(
-    "sends %s with the team's expected environment behind the nativeMutate 1.4 floor",
+    "sends %s with the team's expected environment",
     async (_name, mutation) => {
       const counts = { list: 0, hostList: 0 };
       const harness = mountTeamPage(
@@ -168,14 +160,10 @@ describe("useProvidersSkillsMutate on a team", () => {
         expectedEnvironmentId: "env-a",
         mutation: { kind: "skills", mutation },
       });
-      expect(floorOfMutate(harness)).toEqual({
-        method: "providers.nativeMutate",
-        version: { major: 1, minor: 4 },
-      });
     },
   );
 
-  it("sends the host path with a null expected environment and no floor", async () => {
+  it("sends the host path with a null expected environment", async () => {
     const counts = { list: 0, hostList: 0 };
     const harness = mountTeamPage(
       { kind: "host" },
@@ -198,7 +186,6 @@ describe("useProvidersSkillsMutate on a team", () => {
     expect(harness.paramsOf("providers.nativeMutate")[0]).toMatchObject({
       expectedEnvironmentId: null,
     });
-    expect(floorOfMutate(harness)).toBeNull();
   });
 
   it("answers environment_mismatch with the pick-another-host copy over the server's detail, rereads the host list, and does not reread the host's native skills", async () => {
@@ -331,13 +318,9 @@ describe("ProviderSkillsTab on a team", () => {
       expectedEnvironmentId: "env-a",
       mutation: { kind: "skills", mutation: REMOVE },
     });
-    expect(floorOfMutate(harness)).toEqual({
-      method: "providers.nativeMutate",
-      version: { major: 1, minor: 4 },
-    });
   });
 
-  it("keeps the host source on a null expected environment with no floor", async () => {
+  it("keeps the host source on a null expected environment", async () => {
     const counts = { list: 0, hostList: 0 };
     const harness = mountTeamPage(
       { kind: "host" },
@@ -356,7 +339,6 @@ describe("ProviderSkillsTab on a team", () => {
     expect(harness.paramsOf("providers.nativeMutate")[0]).toMatchObject({
       expectedEnvironmentId: null,
     });
-    expect(floorOfMutate(harness)).toBeNull();
   });
 
   it("gives a viewer the skill with no edit or remove verbs", async () => {
@@ -394,25 +376,5 @@ describe("ProviderSkillsTab on a team", () => {
 
     expect(await screen.findByText(MISMATCH_COPY)).toBeTruthy();
     expect(screen.queryByText(/server says/)).toBeNull();
-  });
-
-  it("shows the update remedy, and sends nothing, when the host negotiated below the nativeMutate floor", async () => {
-    const counts = { list: 0, hostList: 0 };
-    const harness = mountTeamPageNegotiating(
-      poolSource("editor"),
-      nativeHandlers(removed, counts),
-      { "providers.nativeMutate": { major: 1, minor: 3 } },
-    );
-    render(<ProviderSkillsTab state={skillsState()} />, {
-      wrapper: harness.Wrapper,
-    });
-
-    await openSkill();
-    await confirmRemove();
-
-    expect(
-      await screen.findByText("Changing skills needs an updated host."),
-    ).toBeTruthy();
-    expect(harness.paramsOf("providers.nativeMutate")).toHaveLength(0);
   });
 });

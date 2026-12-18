@@ -1,5 +1,4 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { renderHook } from "@testing-library/react";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { ReactNode } from "react";
@@ -120,7 +119,7 @@ describe("useProviderRateLimitFetchScope", () => {
     );
   });
 
-  it("requires the supported host method version for Antigravity usage", async () => {
+  it("threads no per-call host method version pin for Antigravity usage", async () => {
     const { result } = renderHook(() => useProviderRateLimitFetchScope(), {
       wrapper: wrapperFor(new QueryClient()),
     });
@@ -148,7 +147,7 @@ describe("useProviderRateLimitFetchScope", () => {
         responseTimeoutMs: 90_000,
         idempotencyKey: null,
         signal: undefined,
-        requiredHostMethodVersion: ANTIGRAVITY_USAGE_REQUIREMENT,
+        requiredHostMethodVersion: null,
       },
     );
   });

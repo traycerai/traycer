@@ -161,8 +161,14 @@ function renderDestinationDialog(input: {
   readonly target: ProviderLoginTarget;
   readonly refusal: ProviderLoginTargetRefusal | null;
   readonly awaitAnswer: AwaitAnswer;
-  readonly startVersion: { readonly major: number; readonly minor: number };
-  readonly awaitVersion: { readonly major: number; readonly minor: number };
+  readonly startVersion: {
+    readonly major: number;
+    readonly minor: number;
+  } | null;
+  readonly awaitVersion: {
+    readonly major: number;
+    readonly minor: number;
+  } | null;
 }): DestinationHarness {
   const providerState = provider("claude-code", [providerProfile()]);
   let listReads = 0;
@@ -179,8 +185,12 @@ function renderDestinationDialog(input: {
     },
   });
   recordNegotiatedHostManifest(HOST_ID, {
-    "providers.startLogin": input.startVersion,
-    "providers.awaitLogin": input.awaitVersion,
+    ...(input.startVersion === null
+      ? {}
+      : { "providers.startLogin": input.startVersion }),
+    ...(input.awaitVersion === null
+      ? {}
+      : { "providers.awaitLogin": input.awaitVersion }),
     "providers.cancelLogin": { major: 1, minor: 2 },
   });
   const queryClient = new QueryClient({
@@ -244,8 +254,8 @@ describe("targeted sign-in in the Add dialog", () => {
       target: TARGET,
       refusal: null,
       awaitAnswer: loginAwaitAnswer(outcome),
-      startVersion: { major: 1, minor: 5 },
-      awaitVersion: { major: 2, minor: 4 },
+      startVersion: { major: 1, minor: 8 },
+      awaitVersion: { major: 2, minor: 7 },
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
@@ -268,18 +278,10 @@ describe("targeted sign-in in the Add dialog", () => {
     );
     expect(starts).toHaveLength(1);
     expect(starts[0]?.params).toMatchObject({ target: TARGET });
-    expect(starts[0]?.requiredHostMethodVersion).toEqual({
-      method: "providers.startLogin",
-      version: { major: 1, minor: 5 },
-    });
     const awaits = harness.messenger.calls.filter(
       (call) => call.method === "providers.awaitLogin",
     );
     expect(awaits).toHaveLength(1);
-    expect(awaits[0]?.requiredHostMethodVersion).toEqual({
-      method: "providers.awaitLogin",
-      version: { major: 2, minor: 4 },
-    });
     expect(awaits[0]?.params).toMatchObject({
       providerId: "claude-code",
       profileId: "leave-admission",
@@ -301,8 +303,8 @@ describe("targeted sign-in in the Add dialog", () => {
       target: TARGET,
       refusal: "invalid-leave-profile",
       awaitAnswer: loginAwaitAnswer(null),
-      startVersion: { major: 1, minor: 5 },
-      awaitVersion: { major: 2, minor: 4 },
+      startVersion: { major: 1, minor: 8 },
+      awaitVersion: { major: 2, minor: 7 },
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
@@ -328,13 +330,13 @@ describe("targeted sign-in in the Add dialog", () => {
     ).toEqual([]);
   });
 
-  it("returns unsupported-computer when the start floor is not negotiated and sends no start", async () => {
+  it("returns unsupported-computer when providers.startLogin is absent and sends no start", async () => {
     const harness = renderDestinationDialog({
       target: TARGET,
       refusal: null,
       awaitAnswer: loginAwaitAnswer(null),
-      startVersion: { major: 1, minor: 4 },
-      awaitVersion: { major: 2, minor: 4 },
+      startVersion: null,
+      awaitVersion: { major: 2, minor: 7 },
     });
 
     await waitFor(() =>
@@ -358,13 +360,13 @@ describe("targeted sign-in in the Add dialog", () => {
     ).toEqual([]);
   });
 
-  it("returns unsupported-computer when the await floor is not negotiated and sends no start", async () => {
+  it("returns unsupported-computer when providers.awaitLogin is absent and sends no start", async () => {
     const harness = renderDestinationDialog({
       target: TARGET,
       refusal: null,
       awaitAnswer: loginAwaitAnswer(null),
-      startVersion: { major: 1, minor: 5 },
-      awaitVersion: { major: 2, minor: 3 },
+      startVersion: { major: 1, minor: 8 },
+      awaitVersion: null,
     });
 
     await waitFor(() =>
@@ -401,8 +403,8 @@ describe("targeted sign-in in the Add dialog", () => {
       target: TARGET,
       refusal: null,
       awaitAnswer,
-      startVersion: { major: 1, minor: 5 },
-      awaitVersion: { major: 2, minor: 4 },
+      startVersion: { major: 1, minor: 8 },
+      awaitVersion: { major: 2, minor: 7 },
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
@@ -435,8 +437,8 @@ describe("targeted sign-in in the Add dialog", () => {
         target: TARGET,
         refusal: null,
         awaitAnswer: loginAwaitAnswer(outcome),
-        startVersion: { major: 1, minor: 5 },
-        awaitVersion: { major: 2, minor: 4 },
+        startVersion: { major: 1, minor: 8 },
+        awaitVersion: { major: 2, minor: 7 },
       });
 
       fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
@@ -463,8 +465,8 @@ describe("targeted sign-in in the Add dialog", () => {
       target: ENVIRONMENT_TARGET,
       refusal: null,
       awaitAnswer: loginAwaitAnswer(outcome),
-      startVersion: { major: 1, minor: 5 },
-      awaitVersion: { major: 2, minor: 4 },
+      startVersion: { major: 1, minor: 8 },
+      awaitVersion: { major: 2, minor: 7 },
     });
 
     fireEvent.change(screen.getByLabelText("Profile name"), {

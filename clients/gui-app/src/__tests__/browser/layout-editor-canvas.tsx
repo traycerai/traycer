@@ -25,7 +25,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
-import { rateLimitUsageResponseSchemaV40 } from "@traycer/protocol/host/rate-limit/schemas";
+import { rateLimitUsageResponseSchemaV60 } from "@traycer/protocol/host/rate-limit/schemas";
 import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
 import {
   ResolvedThemeContext,
@@ -828,7 +828,7 @@ function fixtureRateLimitUsage(providerId: string | undefined) {
     resetsAt: FIXTURE_RESETS_AT,
     durationMinutes,
   });
-  return rateLimitUsageResponseSchemaV40.parse({
+  return rateLimitUsageResponseSchemaV60.parse({
     totalTokens: 0,
     remainingTokens: 0,
     providerRateLimits:

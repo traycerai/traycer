@@ -3,7 +3,6 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   providerCliStateSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV109Preimage,
   providersSetModelProviderHiddenRequestSchema,
   providersSetModelProviderHiddenResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
@@ -21,19 +20,13 @@ const row = {
 };
 
 describe("hidden model providers protocol", () => {
-  it("publishes and validates the row field on providers.list@10.10", () => {
+  it("validates hiddenModelProviders on the live providers.list response and state schema", () => {
     expect(
       providersListResponseSchema.parse({
         providers: [{ ...row, hiddenModelProviders: ["openrouter"] }],
         native: null,
       }).providers[0].hiddenModelProviders,
     ).toEqual(["openrouter"]);
-    expect(
-      providersListResponseSchemaV109Preimage.parse({
-        providers: [{ ...row, hiddenModelProviders: ["openrouter"] }],
-        native: null,
-      }).providers[0],
-    ).not.toHaveProperty("hiddenModelProviders");
     expect(
       providerCliStateSchema.safeParse({ ...row, hiddenModelProviders: [""] })
         .success,

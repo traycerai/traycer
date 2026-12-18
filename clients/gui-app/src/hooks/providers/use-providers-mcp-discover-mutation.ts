@@ -1,7 +1,6 @@
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProviderMcpServer,
   ProviderNativeAccountSelector,
@@ -63,17 +62,10 @@ export function useProvidersMcpDiscover(): UseMutationResult<
   >({
     mutationKey: providersMutationKeys.mcpDiscover(),
     mutationFn: async (variables) => {
-      const params = nativeMcpDiscoverParams(variables);
-      const response =
-        (variables.account !== undefined && variables.account !== null) ||
-        variables.providerId === "antigravity"
-          ? await client.requestWithSignalRequiringHostMethodVersion(
-              "providers.list",
-              params,
-              undefined,
-              ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-            )
-          : await client.request("providers.list", params);
+      const response = await client.request(
+        "providers.list",
+        nativeMcpDiscoverParams(variables),
+      );
       return mapProvidersListToMcpDiscover({ response });
     },
     onMutate: (variables) => {

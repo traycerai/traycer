@@ -14,23 +14,8 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-// `host.getRateLimitUsage` v1.0 request: no fields. Non-strict on purpose so a
-// v1.1 client can Zod-strip its `accountContext` away when projecting the request
-// onto this shape for a v1.0 host - a `.strict()` schema would *reject* the extra
-// field instead of dropping it, breaking the minor downgrade. The shipped v1.0.0
-// host parses the resulting `{}` identically (it never carried extra keys), so
-// dropping `.strict()` here is invisible on the wire.
-export const rateLimitUsageRequestSchemaV10 = lazySchema(() => z.object({}));
-export type RateLimitUsageRequestV10 = z.infer<
-  typeof rateLimitUsageRequestSchemaV10
->;
-
-// v1.1 request adds the selected account so usage reflects the active
-// org/personal context. Added as a minor (NOT an in-place edit to v1.0) so a
-// shipped v1.0.0 host still negotiates. Defaulted so a caller that omits it - and
-// the v1.0 -> v1.1 upgrade path - resolves to the personal context.
 export const rateLimitUsageRequestSchemaV11 = lazySchema(() =>
-  rateLimitUsageRequestSchemaV10.extend({
+  z.object({
     accountContext: accountContextSchema.default(DEFAULT_ACCOUNT_CONTEXT),
   }),
 );
@@ -40,7 +25,7 @@ export type RateLimitUsageRequestV11 = z.infer<
 
 // Mirrors the aperture rate-limit shape defined in an internal shared package
 // (not in this repo) - the aperture gRPC return shape the Traycer cloud
-// backend maps straight onto this wire contract. Unchanged across v1.0 / v1.1.
+// backend maps straight onto this wire contract.
 export const rateLimitUsageResponseSchema = lazySchema(() =>
   z.object({
     totalTokens: z.number(),
@@ -52,55 +37,18 @@ export type RateLimitUsageResponse = z.infer<
   typeof rateLimitUsageResponseSchema
 >;
 
-// v1.2 adds provider-account rate limits (Codex / Claude Code CLI), pulled
-// on-demand for a specific provider rather than the Traycer-inference
-// aperture the v1.0/v1.1 fields describe. Added as a minor (NOT an in-place
-// edit to v1.1) so a shipped v1.1 host still negotiates: `providerId` is
-// optional, so an unset field leaves today's aperture behavior unchanged.
+// `host.getRateLimitUsage` request (line starts at 6.1).
 //
-// Also carries `profileId`: which of `providerId`'s logged-in profiles
-// (subscriptions) to read usage for. `null` = the ambient/host login (or, on
-// a host build that predates profiles, the only login there is). Added as a
-// bare additive/defaulted field rather than another minor bump - it is safe
-// in both directions (an old host ignores the extra key and answers with
-// ambient-only usage; an old client's omitted key resolves to `null` here) -
-// see the released-peer compat gate's "added optional properties are safe"
-// rule.
-export const rateLimitUsageRequestSchemaV12 = lazySchema(() =>
+// `force`: whether this provider pull must initiate a fresh read, or may be
+// served from the host's per-`(provider, profile)` gauge cache within that
+// lane's cooldown floor. Absent means force; only an explicit `false` opts into
+// the cached-gauge path (the GUI's automatic sweeps). Optional rather than
+// `.default(true)` so it stays absent from a request that never opts out and
+// shares its query cache key.
+export const rateLimitUsageRequestSchemaV40 = lazySchema(() =>
   rateLimitUsageRequestSchemaV11.extend({
     providerId: providerIdSchema.optional(),
     profileId: z.string().nullable().default(null),
-  }),
-);
-export type RateLimitUsageRequestV12 = z.infer<
-  typeof rateLimitUsageRequestSchemaV12
->;
-
-// v4.0 request adds `force`: whether this provider pull must initiate a fresh
-// read, or may be served from the host's per-`(provider, profile)` gauge cache
-// within that lane's cooldown floor. Every released version (1.2 / 2.0 / 2.1 /
-// 3.0) keeps `rateLimitUsageRequestSchemaV12` untouched, so no released peer's
-// request schema moves; `4` was the newest major and no peer in the field had
-// negotiated it when this landed, which is why it rode that line instead of a
-// further minor. 4.0 has since shipped with it, and 5.0 reuses it unchanged.
-//
-// ABSENT means force. That is the released behavior this field carves an
-// opt-out from: the host resolver has always passed `force: true`, so a v3.0
-// caller upgraded onto this line, and a v4.0 caller that omits the key, both
-// keep getting a fresh spawn. Only a caller that explicitly says `false` opts
-// into the cached-gauge path - the GUI's automatic sweeps, which already gate
-// their own cadence client-side and do not need to re-spawn a CLI for a gauge
-// the passive per-turn capture (or another surface's pull) refreshed seconds
-// ago. Optional rather than `.default(true)` so it stays absent from a request
-// that never opts out: the GUI keys its rate-limit query cache on this params
-// object, and a defaulted key would make an automatic pull and a manual refresh
-// address two different cache entries.
-//
-// Travelling down to a pre-4.0 peer (the 5->3/2/1 and 4->3/2/1 bridges in
-// `contracts.ts`) drops the key, so an old host still forces - a strictly safe degradation
-// (an extra spawn), never a stale read.
-export const rateLimitUsageRequestSchemaV40 = lazySchema(() =>
-  rateLimitUsageRequestSchemaV12.extend({
     force: z.boolean().optional(),
   }),
 );
@@ -144,14 +92,9 @@ export type RateLimitCapableProviderId = z.infer<
   typeof rateLimitCapableProviderIdSchema
 >;
 
-const codexResetCreditsSchemaV20 = lazySchema(() =>
+const codexResetCreditsSchema = lazySchema(() =>
   z.object({
     availableCount: z.number(),
-  }),
-);
-
-const codexResetCreditsSchema = lazySchema(() =>
-  codexResetCreditsSchemaV20.extend({
     // Newer Codex app-server builds enrich the summary with individual
     // credits. `null` is the backward-compatible count-only response; an empty
     // array means the detail fetch completed with no rows. The backend may cap
@@ -173,9 +116,7 @@ const codexResetCreditsSchema = lazySchema(() =>
   }),
 );
 
-// Frozen Codex arm used by released host.getRateLimitUsage v1/v2 schemas.
-// Per-credit details ship behind v3 so older clients never receive a new key.
-const codexRateLimitsSchemaV20 = lazySchema(() =>
+const codexRateLimitsSchema = lazySchema(() =>
   z.object({
     provider: z.literal(rateLimitCapableProviderIdSchema.enum.codex),
     available: z.literal(true),
@@ -207,14 +148,8 @@ const codexRateLimitsSchemaV20 = lazySchema(() =>
         resetsAt: z.number(),
       })
       .nullable(),
-    resetCredits: codexResetCreditsSchemaV20.nullable(),
-    rateLimitReachedType: z.string().nullable(),
-  }),
-);
-
-const codexRateLimitsSchema = lazySchema(() =>
-  codexRateLimitsSchemaV20.extend({
     resetCredits: codexResetCreditsSchema.nullable(),
+    rateLimitReachedType: z.string().nullable(),
   }),
 );
 
@@ -504,48 +439,7 @@ const kimiRateLimitsSchema = lazySchema(() =>
 );
 
 // Closed, Traycer-owned set of reasons a provider pull can fail to report
-// rate limits - unlike a provider's own plan/reached-type tokens (owned by
-// that provider, legitimately forward-compat as a bare string), every one of
-// these is emitted by `traycer-host` itself and ships atomically with this
-// schema, so there's no cross-version drift risk in constraining it. Enforces
-// the host's `unavailableRateLimits` call sites and the GUI's display-label
-// map stay exhaustive at compile time instead of silently drifting.
-//
-// Frozen as the v1 wire enum (8 values) - the still-installed
-// `host.getRateLimitUsage@1.2` response schema keeps referencing this exact
-// export, unwidened (see `providerRateLimitsSchemaV1` below). `usage_fetch_failed`
-// (v2, below) is a new enum *value*, and the within-major skew handler is
-// key-strip only - it can't strip a value the way it strips an extra object
-// key - so the new value has to travel behind an explicit major bump
-// (`host.getRateLimitUsage@2.0`) with a downgrade bridge, instead of an
-// in-place edit here. Widening this enum in place would make the v1.2
-// contract accept and forward the new value straight through to an old GUI
-// whose baked schema only knows these eight.
-export const rateLimitUnavailableReasonSchemaV1 = lazySchema(() =>
-  z.enum([
-    "cli_not_found",
-    "unsupported_provider",
-    "invalid_response",
-    "timeout",
-    "connection_failed",
-    "rate_limits_not_available",
-    "sdk_incompatible",
-    "insufficient_permissions",
-  ]),
-);
-export type RateLimitUnavailableReasonV1 = z.infer<
-  typeof rateLimitUnavailableReasonSchemaV1
->;
-
-// v2 adds `usage_fetch_failed`: the CLI's usage HTTP fetch failed (timeout,
-// a 401 with a failed token refresh, an unseeded 429, an empty body) - a
-// transient fetch problem, distinct from `rate_limits_not_available`, which
-// is an account/auth *capability* problem (API-key auth, not logged in,
-// missing scopes, creds not loaded when asked). The latest-type export
-// (`RateLimitUnavailableReason` below) tracks this v2 enum, so host + GUI
-// code gets the new value from the default import path; a
-// `host.getRateLimitUsage@1.2` caller keeps seeing only the frozen v1 enum,
-// via the downgrade bridge in `rate-limit/contracts.ts`.
+// rate limits.
 //
 // Frozen: every union the 1.5.1 tags and earlier shipped binds this enum.
 export const rateLimitUnavailableReasonSchemaV2 = lazySchema(() =>
@@ -591,26 +485,7 @@ export type RateLimitUnavailableReason = z.infer<
 // `provider` field ranges over the full `providerIdSchema` enum, which
 // overlaps the literal `"codex"` / `"claude-code"` values the two arms above
 // use as their tag - that overlap is why the unions below are plain
-// `z.union`s, not `z.discriminatedUnion`s. `discriminatedUnion` requires
-// every arm's discriminator value to be unique; two arms claiming `"codex"`
-// (one via `z.literal`, one via this enum) makes Zod throw a raw
-// (non-ZodError) "Duplicate discriminator value" error the first time the
-// schema is parsed, which `safeParse` can't catch.
-//
-// Two versions of this arm exist for the same reason the reason enum above
-// is split: `unavailableProviderRateLimitsSchemaV1` tags `reason` with the
-// frozen v1 enum (feeds `providerRateLimitsSchemaV1`, which only the v1.2
-// response uses); `unavailableProviderRateLimitsSchemaV2` tags it with the
-// v2 enum used by every frozen newer response; the live arm tags it with the
-// v3 enum.
-const unavailableProviderRateLimitsSchemaV1 = lazySchema(() =>
-  z.object({
-    provider: providerIdSchema,
-    available: z.literal(false),
-    reason: rateLimitUnavailableReasonSchemaV1,
-  }),
-);
-
+// `z.union`s, not `z.discriminatedUnion`s.
 const unavailableProviderRateLimitsSchemaV2 = lazySchema(() =>
   z.object({
     provider: providerIdSchema,
@@ -658,63 +533,9 @@ const unavailableProviderRateLimitsSchema = lazySchema(() =>
   }),
 );
 
-// Provider-tagged union of account rate-limit snapshots, frozen at the v1
-// reason enum. Feeds `rateLimitUsageResponseSchemaV12` only, so the
-// still-installed v1.2 response schema keeps rejecting `usage_fetch_failed`.
-export const providerRateLimitsSchemaV1 = lazySchema(() =>
-  z.union([
-    codexRateLimitsSchemaV20,
-    claudeCodeRateLimitsSchema,
-    openRouterRateLimitsSchema,
-    kiloCodeRateLimitsSchema,
-    unavailableProviderRateLimitsSchemaV1,
-  ]),
-);
-export type ProviderRateLimitsV1 = z.infer<typeof providerRateLimitsSchemaV1>;
-
-// Frozen v2 provider union: v2 adds the usage-fetch reason but retains the
-// count-only Codex reset-credit shape released at this wire version.
-export const providerRateLimitsSchemaV2 = lazySchema(() =>
-  z.union([
-    codexRateLimitsSchemaV20,
-    claudeCodeRateLimitsSchema,
-    openRouterRateLimitsSchema,
-    kiloCodeRateLimitsSchema,
-    unavailableProviderRateLimitsSchemaV2,
-  ]),
-);
-
-// Frozen v2.1 provider union - a byte-for-byte snapshot of the live union as
-// shipped in `rateLimitUsageResponseSchemaV21` (host.getRateLimitUsage@2.1):
-// codex-with-per-credit-detail + claude-code + openrouter + kilocode +
-// unavailableV2, WITHOUT the grok arm. Feeds `rateLimitUsageResponseSchemaV21`
-// only, so that already-shipped v2.1 response never silently grows when the
-// live union below gains grok. New available arms travel behind a new major
-// (`host.getRateLimitUsage@3.0`) with a downgrade bridge, never an in-place
-// edit here. Do NOT widen this schema.
-export const providerRateLimitsSchemaV21 = lazySchema(() =>
-  z.union([
-    codexRateLimitsSchema,
-    claudeCodeRateLimitsSchema,
-    openRouterRateLimitsSchema,
-    kiloCodeRateLimitsSchema,
-    unavailableProviderRateLimitsSchemaV2,
-  ]),
-);
-export type ProviderRateLimitsV21 = z.infer<typeof providerRateLimitsSchemaV21>;
-
-// Latest provider union, carried by the unreleased heads
-// `host.getRateLimitUsage@6.0`, `agent.getProviderProfileRateLimits@8.0` and
-// `providers.refreshProfileStatus@4.0`. The unavailable arm's optional cache
-// generation is stripped naturally by older object schemas.
-//
-// Adding an arm here GROWS EVERY LINE THAT BINDS THIS UNION immediately, so
-// each of those three heads must still be unreleased when an arm lands; once a
-// tag ships one, freeze it against a snapshot (as `host.getRateLimitUsage@5.0`
-// is frozen against `providerRateLimitsSchemaV151`) and open the next major.
-// The Kimi arm is the first added since the 1.5.1 tags shipped 5.0 / 7.0 / 3.0,
-// which is why it opened 6.0 / 8.0 / 4.0. The same holds for a reason value:
-// `not_signed_in` rides those three heads too.
+// Latest provider union, carried by `host.getRateLimitUsage@6.1`,
+// `agent.getProviderProfileRateLimits@8.0` and
+// `providers.refreshProfileStatus@4.0`.
 export const providerRateLimitsSchema = lazySchema(() =>
   z.union([
     codexRateLimitsSchema,
@@ -732,39 +553,8 @@ export const providerRateLimitsSchema = lazySchema(() =>
 );
 export type ProviderRateLimits = z.infer<typeof providerRateLimitsSchema>;
 
-// Frozen v3.0-line union - the live union as `cli-v1.1.8` first shipped it and
-// every release through `cli-v1.1.10` has carried it: codex-with-per-credit-
-// detail + claude-code + openrouter + kilocode + grok + unavailableV2, WITHOUT
-// the Hugging Face arm. Feeds `rateLimitUsageResponseSchemaV30` only.
-//
-// This line pointed at the LIVE union until the Hugging Face arm was added,
-// which is exactly how grok grew the released v2.1 line before it. A new
-// available arm is NOT strippable by the within-major skew handler - a released
-// client's frozen union has no such variant and strict-decodes the frame - so
-// the arm travels on v4.0 with a bridge that degrades it. Do NOT widen this
-// schema.
-export const providerRateLimitsSchemaV30 = lazySchema(() =>
-  z.union([
-    codexRateLimitsSchema,
-    claudeCodeRateLimitsSchema,
-    openRouterRateLimitsSchema,
-    kiloCodeRateLimitsSchema,
-    grokRateLimitsSchema,
-    unavailableProviderRateLimitsSchemaV2,
-  ]),
-);
-export type ProviderRateLimitsV30 = z.infer<typeof providerRateLimitsSchemaV30>;
-
-// Single home for the grok available -> unavailable degrade every downgrade
-// bridge below the v3.0 line applies. A grok-available snapshot has no
-// representation in any frozen provider union (grok was not a rate-limit-capable
-// provider then), so it degrades to the unavailable `unsupported_provider` shape
-// - the exact row a pre-grok host returns for grok today. `"grok"` is in every
-// frozen `provider` enum (it predates Hermes/omp), so the result reparses cleanly
-// through the older union. Any other snapshot (or `null`) passes through
-// unchanged. Shared by the `host.getRateLimitUsage` 3 -> 2 / 3 -> 1 bridges
-// (`rate-limit/contracts.ts`) and the a2a `agent.getProviderProfileRateLimits`
-// v2 -> v1 bridge (`agent/profiles.ts`).
+// Single home for the grok available -> unavailable degrade used by the a2a
+// `agent.getProviderProfileRateLimits` v2 -> v1 bridge (`agent/profiles.ts`).
 export function mapGrokAvailableToUnavailable(
   providerRateLimits: ProviderRateLimits | null,
 ): ProviderRateLimits | null {
@@ -775,30 +565,6 @@ export function mapGrokAvailableToUnavailable(
   ) {
     return {
       provider: "grok",
-      available: false,
-      reason: "unsupported_provider",
-    };
-  }
-  return providerRateLimits;
-}
-
-// The Hugging Face analogue of `mapGrokAvailableToUnavailable`, for every
-// bridge below the v4.0 line. A Hugging-Face-available snapshot has no
-// representation in any frozen union, so it degrades to the unavailable
-// `unsupported_provider` shape - the exact row a pre-Hugging-Face host returns
-// for it today. `"huggingface"` IS in the unavailable arm's live `provider`
-// enum, so the result reparses cleanly through the older union. Any other
-// snapshot (or `null`) passes through unchanged.
-export function mapHuggingFaceAvailableToUnavailable(
-  providerRateLimits: ProviderRateLimits | null,
-): ProviderRateLimits | null {
-  if (
-    providerRateLimits !== null &&
-    providerRateLimits.available &&
-    providerRateLimits.provider === "huggingface"
-  ) {
-    return {
-      provider: "huggingface",
       available: false,
       reason: "unsupported_provider",
     };
@@ -1223,110 +989,7 @@ export type ProviderRateLimitsV151 = z.infer<
   typeof providerRateLimitsSchemaV151
 >;
 
-// v1.2 response = v1.0/v1.1 flat aperture fields (unchanged) + a nullable
-// provider-account snapshot, frozen at the v1 reason enum (see
-// `providerRateLimitsSchemaV1` above). Null both when the request didn't ask
-// for a provider (aperture calls) and when a v1.1 host answers a v1.2
-// request (see the v1.1 -> v1.2 upgrade path).
-export const rateLimitUsageResponseSchemaV12 = lazySchema(() =>
-  rateLimitUsageResponseSchema.extend({
-    providerRateLimits: providerRateLimitsSchemaV1.nullable(),
-  }),
-);
-export type RateLimitUsageResponseV12 = z.infer<
-  typeof rateLimitUsageResponseSchemaV12
->;
-
-// v2.0 response - identical to v1.2 except the provider-account snapshot's
-// unavailable arm ranges over the v2 reason enum (adds `usage_fetch_failed`).
-// The request shape is unchanged from v1.2 (`accountContext` + optional
-// `providerId`), so `hostGetRateLimitUsageV20` in `contracts.ts` reuses
-// `rateLimitUsageRequestSchemaV12` directly instead of defining a new request
-// schema here.
-export const rateLimitUsageResponseSchemaV20 = lazySchema(() =>
-  rateLimitUsageResponseSchema.extend({
-    providerRateLimits: providerRateLimitsSchemaV2.nullable(),
-  }),
-);
-export type RateLimitUsageResponseV20 = z.infer<
-  typeof rateLimitUsageResponseSchemaV20
->;
-
-// v2.1 adds capped per-credit Codex reset detail. The request and unavailable
-// reason set remain unchanged from v2.0. Released v2.0 stays frozen; the RPC
-// handler projects a canonical v2.1 response through the v2.0 schema for an
-// older caller, stripping the additive detail. Pinned to the frozen
-// `providerRateLimitsSchemaV21` (NOT the live union) so the grok arm added to
-// the live union never reaches this shipped response - grok travels on the
-// v3.0 line below.
-export const rateLimitUsageResponseSchemaV21 = lazySchema(() =>
-  rateLimitUsageResponseSchema.extend({
-    providerRateLimits: providerRateLimitsSchemaV21.nullable(),
-  }),
-);
-export type RateLimitUsageResponseV21 = z.infer<
-  typeof rateLimitUsageResponseSchemaV21
->;
-
-// v3.0 response - identical to v2.1 except the provider-account snapshot ranges
-// over the live `providerRateLimitsSchema`, which adds the grok available arm.
-// The request shape is unchanged from v1.2/v2.x, so `hostGetRateLimitUsageV30`
-// in `contracts.ts` reuses `rateLimitUsageRequestSchemaV12` directly. Shipped
-// as a new major (not a v2.2 minor) because a new available union arm is not
-// strippable by the within-major skew handler - an old peer's frozen union has
-// no grok arm - so it needs an explicit downgrade bridge that degrades a
-// grok-available snapshot to the unavailable `unsupported_provider` shape.
-export const rateLimitUsageResponseSchemaV30 = lazySchema(() =>
-  rateLimitUsageResponseSchema.extend({
-    providerRateLimits: providerRateLimitsSchemaV30.nullable(),
-  }),
-);
-export type RateLimitUsageResponseV30 = z.infer<
-  typeof rateLimitUsageResponseSchemaV30
->;
-
-// v4.0 response - identical to v3.0 except the provider-account snapshot adds
-// the Hugging Face, OpenCode Go and Cursor available arms. Same reasoning as the
-// v3.0 cut for grok: a new available union arm is not strippable by the
-// within-major skew handler, so it needs an explicit downgrade bridge that
-// degrades it to the unavailable `unsupported_provider` shape.
-//
-// FROZEN on `providerRateLimitsSchemaV80`, the union the 1.3.0 tags shipped:
-// 4.0 is in the released baseline (canonical since `host-v1.2.0`), so it stops
-// tracking the live union. It ranged over the live union until the Antigravity
-// available arm was added, which is what opened 5.0 below.
-export const rateLimitUsageResponseSchemaV40 = lazySchema(() =>
-  rateLimitUsageResponseSchema.extend({
-    providerRateLimits: providerRateLimitsSchemaV80.nullable(),
-  }),
-);
-export type RateLimitUsageResponseV40 = z.infer<
-  typeof rateLimitUsageResponseSchemaV40
->;
-
-// v5.0 response - identical to v4.0 except the provider-account snapshot adds
-// the Antigravity available arm. The request shape is unchanged from v4.0
-// (`rateLimitUsageRequestSchemaV40`, `force` included).
-//
-// FROZEN on `providerRateLimitsSchemaV151`, the union the 1.5.1 tags shipped. It
-// ranged over the live union until the Kimi available arm was added, which is
-// what opened 6.0 below.
-export const rateLimitUsageResponseSchemaV50 = lazySchema(() =>
-  rateLimitUsageResponseSchema.extend({
-    providerRateLimits: providerRateLimitsSchemaV151.nullable(),
-  }),
-);
-export type RateLimitUsageResponseV50 = z.infer<
-  typeof rateLimitUsageResponseSchemaV50
->;
-
-// v6.0 response - identical to v5.0 except the provider-account snapshot ranges
-// over the LIVE `providerRateLimitsSchema`, which adds the Kimi available arm.
-// The request shape is unchanged from v4.0 (`rateLimitUsageRequestSchemaV40`,
-// `force` included).
-//
-// This is the LIVE line while `6` is unreleased. The moment a tag ships it,
-// freeze it against a snapshot union and open 7.0 for the next arm.
+// Live `host.getRateLimitUsage@6.1` response.
 export const rateLimitUsageResponseSchemaV60 = lazySchema(() =>
   rateLimitUsageResponseSchema.extend({
     providerRateLimits: providerRateLimitsSchema.nullable(),

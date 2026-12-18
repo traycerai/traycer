@@ -1,8 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
-import { PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
-import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
@@ -38,13 +36,7 @@ export function AddToConfigurationButton(props: {
   );
   const promote = useProvidersPromoteToPersonal(props.configurationName);
   const [refusal, setRefusal] = useState<string | null>(null);
-  const supported =
-    version !== null &&
-    version !== false &&
-    negotiatedVersionMeetsRequirement(
-      version,
-      PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
-    );
+  const supported = version !== null && version !== false;
   if (!supported || !mayChange || source.kind !== "pool") return null;
   return (
     <span className="flex flex-wrap items-center gap-2">

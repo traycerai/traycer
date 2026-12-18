@@ -1,4 +1,3 @@
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { PROFILE_SIGN_OUT_IN_PROGRESS_TEXT } from "@/components/providers/profile-sync-copy";
 import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
@@ -612,7 +611,6 @@ export interface ProviderProfileLoginFlowCodePaste {
 interface UseProviderProfileLoginFlowInput {
   readonly hostBlock: ProviderHostBlock | null;
   readonly supportsLoginOwnership: boolean;
-  readonly startLoginHostId?: string | null;
   readonly mode: ProviderProfileLoginFlowMode;
   readonly providerId: ProviderCliState["providerId"];
   /** Reauth mode always targets this existing profile - the flow awaits THIS
@@ -747,7 +745,6 @@ export function useProviderDestinationLoginFlow(
   const {
     hostBlock,
     supportsLoginOwnership,
-    startLoginHostId,
     retainAwaitOnUnmount,
     mode,
     providerId,
@@ -776,7 +773,6 @@ export function useProviderDestinationLoginFlow(
   const [restartNotice, setRestartNotice] = useState<string | null>(null);
   const [attemptPasteEvidence, setAttemptPasteEvidence] = useState<{
     readonly acceptsCode: boolean | null | undefined;
-    readonly version: SchemaVersion | null;
   } | null>(null);
   // Mirrors `attemptIdRef` for render-safe reads (`codePaste.attemptId` is
   // read during render, where refs must not be touched). `attemptIdRef`
@@ -1458,10 +1454,6 @@ export function useProviderDestinationLoginFlow(
           lastAnswerRef.current = data;
           setAttemptPasteEvidence({
             acceptsCode: data.acceptsCode,
-            version: readHostMethodSchemaVersion(
-              startLoginHostId ?? null,
-              "providers.startLogin",
-            ),
           });
           const targetRefusal =
             target === null ? null : (data.targetRefusal ?? null);
@@ -1761,7 +1753,6 @@ export function useProviderDestinationLoginFlow(
       settleAttempt,
       settleProfileOutcome,
       startLogin,
-      startLoginHostId,
       supportsLoginOwnership,
       submitLoginCode,
       touchLogin,
@@ -1997,7 +1988,6 @@ export function useProviderDestinationLoginFlow(
       providerId,
       loginCapability,
       attemptPasteEvidence?.acceptsCode,
-      attemptPasteEvidence?.version ?? null,
     );
 
   // Keep the provider child alive throughout the browser-approval leg. Users
@@ -2065,12 +2055,7 @@ export function providerLoginDestinationSupported(
     hostId,
     "providers.awaitLogin",
   );
-  return (
-    start?.major === 1 &&
-    start.minor >= 5 &&
-    awaitLogin?.major === 2 &&
-    awaitLogin.minor >= 4
-  );
+  return start !== null && awaitLogin !== null;
 }
 
 function abandonedStartHoldsLogin(

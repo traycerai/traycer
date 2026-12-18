@@ -1,5 +1,3 @@
-import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
-import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useEffect, useMemo, useState } from "react";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type {
@@ -90,12 +88,6 @@ export function useProfileUsageComparison({
   profiles,
 }: UseProfileUsageComparisonArgs): ProfileUsageComparison {
   const target = useRunTargetHost(runTargetHostId);
-  const version = useHostNegotiatedMethodVersion(
-    target.client,
-    "host.getRateLimitUsage",
-  );
-  const usageAllowed =
-    providerId !== "antigravity" || supportsAntigravityUsage(version);
   const providersQuery = useProvidersListForClient(target.client, {
     enabled: target.isReady,
     subscribed: true,
@@ -154,7 +146,6 @@ export function useProfileUsageComparison({
 
   const entries = useMemo(() => {
     const map = new Map<string | null, ProfileUsageComparisonEntry>();
-    if (!usageAllowed) return map;
     profiles.forEach((profile, index) => {
       const profileId = profileCommitId(profile);
       const query =
@@ -228,7 +219,6 @@ export function useProfileUsageComparison({
     providerId,
     rateLimitProviderId,
     target.fetchScope,
-    usageAllowed,
   ]);
 
   return { hostId: target.hostId, isReady: target.isReady, entries };

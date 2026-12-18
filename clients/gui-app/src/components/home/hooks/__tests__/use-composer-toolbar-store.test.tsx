@@ -386,7 +386,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     );
   });
 
-  it("waits for providers.list on 10.10 before confirming or recording a hidden default", async () => {
+  it("waits for providers.list before confirming or recording a hidden default", async () => {
     seedDefault("opencode");
     useSettingsStore.setState({
       defaultSelection: {
@@ -409,7 +409,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
       ],
     };
     recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "providers.list": { major: 10, minor: 10 },
+      "providers.list": { major: 10, minor: 18 },
     });
     const onSettingsChange = vi.fn();
     const { result, rerender } = renderHook(() =>
@@ -467,7 +467,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     ).toBe("visible-model");
   });
 
-  it("defers a provider switch until providers.list resolves on 10.10", async () => {
+  it("defers a provider switch until providers.list resolves", async () => {
     seedDefault("claude");
     harnessesData.value = {
       harnesses: [
@@ -479,7 +479,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
       models: [modelOption("claude", "saved-model")],
     };
     recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "providers.list": { major: 10, minor: 10 },
+      "providers.list": { major: 10, minor: 18 },
     });
     const onSettingsChange = vi.fn();
     const { result, rerender } = renderHook(() =>
@@ -552,7 +552,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     ).toBe("visible-model");
   });
 
-  it("does not wait for providers.list on a host below 10.10", async () => {
+  it("does not wait for providers.list on a host that does not advertise it", async () => {
     seedDefault("opencode");
     harnessesData.value = { harnesses: [{ id: "opencode", available: true }] };
     modelsData.value = {
@@ -564,9 +564,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         modelOption("opencode", "visible-model"),
       ],
     };
-    recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "providers.list": { major: 10, minor: 9 },
-    });
+    recordNegotiatedHostManifest(TEST_HOST_ID, {});
 
     const { result } = renderHook(() =>
       useComposerToolbarStore(null, { kind: "none" }, null, catalogScope()),
@@ -603,7 +601,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
       ],
     };
     recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "providers.list": { major: 10, minor: 10 },
+      "providers.list": { major: 10, minor: 18 },
     });
     const { result } = renderHook(() =>
       useComposerToolbarStore(

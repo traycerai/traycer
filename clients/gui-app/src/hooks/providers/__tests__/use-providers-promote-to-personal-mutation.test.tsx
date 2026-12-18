@@ -155,7 +155,7 @@ function runPromote(args: {
   cloudHarness.source = args.cloud;
   negotiateMethods({
     "environment.host.read": { major: 1, minor: 1 },
-    "providers.nativeMutate": { major: 1, minor: 5 },
+    "providers.nativeMutate": { major: 1, minor: 6 },
   });
   const host = mountTeamPage(poolSource("editor"), args.handlers);
   const rendered = renderHook(() => useProvidersPromoteToPersonal("Acme"), {
@@ -590,31 +590,7 @@ describe("useProvidersPromoteToPersonal", () => {
     expect(requests).toEqual([]);
   });
 
-  it("uses the old 1.4 promote arm with a null intent id", async () => {
-    const nativeRequests: unknown[] = [];
-    const result = await runPromote({
-      cloud: null,
-      handlers: {
-        "environment.host.read": () => binding(7),
-        "providers.nativeMutate": (request) => {
-          nativeRequests.push(request);
-          return PROMOTED;
-        },
-      },
-    });
-    negotiateMethods({ "providers.nativeMutate": { major: 1, minor: 4 } });
-
-    await act(async () => {
-      await result.rendered.result.current.mutateAsync(result.input);
-    });
-
-    expect(result.host.paramsOf("environment.host.read")).toEqual([]);
-    expect(nativeRequests).toMatchObject([
-      { mutation: { intentOperationId: null } },
-    ]);
-  });
-
-  it("does not record an MCP intent for a skill on 1.5", async () => {
+  it("does not record an MCP intent for a skill on 1.6", async () => {
     const requests: EnvironmentTransportRequest[] = [];
     const nativeRequests: unknown[] = [];
     const cloud = stateCloud("consumed", requests, 200);

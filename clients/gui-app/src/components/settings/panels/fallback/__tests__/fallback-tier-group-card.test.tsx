@@ -159,7 +159,6 @@ interface CardTestProps {
   readonly preview: readonly TierCandidatePreview[] | null;
   readonly labelFor: FallbackSettingsProfileLabel;
   readonly catalog: FallbackCatalogOptions;
-  readonly patternsSupported: boolean;
   readonly conflicts: readonly TierConflict[];
   readonly onChange: Mock<(next: KeyedGroup) => void>;
   readonly onCommit: Mock<(next: KeyedGroup) => void>;
@@ -170,13 +169,6 @@ interface CardTestProps {
   readonly onGoToRow: Mock<(tierIndex: number, candidateIndex: number) => void>;
 }
 
-/**
- * `patternsSupported: false` by default, matching every existing pin here: a
- * 1.0-host card renders the original `ModelSelect` cell, and these fixtures
- * predate patterns entirely. Pin 4/7 tests below opt into `patternsSupported:
- * true` explicitly where the pattern combobox and conflict block are what is
- * under test.
- */
 function baseCardProps(candidates: readonly TierCandidate[]): CardTestProps {
   return {
     group: keyedGroup({ id: "fast", candidates: [...candidates] }),
@@ -186,7 +178,6 @@ function baseCardProps(candidates: readonly TierCandidate[]): CardTestProps {
     preview: null,
     labelFor: LABEL_FOR,
     catalog: emptyCatalog(),
-    patternsSupported: false,
     conflicts: [],
     onChange: vi.fn(),
     onCommit: vi.fn(),
@@ -346,114 +337,30 @@ describe("FallbackTierGroupCard - AX8: candidate rows disambiguate by position, 
     // two rows from each other.
     const secondRow = within(fastGroup).getByRole("group", { name: "Row 2" });
     expect(
-      within(secondRow).getByRole("combobox", { name: "Model" }),
+      within(secondRow).getByRole("combobox", { name: /^Model or pattern/ }),
     ).not.toBeNull();
 
     const firstRow = within(fastGroup).getByRole("group", { name: "Row 1" });
     expect(
-      within(firstRow).getByRole("combobox", { name: "Model" }),
+      within(firstRow).getByRole("combobox", { name: /^Model or pattern/ }),
     ).not.toBeNull();
   });
 });
 
-describe("FallbackTierGroupCard - Model select: catalog rendering", () => {
-  it("a stored slug that matches a catalog model renders that model and no pinned item", () => {
-    const models = new Map([
-      [
-        "claude" as const,
-        [
-          model("claude", "claude-opus-5", "Claude Opus 5", []),
-          model("claude", "claude-sonnet-5", "Claude Sonnet 5", []),
-        ],
-      ],
-    ]);
-    const props = baseCardProps([candidate("claude", "claude-opus-5", null)]);
-    renderCard({ ...props, catalog: catalogFixture(models) });
-    openSelect(screen.getByRole("combobox", { name: "Model" }));
-    // Falsification: keep pinning the stored value even when it IS a catalog
-    // slug - a `fallback-model-pinned` item would then render alongside the
-    // catalog's own "Claude Opus 5" item.
-    expect(screen.queryByTestId("fallback-model-pinned")).toBeNull();
-    expect(
-      screen.getByRole("option", { name: "Claude Opus 5" }),
-    ).not.toBeNull();
-    expect(
-      screen.getByRole("option", { name: "Claude Sonnet 5" }),
-    ).not.toBeNull();
-  });
-
-  it("a stored family that matches no catalog slug is pinned, tagged 'family' ONLY when the catalog is non-empty", () => {
-    const models = new Map([
-      [
-        "claude" as const,
-        [model("claude", "claude-opus-5", "Claude Opus 5", [])],
-      ],
-    ]);
-    const props = baseCardProps([candidate("claude", "opus", null)]);
-    renderCard({ ...props, catalog: catalogFixture(models) });
-    openSelect(screen.getByRole("combobox", { name: "Model" }));
-    // Falsification: drop the pinned range-render entirely - a family value
-    // like "opus" would then vanish from the Select instead of showing what
-    // is actually saved.
-    expect(screen.getByTestId("fallback-model-pinned").textContent).toContain(
-      "opus",
-    );
-    // Falsification: tag every pinned value "family" regardless of whether
-    // there is a catalog to contrast it against - `taggedFamily` is
-    // `pinned && models.length > 0`, not `pinned` alone.
-    //
-    // Scoped to the open listbox: the Badge's text is also portaled into the
-    // closed trigger's own value node as the CURRENT selection (Radix's
-    // `SelectItemText` mechanism, documented on `Select` in `ui/select.tsx`),
-    // so an unscoped query would find two matching nodes.
-    expect(
-      within(screen.getByRole("listbox")).getByTestId(
-        "fallback-model-family-tag",
-      ).textContent,
-    ).toBe("family");
-  });
-
-  it("a stored family is still pinned but carries NO 'family' tag when the harness's catalog is empty", () => {
-    const props = baseCardProps([candidate("claude", "opus", null)]);
-    renderCard({ ...props, catalog: emptyCatalog() });
-    openSelect(screen.getByRole("combobox", { name: "Model" }));
-    expect(screen.getByTestId("fallback-model-pinned").textContent).toContain(
-      "opus",
-    );
-    // Falsification: tag the pinned value whenever it is pinned, dropping the
-    // `models.length > 0` half of `taggedFamily` - the tag would then appear
-    // with nothing on the menu to contrast it against.
-    expect(screen.queryByTestId("fallback-model-family-tag")).toBeNull();
-  });
-
-  it("an empty catalog with a blank stored value shows the disabled 'No models to choose from' placeholder", () => {
-    const props = baseCardProps([candidate("claude", "", null)]);
-    renderCard({ ...props, catalog: emptyCatalog() });
-    openSelect(screen.getByRole("combobox", { name: "Model" }));
-    // Falsification: render nothing in the menu instead of the disabled
-    // placeholder - an empty menu reads as broken, with no way to tell a
-    // cold catalog from a rendering bug.
-    const placeholder = screen.getByRole("option", {
-      name: "No models to choose from",
-    });
-    expect(placeholder.getAttribute("aria-disabled")).toBe("true");
-  });
-
+describe("FallbackTierGroupCard - Model combobox: validation and commit behavior", () => {
   it("a blank stored family carries aria-invalid on the Model trigger; a filled one does not", () => {
     const props = baseCardProps([
       candidate("claude", "", null),
       candidate("claude", "opus", null),
     ]);
     renderCard(props);
-    const [blank, filled] = screen.getAllByRole("combobox", { name: "Model" });
-    // Falsification: drop the `aria-invalid={stored === "" ? true :
-    // undefined}` ternary on the trigger, or invert its condition.
+    const [blank, filled] = screen.getAllByRole("combobox", {
+      name: /^Model or pattern/,
+    });
     expect(blank.getAttribute("aria-invalid")).toBe("true");
     expect(filled.getAttribute("aria-invalid")).toBeNull();
   });
-});
 
-describe("FallbackTierGroupCard - Model select: commit behavior", () => {
   it("picking a catalog model commits the new slug and CLEARS an effort the new model does not offer", () => {
     const models = new Map([
       [
@@ -469,8 +376,14 @@ describe("FallbackTierGroupCard - Model select: commit behavior", () => {
     ]);
     const props = baseCardProps([candidate("claude", "opus", "low")]);
     renderCard({ ...props, catalog: catalogFixture(models) });
-    openSelect(screen.getByRole("combobox", { name: "Model" }));
-    chooseOption("Sonnet");
+    fireEvent.click(
+      screen.getByRole("combobox", { name: /^Model or pattern/ }),
+    );
+    const sonnetOption = screen
+      .getAllByTestId("fallback-model-option")
+      .find((option) => option.textContent.includes("Sonnet"));
+    expect(sonnetOption).toBeDefined();
+    if (sonnetOption !== undefined) fireEvent.click(sonnetOption);
     // Falsification: keep the old effort id on the new model regardless of
     // whether it offers it - "low" would then survive onto "sonnet", which
     // does not support it, and the engine would drop it silently at
@@ -481,7 +394,6 @@ describe("FallbackTierGroupCard - Model select: commit behavior", () => {
       modelFamily: "sonnet",
       reasoningEffort: null,
     });
-    // The draft/uncommitted callback is never touched by a Select.
     expect(props.onChange).not.toHaveBeenCalled();
   });
 
@@ -503,8 +415,14 @@ describe("FallbackTierGroupCard - Model select: commit behavior", () => {
     ]);
     const props = baseCardProps([candidate("claude", "opus", "low")]);
     renderCard({ ...props, catalog: catalogFixture(models) });
-    openSelect(screen.getByRole("combobox", { name: "Model" }));
-    chooseOption("Sonnet");
+    fireEvent.click(
+      screen.getByRole("combobox", { name: /^Model or pattern/ }),
+    );
+    const sonnetOption = screen
+      .getAllByTestId("fallback-model-option")
+      .find((option) => option.textContent.includes("Sonnet"));
+    expect(sonnetOption).toBeDefined();
+    if (sonnetOption !== undefined) fireEvent.click(sonnetOption);
     // Falsification: clear the effort on every model change regardless of
     // whether the new model still offers it - a user who picked a sibling
     // model at the same level would lose their choice for no reason.
@@ -698,8 +616,6 @@ describe("FallbackTierGroupCard - row status line (rowStatusLine / RowStatus)", 
     expect(line.textContent).toBe(
       `No ${harnessLabel("claude")} model matches gpt-9. Traycer will skip this row. low balance`,
     );
-    // canEdit is false (patternsSupported: false on a 1.0-host row), so no
-    // "Edit pattern" action renders beside the unmatched line.
     expect(screen.queryByRole("button", { name: "Edit pattern" })).toBeNull();
   });
 
@@ -839,7 +755,7 @@ describe("FallbackTierGroupCard - row status line (rowStatusLine / RowStatus)", 
     expect(screen.queryByTestId("fallback-tier-candidate-preview")).toBeNull();
     expect(
       screen
-        .getByRole("combobox", { name: "Model" })
+        .getByRole("combobox", { name: /^Model or pattern/ })
         .getAttribute("aria-describedby"),
     ).toBeNull();
   });
@@ -975,7 +891,6 @@ describe("FallbackTierGroupCard - Pin 4: one-model-one-tier conflict block and '
         preview={null}
         labelFor={LABEL_FOR}
         catalog={catalog}
-        patternsSupported
         conflicts={conflicts}
         previewPending={false}
         previewUnavailable={false}
@@ -1106,7 +1021,6 @@ describe("FallbackTierGroupCard - R11: the edit action is named for what the row
         preview={null}
         labelFor={LABEL_FOR}
         catalog={catalog}
-        patternsSupported
         conflicts={conflicts}
         previewPending={false}
         previewUnavailable={false}
@@ -1156,7 +1070,6 @@ describe("FallbackTierGroupCard - R11: the edit action is named for what the row
     const props = baseCardProps([candidate("claude", "gpt-9", null)]);
     renderCard({
       ...props,
-      patternsSupported: true,
       preview: [
         preview({
           candidateIndex: 0,

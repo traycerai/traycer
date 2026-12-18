@@ -367,18 +367,9 @@ vi.mock(
   },
 );
 
-/**
- * Pin 5 and Pin 9's own line: whether this host reads a tier row's
- * `modelFamily` as a pattern. `false` (the pre-1.1 default) everywhere else in
- * this file; the Pin 5 describe block below flips it on to put a genuine
- * "one model, one tier" conflict on screen without gating any commit on it.
- */
-const patternLines = vi.hoisted(
-  (): { patterns: boolean; blankPreviewRows: boolean } => ({
-    patterns: false,
-    blankPreviewRows: false,
-  }),
-);
+const patternLines = vi.hoisted((): { blankPreviewRows: boolean } => ({
+  blankPreviewRows: false,
+}));
 
 vi.mock("@/hooks/providers/use-fallback-policy-pattern-lines", () => ({
   useFallbackPolicyPatternLines: () => patternLines,
@@ -481,7 +472,6 @@ beforeEach(() => {
   fallbackMocks.refetchMock.mockImplementation(() =>
     Promise.resolve({ isSuccess: true, data: fallbackMocks.queryData }),
   );
-  patternLines.patterns = false;
   patternLines.blankPreviewRows = false;
   catalogsByHarnessFixture.value = new Map();
 });
@@ -2718,7 +2708,9 @@ describe("FallbackSettingsPanel - R9/R10 what the page SAYS when two obligations
     // blank.
     fireEvent.click(automaticFallback());
     openFallbackTab("equivalentModels");
-    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add model or pattern" }),
+    );
     expect(
       (await screen.findByTestId("fallback-local-error")).textContent,
     ).toContain("Row 1 in “fast” needs a model or pattern.");
@@ -2738,7 +2730,7 @@ describe("FallbackSettingsPanel - R9/R10 what the page SAYS when two obligations
     // nothing could have put a value into it.
     expect(
       screen
-        .getByRole("combobox", { name: "Model" })
+        .getByRole("combobox", { name: /^Model or pattern/ })
         .getAttribute("aria-invalid"),
     ).toBe("true");
     // Falsification (panel): restore the early
@@ -3732,7 +3724,9 @@ describe("FallbackSettingsPanel - eighth pass: a sentence describes the thing it
 
     // An invalid edit: kept on screen, sent nowhere - `commit` returns after
     // `edited` because the new candidate's family is blank.
-    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add model or pattern" }),
+    );
     expect(
       (await screen.findByTestId("fallback-local-error")).textContent,
     ).toContain("Row 1 in “fast” needs a model or pattern.");
@@ -3961,11 +3955,13 @@ describe("FallbackSettingsPanel - ninth pass: every sentence derives from the ma
     renderPanel();
 
     openFallbackTab("equivalentModels");
-    // The Model cell is a Select and cannot be cleared back to blank, so the
+    // The Model cell cannot be cleared back to blank, so the
     // invalid draft is reached by adding a fresh, unselected row instead -
     // `commit` returns after `edited` because the new candidate's family is
     // blank.
-    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add model or pattern" }),
+    );
     expect(
       (await screen.findByTestId("fallback-local-error")).textContent,
     ).toContain("Row 1 in “fast” needs a model or pattern.");
@@ -4011,7 +4007,7 @@ describe("FallbackSettingsPanel - ninth pass: every sentence derives from the ma
     openFallbackTab("equivalentModels");
     expect(
       screen
-        .getByRole("combobox", { name: "Model" })
+        .getByRole("combobox", { name: /^Model or pattern/ })
         .getAttribute("aria-invalid"),
     ).toBe("true");
   });
@@ -4276,7 +4272,9 @@ describe("FallbackSettingsPanel - tenth pass: the state model's last three gaps"
     // C: an unsent, INVALID draft. Nothing dispatches it - `commit` returns
     // after `edited` because the new candidate's family is blank.
     openFallbackTab("equivalentModels");
-    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add model or pattern" }),
+    );
     expect(
       (await screen.findByTestId("fallback-local-error")).textContent,
     ).toContain("Row 2 in “fast” needs a model or pattern.");
@@ -4311,7 +4309,7 @@ describe("FallbackSettingsPanel - tenth pass: the state model's last three gaps"
     // Both rows are still there - the adopt did not replace them with the
     // host's single-row policy.
     expect(
-      screen.getAllByRole("combobox", { name: "Model" }).length,
+      screen.getAllByRole("combobox", { name: /^Model or pattern/ }).length,
     ).toBeGreaterThan(1);
   });
 
@@ -4346,7 +4344,9 @@ describe("FallbackSettingsPanel - tenth pass: the state model's last three gaps"
 
     fireEvent.click(screen.getByRole("button", { name: "Add tier" }));
     await flushHostReplies();
-    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add model or pattern" }),
+    );
     await flushHostReplies();
 
     failEveryRead();
@@ -4975,9 +4975,6 @@ describe("FallbackSettingsPanel - the equivalent-models step hint", () => {
 
 describe("FallbackSettingsPanel - Pin 5: no save gate over a rendered tier conflict", () => {
   it("commits the master switch AND a timing control while a genuine conflict is on screen, with no blocking validation message", async () => {
-    // A 1.1-negotiated host, so the conflict block is even computed
-    // (`FallbackPolicyEditor`'s `conflicts` memo gates on `patternLines.patterns`).
-    patternLines.patterns = true;
     // "gpt-5.6-terra" is both an exact pick (standard) and matched by "*gpt*"
     // (frontier) - a genuine "one model, one tier" conflict.
     catalogsByHarnessFixture.value = new Map([
@@ -5184,9 +5181,6 @@ describe("FallbackSettingsPanel - Pin 9: deleting the flagship (default) tier", 
 
 describe("FallbackSettingsPanel - R9: Undo of a removal is never refused for reintroducing a conflict", () => {
   it("removing standard's row, turning frontier into a covering pattern, then Undo restores BOTH conflicting rows", async () => {
-    // A 1.1-negotiated host with a codex catalog wide enough for `*gpt*` to
-    // genuinely reach both models - the same shape Pin 5 uses.
-    patternLines.patterns = true;
     catalogsByHarnessFixture.value = new Map([
       [
         "codex",
@@ -5313,7 +5307,6 @@ const R2_CONFLICTING_TIERS: TierGroup[] = [
 
 describe("FallbackSettingsPanel - R2: a conflict block is role=alert only on its first appearance", () => {
   beforeEach(() => {
-    patternLines.patterns = true;
     catalogsByHarnessFixture.value = new Map([
       ["codex", [{ slug: "gpt-5.6-terra", label: "GPT-5.6-Terra" }]],
     ]);
@@ -5436,7 +5429,6 @@ describe("FallbackSettingsPanel - R2 CONTROL: role=alert on every mount with no 
         preview={null}
         labelFor={(id) => id}
         catalog={catalog}
-        patternsSupported
         conflicts={conflicts}
         previewPending={false}
         previewUnavailable={false}
@@ -5459,13 +5451,7 @@ describe("FallbackSettingsPanel - R2 CONTROL: role=alert on every mount with no 
   });
 });
 
-/**
- * R5, at the real panel boundary: `patternLines.patterns` is what the panel
- * passes through to `FallbackTierGroupsEditor` as `patternsSupported`
- * (`fallback-settings-panel.tsx`), so this is the same gate the editor-level
- * RED 3/4/GUARD E/F cases exercise, driven from the top instead.
- */
-describe("FallbackSettingsPanel - R5: the populated-list footer restore is gated on patternsSupported", () => {
+describe("FallbackSettingsPanel - populated-list footer restore", () => {
   function policyWithCustomDefault(): FallbackPolicy {
     return policy({
       tierGroups: [
@@ -5477,26 +5463,7 @@ describe("FallbackSettingsPanel - R5: the populated-list footer restore is gated
     });
   }
 
-  it("RED 5: patterns false, a populated policy with a custom tier as the default - no 'Restore the default tiers' button, and restoreMutateAsync is never called", () => {
-    patternLines.patterns = false;
-    // The file's `beforeEach` does not reset this double, so it still carries
-    // the calls of every restore test above; the assertion below is about THIS
-    // render only.
-    fallbackMocks.restoreMutateAsync.mockClear();
-    fallbackMocks.queryData = respond(policyWithCustomDefault());
-    renderPanel();
-    openFallbackTab("equivalentModels");
-    // Falsification: this is RED on the unmodified panel, which passes
-    // `patternsSupported` through unchanged but the editor itself renders the
-    // footer restore for any non-empty `groups` regardless of that prop.
-    expect(
-      screen.queryByRole("button", { name: "Restore the default tiers" }),
-    ).toBeNull();
-    expect(fallbackMocks.restoreMutateAsync).not.toHaveBeenCalled();
-  });
-
-  it("GUARD G: patterns true, the same policy - the button is present", () => {
-    patternLines.patterns = true;
+  it("renders 'Restore the default tiers' in the footer for a populated policy with a custom default", () => {
     fallbackMocks.queryData = respond(policyWithCustomDefault());
     renderPanel();
     openFallbackTab("equivalentModels");

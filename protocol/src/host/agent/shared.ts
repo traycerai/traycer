@@ -895,32 +895,13 @@ export type AgentSelectionGuideGlobalResetResponse = z.infer<
   typeof agentSelectionGuideGlobalResetResponseSchema
 >;
 
-export const listHarnessModelsRequestSchemaV10 = lazySchema(() =>
-  z.object({
-    epicId: z.string(),
-    senderAgentId: z.string(),
-    harnessId: agentFacingHarnessIdSchema,
-  }),
-);
-export type ListHarnessModelsRequestV10 = z.infer<
-  typeof listHarnessModelsRequestSchemaV10
->;
-
-export const listHarnessModelsRequestSchemaV20 = lazySchema(() =>
+export const listHarnessModelsRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string().nullable().default(null),
     senderAgentId: z.string().nullable().default(null),
     harnessId: agentFacingHarnessIdSchema,
-  }),
-);
-/** `agent.listHarnessModels@2.1`: null selects the ambient login. */
-export const listHarnessModelsRequestSchemaV21 = lazySchema(() =>
-  listHarnessModelsRequestSchemaV20.extend({
+    // null selects the ambient login.
     profileId: z.string().nullable().optional(),
-  }),
-);
-export const listHarnessModelsRequestSchema = lazySchema(() =>
-  listHarnessModelsRequestSchemaV21.extend({
     targetHost: z.string().min(1).optional(),
     defaultModelFor: z
       .object({ workingDirectory: z.string().min(1).nullable() })
@@ -931,20 +912,12 @@ export type ListHarnessModelsRequest = z.infer<
   typeof listHarnessModelsRequestSchema
 >;
 
-export const harnessModelSummarySchemaV20 = lazySchema(() =>
+export const harnessModelSummarySchema = lazySchema(() =>
   z.object({
     id: z.string(),
     reasoningEfforts: z.array(z.string()),
     fastModeAvailable: z.boolean(),
-  }),
-);
-export const harnessModelSummarySchemaV21 = lazySchema(() =>
-  harnessModelSummarySchemaV20.extend({
     serviceTiers: z.array(z.string()),
-  }),
-);
-export const harnessModelSummarySchema = lazySchema(() =>
-  harnessModelSummarySchemaV21.extend({
     // Provider-reported targets can float or be duplicated; display only,
     // never a replacement for the caller's stored model selection.
     resolvedModel: z.string().nullable(),
@@ -952,28 +925,11 @@ export const harnessModelSummarySchema = lazySchema(() =>
 );
 export type HarnessModelSummary = z.infer<typeof harnessModelSummarySchema>;
 
-/** Frozen response for `agent.listHarnessModels@1.0` and `@2.0`. */
-export const listHarnessModelsResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    harnessId: agentFacingHarnessIdSchema,
-    models: z.array(harnessModelSummarySchemaV20),
-  }),
-);
-
-export const listHarnessModelsResponseSchemaV21 = lazySchema(() =>
+export const listHarnessModelsResponseSchema = lazySchema(() =>
   z.object({
     harnessId: agentFacingHarnessIdSchema,
     profileId: z.string().nullable(),
-    models: z.array(harnessModelSummarySchemaV21),
-  }),
-);
-export const listHarnessModelsResponseSchemaV22 = lazySchema(() =>
-  listHarnessModelsResponseSchemaV21.extend({
     models: z.array(harnessModelSummarySchema),
-  }),
-);
-export const listHarnessModelsResponseSchema = lazySchema(() =>
-  listHarnessModelsResponseSchemaV22.extend({
     defaultModel: z.string().min(1).optional(),
   }),
 );

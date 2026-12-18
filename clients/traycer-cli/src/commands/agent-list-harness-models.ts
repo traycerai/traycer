@@ -6,10 +6,6 @@ import {
   type ListHarnessModelsResponse,
 } from "@traycer/protocol/host/agent/shared";
 import {
-  AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-  AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host/registry";
-import {
   callAgentHostRpc,
   callAgentHostRpcWithDispatch,
   PLACED_AGENT_RESPONSE_TIMEOUT_MS,
@@ -77,13 +73,7 @@ async function listSingleHarnessModels(
   const result =
     host === null
       ? await toAgentCliError(
-          request.profileId === undefined
-            ? callAgentHostRpc("agent.listHarnessModels", request)
-            : callAgentHostRpcWithDispatch("agent.listHarnessModels", request, {
-                ...PLAIN_DISPATCH,
-                requiredHostMethodVersion:
-                  AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-              }),
+          callAgentHostRpc("agent.listHarnessModels", request),
         )
       : await listPlacedHarnessModels(request, host);
   return parseCanonicalHostResponse(
@@ -105,8 +95,6 @@ async function listPlacedHarnessModels(
       callAgentHostRpcWithDispatch("agent.listHarnessModels", request, {
         ...PLAIN_DISPATCH,
         responseTimeoutMs: PLACED_AGENT_RESPONSE_TIMEOUT_MS,
-        requiredHostMethodVersion:
-          AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
       }),
     );
   }
@@ -128,13 +116,7 @@ async function listPlacedHarnessModels(
         harnessId: request.harnessId,
         profileId: request.profileId,
       },
-      {
-        ...PLAIN_DISPATCH,
-        requiredHostMethodVersion:
-          request.profileId === undefined
-            ? null
-            : AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-      },
+      PLAIN_DISPATCH,
     );
   } finally {
     target.close();

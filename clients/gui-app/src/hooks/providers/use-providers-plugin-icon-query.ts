@@ -1,7 +1,6 @@
 import { use } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProviderNativeAccountSelector,
   ProviderNativeScope,
@@ -68,9 +67,6 @@ export function useProvidersPluginIcon(args: {
   // to receive byte-identical images back.
   const theme: ProviderPluginIconTheme =
     args.hasDarkIcon && resolvedTheme === "dark" ? "dark" : "light";
-  const requiresAccountFloor =
-    (args.account !== undefined && args.account !== null) ||
-    args.providerId === "antigravity";
   return useHostQueryWithResponseMap<
     HostRpcRegistry,
     "providers.list",
@@ -87,10 +83,6 @@ export function useProvidersPluginIcon(args: {
       pluginId: args.pluginId,
       theme,
     }),
-    requiredHostMethodVersion: () =>
-      requiresAccountFloor
-        ? ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION
-        : null,
     mapResponse: ({ response }) => mapProvidersListToPluginIcon({ response }),
     options: {
       enabled: args.enabled,

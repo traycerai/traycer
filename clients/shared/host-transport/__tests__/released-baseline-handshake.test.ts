@@ -9,7 +9,6 @@ import {
 } from "@traycer/protocol/host/index";
 import { AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import { hostStatusV10 } from "@traycer/protocol/host/status/contracts";
-import { AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
 import {
   RELEASED_FLOOR_METHOD_NAMES,
@@ -536,24 +535,23 @@ describe("host-v1.1.7 permission-mode downgrade protection", () => {
   });
 });
 
-describe("placed harness model lookup", () => {
-  it.each([
-    { targetHost: "Build box" },
-    { defaultModelFor: { workingDirectory: null } },
-  ])("refuses %j before sending to a host at 2.2", async (query) => {
+describe("providers.list minor floor enforcement", () => {
+  it("refuses a call requiring 10.19 before sending to a host at 10.18", async () => {
     const { client, sockets, authority } = createReleasedPeerClient(
-      "token-placed-models-floor",
-      "request-placed-models-floor",
+      "token-providers-list-floor",
+      "request-providers-list-floor",
     );
     const pending = client.request(
-      "agent.listHarnessModels",
-      { harnessId: "codex", epicId: null, senderAgentId: null, ...query },
+      "providers.list",
+      { native: null },
       {
         idempotencyKey: null,
         authority,
         replayMustBeKeyed: false,
-        requiredHostMethodVersion:
-          AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+        requiredHostMethodVersion: {
+          method: "providers.list",
+          version: { major: 10, minor: 19 },
+        },
       },
     );
     await flush();
@@ -567,13 +565,13 @@ describe("placed harness model lookup", () => {
       manifest: open.manifest,
       optionalManifest: {
         ...open.optionalManifest,
-        "agent.listHarnessModels": { major: 2, minor: 2 },
+        "providers.list": { major: 10, minor: 18 },
       },
     });
     await expect(pending).rejects.toMatchObject({
       name: "HostMethodVersionUnsatisfiedError",
       code: "DOWNGRADE_UNSUPPORTED",
-      negotiated: { major: 2, minor: 2 },
+      negotiated: { major: 10, minor: 18 },
     });
     expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
   });

@@ -427,7 +427,7 @@ describe("TeamModelRouting", () => {
     recordNegotiatedHostManifest(localHostId, {
       "environment.status": { major: 1, minor: 1 },
       "environment.host.read": { major: 1, minor: 1 },
-      "providers.fallbackPolicy.get": { major: 1, minor: 1 },
+      "providers.fallbackPolicy.get": { major: 2, minor: 1 },
       "providers.fallbackPolicy.previewTierGroups": { major: 1, minor: 1 },
     });
     mountTestSelectionAuthority({
@@ -778,7 +778,7 @@ describe("TeamModelRouting", () => {
   it("requests fresh previews for a different environment or viewer", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     recordNegotiatedHostManifest(localHostId, {
-      "providers.fallbackPolicy.get": { major: 1, minor: 1 },
+      "providers.fallbackPolicy.get": { major: 2, minor: 1 },
       "providers.fallbackPolicy.previewTierGroups": { major: 1, minor: 1 },
     });
     const harness = mountTeamPage(poolSource("editor"), {
@@ -851,7 +851,7 @@ describe("TeamModelRouting", () => {
   it("does not show the prior viewer's in-flight count while the next count is pending", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     recordNegotiatedHostManifest(localHostId, {
-      "providers.fallbackPolicy.get": { major: 1, minor: 1 },
+      "providers.fallbackPolicy.get": { major: 2, minor: 1 },
     });
     const response = (
       inFlightCount: number,

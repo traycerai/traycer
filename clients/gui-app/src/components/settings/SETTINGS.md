@@ -3198,17 +3198,11 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   inline input with a live `--version` probe (`providers.detectVersion@1.1`
   names the provider: for Antigravity the host runs the save's own `agy`
   identity check, and a path the save would refuse previews that refusal,
-  never a "Detected" version; the picker's floors below do not include
-  `providers.detectVersion@1.1`, and a host that answers only `@1.0` returns
-  no refusal, so its preview is the plain probe and the refusal arrives at the
-  save). A refused save toasts the host's reason after
-  "Couldn't add custom CLI path.". For Antigravity, personal hosts
-  satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
-  `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
-  `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
+  never a "Detected" version). A refused save toasts the host's reason after
+  "Couldn't add custom CLI path.". For Antigravity, personal hosts manage the `agy`
   CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.31`
   paths stored under `antigravityCli` without affecting `agy_acp_server`), and
-  retry targets only `antigravity-cli`; on older hosts or team computers that
+  retry targets only `antigravity-cli`; on team computers that
   button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
   settings scroll container's height (via the shell's `fillHeight`, capped by
   `bodyClassName` max-height) so switching providers never resizes it; the
@@ -4950,10 +4944,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
         `"provider"` through `providerAutoJudgeFor`, the switch's own read
         path and value.
       - It is gated like the switch and never states a guess. It renders
-        nothing while either list is loading, and nothing while the negotiated
-        `providers.list` line cannot report `autoJudge`
-        (`providersListReportsAutoJudge` false), where every provider would
-        read `"traycer"` whatever is stored.
+        nothing while either list is loading.
       - One provider: "{Provider} conversations are checked by {owner}'s own
         reviewer, not this judge." The owner is "Claude" for Claude Code, else
         the provider's label. Two or more: "{A} and {B} conversations are
@@ -5436,10 +5427,7 @@ min`): "The judge didn't finish in time, so it's asking you instead."
     effort**, with a `#` rank in front of it.
     **The Model cell is a combobox over the provider's catalog**
     (`fallback-model-pattern-combobox.tsx`, composed from `command.tsx` and
-    `popover.tsx`) on a host whose `providers.fallbackPolicy.get` line is 1.1 or
-    later - read off the NEGOTIATED line (`useFallbackPolicyPatternLines`),
-    never inferred from a preview response carrying `matches`, which the
-    1.0 → 1.1 upgrade synthesises. What it saves depends on what was typed:
+    `popover.tsx`). What it saves depends on what was typed:
     an exact model id or label puts that model first and picking it stores its
     SLUG; three or more other characters make the first option **Any model
     containing "…"**, which saves `*text*`; and a typed `*` builds the pattern
@@ -5515,12 +5503,7 @@ min`): "The judge didn't finish in time, so it's asking you instead."
     delete's Undo; the schema refuses a default naming no tier. The Ladder
     tab's step hint asks the same question the error card's verdict does
     (`tierGroupsNameDestinationFor`), over the DRAFT and the editor's cached
-    catalog for the last-run harness. On a 1.0 host it asks the released
-    rule instead (`fallback-legacy-family-routing.ts`), because that host
-    reads a row as a family word: a whole word in the model's ID (never its
-    name), the longest family deciding the tier, then the default tier. The
-    pattern answer there would tell a user whose `gpt` row routes
-    `gpt-6-sol` to a Claude model that nothing is set up. The per-row preview cannot supply
+    catalog for the last-run harness. The per-row preview cannot supply
     effort normalisation: with no failed tuple the engine's walk stops at the
     resolved slug and never reaches it, so it returns no effort information.
     A stored effort outside the offered set keeps an option of its own and

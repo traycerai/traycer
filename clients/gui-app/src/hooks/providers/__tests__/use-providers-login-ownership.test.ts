@@ -17,13 +17,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useProvidersLoginOwnershipForClient } from "@/hooks/providers/use-providers-login-ownership";
 
 /**
- * Failing-first coverage for
- * epics/368a3163-5475-4713-ad06-634f47cc913a/artifacts/v1-4-1-cherry-pick-list/login-cancel-ownership's
- * both-minor gate: ownership is safe only when the host negotiates BOTH
- * `providers.startLogin@1.4+` AND `providers.cancelLogin@1.2+` — a host that
- * upgraded only one half must still be treated as a released (non-owning)
- * host, since the GUI cannot tell "no cancel ownership" apart from
- * "this host doesn't understand a holder id" on the half it didn't upgrade.
+ * Login-cancel ownership gate: ownership is safe only when the host negotiates
+ * BOTH `providers.startLogin` (`1.8+`) AND `providers.cancelLogin@1.2+` — a
+ * host that advertises only one half must still be treated as a non-owning
+ * host.
  */
 
 const HOST_ID = "host-under-test";
@@ -75,9 +72,9 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-describe("useProvidersLoginOwnershipForClient — both-minor gate", () => {
-  it("is true once the host negotiates both new minors", () => {
-    recordNegotiatedHostManifest(HOST_ID, manifestWith(4, 2));
+describe("useProvidersLoginOwnershipForClient — both-half gate", () => {
+  it("is true once the host negotiates startLogin and cancelLogin@1.2+", () => {
+    recordNegotiatedHostManifest(HOST_ID, manifestWith(8, 2));
 
     const { result } = renderHook(() =>
       useProvidersLoginOwnershipForClient(fakeClient(HOST_ID)),
@@ -86,8 +83,8 @@ describe("useProvidersLoginOwnershipForClient — both-minor gate", () => {
     expect(result.current).toBe(true);
   });
 
-  it("is false when only startLogin upgraded (cancelLogin still on the released minor)", () => {
-    recordNegotiatedHostManifest(HOST_ID, manifestWith(4, 1));
+  it("is false when startLogin is negotiated but cancelLogin is still on 1.1", () => {
+    recordNegotiatedHostManifest(HOST_ID, manifestWith(8, 1));
 
     const { result } = renderHook(() =>
       useProvidersLoginOwnershipForClient(fakeClient(HOST_ID)),
@@ -96,8 +93,8 @@ describe("useProvidersLoginOwnershipForClient — both-minor gate", () => {
     expect(result.current).toBe(false);
   });
 
-  it("is false when only cancelLogin upgraded (startLogin still on the released minor)", () => {
-    recordNegotiatedHostManifest(HOST_ID, manifestWith(3, 2));
+  it("is false when cancelLogin@1.2 is negotiated without startLogin", () => {
+    recordNegotiatedHostManifest(HOST_ID, manifestWith(null, 2));
 
     const { result } = renderHook(() =>
       useProvidersLoginOwnershipForClient(fakeClient(HOST_ID)),
@@ -106,8 +103,8 @@ describe("useProvidersLoginOwnershipForClient — both-minor gate", () => {
     expect(result.current).toBe(false);
   });
 
-  it("is false for a fully released 1.4.0/1.4.1-shaped host (neither minor upgraded)", () => {
-    recordNegotiatedHostManifest(HOST_ID, manifestWith(3, 1));
+  it("is false when startLogin is unadvertised and cancelLogin is on 1.1", () => {
+    recordNegotiatedHostManifest(HOST_ID, manifestWith(null, 1));
 
     const { result } = renderHook(() =>
       useProvidersLoginOwnershipForClient(fakeClient(HOST_ID)),
@@ -121,7 +118,7 @@ describe("useProvidersLoginOwnershipForClient — both-minor gate", () => {
   // id off the requester and kept the first answer, so a host whose row
   // arrived after the panel mounted never got login ownership.
   it("follows the requester's host once its directory row lands", () => {
-    recordNegotiatedHostManifest(HOST_ID, manifestWith(4, 2));
+    recordNegotiatedHostManifest(HOST_ID, manifestWith(8, 2));
     const directory = new LateRowDirectory();
     installHostConnectionRegistrySource({ directory, leases: null });
     const spine = new HostClient<HostRpcRegistry>({

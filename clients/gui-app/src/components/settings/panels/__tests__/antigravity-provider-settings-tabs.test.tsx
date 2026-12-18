@@ -14,14 +14,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import type {
-  NativeListResultV1016,
+  NativeListResult,
   NativeMutationResult,
   ProviderMcpCapabilities,
   ProviderNativeCapabilities,
@@ -35,11 +31,9 @@ import {
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
-  renderHook,
   screen,
   waitFor,
   within,
@@ -67,9 +61,6 @@ import {
   PersonalPageContext,
   personalRemoveText,
 } from "@/components/settings/personal/personal-page-context";
-import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
-import { useProvidersPluginsMutate } from "@/hooks/providers/use-providers-plugins-mutate-mutation";
-import { useProvidersSkillsMutate } from "@/hooks/providers/use-providers-skills-mutate-mutation";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -952,11 +943,11 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     otherNames: [],
   });
 
-  it("shows MCP, Plugins, and Skills tabs when host meets 10.16/1.6 and hides them below 10.16", async () => {
+  it("shows MCP, Plugins, and Skills tabs when host meets 10.18/1.6", async () => {
     const provider = antigravityProviderState([managedProfile, ambientProfile]);
 
     const { queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
+      listVersion: { major: 10, minor: 18 },
       mutateVersion: { major: 1, minor: 6 },
       handlers: {
         "providers.list": () => ({
@@ -979,35 +970,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     expect(await screen.findByRole("tab", { name: "MCP" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Plugins" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Skills" })).toBeTruthy();
-
-    cleanup();
-    resetNegotiatedManifests();
-
-    const downgraded = setupLivePanelHost({
-      listVersion: { major: 10, minor: 15 },
-      mutateVersion: { major: 1, minor: 6 },
-      handlers: {
-        "providers.list": () => ({
-          providers: [provider],
-          native: null,
-        }),
-      },
-    });
-
-    render(
-      <QueryClientProvider client={downgraded.queryClient}>
-        <RunnerHostProvider runnerHost={downgraded.runnerHost}>
-          <TooltipProvider>
-            <ProvidersSettingsPanel />
-          </TooltipProvider>
-        </RunnerHostProvider>
-      </QueryClientProvider>,
-    );
-
-    expect(await screen.findByRole("tab", { name: "CLI & Args" })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
   });
 
   it("switches native.account on queries & account on mutations via AntigravityAccountScopeBar and discloses Terminal shared ~/.gemini scope", async () => {
@@ -1019,7 +981,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     >[] = [];
 
     const { queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
+      listVersion: { major: 10, minor: 18 },
       mutateVersion: { major: 1, minor: 6 },
       handlers: {
         "providers.list": (req) => {
@@ -1155,7 +1117,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
   it("renders readOnly skills notice and hides authoring controls for server-runtime accounts", async () => {
     const provider = antigravityProviderState([ambientProfile]);
     const { queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
+      listVersion: { major: 10, minor: 18 },
       mutateVersion: { major: 1, minor: 6 },
       handlers: {
         "providers.list": (req) => ({
@@ -1242,7 +1204,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
   ) {
     const provider = antigravityProviderState([ambientProfile]);
     const host = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
+      listVersion: { major: 10, minor: 18 },
       mutateVersion: { major: 1, minor: 6 },
       handlers: {
         "providers.list": async (req) => ({
@@ -1451,7 +1413,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
   it("renders blocking MCP upgrade notice and hides Add MCP server for server-runtime accounts", async () => {
     const provider = antigravityProviderState([ambientProfile]);
     const { queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
+      listVersion: { major: 10, minor: 18 },
       mutateVersion: { major: 1, minor: 6 },
       handlers: {
         "providers.list": (req) => ({
@@ -1516,7 +1478,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
   it("renders empty and unselected messages safely without falling back to Terminal in AntigravityAccountScopeBar", () => {
     const provider = antigravityProviderState([ambientProfile]);
     const { queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
+      listVersion: { major: 10, minor: 18 },
       mutateVersion: { major: 1, minor: 6 },
       handlers: {
         "providers.list": () => ({
@@ -1592,98 +1554,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     ).toBeTruthy();
   });
 
-  it("rejects Antigravity native mutations pre-send with HostMethodVersionUnsatisfiedError when providers.nativeMutate < 1.6", async () => {
-    let mutateWireCalls = 0;
-    const { queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
-      mutateVersion: { major: 1, minor: 5 },
-      handlers: {
-        "providers.nativeMutate": () => {
-          mutateWireCalls += 1;
-          return { result: { ok: true, kind: "mcp", servers: [] } };
-        },
-      },
-    });
-
-    const wrapper = ({ children }: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          {children}
-        </RunnerHostProvider>
-      </QueryClientProvider>
-    );
-
-    const mcpHook = renderHook(() => useProvidersMcpMutate(null, null), {
-      wrapper,
-    });
-    await act(async () => {
-      await expect(
-        mcpHook.result.current.mutateAsync({
-          providerId: "antigravity",
-          scope: "global",
-          workspaceRoot: null,
-          account: { kind: "managed", profileId: "ag-cli" },
-          mutation: { action: "remove", name: "docs" },
-          suppressToast: true,
-        }),
-      ).rejects.toThrow(HostMethodVersionUnsatisfiedError);
-    });
-
-    const pluginsHook = renderHook(() => useProvidersPluginsMutate(), {
-      wrapper,
-    });
-    await act(async () => {
-      await expect(
-        pluginsHook.result.current.mutateAsync({
-          providerId: "antigravity",
-          environmentId: null,
-          scope: "global",
-          workspaceRoot: null,
-          account: { kind: "terminal" },
-          mutation: { action: "setEnabled", id: "acme", enabled: false },
-          suppressToast: true,
-        }),
-      ).rejects.toThrow(HostMethodVersionUnsatisfiedError);
-    });
-
-    const skillsHook = renderHook(() => useProvidersSkillsMutate(), {
-      wrapper,
-    });
-    let caughtSkillsError: unknown = null;
-    await act(async () => {
-      try {
-        await skillsHook.result.current.mutateAsync({
-          providerId: "antigravity",
-          scope: "global",
-          workspaceRoot: null,
-          account: { kind: "managed", profileId: "ag-cli" },
-          environmentId: null,
-          mutation: {
-            action: "create",
-            name: "s1",
-            description: "desc",
-            body: "# body",
-            providerScoped: true,
-          },
-          suppressToast: true,
-        });
-      } catch (error) {
-        caughtSkillsError = error;
-      }
-    });
-    expect(caughtSkillsError).toBeInstanceOf(HostMethodVersionUnsatisfiedError);
-    if (caughtSkillsError instanceof HostMethodVersionUnsatisfiedError) {
-      expect(caughtSkillsError.requirement).toEqual(
-        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-      );
-    }
-    expect(ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version).toEqual({
-      major: 10,
-      minor: 16,
-    });
-    expect(mutateWireCalls).toBe(0);
-  });
-
   it("renders file-drop Add from source affordance and dispatches account-scoped add, setEnabled, and remove mutations on <ProviderPluginsTab />", async () => {
     const provider = antigravityProviderState([managedProfile, ambientProfile]);
     const mutateRequests: RequestOfMethod<
@@ -1691,7 +1561,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       "providers.nativeMutate"
     >[] = [];
     const { queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
+      listVersion: { major: 10, minor: 18 },
       mutateVersion: { major: 1, minor: 6 },
       handlers: {
         "providers.list": (req) => ({
@@ -1878,7 +1748,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     }
 
     function liveHost(
-      native: (kind: string) => NativeListResultV1016 | null,
+      native: (kind: string) => NativeListResult | null,
       mutateRequests: RequestOfMethod<
         HostRpcRegistry,
         "providers.nativeMutate"
@@ -1886,7 +1756,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       mutateResult: NativeMutationResult,
     ) {
       return setupLivePanelHost({
-        listVersion: { major: 10, minor: 16 },
+        listVersion: { major: 10, minor: 18 },
         mutateVersion: { major: 1, minor: 6 },
         handlers: {
           "providers.list": (req) => ({
@@ -2191,7 +2061,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
         "providers.nativeMutate"
       >[] = [];
       const { queryClient, runnerHost } = setupLivePanelHost({
-        listVersion: { major: 10, minor: 16 },
+        listVersion: { major: 10, minor: 18 },
         mutateVersion: { major: 1, minor: 6 },
         handlers: {
           "providers.list": (req) => ({
@@ -2276,7 +2146,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       "providers.nativeMutate"
     >[] = [];
     const { client, queryClient, runnerHost } = setupLivePanelHost({
-      listVersion: { major: 10, minor: 16 },
+      listVersion: { major: 10, minor: 18 },
       mutateVersion: { major: 1, minor: 6 },
       handlers: {
         "providers.list": (req) => {

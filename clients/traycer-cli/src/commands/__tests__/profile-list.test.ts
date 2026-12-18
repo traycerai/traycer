@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { providersListUpgradeV1010ToV1011 } from "@traycer/protocol/host/registry";
 import {
   providerCliStateSchema,
   providerProfileSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV1010Preimage,
   type ProviderCliState,
   type ProviderId,
   type ProviderProfile,
@@ -739,43 +737,6 @@ describe("traycer profile list 10.11 keys", () => {
         },
       ],
     });
-  });
-
-  it("prints a 10.10 answer, after the upgrade, identically to today's list", async () => {
-    const today = [stateFixture("claude-code", CLAUDE_PROFILES)];
-    const upgraded = providersListUpgradeV1010ToV1011.upgradeResponse(
-      providersListResponseSchemaV1010Preimage.parse({
-        providers: today,
-        native: null,
-      }),
-    );
-    const ambient = upgraded.providers[0]?.profiles.find(
-      (profile) => profile.kind === "ambient",
-    );
-    const managed = upgraded.providers[0]?.profiles.find(
-      (profile) => profile.kind === "managed",
-    );
-    expect(ambient?.terminalOnThisComputer).toBe(true);
-    expect(ambient?.aliases).toEqual([]);
-    expect(ambient?.personNotice).toBeNull();
-    expect(ambient?.otherNames).toEqual([]);
-    expect(managed?.terminalOnThisComputer).toBe(false);
-    expect(managed?.personNotice).toBeNull();
-    expect(managed?.otherNames).toEqual([]);
-    expect(upgraded.removedProfiles).toEqual([]);
-
-    respondWith(today);
-    const current = await buildProfileListCommand({ provider: null })(
-      makeCtx(),
-    );
-    rpcMock.mockResolvedValue(upgraded);
-    const fromOlderHost = await buildProfileListCommand({ provider: null })(
-      makeCtx(),
-    );
-
-    expect(fromOlderHost.exitCode).toBe(current.exitCode);
-    expect(fromOlderHost.human).toBe(current.human);
-    expect(fromOlderHost.data).toEqual(current.data);
   });
 
   it("prints Also named under a row with other names, the terminal line first, and the list only on those json rows", async () => {

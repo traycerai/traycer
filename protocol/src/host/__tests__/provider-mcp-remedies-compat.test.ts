@@ -3,32 +3,20 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
   nativeListResultSchema,
-  nativeListResultSchemaBeforeMcpRemedies,
-  nativeMutationResultSchemaV10Preimage,
-  nativeMutationSchemaV10Preimage,
   providerMcpCapabilitiesSchema,
   providerMcpNoticeSchema,
   providerMcpServerSchema,
-  providerMcpServerSchemaV70Preimage,
   providerNativeCapabilitiesSchema,
-  providerNativeCapabilitiesSchemaBeforeMcpRemedies,
   nativeMutationResultSchema,
   nativeMutationSchema,
 } from "@traycer/protocol/host/provider-native-schemas";
-import {
-  providersNativeMutateRequestSchema,
-  providersNativeMutateRequestSchemaV10Preimage,
-  providersNativeMutateRequestSchemaV11,
-} from "@traycer/protocol/host/provider-schemas";
+import { providersNativeMutateRequestSchemaV16 } from "@traycer/protocol/host/provider-schemas";
 
 /**
  * Kimi native MCP, step 1 (design: kimi-mcp-native-support, Revision 3 + F9).
  *
- * Every MCP row, list/mutation notice and the `applyRemedy` action is ADDED
- * data, so each released carrier has to keep the shape it shipped: a released
- * reader never receives a field it cannot spell, and a new reader tolerates a
- * host that predates the field. The frozen-catalog dumps pin the JSON shape;
- * these cases pin the behaviour the registry actually negotiates.
+ * Validates MCP row remedy fields, notices, `applyRemedy` action/scopes, and
+ * compatibility defaults when older optional keys are omitted.
  */
 
 const REMEDY = {
@@ -123,14 +111,6 @@ describe("MCP row remedy fields", () => {
       ).success,
     ).toBe(true);
   });
-
-  it("keeps the released row preimage free of both fields", () => {
-    const parsed = providerMcpServerSchemaV70Preimage.parse(
-      row({ remedy: REMEDY, enableConfirmation: ENABLE_REMEDY }),
-    );
-    expect(parsed).not.toHaveProperty("remedy");
-    expect(parsed).not.toHaveProperty("enableConfirmation");
-  });
 });
 
 describe("MCP notices", () => {
@@ -199,30 +179,6 @@ describe("MCP notices", () => {
       without.ok && without.kind === "mcp" ? (without.notices ?? []) : null,
     ).toEqual([]);
   });
-
-  it("strips notices and remedies from the pre-remedy list and mutation carriers", () => {
-    const list = nativeListResultSchemaBeforeMcpRemedies.parse({
-      ok: true,
-      kind: "mcp",
-      servers: [row({ remedy: REMEDY, enableConfirmation: ENABLE_REMEDY })],
-      notices: [NOTICE],
-    });
-    expect(list).not.toHaveProperty("notices");
-    expect(
-      list.ok && list.kind === "mcp" ? list.servers[0] : null,
-    ).not.toHaveProperty("remedy");
-
-    const mutation = nativeMutationResultSchemaV10Preimage.parse({
-      ok: true,
-      kind: "mcp",
-      servers: [row({ remedy: REMEDY })],
-      notices: [NOTICE],
-    });
-    expect(mutation).not.toHaveProperty("notices");
-    expect(
-      mutation.ok && mutation.kind === "mcp" ? mutation.servers[0] : null,
-    ).not.toHaveProperty("remedy");
-  });
 });
 
 describe("applyRemedy action and capability", () => {
@@ -233,32 +189,16 @@ describe("applyRemedy action and capability", () => {
     mutation: { action: "applyRemedy", remedyId: REMEDY.id },
   };
 
-  it("the 1.1 and live 1.2 mutation requests spell applyRemedy; the released 1.0 request does not", () => {
+  it("the 1.6 mutation request spells applyRemedy", () => {
     expect(nativeMutationSchema.safeParse(applyRemedy).success).toBe(true);
-    expect(nativeMutationSchemaV10Preimage.safeParse(applyRemedy).success).toBe(
-      false,
-    );
-    // 1.1 is frozen with no grant; the live 1.2 request carries one, null for
-    // a mutation that installs nothing.
     expect(
-      providersNativeMutateRequestSchemaV11.safeParse({
-        providerId: "kimi",
-        mutation: applyRemedy,
-      }).success,
-    ).toBe(true);
-    expect(
-      providersNativeMutateRequestSchema.safeParse({
+      providersNativeMutateRequestSchemaV16.safeParse({
         providerId: "kimi",
         mutation: applyRemedy,
         executableWriteGrant: null,
+        expectedEnvironmentId: null,
       }).success,
     ).toBe(true);
-    expect(
-      providersNativeMutateRequestSchemaV10Preimage.safeParse({
-        providerId: "kimi",
-        mutation: applyRemedy,
-      }).success,
-    ).toBe(false);
   });
 
   it("rejects an applyRemedy with an empty remedy id", () => {
@@ -270,16 +210,13 @@ describe("applyRemedy action and capability", () => {
     ).toBe(false);
   });
 
-  it("still accepts every released mutation action on the 1.0 request", () => {
+  it("still accepts standard MCP mutation actions", () => {
     const toggle = {
       kind: "mcp",
       scope: "global",
       workspaceRoot: null,
       mutation: { action: "toggleServer", name: "docs", enabled: true },
     };
-    expect(nativeMutationSchemaV10Preimage.safeParse(toggle).success).toBe(
-      true,
-    );
     expect(nativeMutationSchema.safeParse(toggle).success).toBe(true);
   });
 
@@ -299,14 +236,11 @@ describe("applyRemedy action and capability", () => {
     expect(parsed.actionScopes.applyRemedy).toEqual(["project"]);
   });
 
-  it("keeps the released 10.0 capability descriptor free of applyRemedy", () => {
+  it("carries applyRemedy on the live capability descriptor", () => {
     const withRemedy = {
       ...nativeCapabilitiesBase(),
       mcp: minimalCapabilities({ applyRemedy: ["global"] }),
     };
-    const released =
-      providerNativeCapabilitiesSchemaBeforeMcpRemedies.parse(withRemedy);
-    expect(released.mcp?.actionScopes).not.toHaveProperty("applyRemedy");
     const live = providerNativeCapabilitiesSchema.parse(withRemedy);
     expect(live.mcp?.actionScopes.applyRemedy).toEqual(["global"]);
   });

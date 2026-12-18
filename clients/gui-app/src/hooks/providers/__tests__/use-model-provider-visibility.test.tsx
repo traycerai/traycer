@@ -161,7 +161,7 @@ function createFixture(): VisibilityFixture {
 
 function manifest(): ConnectionManifest {
   return {
-    "providers.list": { major: 10, minor: 10 },
+    "providers.list": { major: 10, minor: 18 },
     "providers.setModelProviderHidden": { major: 1, minor: 0 },
   };
 }

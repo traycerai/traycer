@@ -1,17 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
-import * as nativeSchemaModule from "@traycer/protocol/host/provider-native-schemas";
-import * as providerIdModule from "@traycer/protocol/host/provider-ids";
-import * as providerSchemaModule from "@traycer/protocol/host/provider-schemas";
-import {
-  downgradeResponseAcrossMajors,
-  upgradeResponseToVersion,
-} from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-  DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
   modelProviderAuthActionSchema,
   modelProviderAuthResultSchema,
   modelProviderEntrySchema,
@@ -19,30 +10,13 @@ import {
   modelProviderListErrorCodeSchema,
   modelProviderPromptSchema,
   modelProvidersListResultSchema,
-  nativeListQuerySchema,
-  nativeListResultSchema,
-  providerMcpCapabilitiesSchema,
-  providerMcpCapabilitiesSchemaV70,
   providerModelProvidersCapabilitiesSchema,
   providerNativeCapabilitiesSchema,
-  providerNativeCapabilitiesSchemaV70Preimage,
-  providerEnvOverrideScopeSchema,
-  providerEnvOverrideScopeSchemaV70,
   providerNativeErrorCodeSchema,
-  providerPluginsCapabilitiesSchema,
-  providerPluginsCapabilitiesSchemaV70,
   providerSettingsTabSchema,
-  providerSkillsCapabilitiesSchema,
-  providerSkillsCapabilitiesSchemaV70Preimage,
-  providerSettingsTabSchemaV70Preimage,
-  type ProviderNativeCapabilities,
 } from "@traycer/protocol/host/provider-native-schemas";
-import { providerIdSchema } from "@traycer/protocol/host/provider-ids";
 import {
-  PROVIDER_AUTH_SCHEMA_V20,
   providerCliStateSchema,
-  providerCliStateSchemaV70Preimage,
-  providerIdSchemaV70,
   providersAwaitModelProviderAuthRequestSchema,
   providersAwaitModelProviderAuthResponseSchema,
   providersCancelModelProviderAuthRequestSchema,
@@ -50,64 +24,16 @@ import {
   providersListModelProvidersRequestSchema,
   providersListModelProvidersResponseSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV10,
-  providersListResponseSchemaV20,
-  providersListResponseSchemaV30,
-  providersListResponseSchemaV40,
-  providersListResponseSchemaV50,
-  providersListResponseSchemaV60,
-  providersListRequestSchema,
-  providersListRequestSchemaV70,
-  providersListResponseSchemaV70Preimage,
   providersModelProviderAuthRequestSchema,
   providersModelProviderAuthResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
-import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
 
 /**
  * Model Providers wire contract.
  *
- * The load-bearing claim this file exists to hold: the `modelProviders` tab id
- * can only reach a decoder that knows it.
- *
- * Two facts make that true, and both are asserted below rather than assumed.
- * v7.0 is the LIVE line and is unreleased, so the member is mirrored onto it -
- * there is no peer in the field that negotiated v7.0 without it. And no
- * `providers.list` line below v7.0 models `nativeCapabilities` in any form, so
- * every older major drops the whole capability object rather than meeting a
- * tab id it cannot parse.
- *
- * The second fact is what makes the first safe, and it is worth stating why:
- * `supportedTabs` is an array of a CLOSED enum nested inside
- * `nativeCapabilities`, which `providerCliStateSchema` decodes through one
- * `.catch(DEFAULT)`. A member an older decoder could not read would not
- * degrade to "tab ignored" - it would take MCP, Plugins and Skills down with
- * it. No such decoder exists today; the day one does, a projection is owed,
- * and the enum-equality test below is what asks for it.
+ * `modelProviders` rides the live capability descriptor on `providers.list`
+ * alongside four dedicated optional RPC methods.
  */
-
-/**
- * Peel `.nullable()` / `.default()` / `.catch()` wrappers off a field schema to
- * reach the schema object underneath, so a test can assert WHICH schema a
- * frozen line is wired to rather than only how it behaves.
- */
-function unwrapSchema(schema: z.ZodType): z.ZodType {
-  let current: z.ZodType = schema;
-  while (
-    current instanceof z.ZodNullable ||
-    current instanceof z.ZodOptional ||
-    current instanceof z.ZodDefault ||
-    current instanceof z.ZodCatch
-  ) {
-    // `.unwrap()` is typed against zod's internal base, so narrow rather than
-    // cast - the point of using the public accessor was to stop reaching into
-    // `def`, not to trade one escape hatch for another.
-    const inner: unknown = current.unwrap();
-    if (!(inner instanceof z.ZodType)) return current;
-    current = inner;
-  }
-  return current;
-}
 
 const MCP_CAPABILITIES = {
   transports: ["stdio"] as const,
@@ -200,23 +126,13 @@ const liveResponse = providersListResponseSchema.parse({
 });
 
 describe("modelProviders tab id and capability block", () => {
-  it("is on the live tab enum and NOT on the v7.0 pre-image one", () => {
-    // The tab rides the head line, which v7.0 now binds directly. Anything
-    // reading through the pre-image receives `supportedTabs` via the
-    // projection, never the raw member.
+  it("is present on the live tab enum", () => {
     expect(providerSettingsTabSchema.safeParse("modelProviders").success).toBe(
       true,
     );
-    expect(
-      providerSettingsTabSchemaV70Preimage.safeParse("modelProviders").success,
-    ).toBe(false);
   });
 
   it("requires the capability key rather than tolerating an absent one", () => {
-    // Required-and-nullable, like its mcp/plugins/skills siblings. An absent
-    // key would fail the whole capability object on a v7.0 client, which the
-    // state-level `.catch()` then serves as the empty default - so a producer
-    // that forgets the fill must fail here, loudly, not in the field.
     expect(
       providerNativeCapabilitiesSchema.safeParse({
         supportedTabs: ["general"],
@@ -249,171 +165,22 @@ describe("modelProviders tab id and capability block", () => {
     ).toBe(false);
   });
 
-  it("carries modelProviders: null on the live default and no key on the frozen one", () => {
-    // The live default is what the head line serves; the v7.0 default is the
-    // frozen line's own snapshot, which predates the member.
+  it("carries modelProviders: null on the live default", () => {
     expect(DEFAULT_PROVIDER_NATIVE_CAPABILITIES.modelProviders).toBeNull();
-    expect(
-      Object.keys(DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE),
-    ).not.toContain("modelProviders");
   });
-});
 
-describe("the tab id can only reach a decoder that knows it", () => {
   it("carries modelProviders on the live head line", () => {
     const opencodeRow = liveResponse.providers.find(
       (provider) => provider.providerId === "opencode",
     );
+    const claudeRow = liveResponse.providers.find(
+      (provider) => provider.providerId === "claude-code",
+    );
     expect(opencodeRow?.nativeCapabilities.supportedTabs).toContain(
       "modelProviders",
     );
+    expect(claudeRow?.nativeCapabilities.modelProviders).toBeNull();
   });
-
-  // A companion test used to drive the 8.0 -> 7.0 hop here, proving the tab
-  // was PROJECTED away for a v7.0 peer rather than reparsed (the frozen tab
-  // enum rejects a whole `supportedTabs` array over one unknown member, and
-  // the state's `.catch()` then serves the empty default - costing that peer
-  // MCP, Plugins and Skills over one tab id). Collapsing the unreleased v8.0
-  // into v7.0 left no peer below the head that models a capability object at
-  // all, so there is no hop that projection can run on. The projection helper
-  // itself is still covered directly by "projects a full live descriptor
-  // without losing a sibling capability" below.
-
-  it("drops the whole capability object for a v6.0 client, tab and all", () => {
-    // v6.0 models no capability object, so the reparse takes the entire
-    // field, and the string cannot reach the wire at any older major.
-    for (const targetMajor of [1, 2, 3, 4, 5, 6] as const) {
-      const downgraded = downgradeResponseAcrossMajors(
-        hostRpcRegistry["providers.list"],
-        10,
-        targetMajor,
-        liveResponse,
-      );
-      expect(downgraded.ok, `v${targetMajor}.0`).toBe(true);
-      if (!downgraded.ok) continue;
-      expect(downgraded.value.providers[0]).not.toHaveProperty(
-        "nativeCapabilities",
-      );
-      expect(
-        JSON.stringify(downgraded.value),
-        `v${targetMajor}.0`,
-      ).not.toContain("modelProviders");
-    }
-  });
-});
-
-describe("providers.list head line -> every older major", () => {
-  const FROZEN_RESPONSES = {
-    1: providersListResponseSchemaV10,
-    2: providersListResponseSchemaV20,
-    3: providersListResponseSchemaV30,
-    4: providersListResponseSchemaV40,
-    5: providersListResponseSchemaV50,
-    6: providersListResponseSchemaV60,
-  } as const;
-
-  it.each([1, 2, 3, 4, 5, 6] as const)(
-    "7.0 -> v%i.0 is registered, succeeds, and reparses through that line's frozen schema",
-    (targetMajor) => {
-      // Every major gets a DIRECT path (the registry composes nothing), so a
-      // missing key here is not a degraded response - it is no response that
-      // peer can decode at all.
-      expect(
-        hostRpcRegistry["providers.list"][7].downgradePathsFromLatest[
-          targetMajor as 1 | 2 | 3 | 4 | 5 | 6
-        ],
-      ).toBeDefined();
-      const downgraded = downgradeResponseAcrossMajors(
-        hostRpcRegistry["providers.list"],
-        10,
-        targetMajor,
-        liveResponse,
-      );
-      expect(downgraded.ok).toBe(true);
-      if (!downgraded.ok) return;
-      expect(
-        FROZEN_RESPONSES[targetMajor].safeParse(downgraded.value).success,
-      ).toBe(true);
-      expect(JSON.stringify(downgraded.value)).not.toContain("modelProviders");
-    },
-  );
-
-  it("still delivers both providers to a v6.0 client, minus nativeCapabilities", () => {
-    // The tab transition must not cost an older client a provider ROW. The
-    // frozen sub-v7.0 lines never modeled `nativeCapabilities` at all, so they
-    // drop it wholesale and the ids survive untouched.
-    const downgraded = downgradeResponseAcrossMajors(
-      hostRpcRegistry["providers.list"],
-      10,
-      6,
-      liveResponse,
-    );
-    expect(downgraded.ok).toBe(true);
-    if (!downgraded.ok) return;
-    expect(
-      downgraded.value.providers.map((provider) => provider.providerId),
-    ).toEqual(["opencode", "claude-code"]);
-    expect(downgraded.value.providers[0]).not.toHaveProperty(
-      "nativeCapabilities",
-    );
-  });
-});
-
-describe("providers.list every older major -> the head line", () => {
-  it("invents the whole capability object on the v6 -> v7 hop, modelProviders included", () => {
-    // v6.0 models no capability object at all, so this hop invents the whole
-    // thing: the v7-era default first, then `modelProviders` on top. The two
-    // fills used to sit on separate hops (v6 -> v7 and v7 -> v8); collapsing
-    // the unreleased v8.0 into v7.0 merged them, and this is the guard that
-    // the second one survived the merge.
-    //
-    // A missing key and an explicit null are what a consumer gate has to tell
-    // apart, so `modelProviders` must be an OWN key. `upgradeResponseToVersion`
-    // chains bridges by cast with no re-parse, so the fill has to be real, not
-    // a schema default that never runs - which is what the final parse checks.
-    const upgraded = upgradeResponseToVersion(
-      hostRpcRegistry["providers.list"],
-      { major: 6, minor: 0 },
-      { major: 7, minor: 0 },
-      providersListResponseSchemaV60.parse({
-        providers: [providerState("opencode")],
-      }),
-    );
-    const capabilities = upgraded.providers[0].nativeCapabilities;
-    expect(Object.keys(capabilities)).toContain("modelProviders");
-    expect(capabilities.modelProviders).toBeNull();
-    expect(capabilities).toEqual({
-      ...DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
-      modelProviders: null,
-    });
-    expect(providersListResponseSchema.safeParse(upgraded).success).toBe(true);
-  });
-
-  it.each([1, 2, 3, 4, 5, 6] as const)(
-    "upgrades a v%i.0 response to the head line with modelProviders null",
-    (sourceMajor) => {
-      const frozen = {
-        1: providersListResponseSchemaV10,
-        2: providersListResponseSchemaV20,
-        3: providersListResponseSchemaV30,
-        4: providersListResponseSchemaV40,
-        5: providersListResponseSchemaV50,
-        6: providersListResponseSchemaV60,
-      }[sourceMajor];
-      const upgraded = upgradeResponseToVersion(
-        hostRpcRegistry["providers.list"],
-        { major: sourceMajor, minor: 0 },
-        { major: 7, minor: 0 },
-        frozen.parse({ providers: [providerState("codex")] }),
-      );
-      expect(
-        upgraded.providers[0].nativeCapabilities.modelProviders,
-      ).toBeNull();
-      expect(providersListResponseSchema.safeParse(upgraded).success).toBe(
-        true,
-      );
-    },
-  );
 });
 
 describe("the four Model Providers methods are optional capabilities", () => {
@@ -1841,153 +1608,4 @@ describe("attempt lifecycle is encodable end to end", () => {
       providerNativeErrorCodeSchema.safeParse("config_unreadable").success,
     ).toBe(true);
   });
-});
-
-describe("the v7.0 capability freeze around the model-provider surface", () => {
-  // Hand-frozen copies that still deep-equal their live counterparts. MCP
-  // diverged when applyRemedy opened on the new carrier and is checked below.
-  // For the others, red means a live subtree grew past the frozen line: keep
-  // the copy frozen and extend the v8->v7 projection/bridge.
-  const PAIRS = [
-    [
-      "plugins capabilities",
-      providerPluginsCapabilitiesSchema.omit({
-        openChatsApplyNextMessage: true,
-      }),
-      providerPluginsCapabilitiesSchemaV70,
-    ],
-    [
-      "env override scope",
-      providerEnvOverrideScopeSchema,
-      providerEnvOverrideScopeSchemaV70,
-    ],
-  ] as const;
-
-  it.each(PAIRS)(
-    "%s: the frozen v7.0 copy still matches the live schema",
-    (_label, live, frozen) => {
-      expect(toCanonicalJsonSchema(frozen, { unrepresentable: "any" })).toEqual(
-        toCanonicalJsonSchema(live, { unrepresentable: "any" }),
-      );
-    },
-  );
-
-  it("frozen MCP capabilities match the live descriptor except applyRemedy", () => {
-    const liveBeforeRemedies = providerMcpCapabilitiesSchema.extend({
-      actionScopes: providerMcpCapabilitiesSchema.shape.actionScopes.omit({
-        applyRemedy: true,
-      }),
-    });
-    expect(
-      toCanonicalJsonSchema(providerMcpCapabilitiesSchemaV70, {
-        unrepresentable: "any",
-      }),
-    ).toEqual(
-      toCanonicalJsonSchema(liveBeforeRemedies, { unrepresentable: "any" }),
-    );
-  });
-
-  it("frozen skills actionScopes = live keys minus inspect/edit/update, exactly", () => {
-    const liveKeys = Object.keys(
-      providerSkillsCapabilitiesSchema.shape.actionScopes.shape,
-    ).sort();
-    const frozenKeys = Object.keys(
-      providerSkillsCapabilitiesSchemaV70Preimage.shape.actionScopes.shape,
-    ).sort();
-    expect(liveKeys).toEqual(
-      [...frozenKeys, "edit", "inspect", "update"].sort(),
-    );
-  });
-
-  it("frozen tabs = live tabs minus modelProviders, exactly", () => {
-    // Pins BOTH directions of the projection's premise: the frozen enum has
-    // no member the live one lacks, and `modelProviders` is the only member
-    // the live one adds. A second live-only tab would land here first, as a
-    // prompt to extend the projection's coverage tests.
-    expect([...providerSettingsTabSchema.options].sort()).toEqual(
-      [
-        ...providerSettingsTabSchemaV70Preimage.options,
-        "modelProviders",
-      ].sort(),
-    );
-  });
-
-  it("frozen capability keys = live keys minus modelProviders, exactly", () => {
-    expect(
-      [...Object.keys(providerNativeCapabilitiesSchema.shape)].sort(),
-    ).toEqual(
-      [
-        ...Object.keys(providerNativeCapabilitiesSchemaV70Preimage.shape),
-        "modelProviders",
-      ].sort(),
-    );
-  });
-
-  it("wires the v7.0 state to the frozen capability descriptor by identity", () => {
-    // Spot checks that name the seams a reader cares about; the deep
-    // frozen-catalog snapshot is the exhaustive guarantee.
-    expect(
-      unwrapSchema(providerCliStateSchemaV70Preimage.shape.nativeCapabilities),
-    ).toBe(providerNativeCapabilitiesSchemaV70Preimage);
-    expect(
-      unwrapSchema(providerNativeCapabilitiesSchemaV70Preimage.shape.mcp),
-    ).toBe(providerMcpCapabilitiesSchemaV70);
-    expect(
-      unwrapSchema(
-        providerNativeCapabilitiesSchemaV70Preimage.shape.envOverrideScope,
-      ),
-    ).toBe(providerEnvOverrideScopeSchemaV70);
-  });
-});
-
-describe("no downgrade hop fails a whole response over one unsupported provider", () => {
-  // The class the v7 -> v6 hop belongs to. `z.array` fails WHOLE on one bad
-  // element, so a frozen line's id enum rejecting a newer provider does not
-  // drop that provider - it throws the entire `providers.list` response for
-  // that peer, taking every healthy provider with it.
-  //
-  // Reachable the instant `huggingface` joined the live id enum.
-  // Asserted across EVERY hop rather than the one that was wrong, because the
-  // next provider id will arrive the same way this one did.
-  const FROZEN_RESPONSES = {
-    1: providersListResponseSchemaV10,
-    2: providersListResponseSchemaV20,
-    3: providersListResponseSchemaV30,
-    4: providersListResponseSchemaV40,
-    5: providersListResponseSchemaV50,
-    6: providersListResponseSchemaV60,
-  } as const;
-
-  // `huggingface` is post-v6.0, so majors 1-6 must drop it and v7.0 must keep
-  // it - the same split main's own v7→v6 bridge comment describes.
-  const newestProvider = providerCliStateSchema.parse({
-    ...providerState("huggingface"),
-    nativeCapabilities: OPENCODE_CAPABILITIES,
-  });
-
-  it.each([1, 2, 3, 4, 5, 6] as const)(
-    "7.0 -> v%i.0 answers rather than throwing when the list carries a newer provider",
-    (targetMajor) => {
-      const downgraded = downgradeResponseAcrossMajors(
-        hostRpcRegistry["providers.list"],
-        10,
-        targetMajor,
-        { providers: [newestProvider, claudeState], native: null },
-      );
-      // `ok`, not a thrown error. This is the whole assertion.
-      expect(downgraded.ok).toBe(true);
-      if (!downgraded.ok) return;
-      expect(
-        FROZEN_RESPONSES[targetMajor].safeParse(downgraded.value).success,
-      ).toBe(true);
-      // The healthy provider survives either way; the newer one appears only
-      // on the line whose enum names it.
-      const ids = downgraded.value.providers.map(
-        (provider) => provider.providerId,
-      );
-      expect(ids).toContain("claude-code");
-      // `huggingface` is post-v6.0, so no older line names it.
-      expect(ids).not.toContain("huggingface");
-    },
-  );
 });

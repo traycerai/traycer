@@ -7,16 +7,12 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { providersListUpgradeV1010ToV1011 } from "@traycer/protocol/host/registry";
-import { HostMethodVersionUnsatisfiedError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   providerCliStateSchema,
   providerMutationCliStateSchemaV21,
   providersAwaitLoginResponseSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV1011Preimage,
-  providersListResponseSchemaV1010Preimage,
   providersStartLoginResponseSchemaV15,
   type ProviderCliState,
   type ProviderMutationCliStateV21,
@@ -405,11 +401,6 @@ function expectOutcomeCalls(methods: readonly string[]): void {
   );
 }
 
-const START_DISPATCH_FLOOR: HostRpcDispatch["requiredHostMethodVersion"] = {
-  method: "providers.startLogin",
-  version: { major: 1, minor: 4 },
-};
-
 const START_RESPONSE_TIMEOUT_MS = 30_000;
 
 /**
@@ -417,7 +408,7 @@ const START_RESPONSE_TIMEOUT_MS = 30_000;
  * short, so the signal is checked as an `AbortSignal`, not by value.
  */
 function expectStartDispatch(dispatch: HostRpcDispatch): void {
-  expect(dispatch.requiredHostMethodVersion).toEqual(START_DISPATCH_FLOOR);
+  expect(dispatch.requiredHostMethodVersion).toBeNull();
   expect(dispatch.responseTimeoutMs).toBe(START_RESPONSE_TIMEOUT_MS);
   expect(dispatch.signal).toBeInstanceOf(AbortSignal);
 }
@@ -452,11 +443,6 @@ const LIST_DISPATCH: HostRpcDispatch = {
   idempotencyKey: null,
 };
 
-const AWAIT_DISPATCH_FLOOR: HostRpcDispatch["requiredHostMethodVersion"] = {
-  method: "providers.awaitLogin",
-  version: { major: 2, minor: 1 },
-};
-
 /** The release after Ctrl+C is best effort and the user is waiting: one attempt, no redial. */
 const CANCEL_DISPATCH: HostRpcDispatch = {
   responseTimeoutMs: null,
@@ -485,17 +471,7 @@ function expectCancelDispatch(dispatch: HostRpcDispatch): void {
   });
 }
 
-const RENAME_DISPATCH: HostRpcDispatch = {
-  responseTimeoutMs: null,
-  requiredHostMethodVersion: {
-    method: "providers.setEnabled",
-    version: { major: 2, minor: 1 },
-  },
-  signal: null,
-  failFast: false,
-  reauthenticate: "always",
-  idempotencyKey: null,
-};
+const RENAME_DISPATCH: HostRpcDispatch = LIST_DISPATCH;
 
 // ---------------------------------------------------------------------------
 // Fake process edges.
@@ -699,9 +675,7 @@ describe("profile add (create)", () => {
       PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
     );
     expect(awaitDispatch.signal).toBeInstanceOf(AbortSignal);
-    expect(awaitDispatch.requiredHostMethodVersion).toEqual(
-      AWAIT_DISPATCH_FLOOR,
-    );
+    expect(awaitDispatch.requiredHostMethodVersion).toBeNull();
 
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
@@ -921,74 +895,41 @@ describe("profile add (create)", () => {
 });
 
 describe("profile login (existing)", () => {
-  it.each([5, 6])(
-    "sends only the listed start supported by host start 1.%s",
-    async (minor) => {
-      const provider = syncList({
-        profiles: accountRows(null, true),
-        codePaste: false,
-        selfOpensBrowser: false,
-        removedProfiles: [],
-      });
-      scenario.listEnvelope = providersListResponseSchema.parse({
-        providers: [provider],
-        native: null,
-        offersSignIns: true,
-        profileRecordsEnvironmentId: "listed-environment",
-      });
-      const handle = minor === 6 ? "prof_local_home" : "prof_work";
-      scenario.startAnswers = [startAnswer({ profileId: handle })];
-      scenario.awaitLogin = () =>
-        Promise.resolve(awaitResult({ state: signedInState([WORK_PROFILE]) }));
-      const dispatch = dispatchMock.getMockImplementation();
-      if (dispatch === undefined) throw new Error("missing fixture dispatch");
-      const sent = vi.fn();
-      dispatchMock.mockImplementation((method, request, options) => {
-        if (method === "providers.startLogin") {
-          const requirement = options.requiredHostMethodVersion;
-          if (requirement !== null && requirement.version.minor > minor)
-            return Promise.reject(
-              new HostMethodVersionUnsatisfiedError({
-                requirement,
-                negotiated: { major: 1, minor },
-                requestId: "fixture-start",
-                method,
-                hostId: "fixture-host",
-              }),
-            );
-          sent(request);
-        }
-        return dispatch(method, request, options);
-      });
+  it("sends the listed environment target on providers.startLogin", async () => {
+    const provider = syncList({
+      profiles: accountRows(null, true),
+      codePaste: false,
+      selfOpensBrowser: false,
+      removedProfiles: [],
+    });
+    scenario.listEnvelope = providersListResponseSchema.parse({
+      providers: [provider],
+      native: null,
+      offersSignIns: true,
+      profileRecordsEnvironmentId: "listed-environment",
+    });
+    const handle = "prof_local_home";
+    scenario.startAnswers = [startAnswer({ profileId: handle })];
+    scenario.awaitLogin = () =>
+      Promise.resolve(awaitResult({ state: signedInState([WORK_PROFILE]) }));
 
-      await runLogin(
-        existing("prof_work"),
-        makeIo(false),
-        makeCtx(false, false),
-      );
+    await runLogin(existing("prof_work"), makeIo(false), makeCtx(false, false));
 
-      expect(sent.mock.calls).toEqual([
-        [
-          {
-            providerId: "claude-code",
-            holderId: HOLDER_ID,
-            profileId: "prof_work",
-            createProfile: null,
-            target:
-              minor === 5
-                ? null
-                : {
-                    kind: "environment",
-                    environmentId: "listed-environment",
-                    profileId: "prof_work",
-                  },
-          },
-        ],
-      ]);
-      const [, awaited] = onlyCallTo("providers.awaitLogin");
-      expect(awaited).toEqual({ providerId: "claude-code", profileId: handle });
-    },
-  );
+    const [, startParams] = onlyCallTo("providers.startLogin");
+    expect(startParams).toEqual({
+      providerId: "claude-code",
+      holderId: HOLDER_ID,
+      profileId: "prof_work",
+      createProfile: null,
+      target: {
+        kind: "environment",
+        environmentId: "listed-environment",
+        profileId: "prof_work",
+      },
+    });
+    const [, awaited] = onlyCallTo("providers.awaitLogin");
+    expect(awaited).toEqual({ providerId: "claude-code", profileId: handle });
+  });
 
   it("passes a managed profile id through to start and await", async () => {
     scenario.listState = listState({
@@ -3234,103 +3175,6 @@ describe("profile login with --switch-account", () => {
       startIndex = 0;
       listReads = 0;
     }
-  });
-
-  it("matches ordinary login byte for byte against a negotiated 10.11 answer", async () => {
-    const work = deviceList([workRow("prof_work", [], "Work", WORK_EMAIL)], []);
-    const legacy = providersListResponseSchemaV1011Preimage.parse({
-      providers: [work],
-      native: null,
-    });
-    const legacyProvider = legacy.providers[0];
-    if (legacyProvider === undefined)
-      throw new Error("unreachable: no provider");
-    scenario.listState = legacyProvider;
-    scenario.listEnvelope = legacy;
-    scenario.startAnswers = [startAnswer({ profileId: "prof_work" })];
-    scenario.awaitLogin = () =>
-      Promise.resolve(awaitResult({ state: signedInState([WORK_PROFILE]) }));
-
-    const ordinary = await runLogin(
-      existing("prof_work"),
-      makeIo(false),
-      makeCtx(false, false),
-    );
-    const ordinaryCalls = dispatchMock.mock.calls.map(([method, params]) => ({
-      method,
-      params,
-    }));
-
-    dispatchMock.mockClear();
-    startIndex = 0;
-    listReads = 0;
-    const flagged = await runLogin(
-      switchAccount("prof_work"),
-      makeIo(false),
-      makeCtx(false, false),
-    );
-    const flaggedCalls = dispatchMock.mock.calls.map(([method, params]) => ({
-      method,
-      params,
-    }));
-
-    expect(flagged.human).toBe(ordinary.human);
-    expect(flagged.exitCode).toBe(ordinary.exitCode);
-    expect(flagged.data).toEqual(ordinary.data);
-    expect(flaggedCalls).toEqual(ordinaryCalls);
-  });
-});
-
-describe("login against a 10.10 answer", () => {
-  it("against a 10.10 answer, login output, data and exit stay today's", async () => {
-    const today = listState({
-      ...NO_PROFILES,
-      profiles: [AMBIENT_PROFILE, WORK_PROFILE],
-    });
-    const upgraded = providersListUpgradeV1010ToV1011.upgradeResponse(
-      providersListResponseSchemaV1010Preimage.parse({
-        providers: [today],
-        native: null,
-      }),
-    );
-    const upgradedProvider = upgraded.providers[0];
-    if (upgradedProvider === undefined) throw new Error("unreachable");
-    const ambient = upgradedProvider.profiles.find(
-      (profile) => profile.kind === "ambient",
-    );
-    const managed = upgradedProvider.profiles.find(
-      (profile) => profile.profileId === "prof_work",
-    );
-    expect(ambient?.terminalOnThisComputer).toBe(true);
-    expect(ambient?.personNotice).toBeNull();
-    expect(ambient?.aliases).toEqual([]);
-    expect(managed?.terminalOnThisComputer).toBe(false);
-    expect(managed?.personNotice).toBeNull();
-    expect(managed?.aliases).toEqual([]);
-    expect(upgraded.removedProfiles).toEqual([]);
-
-    scenario.listState = today;
-    scenario.startAnswers = [startAnswer({ profileId: "prof_work" })];
-    scenario.awaitLogin = () =>
-      Promise.resolve(awaitResult({ state: signedInState([WORK_PROFILE]) }));
-    const current = await runLogin(
-      existing("prof_work"),
-      makeIo(false),
-      makeCtx(false, false),
-    );
-
-    startIndex = 0;
-    listReads = 0;
-    scenario.listState = upgradedProvider;
-    const fromOlderHost = await runLogin(
-      existing("prof_work"),
-      makeIo(false),
-      makeCtx(false, false),
-    );
-
-    expect(fromOlderHost.exitCode).toBe(current.exitCode);
-    expect(fromOlderHost.human).toBe(current.human);
-    expect(fromOlderHost.data).toEqual(current.data);
   });
 });
 

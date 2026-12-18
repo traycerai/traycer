@@ -181,7 +181,7 @@ describe("useHostQueries responseTimeoutMs", () => {
     );
     const requirement = {
       method: "agent.gui.listModels" as const,
-      version: { major: 1, minor: 0 },
+      version: { major: 1, minor: 2 },
     };
 
     renderHook(
@@ -239,7 +239,7 @@ describe("useHostQueries responseTimeoutMs", () => {
     );
     const requirement = {
       method: "agent.gui.listModels" as const,
-      version: { major: 1, minor: 0 },
+      version: { major: 1, minor: 2 },
     };
 
     renderHook(

@@ -81,8 +81,8 @@ export async function mountTeamProviders(options: {
     "providers",
   );
   negotiateMethods({
-    "providers.startLogin": { major: 1, minor: 5 },
-    "providers.awaitLogin": { major: 2, minor: 5 },
+    "providers.startLogin": { major: 1, minor: 8 },
+    "providers.awaitLogin": { major: 2, minor: 7 },
   });
   await waitFor(() => {
     expect(useAuthStore.getState().contextMetadata?.userId).toBe(

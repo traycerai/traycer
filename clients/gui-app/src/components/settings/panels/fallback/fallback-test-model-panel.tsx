@@ -124,7 +124,7 @@ import {
  * promise with nothing behind it.
  */
 export function FallbackTestModelButton(props: {
-  /** False draws nothing: the host does not read rows as patterns (`get` below 1.1). */
+  /** False draws nothing. */
   readonly offered: boolean;
   readonly open: boolean;
   readonly panelId: string;

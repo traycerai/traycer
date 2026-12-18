@@ -780,14 +780,10 @@ describe(
     ])(
       "still checks the pack before it updates when %s arrives during the lookup",
       async (_name, deliver) => {
-        recordNegotiatedHostManifest(
-          COMPUTER_A.hostId,
-          Object.fromEntries(
-            ["providers.ensurePack", "providers.refreshPackDiscovery"].map(
-              (method) => [method, { major: 1, minor: 0 }],
-            ),
-          ),
-        );
+        recordNegotiatedHostManifest(COMPUTER_A.hostId, {
+          "providers.ensurePack": { major: 1, minor: 1 },
+          "providers.refreshPackDiscovery": { major: 1, minor: 0 },
+        });
         const queryClient = createAppQueryClient();
         const a = createComputer(COMPUTER_A, queryClient);
         const pressed: { update: ((harnessId: string) => void) | null } = {

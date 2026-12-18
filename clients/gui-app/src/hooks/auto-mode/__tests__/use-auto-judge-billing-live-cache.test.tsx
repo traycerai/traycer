@@ -76,7 +76,10 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     _hostId: string | null,
     method: string,
   ): { major: number; minor: number } | null => {
-    if (method === "providers.list" || method === "agent.gui.listHarnesses") {
+    if (method === "providers.list") {
+      return { major: 10, minor: 18 };
+    }
+    if (method === "agent.gui.listHarnesses") {
       return { major: 9, minor: 1 };
     }
     return null;

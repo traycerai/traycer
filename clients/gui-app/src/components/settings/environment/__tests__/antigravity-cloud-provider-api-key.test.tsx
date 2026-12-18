@@ -210,7 +210,7 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
       },
       "providers",
     );
-    negotiateMethods({ "providers.list": { major: 10, minor: 13 } });
+    negotiateMethods({ "providers.list": { major: 10, minor: 18 } });
     await waitFor(() => {
       expect(useAuthStore.getState().contextMetadata?.userId).toBe(
         "team-test-user",

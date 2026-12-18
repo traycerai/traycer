@@ -339,10 +339,7 @@ function SwitchHarnessScene(props: SwitchHarnessSceneProps): ReactNode {
   );
 }
 
-function registerSwitchMethods(
-  offers: Offers,
-  recordEnvironment: boolean,
-): void {
+function registerSwitchMethods(recordEnvironment: boolean): void {
   const environmentMethods: Readonly<
     Record<string, { readonly major: number; readonly minor: number }>
   > = recordEnvironment
@@ -351,18 +348,10 @@ function registerSwitchMethods(
         "environment.host.read": { major: 1, minor: 1 },
       }
     : {};
-  if (offers !== "absent") {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "providers.list": { major: 10, minor: 14 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 6 },
-      ...environmentMethods,
-    });
-    return;
-  }
   recordNegotiatedHostManifest(HOST_ID, {
-    "providers.list": { major: 1, minor: 11 },
-    "providers.startLogin": { major: 1, minor: 4 },
+    "providers.list": { major: 10, minor: 18 },
+    "providers.startLogin": { major: 1, minor: 8 },
+    "providers.awaitLogin": { major: 2, minor: 7 },
     ...environmentMethods,
   });
 }
@@ -462,7 +451,7 @@ function renderSwitchHarnessWithOptions(
     },
   });
   clientMock.current = client;
-  registerSwitchMethods(input.offers, recordEnvironment);
+  registerSwitchMethods(recordEnvironment);
   if (authService !== null) {
     authServiceForTest?.dispose();
     authServiceForTest = authService;
@@ -726,7 +715,7 @@ describe("Switch account sign-in", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("keeps Manage's legacy 10.11 profile-scoped sign-in when offersSignIns is absent", async () => {
+  it("keeps Manage's profile-scoped sign-in when offersSignIns is absent", async () => {
     const source = account(SOURCE_ID, SOURCE_LABEL);
     const harness = renderSwitchHarness({
       offers: "absent",

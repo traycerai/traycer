@@ -127,7 +127,7 @@ describe("AddToConfigurationButton for a press whose sign-in ended", () => {
     );
     recordNegotiatedHostManifest(HOST_ID, {
       "environment.host.read": { major: 1, minor: 1 },
-      "providers.nativeMutate": { major: 1, minor: 5 },
+      "providers.nativeMutate": { major: 1, minor: 6 },
     });
     held.client = spine.createRequester(mockLocalHostEntry);
     render(

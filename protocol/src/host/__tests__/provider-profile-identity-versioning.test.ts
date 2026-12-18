@@ -1,22 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
-  providersListResponseSchema as liveProvidersListResponseSchema,
-  providersListResponseSchemaV1012Preimage,
-  providersListResponseSchemaV1013Preimage,
-  providersListResponseSchemaV1014Preimage,
-  providersListResponseSchemaV1015Preimage,
-  providersListResponseSchemaV1016Preimage,
-  providersListResponseSchemaV1017Preimage,
+  providersListResponseSchema,
   providersListResponseSchemaV1018Preimage,
   providersListResponseSchemaV1019Preimage,
 } from "@traycer/protocol/host/provider-schemas";
 
 const providersList = hostRpcRegistry["providers.list"][10];
-// The 10.9 line's response row. A frozen line of its own since 10.10 opened
-// above it (`hiddenModelProviders`), so it is no longer the live schema.
-const providersListResponseSchema =
-  providersList.versions[9].contract.responseSchema;
 
 const profile = {
   profileId: "managed-1",
@@ -92,7 +82,7 @@ const provider = {
   ],
 };
 
-describe("providers.list@10.9 additive response projection", () => {
+describe("providers.list additive response projection", () => {
   it("keeps valid identity facts and surfaces one future row as unreadable", () => {
     const parsed = providersListResponseSchema.parse({ providers: [provider] });
     const profiles = parsed.providers[0]?.profiles;
@@ -403,63 +393,8 @@ describe("providers.list@10.9 additive response projection", () => {
     });
   });
 
-  it("strips identity facts through the frozen 10.8 response schema", () => {
-    const frozen108 = providersList.versions[8].contract.responseSchema;
-    const parsed = frozen108.parse({
-      providers: [
-        {
-          ...provider,
-          profiles: [
-            {
-              ...currentManagedProfile,
-              credentialHome: {
-                ...currentManagedProfile.credentialHome,
-                environmentPresence: {
-                  scope: "environment",
-                  environmentId: "synthetic-environment",
-                  state: "absent",
-                  retainedReason: "foreign-entry",
-                  cause: null,
-                },
-              },
-              presence: {
-                kind: "revoking",
-                cause: "host-left-environment",
-              },
-            },
-          ],
-        },
-      ],
-    });
-    const parsedProfile = parsed.providers[0]?.profiles[0];
-
-    expect(parsedProfile).toBeDefined();
-    expect(parsedProfile).not.toHaveProperty("recordVersion");
-    expect(parsedProfile).not.toHaveProperty("credentialIdentity");
-    expect(parsedProfile).not.toHaveProperty("credentialHome");
-    expect(parsedProfile).not.toHaveProperty("presence");
-  });
-
-  it("carries optional usage reporting in 10.9 and strips it for 10.8", () => {
+  it("carries optional usage reporting on 10.18..10.20 and omits it when absent", () => {
     expect(providersList.latestMinor).toBe(20);
-    expect(providersList.versions[12].contract.responseSchema).toBe(
-      providersListResponseSchemaV1012Preimage,
-    );
-    expect(providersList.versions[13].contract.responseSchema).toBe(
-      providersListResponseSchemaV1013Preimage,
-    );
-    expect(providersList.versions[14].contract.responseSchema).toBe(
-      providersListResponseSchemaV1014Preimage,
-    );
-    expect(providersList.versions[15].contract.responseSchema).toBe(
-      providersListResponseSchemaV1015Preimage,
-    );
-    expect(providersList.versions[16].contract.responseSchema).toBe(
-      providersListResponseSchemaV1016Preimage,
-    );
-    expect(providersList.versions[17].contract.responseSchema).toBe(
-      providersListResponseSchemaV1017Preimage,
-    );
     expect(providersList.versions[18].contract.responseSchema).toBe(
       providersListResponseSchemaV1018Preimage,
     );
@@ -467,25 +402,13 @@ describe("providers.list@10.9 additive response projection", () => {
       providersListResponseSchemaV1019Preimage,
     );
     expect(providersList.versions[20].contract.responseSchema).toBe(
-      liveProvidersListResponseSchema,
+      providersListResponseSchema,
     );
     const usageReporting = { ...provider, usageReporting: true };
-    const carried = providersListResponseSchema.parse({
-      providers: [usageReporting],
-    });
-    expect(carried.providers[0]).toHaveProperty("usageReporting", true);
-
-    // And on the LIVE line, not only the frozen 10.9 one: every other check
-    // here reads a frozen row, so dropping the field from the live row would
-    // otherwise pass this suite.
-    const onLive = liveProvidersListResponseSchema.parse({
+    const onLive = providersListResponseSchema.parse({
       providers: [usageReporting],
     });
     expect(onLive.providers[0]).toHaveProperty("usageReporting", true);
-
-    const frozen108 = providersList.versions[8].contract.responseSchema;
-    const downgraded = frozen108.parse({ providers: [usageReporting] });
-    expect(downgraded.providers[0]).not.toHaveProperty("usageReporting");
 
     const olderHost = providersListResponseSchema.parse({
       providers: [provider],

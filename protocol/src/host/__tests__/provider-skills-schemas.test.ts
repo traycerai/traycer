@@ -1,23 +1,18 @@
 /**
  * Schema unit tests for the skills-settings redesign additions:
  * inspect / edit / update mutate actions, inspect result, ProviderSkill
- * origin/conflict, live capability skew-gate keys, and the v7.0 pre-image
- * copies that must not grow those keys.
+ * origin/conflict, and live capability skew-gate keys.
  */
 import { describe, expect, it } from "vitest";
 import {
   nativeListResultSchema,
-  nativeListResultSchemaV70Preimage,
   nativeMutationResultSchema,
   nativeMutationSchema,
   providerSkillInspectCandidateSchema,
   providerSkillSchema,
-  providerSkillSchemaV70Preimage,
   providerSkillsCapabilitiesSchema,
-  providerSkillsCapabilitiesSchemaV70Preimage,
   providersSkillsInspectResultSchema,
 } from "@traycer/protocol/host/provider-native-schemas";
-import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
 
 type SkillsScope = "global" | "project";
 
@@ -652,97 +647,5 @@ describe("providerSkillsCapabilitiesSchema actionScopes skew gate", () => {
     expect(parsed.actionScopes.inspect).toEqual(["global", "project"]);
     expect(parsed.actionScopes.edit).toEqual(["global"]);
     expect(parsed.actionScopes.update).toEqual(["project"]);
-  });
-});
-
-describe("v7.0 frozen skills shapes do not grow the new keys", () => {
-  it("V70 skills capabilities JSON schema rejects inspect / edit / update keys", () => {
-    const json = toCanonicalJsonSchema(
-      providerSkillsCapabilitiesSchemaV70Preimage,
-      {
-        unrepresentable: "any",
-      },
-    );
-    expect(json).toMatchObject({ additionalProperties: false });
-    const actionScopes = json.properties?.actionScopes;
-    expect(actionScopes).toMatchObject({ additionalProperties: false });
-    if (
-      actionScopes === undefined ||
-      typeof actionScopes !== "object" ||
-      !("properties" in actionScopes)
-    ) {
-      throw new Error("expected actionScopes object schema");
-    }
-    expect(actionScopes.properties).not.toHaveProperty("inspect");
-    expect(actionScopes.properties).not.toHaveProperty("edit");
-    expect(actionScopes.properties).not.toHaveProperty("update");
-    expect(Object.keys(actionScopes.properties ?? {}).sort()).toEqual(
-      ["add", "create", "import", "list", "remove"].sort(),
-    );
-  });
-
-  it("V70 skills capabilities parse without the new keys and drop them if sent", () => {
-    const withoutNew = providerSkillsCapabilitiesSchemaV70Preimage.parse({
-      actionScopes: BASE_ACTION_SCOPES,
-    });
-    expect(withoutNew.actionScopes).toEqual(BASE_ACTION_SCOPES);
-    expect(withoutNew.actionScopes).not.toHaveProperty("inspect");
-
-    const withNew = providerSkillsCapabilitiesSchemaV70Preimage.parse({
-      actionScopes: {
-        ...BASE_ACTION_SCOPES,
-        inspect: ["global"],
-        edit: ["global"],
-        update: ["global"],
-      },
-    });
-    expect(withNew.actionScopes).toEqual(BASE_ACTION_SCOPES);
-    expect(withNew.actionScopes).not.toHaveProperty("inspect");
-    expect(withNew.actionScopes).not.toHaveProperty("edit");
-    expect(withNew.actionScopes).not.toHaveProperty("update");
-  });
-
-  it("V70 skill row JSON schema rejects origin and conflict", () => {
-    const json = toCanonicalJsonSchema(providerSkillSchemaV70Preimage, {
-      unrepresentable: "any",
-    });
-    expect(json).toMatchObject({ additionalProperties: false });
-    expect(json.properties).not.toHaveProperty("origin");
-    expect(json.properties).not.toHaveProperty("conflict");
-    expect(Object.keys(json.properties ?? {}).sort()).toEqual(
-      ["description", "name", "path", "source"].sort(),
-    );
-  });
-
-  it("V70 skill row parse drops origin and conflict", () => {
-    expect(providerSkillSchemaV70Preimage.parse(BASE_SKILL_ROW)).toEqual(
-      BASE_SKILL_ROW,
-    );
-    expect(
-      providerSkillSchemaV70Preimage.parse({
-        ...BASE_SKILL_ROW,
-        origin: "Imported from github.com/org/skills",
-        conflict: true,
-      }),
-    ).toEqual(BASE_SKILL_ROW);
-  });
-
-  it("V70 native list result does not keep origin or conflict on skill rows", () => {
-    const parsed = nativeListResultSchemaV70Preimage.parse({
-      ok: true,
-      kind: "skills",
-      skills: [
-        {
-          ...BASE_SKILL_ROW,
-          origin: "Imported from github.com/org/skills",
-          conflict: true,
-        },
-      ],
-    });
-    expect(parsed).toEqual({
-      ok: true,
-      kind: "skills",
-      skills: [BASE_SKILL_ROW],
-    });
   });
 });

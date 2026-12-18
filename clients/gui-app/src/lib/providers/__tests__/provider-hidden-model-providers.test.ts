@@ -8,28 +8,11 @@ import {
   hiddenModelProvidersForHarness,
   modelProviderHidden,
   modelProviderGroupId,
-  providersListReportsHiddenModelProviders,
   withoutHiddenModelProviderRows,
   withoutHiddenModelProviders,
 } from "../provider-hidden-model-providers";
 
 describe("hidden model provider helpers", () => {
-  it("enables visibility only for providers.list 10.10 and later in major 10", () => {
-    expect(providersListReportsHiddenModelProviders(null)).toBe(false);
-    expect(
-      providersListReportsHiddenModelProviders({ major: 10, minor: 9 }),
-    ).toBe(false);
-    expect(
-      providersListReportsHiddenModelProviders({ major: 10, minor: 10 }),
-    ).toBe(true);
-    expect(
-      providersListReportsHiddenModelProviders({ major: 10, minor: 11 }),
-    ).toBe(true);
-    expect(
-      providersListReportsHiddenModelProviders({ major: 11, minor: 0 }),
-    ).toBe(false);
-  });
-
   it("reads the hidden list from only the matching harness row", () => {
     const rows = [
       providerRow("opencode", ["openrouter"]),

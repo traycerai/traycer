@@ -1,12 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { providersListUpgradeV1010ToV1011 } from "@traycer/protocol/host/registry";
 import {
-  providerCliStateSchema,
   providerMutationCliStateSchemaV21,
   providersAnswerProfileNameRequestSchema,
   providersAnswerProfileNameResponseSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV1010Preimage,
   type ProviderMutationCliStateV21,
   type ProvidersAnswerProfileNameResponse,
   type ProvidersListResponse,
@@ -155,13 +152,7 @@ const PERSONAL_DISPATCH: HostRpcDispatch = {
   requirePersonalSignIn: true,
 };
 
-const PROFILE_ACTION_DISPATCH: HostRpcDispatch = {
-  ...PERSONAL_DISPATCH,
-  requiredHostMethodVersion: {
-    method: "providers.setEnabled",
-    version: { major: 2, minor: 1 },
-  },
-};
+const PROFILE_ACTION_DISPATCH: HostRpcDispatch = PERSONAL_DISPATCH;
 
 async function failureOf(run: Promise<unknown>): Promise<CliError> {
   const error = await run.then(
@@ -231,7 +222,7 @@ afterEach(() => {
 });
 
 describe("traycer profile rename", () => {
-  it("renames through providers.setEnabled with the 2.1 floor", async () => {
+  it("renames through providers.setEnabled", async () => {
     const result = await buildProfileRenameCommand({
       provider: "claude",
       profile: "prof_work",
@@ -508,7 +499,7 @@ describe("traycer profile remove", () => {
     ]);
   });
 
-  it("removes through providers.setEnabled with the 2.1 floor when --yes is given", async () => {
+  it("removes through providers.setEnabled when --yes is given", async () => {
     const result = await buildProfileRemoveCommand({
       provider: "claude",
       profile: "prof_work",
@@ -1424,127 +1415,6 @@ describe("alias look-up", () => {
         (call) => call[0] === "providers.answerProfileName",
       ),
     ).toHaveLength(0);
-  });
-});
-
-function upgradedV1010List(): ProvidersListResponse {
-  const provider = providerCliStateSchema.parse(
-    claudeProvider([
-      profileRecord({
-        profileId: "ambient",
-        kind: "ambient",
-        label: "Terminal",
-        email: "term@example.test",
-      }),
-      profileRecord({
-        profileId: "prof_work",
-        kind: "managed",
-        label: "Work",
-        email: "work@example.test",
-      }),
-    ]),
-  );
-  return providersListUpgradeV1010ToV1011.upgradeResponse(
-    providersListResponseSchemaV1010Preimage.parse({
-      providers: [provider],
-      native: null,
-    }),
-  );
-}
-
-describe("a 10.10 answer", () => {
-  it("leaves rename, remove, enable and disable output, data and the typed id unchanged", async () => {
-    const upgraded = upgradedV1010List();
-    const provider = upgraded.providers[0];
-    if (provider === undefined) throw new Error("unreachable");
-    const ambient = provider.profiles.find(
-      (profile) => profile.kind === "ambient",
-    );
-    const managed = provider.profiles.find(
-      (profile) => profile.profileId === "prof_work",
-    );
-    expect(ambient?.terminalOnThisComputer).toBe(true);
-    expect(ambient?.aliases).toEqual([]);
-    expect(managed?.terminalOnThisComputer).toBe(false);
-    expect(managed?.aliases).toEqual([]);
-    expect(managed?.personNotice).toBeNull();
-    expect(upgraded.removedProfiles).toEqual([]);
-
-    const compare = async (
-      run: () => Promise<CommandResult>,
-      method: string,
-      payload: object,
-    ): Promise<void> => {
-      listed = EMPTY_LIST;
-      dispatchMock.mockClear();
-      const today = await run();
-      listed = upgraded;
-      dispatchMock.mockClear();
-      const fromOlderHost = await run();
-      expect(fromOlderHost.exitCode).toBe(today.exitCode);
-      expect(fromOlderHost.human).toBe(today.human);
-      expect(fromOlderHost.data).toEqual(today.data);
-      expect(onlyCallTo(method)[1]).toEqual(payload);
-    };
-
-    await compare(
-      () =>
-        buildProfileRenameCommand({
-          provider: "claude",
-          profile: "prof_work",
-          label: "Work account",
-        })(makeCtx(false, false)),
-      "providers.setEnabled",
-      {
-        providerId: "claude-code",
-        enabled: true,
-        profileAction: {
-          type: "rename",
-          profileId: "prof_work",
-          label: "Work account",
-          environmentProfileId: null,
-        },
-      },
-    );
-
-    await compare(
-      () =>
-        buildProfileRemoveCommand({
-          provider: "claude",
-          profile: "prof_work",
-          yes: true,
-        })(makeCtx(true, true)),
-      "providers.setEnabled",
-      {
-        providerId: "claude-code",
-        enabled: true,
-        profileAction: { type: "remove", profileId: "prof_work" },
-      },
-    );
-
-    mutationAnswer = { profileId: "prof_work", enabled: true };
-    await compare(
-      () =>
-        buildProfileSetEnabledCommand({
-          provider: "claude",
-          profile: "prof_work",
-          enabled: true,
-        })(makeCtx(false, false)),
-      "providers.setProfileEnabled",
-      { providerId: "claude-code", profileId: "prof_work", enabled: true },
-    );
-
-    mutationAnswer = { profileId: "prof_work", enabled: false };
-    await compare(
-      () =>
-        buildProfileSetEnabledCommand({
-          provider: "claude",
-          profile: "prof_work",
-          enabled: false,
-        })(makeCtx(false, false)),
-      "providers.setProfileEnabled",
-      { providerId: "claude-code", profileId: "prof_work", enabled: false },
-    );
   });
 });
 

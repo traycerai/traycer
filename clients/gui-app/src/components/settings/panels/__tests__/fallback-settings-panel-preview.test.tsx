@@ -241,12 +241,9 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
  * Defaults to the pre-1.1 gate (`false`); the Pin 10 describe block below
  * flips it to exercise the 1.1 arm.
  */
-const patternLines = vi.hoisted(
-  (): { patterns: boolean; blankPreviewRows: boolean } => ({
-    patterns: false,
-    blankPreviewRows: false,
-  }),
-);
+const patternLines = vi.hoisted((): { blankPreviewRows: boolean } => ({
+  blankPreviewRows: false,
+}));
 
 vi.mock("@/hooks/providers/use-fallback-policy-pattern-lines", () => ({
   useFallbackPolicyPatternLines: () => patternLines,
@@ -346,7 +343,6 @@ beforeEach(() => {
     { profileId: WORK_PROFILE_ID, label: "Work" },
     { profileId: HOME_PROFILE_ID, label: "Home" },
   ]);
-  patternLines.patterns = false;
   patternLines.blankPreviewRows = false;
 });
 
@@ -469,7 +465,9 @@ describe("FallbackSettingsPanel - per-row preview verdicts render from the host'
     // the verdict lines' own and not a panel that failed to render. The Model
     // cell is a `Select` now (accessible name "Model"), not the old free-text
     // "Model family" textbox.
-    expect(screen.getAllByRole("combobox", { name: "Model" })).toHaveLength(4);
+    expect(
+      screen.getAllByRole("combobox", { name: /^Model or pattern/ }),
+    ).toHaveLength(4);
   });
 
   it("names the ACCOUNT, never its id - D190", () => {
@@ -586,7 +584,6 @@ describe("FallbackSettingsPanel - per-row preview verdicts render from the host'
 
 describe("FallbackSettingsPanel - Pin 10: the preview gate on a blank-row-capable (1.1) host", () => {
   beforeEach(() => {
-    patternLines.patterns = true;
     patternLines.blankPreviewRows = true;
   });
 
@@ -622,13 +619,14 @@ describe("FallbackSettingsPanel - Pin 10: the preview gate on a blank-row-capabl
   });
 
   it("CONTROL: on a 1.0 host (`blankPreviewRows` false), the same blank row sends NO preview request at all", () => {
-    patternLines.patterns = false;
     patternLines.blankPreviewRows = false;
     renderPanel();
     openFallbackTab("equivalentModels");
     previewMocks.previewSpy.mockClear();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Add model" })[0]);
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Add model or pattern" })[0],
+    );
 
     expect(previewMocks.previewSpy).toHaveBeenLastCalledWith(null);
   });

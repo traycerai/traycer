@@ -211,12 +211,12 @@ function mount(
   });
   holder.client = client;
   recordNegotiatedHostManifest(HOST_ID, {
-    "providers.list": { major: 10, minor: 14 },
-    "providers.startLogin": { major: 1, minor: 5 },
-    "providers.awaitLogin": { major: 2, minor: 6 },
+    "providers.list": { major: 10, minor: 18 },
+    "providers.startLogin": { major: 1, minor: 8 },
+    "providers.awaitLogin": { major: 2, minor: 7 },
     "providers.cancelLogin": { major: 1, minor: 2 },
     "providers.setEnabled": { major: 2, minor: 2 },
-    "host.getRateLimitUsage": { major: 1, minor: 0 },
+    "host.getRateLimitUsage": { major: 6, minor: 1 },
   });
   const queryClient = createAppQueryClient();
   render(

@@ -1,10 +1,8 @@
-import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
   render,
-  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -12,23 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { profileRecordsSessionResponseSchema } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
-import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type {
-  IWebSocketFactory,
-  WebSocketCloseEvent,
-  WebSocketErrorEvent,
-  WebSocketLike,
-  WebSocketMessageEvent,
-  WebSocketOpenEvent,
-} from "@traycer-clients/shared/host-transport/ws-factory";
-import { WsRpcClient } from "@traycer-clients/shared/host-transport/ws-rpc-client";
-import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
   ProviderCliState,
   ProviderId,
@@ -43,15 +28,10 @@ import {
 import { ProviderProfileReauthPanel } from "@/components/settings/panels/provider-profile-reauth-panel";
 import { provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useProvidersStartLoginForClient } from "@/hooks/providers/use-providers-start-login-mutation";
 import { unavailableSignInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-request-test-support";
 import type { AuthService } from "@/lib/auth/auth-service";
-import {
-  buildEnvironmentClient,
-  hostEntryFixture,
-} from "@/lib/environment/__tests__/environment-test-support";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
+import type { HostRpcRegistry } from "@/lib/host";
 
 const mocks = vi.hoisted(
   (): {
@@ -174,7 +154,7 @@ interface TestHarness {
   readonly queryClient: QueryClient;
 }
 
-function createHarness(startMinor: number): TestHarness {
+function createHarness(): TestHarness {
   const { client, messenger } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
@@ -195,8 +175,8 @@ function createHarness(startMinor: number): TestHarness {
   });
   mocks.client = client;
   recordNegotiatedHostManifest(HOST_ID, {
-    "providers.startLogin": { major: 1, minor: startMinor },
-    "providers.awaitLogin": { major: 2, minor: 5 },
+    "providers.startLogin": { major: 1, minor: 8 },
+    "providers.awaitLogin": { major: 2, minor: 7 },
     "providers.cancelLogin": { major: 1, minor: 2 },
   });
   const queryClient = new QueryClient({
@@ -269,7 +249,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
+describe("Antigravity sign-in method chooser", () => {
   it("accepts antigravity in profileRecordsSessionResponseSchema providerKeys", () => {
     const parsed = profileRecordsSessionResponseSchema.parse({
       enabled: true,
@@ -292,8 +272,8 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     expect(parsed.enabled).toBe(true);
   });
 
-  it("renders both Antigravity options when state.antigravityCli is present on providers.startLogin@1.8", () => {
-    const harness = createHarness(8);
+  it("renders both Antigravity options when state.antigravityCli is present", () => {
+    const harness = createHarness();
     renderAddDialog(
       harness,
       makeProviderState("antigravity", [], DEFAULT_ANTIGRAVITY_CLI),
@@ -305,18 +285,8 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     expect(screen.getAllByRole("radio")).toHaveLength(2);
   });
 
-  it("hides chooser when providers.startLogin < 1.8, antigravityCli is null/omitted, for other providers, and for ambient Terminal rows", () => {
-    const v17Harness = createHarness(7);
-    renderAddDialog(
-      v17Harness,
-      makeProviderState("antigravity", [], DEFAULT_ANTIGRAVITY_CLI),
-      null,
-    );
-    expect(screen.queryByRole("radio", { name: /Google Cloud/ })).toBeNull();
-    cleanup();
-    resetNegotiatedManifests();
-
-    const noCliNullHarness = createHarness(8);
+  it("hides chooser when antigravityCli is null/omitted, for other providers, and for ambient Terminal rows", () => {
+    const noCliNullHarness = createHarness();
     renderAddDialog(
       noCliNullHarness,
       makeProviderState("antigravity", [], null),
@@ -326,7 +296,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     cleanup();
     resetNegotiatedManifests();
 
-    const noCliOmittedHarness = createHarness(8);
+    const noCliOmittedHarness = createHarness();
     renderAddDialog(
       noCliOmittedHarness,
       makeProviderState("antigravity", [], undefined),
@@ -336,7 +306,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
     cleanup();
     resetNegotiatedManifests();
 
-    const claudeHarness = createHarness(8);
+    const claudeHarness = createHarness();
     renderAddDialog(
       claudeHarness,
       makeProviderState("claude-code", [], undefined),
@@ -354,7 +324,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       status: "unauthenticated",
       antigravityAuthMethod: null,
     });
-    const reauthHarness = createHarness(8);
+    const reauthHarness = createHarness();
     renderReauthPanel(
       reauthHarness,
       makeProviderState(
@@ -374,7 +344,6 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       supportsAntigravitySignInMethodChooser({
         providerId: "antigravity",
         antigravityCli: DEFAULT_ANTIGRAVITY_CLI,
-        loginVersion: { major: 1, minor: 8 },
         isManagedProfile: true,
         loginTarget: {
           kind: "environment",
@@ -390,7 +359,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       }),
     ).toBeNull();
 
-    const addHarness = createHarness(8);
+    const addHarness = createHarness();
     renderAddDialog(
       addHarness,
       makeProviderState("antigravity", [], DEFAULT_ANTIGRAVITY_CLI),
@@ -404,10 +373,6 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       );
       expect(startCall).toBeDefined();
       expect(startCall?.params).not.toHaveProperty("antigravityMethod");
-      expect(startCall?.requiredHostMethodVersion).toEqual({
-        method: "providers.startLogin",
-        version: { major: 1, minor: 5 },
-      });
     });
     cleanup();
     resetNegotiatedManifests();
@@ -420,7 +385,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       status: "unauthenticated",
       antigravityAuthMethod: "agent-platform",
     });
-    const reauthHarness = createHarness(8);
+    const reauthHarness = createHarness();
     renderReauthPanel(
       reauthHarness,
       makeProviderState("antigravity", [envProfile], DEFAULT_ANTIGRAVITY_CLI),
@@ -434,10 +399,6 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       );
       expect(startCall).toBeDefined();
       expect(startCall?.params).not.toHaveProperty("antigravityMethod");
-      expect(startCall?.requiredHostMethodVersion).toEqual({
-        method: "providers.startLogin",
-        version: { major: 1, minor: 6 },
-      });
     });
   });
 
@@ -447,7 +408,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
   ] as const)(
     "dispatches providers.startLogin with explicit antigravityMethod=$expectedMethod in Add dialog",
     async ({ labelPattern, expectedMethod }) => {
-      const harness = createHarness(8);
+      const harness = createHarness();
       renderAddDialog(
         harness,
         makeProviderState("antigravity", [], DEFAULT_ANTIGRAVITY_CLI),
@@ -478,7 +439,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       status: "configured",
       antigravityAuthMethod: null,
     });
-    const harnessBadgeIgnored = createHarness(8);
+    const harnessBadgeIgnored = createHarness();
     renderReauthPanel(
       harnessBadgeIgnored,
       makeProviderState(
@@ -505,7 +466,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       status: "unauthenticated",
       antigravityAuthMethod: "agent-platform",
     });
-    const harness2 = createHarness(8);
+    const harness2 = createHarness();
     renderReauthPanel(
       harness2,
       makeProviderState("antigravity", [cloudProfile], DEFAULT_ANTIGRAVITY_CLI),
@@ -530,190 +491,5 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
         antigravityMethod: "oauth-personal",
       });
     });
-  });
-
-  interface CapturedSocket {
-    onopen: ((event: WebSocketOpenEvent) => void) | null;
-    onmessage: ((event: WebSocketMessageEvent) => void) | null;
-    onerror: ((event: WebSocketErrorEvent) => void) | null;
-    onclose: ((event: WebSocketCloseEvent) => void) | null;
-  }
-
-  function patchManifestEntry(
-    manifest: unknown,
-    method: string,
-    version: { readonly major: number; readonly minor: number },
-  ): unknown {
-    if (
-      typeof manifest !== "object" ||
-      manifest === null ||
-      !(method in manifest)
-    ) {
-      return manifest;
-    }
-    return { ...manifest, [method]: version };
-  }
-
-  function createV17WsRequester(): {
-    readonly requester: HostClient<HostRpcRegistry>;
-    readonly rawFrames: string[];
-    readonly sockets: CapturedSocket[];
-  } {
-    const rawFrames: string[] = [];
-    const sockets: CapturedSocket[] = [];
-    const factory: IWebSocketFactory = {
-      create(): WebSocketLike {
-        const socket: CapturedSocket & WebSocketLike = {
-          onopen: null,
-          onmessage: null,
-          onerror: null,
-          onclose: null,
-          send(data: string): void {
-            rawFrames.push(data);
-          },
-          close(): void {},
-        };
-        sockets.push(socket);
-        return socket;
-      },
-    };
-    const wsClient = new WsRpcClient<HostRpcRegistry>({
-      clientIdentity: TEST_CLIENT_IDENTITY,
-      registry: hostRpcRegistry,
-      requestId: () => "req-v17-gate",
-      webSocketFactory: factory,
-      dialTimeoutMs: 1000,
-      frameTimeoutMs: 1000,
-      hostAttestationWindowMs: 0,
-      evidence: NO_TRANSPORT_EVIDENCE,
-    });
-    const entry = hostEntryFixture(HOST_ID);
-    const spine = new HostClient<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      invalidator: { invalidateHostScope: () => undefined },
-      schedulingPolicy: hostRpcSchedulingPolicy,
-      requestCoordinator: null,
-      findHostById: (id) => (id === HOST_ID ? entry : null),
-      messenger: wsClient,
-    });
-    spine.setRequestContext(
-      createRequestContextFixture({
-        origin: "renderer",
-        bearerToken: "tok-v17",
-      }),
-    );
-    return { requester: spine.createRequester(entry), rawFrames, sockets };
-  }
-
-  function sendOpenAckAtV17(socket: CapturedSocket, openRaw: string): void {
-    const openParsed: unknown = JSON.parse(openRaw);
-    const openManifest =
-      typeof openParsed === "object" &&
-      openParsed !== null &&
-      "manifest" in openParsed
-        ? openParsed.manifest
-        : {};
-    const openOptional =
-      typeof openParsed === "object" &&
-      openParsed !== null &&
-      "optionalManifest" in openParsed
-        ? openParsed.optionalManifest
-        : {};
-    const v17 = { major: 1, minor: 7 };
-    socket.onmessage?.({
-      data: JSON.stringify({
-        kind: "openAck",
-        manifest: patchManifestEntry(openManifest, "providers.startLogin", v17),
-        optionalManifest: patchManifestEntry(
-          openOptional,
-          "providers.startLogin",
-          v17,
-        ),
-      }),
-    });
-  }
-
-  it("attaches RequiredHostMethodVersion(1, 8) only when antigravityMethod is set", async () => {
-    const mockHarness = createHarness(8);
-    const mockWrapper = (props: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={mockHarness.queryClient}>
-        {props.children}
-      </QueryClientProvider>
-    );
-    const { result } = renderHook(
-      () => useProvidersStartLoginForClient(mockHarness.client, undefined),
-      { wrapper: mockWrapper },
-    );
-
-    await result.current.mutateAsync({
-      providerId: "antigravity",
-      profileId: "p1",
-      createProfile: null,
-      holderId: "holder-v18-required",
-      target: null,
-      antigravityMethod: "agent-platform",
-    });
-    expect(mockHarness.messenger.calls[0]?.requiredHostMethodVersion).toEqual({
-      method: "providers.startLogin",
-      version: { major: 1, minor: 8 },
-    });
-
-    await result.current.mutateAsync({
-      providerId: "antigravity",
-      profileId: "p1",
-      createProfile: null,
-      holderId: "holder-v18-default",
-      target: null,
-      antigravityMethod: null,
-    });
-    expect(
-      mockHarness.messenger.calls[1]?.requiredHostMethodVersion,
-    ).toBeNull();
-  });
-
-  it("rejects with HostMethodVersionUnsatisfiedError on a 1.7 WsRpcClient before sending any request frame", async () => {
-    const { requester, rawFrames, sockets } = createV17WsRequester();
-    const wsQueryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const wsWrapper = (props: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={wsQueryClient}>
-        {props.children}
-      </QueryClientProvider>
-    );
-    const { result } = renderHook(
-      () => useProvidersStartLoginForClient(requester, undefined),
-      { wrapper: wsWrapper },
-    );
-
-    const pending = result.current.mutateAsync({
-      providerId: "antigravity",
-      profileId: "p1",
-      createProfile: null,
-      holderId: "holder-gate",
-      target: null,
-      antigravityMethod: "agent-platform",
-    });
-    const outcome = pending.then(
-      () => null,
-      (error: unknown) => error,
-    );
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-    sockets[0]?.onopen?.({ type: "open" });
-    await waitFor(() => {
-      expect(rawFrames).toHaveLength(1);
-    });
-    sendOpenAckAtV17(sockets[0], rawFrames[0] ?? "{}");
-
-    const rejected = await outcome;
-    expect(rejected).toBeInstanceOf(HostMethodVersionUnsatisfiedError);
-    expect(rawFrames).toHaveLength(1);
-    expect(rawFrames[0]).toContain('"kind":"open"');
   });
 });

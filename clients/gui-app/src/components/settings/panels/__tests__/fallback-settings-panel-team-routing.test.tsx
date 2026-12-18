@@ -135,9 +135,8 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 
 vi.mock("@/hooks/providers/use-fallback-policy-pattern-lines", () => ({
   useFallbackPolicyPatternLines: (): {
-    patterns: boolean;
     blankPreviewRows: boolean;
-  } => ({ patterns: false, blankPreviewRows: false }),
+  } => ({ blankPreviewRows: false }),
 }));
 
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
