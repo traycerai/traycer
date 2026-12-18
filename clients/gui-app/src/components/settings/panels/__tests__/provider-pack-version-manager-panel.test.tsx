@@ -1215,6 +1215,45 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     });
   });
 
+  it("keeps a pin saved after an earlier save's list answer landed", async () => {
+    const user = userEvent.setup();
+    const rows = [
+      version({ version: "1.6.0", installState: { status: "installed" } }),
+      version({ version: "1.5.0", installState: { status: "installed" } }),
+    ];
+    const panel = (pinnedVersion: string | null): ReactElement => (
+      <ProviderPackVersionManagerPanel
+        refusedVersions={[]}
+        runningMacos={null}
+        hostId="host-1"
+        packId="opencode"
+        packDisplayName="opencode CLI"
+        managedVersions={managed(rows, { pinnedVersion })}
+      />
+    );
+    const view = render(panel(null));
+
+    await user.click(
+      screen.getByRole("button", { name: rowActionName("Use", "1.6.0") }),
+    );
+    // The earlier save's list answer lands while this save is in flight.
+    view.rerender(panel("1.5.0"));
+    const options = mocks.useMutate.mock.calls[0]?.[1];
+    act(() => {
+      options.onSuccess?.({ result: { ok: true, pinnedVersion: "1.6.0" } });
+      options.onSettled?.();
+    });
+
+    await user.click(
+      screen.getByRole("switch", { name: "Auto-download updates" }),
+    );
+    expect(mocks.setPolicyMutate.mock.calls[0]?.[0]).toEqual({
+      packId: "opencode",
+      autoDownload: false,
+      policy: { pinnedVersion: "1.6.0", autoDownload: false },
+    });
+  });
+
   it("hides Check for updates when the host has the version manager but not the discovery RPC, and keeps the auto-download row's original full-width layout", () => {
     // The discriminating shape: all four PROVIDER_PACK_VERSION_MANAGER_CAPABILITY_METHODS
     // answer true (the panel itself renders), while providers.refreshPackDiscovery

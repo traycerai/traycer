@@ -406,7 +406,6 @@ function ProviderPackVersionManagerPanelInner(
     (next: boolean) => {
       if (!canEdit) return;
       clearNotice();
-      const baseAutoDownload = managedVersions.autoDownload;
       setPolicy.mutate(
         {
           packId,
@@ -418,7 +417,7 @@ function ProviderPackVersionManagerPanelInner(
         },
         {
           onSuccess: (response) => {
-            commitAutoDownload(baseAutoDownload, response.autoDownload);
+            commitAutoDownload(response.autoDownload);
           },
         },
       );
@@ -428,7 +427,6 @@ function ProviderPackVersionManagerPanelInner(
       clearNotice,
       effectivePinnedVersion,
       commitAutoDownload,
-      managedVersions.autoDownload,
       packId,
       setPolicy,
     ],
@@ -538,7 +536,6 @@ function ProviderPackVersionManagerPanelInner(
       if (!canEdit) return;
       clearNotice();
       setPendingVersion(version);
-      const basePinned = managedVersions.pinnedVersion;
       useVersion.mutate(
         {
           packId,
@@ -554,7 +551,7 @@ function ProviderPackVersionManagerPanelInner(
           // still reaches the user when this popover closes mid-flight.
           onSuccess: (response) => {
             if (response.result.ok) {
-              commitPin(basePinned, response.result.pinnedVersion);
+              commitPin(response.result.pinnedVersion);
               return;
             }
             if (!versionManagerPanelIsMounted(panelToken)) return;
@@ -573,7 +570,6 @@ function ProviderPackVersionManagerPanelInner(
       clearNotice,
       effectiveAutoDownload,
       commitPin,
-      managedVersions.pinnedVersion,
       packId,
       panelToken,
       useVersion,
@@ -584,7 +580,6 @@ function ProviderPackVersionManagerPanelInner(
     if (!canEdit) return;
     clearNotice();
     setPendingVersion(CLEAR_PIN_PENDING_KEY);
-    const basePinned = managedVersions.pinnedVersion;
     useVersion.mutate(
       {
         packId,
@@ -599,7 +594,7 @@ function ProviderPackVersionManagerPanelInner(
         // Refusal only; the hook owns the success confirmation.
         onSuccess: (response) => {
           if (response.result.ok) {
-            commitPin(basePinned, response.result.pinnedVersion);
+            commitPin(response.result.pinnedVersion);
             return;
           }
           if (!versionManagerPanelIsMounted(panelToken)) return;
@@ -623,7 +618,6 @@ function ProviderPackVersionManagerPanelInner(
     clearNotice,
     effectiveAutoDownload,
     commitPin,
-    managedVersions.pinnedVersion,
     packId,
     panelToken,
     useVersion,
@@ -817,8 +811,9 @@ function ProviderPackVersionManagerPanelInner(
 interface CommittedPolicyValue<T> {
   readonly hostId: string | null;
   readonly packId: string;
-  readonly base: T;
   readonly value: T;
+  /** What the host's list showed when the save answered; null until read. */
+  readonly base: { readonly value: T } | null;
 }
 
 /**
@@ -826,29 +821,39 @@ interface CommittedPolicyValue<T> {
  * catches up after refetch, so back-to-back pin + auto-download saves in one
  * open popover cannot clobber the first save with stale props.
  *
- * The record is dropped the moment the incoming value leaves its base: kept
- * past that, a later return to the old base (another editor's change) would
- * show the stale value again and send it in the next save's `policy`.
+ * The base is the list value when the save ANSWERED, not when it was pressed:
+ * an earlier save's refetch may land in between, and the save hooks restart
+ * any list read in flight before this record is made, so the next value that
+ * differs from the base is the host's own. The record is dropped then: kept
+ * past it, a later return to the base (another editor's change) would show
+ * the stale value again and send it in the next save's `policy`.
  */
 function useCommittedPolicyValue<T>(
   hostId: string | null,
   packId: string,
   current: T,
-): readonly [T, (base: T, value: T) => void] {
+): readonly [T, (value: T) => void] {
   const [committed, setCommitted] = useState<CommittedPolicyValue<T> | null>(
     null,
   );
-  const live =
-    committed !== null &&
-    committed.hostId === hostId &&
-    committed.packId === packId &&
-    committed.base === current;
-  if (committed !== null && !live) setCommitted(null);
   const commit = useCallback(
-    (base: T, value: T) => setCommitted({ hostId, packId, base, value }),
+    (value: T) => setCommitted({ hostId, packId, value, base: null }),
     [hostId, packId],
   );
-  return [live ? committed.value : current, commit];
+  if (committed === null) return [current, commit];
+  if (committed.hostId !== hostId || committed.packId !== packId) {
+    setCommitted(null);
+    return [current, commit];
+  }
+  if (committed.base === null) {
+    setCommitted({ ...committed, base: { value: current } });
+    return [committed.value, commit];
+  }
+  if (committed.base.value !== current) {
+    setCommitted(null);
+    return [current, commit];
+  }
+  return [committed.value, commit];
 }
 
 function versionManagerAvailabilityView(
