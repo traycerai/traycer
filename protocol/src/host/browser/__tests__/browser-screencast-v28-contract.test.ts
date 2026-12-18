@@ -70,6 +70,8 @@ const copy = {
 
 const paste = { ...copy, action: "paste", text: "pasted" } as const;
 
+const clearSelection = { ...copy, action: "clearSelection" } as const;
+
 describe("browser.screencast@2.8 touch gesture contract", () => {
   it("registers 2.8 as the latest minor of the 2.x line", () => {
     const line = hostStreamRpcRegistry["browser.screencast"][2];
@@ -150,6 +152,7 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
     },
     { name: "a menu action", frame: copy },
     { name: "a paste with its text", frame: paste },
+    { name: "a selection cleared", frame: clearSelection },
   ])("accepts $name from a 2.8 viewer only", ({ frame }) => {
     expect(browserScreencastV28.clientFrameSchema.parse(frame)).toEqual(frame);
     expect(
