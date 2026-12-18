@@ -22,9 +22,9 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type {
-  ChatRecordSummaryStreamV16,
+  ChatRecordSummaryStreamV112,
   ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -47,9 +47,11 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
+  EpicSessionContext,
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useEpicChatRetraction } from "@/lib/epic-selectors";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
@@ -151,8 +153,8 @@ vi.mock(
 );
 
 function record(
-  overrides: Partial<ChatRecordSummaryStreamV16>,
-): ChatRecordSummaryStreamV16 {
+  overrides: Partial<ChatRecordSummaryStreamV112>,
+): ChatRecordSummaryStreamV112 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -169,6 +171,8 @@ function record(
     visibility: "private",
     origin: "own",
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -180,7 +184,7 @@ function record(
  */
 function pollRecord(
   overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+): ChatRecordSummaryV17 & Pick<ChatRecordSummaryStreamV112, "ownerEpoch"> {
   return {
     ...record({}),
     docResident: false,
@@ -387,6 +391,9 @@ describe("<ChatRecordsStreamMount />", () => {
         kind: "remove",
         epicId: "epic-1",
         chatId: "gone",
+        ownerUserId: "user-a",
+        originHostId: "host-A",
+        ownerEpoch: 0,
         reason: "revoked",
       },
       STAMP,
@@ -394,8 +401,67 @@ describe("<ChatRecordsStreamMount />", () => {
 
     expect(handle.store.getState().chats.allIds).toEqual([]);
     expect(handle.store.getState().chatRetractions).toEqual({
-      gone: "revoked",
+      gone: { "host-A": { "user-a": "revoked" } },
     });
+  });
+
+  it("keeps another owner's same-ID chat unretracted when one owner's chat is revoked on that host", () => {
+    const handle = openEpic("epic-1", "host-A");
+    handle.store.getState().applyChatRecords(
+      [
+        pollRecord({
+          chatId: "shared-id",
+          ownerUserId: "user-a",
+          origin: "foreign",
+          visibility: "task",
+        }),
+        pollRecord({
+          chatId: "shared-id",
+          ownerUserId: "user-b",
+          origin: "own",
+          visibility: "private",
+        }),
+      ],
+      null,
+    );
+    render(<ChatRecordsStreamMount />);
+
+    emit(
+      {
+        kind: "remove",
+        epicId: "epic-1",
+        chatId: "shared-id",
+        ownerUserId: "user-a",
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        reason: "revoked",
+      },
+      STAMP,
+    );
+
+    const wrapper = ({
+      children,
+    }: {
+      readonly children: React.ReactNode;
+    }): React.JSX.Element => (
+      <EpicSessionContext value={handle}>{children}</EpicSessionContext>
+    );
+    const forOwnerB = renderHook(
+      () => useEpicChatRetraction("shared-id", "host-A", "user-b"),
+      { wrapper },
+    );
+    const forLiveUntagged = renderHook(
+      () => useEpicChatRetraction("shared-id", "host-A", null),
+      { wrapper },
+    );
+    const forOwnerA = renderHook(
+      () => useEpicChatRetraction("shared-id", "host-A", "user-a"),
+      { wrapper },
+    );
+
+    expect(forOwnerB.result.current).toBeNull();
+    expect(forLiveUntagged.result.current).toBeNull();
+    expect(forOwnerA.result.current).toBe("revoked");
   });
 
   it("drops a delta for a session bound to a DIFFERENT host than the stream", () => {
@@ -776,6 +842,9 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
         kind: "remove",
         epicId: "epic-1",
         chatId: "chat-second",
+        ownerUserId: "user-a",
+        originHostId: "host-A",
+        ownerEpoch: 0,
         reason: "deleted",
       },
       stamps[2],
@@ -818,7 +887,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
       currentStream.emit(upsert("current-chat"), { epoch: "E", revision: 9 });
     });
     expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
-      chatRecordKey("user-a", "current-chat"),
+      chatRecordKey("user-a", "host-A", "current-chat"),
     );
 
     act(() => {
@@ -827,13 +896,16 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
           kind: "remove",
           epicId: "epic-1",
           chatId: "current-chat",
+          ownerUserId: "user-a",
+          originHostId: "host-A",
+          ownerEpoch: 0,
           reason: "deleted",
         },
         { epoch: "E", revision: 10 },
       );
     });
     expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
-      chatRecordKey("user-a", "current-chat"),
+      chatRecordKey("user-a", "host-A", "current-chat"),
     );
     expect(handle.store.getState().chats.byId["current-chat"]).toMatchObject({
       id: "current-chat",
@@ -860,6 +932,9 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
           kind: "remove",
           epicId: "epic-1",
           chatId: "current-chat",
+          ownerUserId: "user-a",
+          originHostId: "host-A",
+          ownerEpoch: 0,
           reason: "deleted",
         },
         { epoch: "E", revision: 8 },
@@ -875,7 +950,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
       currentStream.emit(upsert("current-chat"), { epoch: "E", revision: 9 });
     });
     expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
-      chatRecordKey("user-a", "current-chat"),
+      chatRecordKey("user-a", "host-A", "current-chat"),
     );
     expect(handle.store.getState().chats.byId["current-chat"]).toMatchObject({
       id: "current-chat",
@@ -892,7 +967,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
 
     emit(upsert("before"), STAMP);
     expect(Object.keys(handle.store.getState().chatRecordRefs.byKey)).toEqual([
-      chatRecordKey("user-a", "before"),
+      chatRecordKey("user-a", "host-A", "before"),
     ]);
 
     signedInAs("user-b");

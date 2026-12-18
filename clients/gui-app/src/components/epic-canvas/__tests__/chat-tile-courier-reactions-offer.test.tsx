@@ -61,6 +61,7 @@ describe("React on a bot's bubble, through the chat tile", () => {
       act(() => {
         chatHarness.callbacks().onConnectionStatus("open", null, null, null);
       });
+      emitMessages([opening(), botSend()]);
       await waitFor(() => {
         expect(reactButton()).not.toBeNull();
       });

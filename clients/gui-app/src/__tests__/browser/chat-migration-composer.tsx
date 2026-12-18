@@ -19,7 +19,11 @@ import {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatRoleFact } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import type {
+  ChatAccessVerdict,
+  ChatPublicationFact,
+  ChatRoleFact,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import {
   forgetChatCreatedHere,
@@ -212,9 +216,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, asking: boolean): void {
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
+      chatRole: currentChatRole,
+      accessVerdict: currentAccessVerdict,
+      publication: currentPublication,
       queue: { status: "idle", items: [] },
       runStatus: asking ? "running" : "idle",
       turnInProgress: asking,
@@ -368,6 +372,7 @@ function listChat(chatKind: "bot" | "agent" | null): void {
         head: null,
         evicted: false,
         pendingMove: false,
+        ownerEpoch: 0,
         ...(chatKind === null ? {} : { chatKind }),
       },
     ],
@@ -412,14 +417,33 @@ const REASON_CHAT_ROLES: Readonly<Record<Reason, ChatRoleFact>> = {
   },
 };
 
-function giveReason(reason: Reason): void {
-  forgetChatCreatedHere(CHAT_ID);
-  setResult(REASONS[reason]);
+let currentChatRole: ChatRoleFact = { kind: "bot" };
+let currentAccessVerdict: ChatAccessVerdict = { kind: "allowed" };
+let currentPublication: ChatPublicationFact = { kind: "published" };
+
+function setAccessState(next: {
+  readonly chatRole: ChatRoleFact;
+  readonly accessVerdict: ChatAccessVerdict;
+  readonly publication: ChatPublicationFact;
+}): void {
+  currentChatRole = next.chatRole;
+  currentAccessVerdict = next.accessVerdict;
+  currentPublication = next.publication;
   stream?.onAccessPublicationChanged({
     kind: "accessPublicationChanged",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
     chatId: CHAT_ID,
+    chatRole: currentChatRole,
+    accessVerdict: currentAccessVerdict,
+    publication: currentPublication,
+  });
+}
+
+function giveReason(reason: Reason): void {
+  forgetChatCreatedHere(CHAT_ID);
+  setResult(REASONS[reason]);
+  setAccessState({
     chatRole: REASON_CHAT_ROLES[reason],
     accessVerdict: {
       kind: "refused",
@@ -582,11 +606,7 @@ window.__migrationComposer = {
   giveReason,
   endReason: () => {
     endReason();
-    stream?.onAccessPublicationChanged({
-      kind: "accessPublicationChanged",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
+    setAccessState({
       chatRole: { kind: "bot" },
       accessVerdict: { kind: "allowed" },
       publication: { kind: "published" },
@@ -596,11 +616,7 @@ window.__migrationComposer = {
   askQuestion,
   labelAgent: () => {
     listChat("agent");
-    stream?.onAccessPublicationChanged({
-      kind: "accessPublicationChanged",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
+    setAccessState({
       chatRole: { kind: "agent" },
       accessVerdict: { kind: "refused", code: "agent" },
       publication: { kind: "published" },

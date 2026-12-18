@@ -368,6 +368,7 @@ function applyBotRecord(): void {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
   SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
 }

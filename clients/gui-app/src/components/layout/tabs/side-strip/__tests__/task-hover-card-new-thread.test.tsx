@@ -319,7 +319,7 @@ function startedBy(chatId: string, starterUserId: string): void {
     handle.store.setState({
       chatRecordStarters: {
         ...held,
-        [chatRecordKey(OWNER, chatId)]: starterUserId,
+        [chatRecordKey(OWNER, SESSION_HOST, chatId)]: starterUserId,
       },
     });
   });

@@ -178,7 +178,7 @@ import {
   type EpicHarnessSeed,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import { chatRecordSummaryStreamV111Schema } from "@traycer/protocol/host/epic/chat-records";
+import { chatRecordSummaryStreamV112Schema } from "@traycer/protocol/host/epic/chat-records";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { openLoadedEpicSessionAtHost } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -680,7 +680,7 @@ async function pushResolvedChat(
   });
   // The session is served by HOST_A: a chat of another computer reaches it
   // through that inbox as a foreign row.
-  const record = chatRecordSummaryStreamV111Schema.parse({
+  const record = chatRecordSummaryStreamV112Schema.parse({
     ...streamFields,
     origin: hostId === HOST_A ? "own" : "foreign",
   });

@@ -21,8 +21,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type {
   ChatKind,
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   __getOpenEpicRegistryForTests,
@@ -185,7 +184,7 @@ function liveHandle() {
 function record(
   chatKind: ChatKind | null,
   hostId: string,
-): ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> {
+): CompatibleChatRecordSummary {
   return {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: OWNER,
@@ -205,6 +204,7 @@ function record(
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     ...(chatKind === null ? {} : { chatKind }),
   };
 }
@@ -360,6 +360,7 @@ it.each([
               chatId: CHAT_ARTIFACT.id,
               ownerUserId: snapshotOwner,
               originHostId: CHAT_ARTIFACT.hostId,
+              ownerEpoch: 0,
               title: "Source sandbox chat",
               runSettingsSummary: "traycer",
               pendingMove: false,
@@ -450,6 +451,7 @@ describe("a chat that states no kind, on a computer this app reached that runs a
             chatId: CHAT_ARTIFACT.id,
             ownerUserId: OWNER,
             originHostId: CHAT_ARTIFACT.hostId,
+            ownerEpoch: 0,
             title: "Personal",
             pendingMove: false,
             runSettingsSummary: "codex",
@@ -458,6 +460,7 @@ describe("a chat that states no kind, on a computer this app reached that runs a
             chatId: CHAT_ARTIFACT.id,
             ownerUserId: "team-owner",
             originHostId: CHAT_ARTIFACT.hostId,
+            ownerEpoch: 0,
             title: "Team",
             pendingMove: false,
             runSettingsSummary: "traycer",
@@ -481,7 +484,7 @@ describe("a chat that states no kind, on a computer this app reached that runs a
     });
     expect(
       session.store.getState().chatRecordRefs.byKey[
-        chatRecordKey("team-owner", CHAT_ARTIFACT.id)
+        chatRecordKey("team-owner", CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id)
       ],
     ).toMatchObject({
       hostId: CHAT_ARTIFACT.hostId,

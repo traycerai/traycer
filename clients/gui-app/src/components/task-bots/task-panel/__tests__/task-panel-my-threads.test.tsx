@@ -134,9 +134,9 @@ function setStarters(starters: Readonly<Record<string, string>>): void {
 }
 
 const STARTERS = {
-  [chatRecordKey(ME, "started")]: ME,
-  [chatRecordKey(ME, "replied")]: OTHER,
-  [chatRecordKey(ME, "system")]: "system",
+  [chatRecordKey(ME, HOST, "started")]: ME,
+  [chatRecordKey(ME, HOST, "replied")]: OTHER,
+  [chatRecordKey(ME, HOST, "system")]: "system",
 };
 
 function BotsTab() {
@@ -226,7 +226,7 @@ describe("the threads under each bot in the Bots tab", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
     const chats = handle.store.getState().chats;
-    setStarters({ ...STARTERS, [chatRecordKey(ME, "started")]: OTHER });
+    setStarters({ ...STARTERS, [chatRecordKey(ME, HOST, "started")]: OTHER });
     expect(handle.store.getState().chats).toBe(chats);
     expect(listed("Started by me")).toBe(false);
     setStarters({});
@@ -242,9 +242,9 @@ describe("the threads under each bot in the Bots tab", () => {
 
   it("lists every thread under All threads and keeps a bot row listed even with no thread shown", () => {
     setStarters({
-      [chatRecordKey(ME, "started")]: OTHER,
-      [chatRecordKey(ME, "replied")]: OTHER,
-      [chatRecordKey(ME, "system")]: "system",
+      [chatRecordKey(ME, HOST, "started")]: OTHER,
+      [chatRecordKey(ME, HOST, "replied")]: OTHER,
+      [chatRecordKey(ME, HOST, "system")]: "system",
     });
     renderBotsTab();
 

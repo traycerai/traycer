@@ -13,7 +13,10 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryV18,
+  ChatRecordWatermark,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -66,9 +69,11 @@ function Wrapper(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function chatRecord(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+type TestChatRecord = ChatRecordSummaryV18 & {
+  readonly ownerEpoch: ChatRecordWatermark;
+};
+
+function chatRecord(overrides: Partial<TestChatRecord>): TestChatRecord {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -86,7 +91,9 @@ function chatRecord(
     origin: "own",
     docResident: false,
     evicted: false,
+    publicId: null,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -194,6 +201,9 @@ describe("useEpicNodeHostIds", () => {
         kind: "remove",
         epicId: "epic-node-host-ids-test",
         chatId: "c1",
+        ownerUserId: "user-a",
+        originHostId: "host-a",
+        ownerEpoch: 0,
         reason: "deleted",
       });
     });

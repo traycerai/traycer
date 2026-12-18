@@ -3,8 +3,7 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
 import type {
   ChatKind,
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   __getOpenEpicRegistryForTests,
@@ -91,28 +90,28 @@ export function publishRecordOn(
   originHostId: string,
 ): void {
   const handle = liveHandle();
-  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
-    {
-      chatId: CHAT_ARTIFACT.id,
-      ownerUserId: "owner-1",
-      originHostId,
-      title: CHAT_ARTIFACT.name,
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 0,
-      updatedAt: 0,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 2,
-      visibility: "private",
-      origin: "own",
-      docResident: false,
-      head: null,
-      evicted: false,
-      pendingMove: false,
-      ...(chatKind === null ? {} : { chatKind }),
-    };
+  const record: CompatibleChatRecordSummary = {
+    chatId: CHAT_ARTIFACT.id,
+    ownerUserId: "owner-1",
+    originHostId,
+    title: CHAT_ARTIFACT.name,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 2,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    head: null,
+    evicted: false,
+    pendingMove: false,
+    ownerEpoch: 0,
+    ...(chatKind === null ? {} : { chatKind }),
+  };
   act(() => {
     handle.store.getState().applyChatRecords([record], null);
   });

@@ -55,12 +55,9 @@ export function listedChatRows(
     if (record.type !== "chat" || !Object.hasOwn(chatsById, record.id)) {
       continue;
     }
-    const ownerUserId = chatsById[record.id].userId;
-    const held =
-      ownerUserId === null
-        ? listedChatIds.has(record.id)
-        : Object.hasOwn(refs, chatRecordKey(ownerUserId, record.id));
-    if (held) continue;
+    const chat = chatsById[record.id];
+    const ownerUserId = chat.userId;
+    if (projectionChatHeldInRefs(refs, listedChatIds, chat)) continue;
     rows.push({
       record: { ...record, type: "chat" },
       ownerUserId,
@@ -72,6 +69,20 @@ export function listedChatRows(
     });
   }
   return rows;
+}
+
+function projectionChatHeldInRefs(
+  refs: Readonly<Record<string, ChatRecordRef>>,
+  listedChatIds: ReadonlySet<string>,
+  chat: ChatProjection,
+): boolean {
+  if (chat.userId === null) return listedChatIds.has(chat.id);
+  if (chat.hostId === null || chat.hostId.length === 0) {
+    return Object.values(refs).some(
+      (ref) => ref.chatId === chat.id && ref.ownerUserId === chat.userId,
+    );
+  }
+  return Object.hasOwn(refs, chatRecordKey(chat.userId, chat.hostId, chat.id));
 }
 
 /**
@@ -196,6 +207,7 @@ export function listedChipStillNamedAt(input: {
   readonly text: string;
   readonly chatId: string;
   readonly ownerUserId: string | null;
+  readonly hostId: string | null;
 }): boolean {
   const { state } = input;
   const records = chatTreeRecordsOf(state);
@@ -210,7 +222,8 @@ export function listedChipStillNamedAt(input: {
   return (
     resolution.kind === "listed-chat" &&
     resolution.chat.record.id === input.chatId &&
-    resolution.chat.ownerUserId === input.ownerUserId
+    resolution.chat.ownerUserId === input.ownerUserId &&
+    (input.hostId === null || resolution.chat.record.hostId === input.hostId)
   );
 }
 
@@ -257,7 +270,11 @@ export function listedOwnersOf(
   const held =
     chat.userId === null
       ? rows.length > 0
-      : rows.some((row) => row.ownerUserId === chat.userId);
+      : rows.some(
+          (row) =>
+            row.ownerUserId === chat.userId &&
+            (chat.hostId === null || row.hostId === chat.hostId),
+        );
   if (!held) {
     rows.push({
       ownerUserId: chat.userId,

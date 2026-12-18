@@ -4397,9 +4397,8 @@ export type ProvidersStartLoginResponseV10 = z.infer<
 >;
 
 /**
- * `providers.startLogin@1.1` request (classic provider login only). auth
- * does NOT fold onto this released carrier - it rides the dedicated optional
- * `providers.mcpAuth@1.0` method (see `registry.ts`).
+ * `providers.startLogin@1.1` handles classic provider login.
+ * MCP authentication uses the optional `providers.mcpAuth@1.0` method.
  */
 export const providersStartLoginRequestSchema = lazySchema(() =>
   z.object({

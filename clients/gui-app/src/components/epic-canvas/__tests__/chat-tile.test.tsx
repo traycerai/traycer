@@ -1471,8 +1471,8 @@ import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/m
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/senders";
 import type {
   ChatKind,
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
+  ChatRecordSummaryV18,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   readStagedWorktreeIntent,
@@ -2229,7 +2229,9 @@ async function renderChatTileWithAccountACollaborator(): Promise<QueryClient> {
   return queryClient;
 }
 
-function chatStarterRecord(starterUserId: string | null): ChatRecordSummaryV17 {
+function chatStarterRecord(
+  starterUserId: string | null,
+): ChatRecordSummaryV18 & { readonly ownerEpoch: 0 } {
   return {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: "owner-1",
@@ -2248,6 +2250,8 @@ function chatStarterRecord(starterUserId: string | null): ChatRecordSummaryV17 {
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     head: null,
     ...(starterUserId === null ? {} : { starterUserId }),
   };
@@ -7792,6 +7796,7 @@ describe("<ChatTile />", () => {
         chatId: CHAT_ARTIFACT.id,
         ownerUserId: owner,
         originHostId: HOST_ID,
+        ownerEpoch: 0,
         title: label,
         publicId: startsWithNoPublicId ? null : publicId,
         pendingMove: false,
@@ -10607,10 +10612,9 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
-      const offered =
-        role === "owner"
-          ? ["View usage for box-made", "Actions for box-made"]
-          : ["View usage for box-made"];
+      // While the sandbox rests its stream stays reconnecting with a pending
+      // access verdict, so sandbox lifecycle menus fail closed to usage-only.
+      const offered = ["View usage for box-made"];
       await expandDockSandboxes();
       await waitFor(() => {
         for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
@@ -10793,6 +10797,20 @@ describe("<ChatTile />", () => {
     ).toBeDefined();
     fireEvent.keyDown(document, { key: "Escape" });
     await listAnswers(listed);
+    await waitFor(() => expectOffered(suspendFailed));
+
+    // An acting owner on a refused(agent) chat keeps sandbox lifecycle menus.
+    act(() => {
+      chatHarness.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "agent" },
+        accessVerdict: { kind: "refused", code: "agent" },
+        publication: { kind: "published" },
+      });
+    });
     await waitFor(() => expectOffered(suspendFailed));
 
     // The confirmation open and the failure showing, the access turns viewer.
@@ -12674,8 +12692,7 @@ describe("<ChatTile />", () => {
     const BOT_ID = "bot-of-chat-1";
 
     /** A chat record as the store takes it, with the kind it may state. */
-    type KindedRecord = ChatRecordSummaryV17 &
-      Pick<ChatRecordSummaryV110, "chatKind">;
+    type KindedRecord = CompatibleChatRecordSummary;
 
     /** The tile's chat as a child of a bot, with `chatKind` as stated. */
     function publishRows(chatKind: ChatKind | null, revision: number): void {
@@ -18806,6 +18823,7 @@ describe("<ChatTile />", () => {
                 chatId: chat.id,
                 ownerUserId: "namesake-owner",
                 originHostId: HOST_ID,
+                ownerEpoch: 0,
                 title: input.liveTitle,
                 publicId: null,
                 pendingMove: false,

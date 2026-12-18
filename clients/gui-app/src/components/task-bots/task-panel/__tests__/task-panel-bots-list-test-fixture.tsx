@@ -189,7 +189,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
     permissionRole: "editor",
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
-        chatRecordKey(OWNER, chatId),
+        chatRecordKey(OWNER, HOST, chatId),
         starter,
       ]),
     ),

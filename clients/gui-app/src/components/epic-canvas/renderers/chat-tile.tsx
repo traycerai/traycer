@@ -4721,6 +4721,7 @@ function useChatTileSessionViewModel(
   const initialPermissionMode = useEpicChatInitialPermissionMode(
     currentEpicId,
     state.chat?.userId ?? null,
+    chatHostId,
     node.id,
   );
   const {
@@ -5716,6 +5717,7 @@ function useChatTileSessionViewModel(
   const recordedStarter = useEpicChatStarter(
     currentEpicId,
     state.chat?.userId ?? null,
+    chatHostId,
     node.id,
   );
   const teamEnvironments = useEnvironmentListQuery(isAtRest);
@@ -6461,13 +6463,20 @@ function useChatTileSessionViewModel(
     state.snapshotLoaded &&
     state.connectionStatus === "open" &&
     accessVerdict.kind === "pending";
+  const restingViewer =
+    isAtRest &&
+    accessVerdict.kind === "pending" &&
+    state.snapshotLoaded &&
+    profile !== null;
+  const sandboxesReadOnly = !ownerMayControlChat(accessVerdict);
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || isPoolAtRest,
-      isViewer: accessFlags.isViewer && !canParkCreatorMessage,
-      sandboxesReadOnly: accessFlags.isViewer,
+      isViewer:
+        (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage,
+      sandboxesReadOnly,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
       messageInput: !inputClosed,
@@ -6480,6 +6489,8 @@ function useChatTileSessionViewModel(
       isCopy,
       isPoolAtRest,
       accessFlags.isViewer,
+      restingViewer,
+      sandboxesReadOnly,
       canParkCreatorMessage,
       canAct,
       props.ownerHostId,

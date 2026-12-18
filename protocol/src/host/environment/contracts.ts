@@ -186,10 +186,8 @@ export const environmentListUpgradeV10ToV11 = defineUpgradePath<
  *
  * `enrolledByUserId` is the enrollment attribution recorded by authn for a
  * bound host, including Personal; null when the host is unbound or
- * attribution is unknown. Read and bind answer that same fact. `canUnbind`
- * is true only when this result is explicit, the stored enroller is the
- * caller, and the host is a computer rather than a sandbox; a sandbox cannot
- * be unbound.
+ * attribution is unknown. `canUnbind` requires an explicit binding to a
+ * computer enrolled by the caller. A sandbox cannot be unbound.
  */
 export const environmentHostBindingSchema = lazySchema(() =>
   z.object({

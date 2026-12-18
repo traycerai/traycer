@@ -12,7 +12,9 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
+import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import {
@@ -294,41 +296,64 @@ describe("the agents list across an in-place session swap", () => {
       expectNeverEmpty(swapped, [CHAT_A, CHAT_B]);
     });
 
-    it("opens a provisional chat row against the successor's host", async () => {
+    it("keeps a provisional chat row's host and reads its published copy through the successor's host", async () => {
       const swapped = await swapAcross(direction, false);
       const controller = getEpicSessionController();
       const row = swapped.successor.store.getState().chats.byId[CHAT_A];
-      expect(row.hostId).toBeNull();
+      expect(row.hostId).toBe("test-host");
       const queryClient = new QueryClient();
+      const useReadOpenRef = () => {
+        const ownerHostId = useEpicNodeHostId(CHAT_A);
+        const ownerUserId = useEpicNodeOwnerUserId(CHAT_A);
+        return useChatRowOpenRef({
+          epicId: swapped.epicId,
+          nodeId: CHAT_A,
+          nodeName: "A",
+          ownerHostId,
+          ownerUserId,
+          sessionHostId: controller.readTabSnapshot(
+            swapped.epicId,
+            swapped.tabId,
+          ).sessionHostId,
+        });
+      };
 
-      const { result } = renderHook(
-        () => {
-          const ownerHostId = useEpicNodeHostId(CHAT_A);
-          const ownerUserId = useEpicNodeOwnerUserId(CHAT_A);
-          return useChatRowOpenRef({
-            epicId: swapped.epicId,
-            nodeId: CHAT_A,
-            nodeName: "A",
-            ownerHostId,
-            ownerUserId,
-            sessionHostId: controller.readTabSnapshot(
-              swapped.epicId,
-              swapped.tabId,
-            ).sessionHostId,
-          });
-        },
-        {
-          wrapper: (props: { readonly children: ReactNode }) => (
-            <QueryClientProvider client={queryClient}>
+      const live = renderHook(useReadOpenRef, {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            <FollowMountedEpicSession epicId={swapped.epicId}>
+              {props.children}
+            </FollowMountedEpicSession>
+          </QueryClientProvider>
+        ),
+      });
+      expect(live.result.current()).toMatchObject({
+        type: "chat",
+        hostId: "test-host",
+      });
+      live.unmount();
+
+      const directory = {
+        entries: [{ ...mockLocalHostEntry, hostId: COMPUTER_HOST_ID }],
+        loading: false,
+      };
+      const published = renderHook(useReadOpenRef, {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            <HostDirectoryReadingContext value={directory}>
               <FollowMountedEpicSession epicId={swapped.epicId}>
                 {props.children}
               </FollowMountedEpicSession>
-            </QueryClientProvider>
-          ),
-        },
-      );
-
-      expect(result.current().hostId).toBe(direction.to);
+            </HostDirectoryReadingContext>
+          </QueryClientProvider>
+        ),
+      });
+      expect(published.result.current()).toMatchObject({
+        type: "published-chat",
+        ownerHostId: "test-host",
+        hostId: direction.to,
+      });
+      published.unmount();
     });
 
     it("drops the provisional rows on the first list answer", async () => {
@@ -419,7 +444,7 @@ describe("the agents list across an in-place session swap", () => {
     expect(sorted(successorState().chats.allIds)).toEqual(
       sorted([CHAT_A, CHAT_B, CHAT_PENDING]),
     );
-    // The carried stand-in, not a provisional copy, whose host is null.
+    // The carried pending stand-in keeps the host it was started on.
     expect(successorState().chats.byId[CHAT_PENDING].hostId).toBe(
       COMPUTER_HOST_ID,
     );

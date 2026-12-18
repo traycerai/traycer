@@ -54,7 +54,7 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
-import { type ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { type CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   DEFAULT_TILE_PLACEMENT_SETTINGS,
@@ -148,7 +148,7 @@ describe("a listed chat named by its public id", () => {
 });
 
 /** The record of the chat the host is converting from a terminal agent. */
-function convertingRecord(): ChatRecordSummaryV17 {
+function convertingRecord(): CompatibleChatRecordSummary {
   return {
     chatId: CHAT_A_ID,
     ownerUserId: OWNER_KEY,
@@ -167,6 +167,7 @@ function convertingRecord(): ChatRecordSummaryV17 {
     docResident: false,
     evicted: false,
     pendingMove: true,
+    ownerEpoch: 0,
   };
 }
 
