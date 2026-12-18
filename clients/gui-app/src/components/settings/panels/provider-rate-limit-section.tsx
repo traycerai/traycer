@@ -136,6 +136,7 @@ export function EmbeddedProviderRateLimitForProvider({
   fetchEligible,
   hostName,
   canResetCredit,
+  manualRefresh,
 }: {
   readonly providerId: ProviderId;
   readonly onSignIn?: (() => void) | null;
@@ -144,6 +145,11 @@ export function EmbeddedProviderRateLimitForProvider({
   readonly fetchEligible: boolean;
   readonly hostName?: string | null;
   readonly canResetCredit: boolean;
+  /**
+   * Whether the card carries its own Refresh. An environment page's does; a
+   * computer's own page reads on open and after each turn only.
+   */
+  readonly manualRefresh: boolean;
 }): ReactNode {
   const version = useHostNegotiatedMethodVersion(
     useHostClient(),
@@ -161,6 +167,7 @@ export function EmbeddedProviderRateLimitForProvider({
       fetchEligible={fetchEligible}
       hostName={hostName ?? null}
       canResetCredit={canResetCredit}
+      manualRefresh={manualRefresh}
     />
   );
 }
@@ -173,6 +180,7 @@ function EmbeddedProviderRateLimitSettingsCard({
   fetchEligible,
   hostName,
   canResetCredit,
+  manualRefresh,
 }: {
   readonly providerId: RateLimitProviderId;
   readonly onSignIn: (() => void) | null;
@@ -181,6 +189,7 @@ function EmbeddedProviderRateLimitSettingsCard({
   readonly fetchEligible: boolean;
   readonly hostName: string | null;
   readonly canResetCredit: boolean;
+  readonly manualRefresh: boolean;
 }): ReactNode {
   const query = useHostProviderRateLimitsQuery(
     providerId,
@@ -205,7 +214,7 @@ function EmbeddedProviderRateLimitSettingsCard({
           updatedAt={shownReadingAt(query, usageUpdatedAt)}
           hostName={hostName}
         />
-        {fetchEligible ? (
+        {manualRefresh && fetchEligible ? (
           <RefreshIconButton
             onRefresh={refresh}
             label="Refresh usage limits"
