@@ -89,7 +89,6 @@ export function SkillListTab(props: {
           pickKey={skillsPickKey(props.pick)}
           environment={props.pick.environment}
           rows={listing.list.waiting}
-          reviewer={list.data.reviewer}
           onOpenReview={(row) =>
             props.onOpen({
               kind: "review",

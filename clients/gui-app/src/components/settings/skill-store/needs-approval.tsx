@@ -165,12 +165,11 @@ export function NeedsApproval(props: {
   readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
-  readonly reviewer: boolean;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
   if (props.rows.length === 0) return null;
   const selectableRows = props.rows.filter((row) => row.skill.reviewer);
-  if (!props.reviewer || selectableRows.length === 0) {
+  if (selectableRows.length === 0) {
     return (
       <MemberNeedsApproval
         rows={props.rows}
@@ -180,7 +179,7 @@ export function NeedsApproval(props: {
   }
   return (
     <AdminNeedsApproval
-      key={props.pickKey}
+      pickKey={props.pickKey}
       environment={props.environment}
       rows={props.rows}
       selectableRows={selectableRows}
@@ -229,6 +228,7 @@ function MemberNeedsApproval(props: {
 }
 
 function AdminNeedsApproval(props: {
+  readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly selectableRows: readonly WaitingRow[];
@@ -249,9 +249,15 @@ function AdminNeedsApproval(props: {
   const selectableIdsKey = selectableRows
     .map((row) => row.skill.skillId)
     .join("\0");
+  const [trackedPickKey, setTrackedPickKey] = useState(props.pickKey);
   const [trackedSelectableKey, setTrackedSelectableKey] =
     useState(selectableIdsKey);
-  if (!bulkBusy && trackedSelectableKey !== selectableIdsKey) {
+  if (trackedPickKey !== props.pickKey) {
+    setTrackedPickKey(props.pickKey);
+    setTrackedSelectableKey(selectableIdsKey);
+    setSelectedIds(new Set());
+    setConfirmState(null);
+  } else if (!bulkBusy && trackedSelectableKey !== selectableIdsKey) {
     setTrackedSelectableKey(selectableIdsKey);
     const pruned = pruneSelectedIds(selectedIds, selectableRows);
     if (pruned !== selectedIds) setSelectedIds(pruned);
@@ -537,9 +543,8 @@ function NeedsApprovalRow(props: {
       ) : null}
       <button
         type="button"
-        disabled={props.disabled}
         onClick={props.onOpenReview}
-        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:grid-cols-[min(9rem,20%)_minmax(0,min(12rem,24%))_minmax(0,1fr)_auto_auto] @min-[47.5rem]/approval:py-1.5"
+        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:grid-cols-[min(9rem,20%)_minmax(0,min(12rem,24%))_minmax(0,1fr)_auto_auto] @min-[47.5rem]/approval:py-1.5"
       >
         <span
           className={cn(

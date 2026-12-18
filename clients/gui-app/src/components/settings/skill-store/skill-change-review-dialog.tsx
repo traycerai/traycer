@@ -130,7 +130,7 @@ export function SkillChangeReviewDialog(props: {
   const skillEnvironmentName =
     props.skill.owner.kind === "user"
       ? "Personal"
-      : (props.skill.owner.name ?? props.environmentName);
+      : (props.skill.owner.name ?? "a team");
   const changeKey = `${props.skill.skillId}:${props.change.version}`;
   const body = {
     environmentId: props.environmentId,
