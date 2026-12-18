@@ -40,7 +40,9 @@ import {
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   KEPT_UNTIL_YOU_DESTROY_IT,
+  NODE_DELETED_HISTORY_VERB,
   SANDBOX_LIST_FAILED,
+  SANDBOX_NODE_DELETED_CODE,
   WAITING_FOR_CAPACITY,
   formatSandboxCost,
   sandboxAfterFailedWake,
@@ -346,6 +348,19 @@ function unmovedVerb(entry: SandboxOperation): string | null {
 }
 
 /**
+ * What a stop did: `Stopped unexpectedly` for one its node's deletion caused,
+ * `Stopped after a failed wake` for a wake rolled back to stopped, else
+ * `Stopped`.
+ */
+function stoppedVerb(entry: SandboxOperation): string {
+  if (entry.outcomeDetail === SANDBOX_NODE_DELETED_CODE)
+    return NODE_DELETED_HISTORY_VERB;
+  return entry.outcomeCause === "failure"
+    ? sandboxAfterFailedWake("Stopped")
+    : "Stopped";
+}
+
+/**
  * What an operation did: `Created`, `Resumed`, `Suspended`, `Stopped`, or
  * `Failed to start (SBX-0412)` for a create or a start that failed, by its
  * support reference. `null` for a request that returned unmoved and is no
@@ -366,9 +381,7 @@ function operationVerb(entry: SandboxOperation): string | null {
       return "Suspended";
     case "stopping":
     case "stopped":
-      return entry.outcomeCause === "failure"
-        ? sandboxAfterFailedWake("Stopped")
-        : "Stopped";
+      return stoppedVerb(entry);
     case "released":
       return "Released";
     case "destroying":
