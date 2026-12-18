@@ -586,9 +586,14 @@ export function sectionsForShell(
 
 /** Registers the cloud-served window and the two computers around each case. */
 export function registerSweepHarness(shell: WindowShell): void {
-  beforeAll(() => {
+  // Loading Settings' module graph is the slow part of the first render (seven
+  // seconds on a busy machine, against a test's twenty). It gets its own bound
+  // here so no case's time includes it: a case that timed out inside the load
+  // left its act open and every later render in the worker drew an empty body.
+  beforeAll(async () => {
     settleProcessHostRpcTierPlan(poolEntry);
-  });
+    await import("@/components/settings/settings-modal-content");
+  }, 120_000);
   beforeEach(() => {
     // A read's answer reaches its readers inside the act round that sees the read finish.
     notifyManager.setScheduler((notify) => notify());
