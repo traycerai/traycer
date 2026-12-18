@@ -155,7 +155,14 @@ async function wakeSandboxHost(
   auth: AuthService,
   hostId: string,
   origin: WakeOrigin & { readonly gesture: SandboxVerbGesture | null },
+  observed: { capacityWaitListed: boolean },
 ): Promise<SandboxWakeOutcome> {
+  // Whether the last row this wake read showed a capacity wait.
+  const note = (row: SandboxSummary | null | undefined): void => {
+    if (row === undefined) return;
+    observed.capacityWaitListed =
+      row !== null && sandboxCapacityWait(row) !== null;
+  };
   const first = await readSandboxFacts(auth, hostId, origin.current);
   // The directory already said this host is a sandbox, so a failed first
   // read is a failure to retry, never "it no longer exists".
@@ -165,6 +172,7 @@ async function wakeSandboxHost(
   if (first.facts === null) {
     return { kind: "not-wakeable", state: null };
   }
+  note(first.facts);
   if (origin.acceptsPick?.(first.facts) === false) return WAKE_TERMS_CHANGED;
   const initial = first.facts;
   const supportsCapacityWait =
@@ -210,7 +218,9 @@ async function wakeSandboxHost(
     readFacts: async () => {
       if (list === null) {
         const read = await readSandboxFacts(auth, hostId, origin.current);
-        return read.kind === "unread" ? undefined : read.facts;
+        const row = read.kind === "unread" ? undefined : read.facts;
+        note(row);
+        return row;
       }
       assertStillSignedIn(origin.current);
       const answer = await origin.client
@@ -218,7 +228,10 @@ async function wakeSandboxHost(
         .catch(() => undefined);
       assertStillSignedIn(origin.current);
       if (answer === undefined || answer === null) return undefined;
-      return answer.sandboxes.find((row) => row.hostId === hostId) ?? null;
+      const row =
+        answer.sandboxes.find((item) => item.hostId === hostId) ?? null;
+      note(row);
+      return row;
     },
     sleep,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
@@ -253,12 +266,21 @@ interface WakeOrigin {
   readonly acceptsPick: ((summary: SandboxSummary) => boolean) | null;
 }
 
-async function runSharedWake(
-  auth: AuthService,
-  hostId: string,
-  gesture: SandboxVerbGesture | null,
-  origin: WakeOrigin,
-): Promise<SandboxWakeRun> {
+/** One caller's wake of a host, joined or started. */
+interface SharedWakeCall {
+  readonly auth: AuthService;
+  readonly hostId: string;
+  readonly gesture: SandboxVerbGesture | null;
+  readonly origin: WakeOrigin;
+  /**
+   * This run follows a joined pick's terms refusal, which was already
+   * reported, so the same refusal here is not reported again.
+   */
+  readonly afterTermsRefusal: boolean;
+}
+
+async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
+  const { auth, hostId, gesture, origin, afterTermsRefusal } = call;
   const { current, userId } = origin;
   assertStillSignedIn(current);
   const key = wakeKey(userId, hostId);
@@ -267,19 +289,20 @@ async function runSharedWake(
     running?.current() &&
     (origin.automaticTileOpen || !running.automaticTileOpen)
   ) {
-    let outcome: SandboxWakeOutcome;
-    try {
-      outcome = await running.answer;
-    } catch (error) {
-      if (current() && !running.current())
-        return runSharedWake(auth, hostId, gesture, origin);
-      throw error;
-    }
-    if (current() && (!running.current() || outcome === WAKE_TERMS_CHANGED))
-      return runSharedWake(auth, hostId, gesture, origin);
-    return { outcome, reports: false };
+    const joined = await joinWake(running, current);
+    if (joined.kind === "joined") return joined.run;
+    return runSharedWake({
+      ...call,
+      afterTermsRefusal: joined.afterTermsRefusal,
+    });
   }
-  const answer = wakeSandboxHost(auth, hostId, { ...origin, gesture });
+  const observed = { capacityWaitListed: false };
+  const answer = wakeSandboxHost(
+    auth,
+    hostId,
+    { ...origin, gesture },
+    observed,
+  );
   const flight = {
     answer,
     current,
@@ -301,9 +324,46 @@ async function runSharedWake(
     if (place.replaced) return { outcome: null, reports: false };
     throw error;
   }
-  return place.replaced
-    ? { outcome, reports: false }
-    : { outcome, reports: true };
+  // An automatic wake that ended beside a listed capacity wait says nothing:
+  // the wait's own line says where the sandbox stands.
+  const silent =
+    place.replaced ||
+    (afterTermsRefusal && outcome === WAKE_TERMS_CHANGED) ||
+    (origin.automaticTileOpen &&
+      outcome.kind !== "awake" &&
+      observed.capacityWaitListed);
+  return silent ? { outcome, reports: false } : { outcome, reports: true };
+}
+
+/**
+ * A joiner reports nothing: the starter reports the wake's result, or the
+ * error it ended in, once. A joiner whose own guard holds wakes for itself
+ * when the flight ended for the starter's own reason: the starter's guard
+ * ended, or a pick's terms refused it.
+ */
+async function joinWake(
+  running: {
+    readonly answer: Promise<SandboxWakeOutcome>;
+    readonly current: () => boolean;
+  },
+  current: () => boolean,
+): Promise<
+  | { readonly kind: "joined"; readonly run: SandboxWakeRun }
+  | { readonly kind: "rerun"; readonly afterTermsRefusal: boolean }
+> {
+  let outcome: SandboxWakeOutcome;
+  try {
+    outcome = await running.answer;
+  } catch {
+    if (current() && !running.current())
+      return { kind: "rerun", afterTermsRefusal: false };
+    return { kind: "joined", run: { outcome: null, reports: false } };
+  }
+  if (current() && !running.current())
+    return { kind: "rerun", afterTermsRefusal: false };
+  if (current() && outcome === WAKE_TERMS_CHANGED)
+    return { kind: "rerun", afterTermsRefusal: true };
+  return { kind: "joined", run: { outcome, reports: false } };
 }
 
 /** `null`: nothing is said as the person's own credits. */
@@ -549,7 +609,14 @@ function runSandboxWake(input: {
   };
   const observer = new QueryMutationObserver<SandboxWakeRun>(client, {
     mutationKey: sandboxMutationKeys.wake(hostId),
-    mutationFn: () => runSharedWake(auth, hostId, gesture, origin),
+    mutationFn: () =>
+      runSharedWake({
+        auth,
+        hostId,
+        gesture,
+        origin,
+        afterTermsRefusal: false,
+      }),
     onSuccess: (run) => {
       if (!run.reports || !current()) return;
       void directory.refresh();

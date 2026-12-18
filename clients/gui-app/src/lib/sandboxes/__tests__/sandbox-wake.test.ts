@@ -752,7 +752,16 @@ describe("wakeSandboxOnPick picker wake terms", () => {
     expectWakeTermsRetry(binding);
   });
 
-  it("wakes a Send that joined a pick the pick's own terms then refused", async () => {
+  /**
+   * A pick whose offer no longer matches the live row, with its first list
+   * read held until `answerFirstRead`; later reads answer the same row, awake
+   * once a verb was sent.
+   */
+  function stalePick(): {
+    readonly binding: FakeSandboxBinding;
+    readonly pick: HostScopeOption;
+    readonly answerFirstRead: () => Promise<void>;
+  } {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
     const entry = sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" });
@@ -782,6 +791,24 @@ describe("wakeSandboxOnPick picker wake terms", () => {
           priceMcPerHour: repriced,
         })(),
       );
+    return {
+      binding,
+      pick,
+      answerFirstRead: async () => {
+        firstRead.resolve(
+          await listOf({ state: "suspended", priceMcPerHour: repriced })(),
+        );
+      },
+    };
+  }
+
+  const TERMS_CHANGED = {
+    kind: "failed",
+    detail: "the selected sandbox's wake terms changed",
+  };
+
+  it("wakes a Send that joined a pick the pick's own terms then refused", async () => {
+    const { binding, pick, answerFirstRead } = stalePick();
 
     const picked = wakeSandboxOnPickWithOutcome(pick, "open-terminal");
     await vi.advanceTimersByTimeAsync(0);
@@ -792,15 +819,10 @@ describe("wakeSandboxOnPick picker wake terms", () => {
       "send",
     );
     await vi.advanceTimersByTimeAsync(0);
-    firstRead.resolve(
-      await listOf({ state: "suspended", priceMcPerHour: repriced })(),
-    );
+    await answerFirstRead();
     await settleWake();
 
-    expect(await picked).toEqual({
-      kind: "failed",
-      detail: "the selected sandbox's wake terms changed",
-    });
+    expect(await picked).toEqual(TERMS_CHANGED);
     expect(await send).toEqual({ kind: "awake" });
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
       "sbx_1",
@@ -808,6 +830,24 @@ describe("wakeSandboxOnPick picker wake terms", () => {
       "send",
       WAKE_BUDGET_MS,
     );
+  });
+
+  it("reports a stale offer's refusal once when a second pick on it joined the first", async () => {
+    const { binding, pick, answerFirstRead } = stalePick();
+
+    const first = wakeSandboxOnPickWithOutcome(pick, "open-terminal");
+    await vi.advanceTimersByTimeAsync(0);
+    const second = wakeSandboxOnPickWithOutcome(pick, "open-terminal");
+    await vi.advanceTimersByTimeAsync(0);
+    await answerFirstRead();
+    await settleWake();
+
+    expect(await first).toEqual(TERMS_CHANGED);
+    expect(await second).toEqual(TERMS_CHANGED);
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    expect(mocks.toastError.mock.calls).toEqual([
+      ["Couldn't wake this sandbox", { description: "Try again in a moment." }],
+    ]);
   });
 
   it("sends the verb when the pick's wake terms still match the live row", async () => {
@@ -1138,6 +1178,27 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
     await settleWake();
     expect(await automatic).toEqual({ kind: "awake" });
     expect(await send).toEqual({ kind: "awake" });
+  });
+
+  it("reports a wake that ended in an error once, though a Send joined it", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const firstRead = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(firstRead.promise);
+    const live = liveBinding();
+
+    const first = startSandboxWake(queryClient, live, HOST_ID, "send");
+    await vi.advanceTimersByTimeAsync(0);
+    const joined = startSandboxWake(queryClient, live, HOST_ID, "send");
+    await vi.advanceTimersByTimeAsync(0);
+    firstRead.reject(new Error("the list read failed"));
+    await settleWake();
+
+    expect(await first).toBeNull();
+    expect(await joined).toBeNull();
+    expect(mocks.toastError.mock.calls).toEqual([
+      ["Couldn't wake this sandbox", { description: "Try again in a moment." }],
+    ]);
   });
 
   describe("a person's wake that took a tab open's place", () => {

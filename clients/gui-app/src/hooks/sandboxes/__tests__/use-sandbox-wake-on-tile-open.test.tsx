@@ -449,6 +449,41 @@ describe("useSandboxWakeForOpenedTile", () => {
       "Couldn't wake this sandbox",
     );
   });
+
+  it("says nothing when its wake ends while another wake's capacity wait is listed", async () => {
+    const operationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+    mocks.entry = entryFor("sandbox", "stopped", false);
+    const auth = mocks.binding?.auth;
+    if (auth === undefined) throw new Error("Expected a sandbox binding");
+    auth.listSandboxes
+      .mockImplementationOnce(
+        listOf({ state: "stopped", capacityWaitSupported: true }),
+      )
+      .mockImplementation(
+        listOf({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: operationId,
+          capacityWait: { operationId, since: 1_791_000_020_000 },
+        }),
+      );
+    auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "starting",
+    });
+
+    renderHook(() => useSandboxWakeForOpenedTile(HOST_ID, "open-terminal"), {
+      wrapper: wrapper(),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(130_000);
+    });
+
+    expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+  });
 });
 
 describe("<SandboxWakeOnTileOpen />", () => {
