@@ -202,6 +202,9 @@ describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone,
     });
     expect(restore.getAttribute("aria-disabled")).toBe("true");
     expect(restore.hasAttribute("disabled")).toBe(false);
+    expect(restore.getAttribute("aria-description")).toBe(
+      UNAVAILABLE_WHILE_WAITING,
+    );
     expect(await tooltipOf(restore)).toBe(UNAVAILABLE_WHILE_WAITING);
     await user.click(restore);
     expect(shell.writes()).toEqual([]);

@@ -447,6 +447,9 @@ describe("Applies to in an opened skill", () => {
 
     expect(trigger.getAttribute("aria-disabled")).toBe("true");
     expect(trigger.hasAttribute("disabled")).toBe(false);
+    expect(trigger.getAttribute("aria-description")).toBe(
+      UNAVAILABLE_WHILE_WAITING,
+    );
     expect(await tooltipOf(trigger)).toBe(UNAVAILABLE_WHILE_WAITING);
     await user.click(trigger);
     expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();

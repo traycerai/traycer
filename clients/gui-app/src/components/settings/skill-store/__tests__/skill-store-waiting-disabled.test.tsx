@@ -21,7 +21,9 @@ import {
   botRow,
   environmentRow,
   expectRemoveOffForWaiting,
+  expectResetOffForWaiting,
   findListRow,
+  findNotice,
   historyVersion,
   listedSkill,
   lockOf,
@@ -81,19 +83,21 @@ function moreOf(dialog: HTMLElement): HTMLElement {
   return within(dialog).getByRole("button", { name: "More" });
 }
 
-/** Whether a control is drawn off the way a waiting change draws it: pressable for its tooltip, and not natively disabled. */
+/** Whether a control is drawn off the way a waiting change draws it: pressable for its tooltip, not natively disabled, and describing the reason at rest. */
 function isOffForWaiting(control: HTMLElement): boolean {
   return (
     control.getAttribute("aria-disabled") === "true" &&
+    control.getAttribute("aria-description") === UNAVAILABLE_WHILE_WAITING &&
     !control.hasAttribute("disabled")
   );
 }
 
-/** Whether a control is off the way a write on its way draws it: natively disabled, with no tooltip. */
+/** Whether a control is off the way a write on its way draws it: natively disabled, with no tooltip and no description. */
 function isOffInSilence(control: HTMLElement): boolean {
   return (
     control.hasAttribute("disabled") &&
     control.getAttribute("aria-disabled") === null &&
+    !control.hasAttribute("aria-description") &&
     tooltipTextNear(control) === null
   );
 }
@@ -162,6 +166,8 @@ describe("a change that waits on an opened skill", () => {
       expect(within(menu).getAllByRole("menuitem")).toEqual([
         expectRemoveOffForWaiting(menu),
       ]);
+      // The reason is the item's description and no text of its own.
+      expect(screen.queryByText(UNAVAILABLE_WHILE_WAITING)).toBeNull();
       expect(shell.writes()).toEqual([]);
     },
   );
@@ -207,6 +213,72 @@ describe("a change that waits on an opened skill", () => {
         UNAVAILABLE_WHILE_WAITING,
       );
     });
+  });
+});
+
+describe("Reset in the ⋯ menu of a customized built-in, with a change waiting on it", () => {
+  const waitingChangedCopy = (): ListedSkill =>
+    changedSkill({
+      waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
+    });
+
+  async function openMenuOnWaitingCopy(user: UserEvent): Promise<{
+    readonly shell: SkillStoreShell;
+    readonly harness: TeamPageHarness;
+    readonly menu: HTMLElement;
+  }> {
+    const shell = shellWith(waitingChangedCopy());
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const dialog = await openShippedSkill(user, "traycer-changed");
+    return { shell, harness, menu: await openMoreMenu(user, dialog) };
+  }
+
+  it("shows its tooltip when it is focused by arrow key, and a click, Enter or Space sends nothing and leaves the menu open", async () => {
+    const user = userEvent.setup();
+    const { shell, menu } = await openMenuOnWaitingCopy(user);
+    const reset = expectResetOffForWaiting(menu);
+
+    await user.keyboard("{ArrowDown}");
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      UNAVAILABLE_WHILE_WAITING,
+    );
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    await user.click(reset);
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("is on again, and resets the copy, once the change is settled", async () => {
+    const user = userEvent.setup();
+    const { shell, harness, menu } = await openMenuOnWaitingCopy(user);
+    expectResetOffForWaiting(menu);
+
+    await serverMovesOnTo(shell, harness, changedSkill(undefined));
+
+    await waitFor(() => {
+      expect(
+        within(menu)
+          .getByRole("menuitem", { name: "Reset to Traycer's" })
+          .hasAttribute("aria-disabled"),
+      ).toBe(false);
+    });
+    const reset = within(menu).getByRole("menuitem", {
+      name: "Reset to Traycer's",
+    });
+    expect(reset.hasAttribute("aria-description")).toBe(false);
+    await user.click(reset);
+    await findNotice("Reset to Traycer's");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "restore",
+        skillId: "copy-changed",
+        base: "copy-v2",
+        version: "settled-v1",
+        reason: "Reset to Traycer's",
+      },
+    ]);
   });
 });
 
@@ -282,28 +354,48 @@ describe("History while a change waits on the skill", () => {
   });
 });
 
-describe("a skill a waiting change finds with nothing to change it from", () => {
-  it("draws no ⋯ on a customized built-in that applies to a task or a bot only", async () => {
-    const shell = shellWith(
-      changedSkill({
-        waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
-        inUse: {
-          version: "copy-v2",
-          name: "traycer-changed",
-          description: "Changed copy description.",
-          places: [
-            { kind: "bot", taskId: "task-1", chatId: "chat-1", name: "Scribe" },
-          ],
-          changedAt: minutesAgo(20),
-        },
-      }),
-    );
+describe("what a waiting change leaves out of a skill because it does not apply", () => {
+  /** A customized built-in that applies to one bot only, with a change waiting: removing it would only drop the change. */
+  const botOnlyCopyWithWaitingChange = (
+    fields: Partial<ListedSkill>,
+  ): ListedSkill =>
+    changedSkill({
+      waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
+      inUse: {
+        version: "copy-v2",
+        name: "traycer-changed",
+        description: "Changed copy description.",
+        places: [
+          { kind: "bot", taskId: "task-1", chatId: "chat-1", name: "Scribe" },
+        ],
+        changedAt: minutesAgo(20),
+      },
+      ...fields,
+    });
+
+  it("offers a reviewer Reset, off and saying why, and no Remove, on a customized built-in that applies to a task or a bot only", async () => {
+    const shell = shellWith(botOnlyCopyWithWaitingChange({}));
     mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const dialog = await openShippedSkill(user, "traycer-changed");
+    expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
+
+    const menu = await openMoreMenu(user, dialog);
+
+    expect(within(menu).getAllByRole("menuitem")).toEqual([
+      expectResetOffForWaiting(menu),
+    ]);
+    expect(within(menu).queryByRole("menuitem", { name: "Remove" })).toBeNull();
+  });
+
+  it("draws no ⋯ for a member on it, who is offered neither Reset nor Remove", async () => {
+    const shell = shellWith(botOnlyCopyWithWaitingChange({ reviewer: false }));
+    mountBuiltInPage(shell, false, "editor");
     const user = userEvent.setup();
 
     const dialog = await openShippedSkill(user, "traycer-changed");
 
-    expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "View" })).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
   });
 
@@ -390,6 +482,7 @@ describe("a control that is off for a reason other than a waiting change", () =>
       { name: "Remove" },
     );
     expect(remove.hasAttribute("data-disabled")).toBe(true);
+    expect(remove.hasAttribute("aria-description")).toBe(false);
     expect(remove.hasAttribute("aria-describedby")).toBe(false);
     expect(tooltipTextNear(remove)).toBeNull();
     finishWrite();

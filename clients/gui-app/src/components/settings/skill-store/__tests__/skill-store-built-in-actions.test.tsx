@@ -29,6 +29,7 @@ import {
   signInAsPerson,
   SIGNED_IN_USER,
   expectRemoveOffForWaiting,
+  expectResetOffForWaiting,
   openMoreMenu,
   waitingChange,
   whenQueryState,
@@ -1388,7 +1389,7 @@ describe("built-ins on the Skills tab", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("keeps Remove in the ⋯ menu, off and saying why, with no Reset, while a change waits on a customized built-in", async () => {
+  it("keeps Reset and Remove in the ⋯ menu, each off and saying why, while a change waits on a customized built-in", async () => {
     const shell = shellWith(
       changedSkill({
         waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
@@ -1402,11 +1403,9 @@ describe("built-ins on the Skills tab", () => {
     const menu = await openMoreMenu(user, dialog);
 
     expect(within(menu).getAllByRole("menuitem")).toEqual([
+      expectResetOffForWaiting(menu),
       expectRemoveOffForWaiting(menu),
     ]);
-    expect(
-      within(menu).queryByRole("menuitem", { name: "Reset to Traycer's" }),
-    ).toBeNull();
     expect(shell.writes()).toEqual([]);
   });
 });

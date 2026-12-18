@@ -990,17 +990,26 @@ export async function openMoreMenu(
 }
 
 /**
- * Remove in an open ⋯ menu as a waiting change draws it: still named Remove
- * and still in the menu's path, off, and described by the reason. Returns it.
+ * An item of an open ⋯ menu as a waiting change draws it: still named as it
+ * was and still in the menu's path, off, and described by the reason. The
+ * reason is its `aria-description` and nothing else: no element of its own to
+ * name, as the control's name stays what it was. jsdom does not compute
+ * `aria-description`, so it is read off the attribute, at rest. Returns it.
  */
+function expectItemOffForWaiting(menu: HTMLElement, name: string): HTMLElement {
+  const item = within(menu).getByRole("menuitem", { name });
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  expect(item.getAttribute("aria-description")).toBe(UNAVAILABLE_WHILE_WAITING);
+  expect(item.hasAttribute("aria-describedby")).toBe(false);
+  return item;
+}
+
 export function expectRemoveOffForWaiting(menu: HTMLElement): HTMLElement {
-  const remove = within(menu).getByRole("menuitem", { name: "Remove" });
-  expect(remove.getAttribute("aria-disabled")).toBe("true");
-  const reasonId = remove.getAttribute("aria-describedby");
-  expect(
-    reasonId === null ? null : document.getElementById(reasonId)?.textContent,
-  ).toBe(UNAVAILABLE_WHILE_WAITING);
-  return remove;
+  return expectItemOffForWaiting(menu, "Remove");
+}
+
+export function expectResetOffForWaiting(menu: HTMLElement): HTMLElement {
+  return expectItemOffForWaiting(menu, "Reset to Traycer's");
 }
 
 /**
