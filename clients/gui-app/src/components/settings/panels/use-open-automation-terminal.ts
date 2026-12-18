@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useSandboxAutomationOpen } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
@@ -13,6 +14,7 @@ import {
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   sendOnPress,
   useWritePress,
@@ -47,7 +49,15 @@ export function useOpenAutomationTerminal(
     [userId, sandboxId, teamEnvironmentId],
   );
   const currentIdentity = useRef<AutomationRowRetryIdentity | null>(identity);
-  const heldRetry = useRef<AutomationRowRetryIdentity | null>(null);
+  // One retry per account and sandbox, on every surface that shows it: the
+  // claim is the pending mutation in the shared cache, under this key.
+  const retryKey = sandboxMutationKeys.automationRetry(
+    userId,
+    teamEnvironmentId,
+    sandboxId,
+  );
+  const queryClient = useQueryClient();
+  const retryHeld = useIsMutatingOf({ mutationKey: retryKey, exact: true }) > 0;
   useEffect(() => {
     currentIdentity.current = identity;
     return () => {
@@ -63,11 +73,7 @@ export function useOpenAutomationTerminal(
     AutomationRowRetryIdentity,
     WritePress
   >(capturePress, {
-    mutationKey: sandboxMutationKeys.automationRetry(
-      userId,
-      teamEnvironmentId,
-      sandboxId,
-    ),
+    mutationKey: retryKey,
     mutationFn: async (request, write): Promise<void> => {
       if (
         currentIdentity.current !== request ||
@@ -95,9 +101,6 @@ export function useOpenAutomationTerminal(
         open.mutateAsync(target),
       );
     },
-    onSettled: (_data, _error, request) => {
-      if (heldRetry.current === request) heldRetry.current = null;
-    },
   });
   const run = (): void => {
     const operationId = uuidv4();
@@ -114,17 +117,19 @@ export function useOpenAutomationTerminal(
     close();
     activateTabIntent(navigate, openNewEpicIntent(), undefined);
   };
-  // The row's Retry wakes a failed sandbox without requesting a shell.
+  // The row's Retry wakes a failed sandbox without requesting a shell. The
+  // cache is read at the press: a mutation is pending there as soon as it is
+  // sent, so a second press, here or on another surface, sends nothing.
   const retry = (): void => {
-    if (heldRetry.current === identity) return;
-    heldRetry.current = identity;
+    if (queryClient.isMutating({ mutationKey: retryKey, exact: true }) > 0)
+      return;
     retryOperation.mutate(identity);
   };
   const currentRetry = retryOperation.variables === identity;
   return {
     run,
     retry,
-    starting: currentRetry && retryOperation.isPending,
+    starting: retryHeld,
     failure: currentRetry
       ? automationRowRetryFailure(retryOperation.error)
       : null,

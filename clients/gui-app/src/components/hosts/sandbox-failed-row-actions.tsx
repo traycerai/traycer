@@ -214,8 +214,9 @@ export function SandboxFailedRowActions(props: {
     settingsFailed: false,
   });
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
-  // Failures follow a sandbox here from other surfaces. This row offers only
-  // its own Destroy, which a pod's row does not have.
+  // Failures follow a sandbox here from other surfaces; this row shows only
+  // a failure of the Destroy it offers. Its callers route pods elsewhere, but
+  // the prop still admits one, so a pod's would stay hidden here.
   const shown = sandboxOperationShown(
     summary.kind,
     operation,
@@ -301,6 +302,7 @@ export function SandboxFailedRowActions(props: {
         onRetry={
           shown?.kind === "failed" && shown.verb === "destroy"
             ? () => {
+                // Kept while the prop admits a pod: its Retry would ask again.
                 if (sandboxRetryConfirmation(summary.kind, shown.verb) !== null)
                   setDestroyOpen(true);
                 else destroy.mutate(shown.destroyRequest);
