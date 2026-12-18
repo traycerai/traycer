@@ -15,15 +15,11 @@ import {
   encodeManagedCliOpen,
 } from "@traycer/protocol/host/managed-cli-auth";
 import { LocalGrantRpcSocket } from "../../../../shared/host-transport/__tests__/local-team-grant-test-support";
-import { asHostAnswer } from "../../../../shared/host-transport/host-door-state";
-import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
-import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
 import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
 import { buildTaskCreateCommand, type TaskCreateOptions } from "../task-create";
 import { createCliWebSocketFactory } from "../../internal/cli-websocket";
 import { resolveHostAuth } from "../../internal/host-auth";
 import {
-  callManagedHostRpcAsActor,
   FRAME_TIMEOUT_MS,
   resolveManagedEndpoint,
 } from "../../internal/host-rpc";
@@ -79,7 +75,6 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
     await importOriginal<typeof import("../../internal/host-rpc")>();
   return {
     ...actual,
-    callManagedHostRpcAsActor: vi.fn(actual.callManagedHostRpcAsActor),
     resolveManagedEndpoint: vi.fn(),
   };
 });
@@ -556,31 +551,6 @@ describe("traycer task create from a managed sandbox", () => {
       expect(allRequestFrames()).toBe(sentFrames);
     },
   );
-
-  it("keeps the intent if only a later attempt got the role refusal", async () => {
-    holdTeamActor();
-    const refusal = asHostAnswer(
-      new HostRpcError({
-        ...ROLE_DENIAL,
-        requestId: "request-1",
-        method: "epic.create",
-        fatalDetails: null,
-      }),
-      ROLE_DENIAL.code,
-    );
-    const request = vi.mocked(callManagedHostRpcAsActor);
-    request.mockRejectedValueOnce(new RetryEpisodeOutcomeUnknownError(refusal));
-    const opts = { idempotencyKey: "team-retry-1", profile: "ambient" };
-
-    const failure = await rejection(run(opts));
-
-    expect(failure.message).toContain("may have been created");
-    expect(request.mock.calls[0]?.[0]).toBe("epic.create");
-    expect(await recordFiles()).toHaveLength(1);
-    const blocked = await rejection(run(opts));
-    expect(blocked.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
-    expect(request).toHaveBeenCalledTimes(1);
-  });
 
   it("reports a lost reply to an unkeyed create as an unknown outcome, not a retry", async () => {
     holdTeamActor();

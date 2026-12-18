@@ -415,11 +415,11 @@ describe("managed machine CLI authentication command handlers", () => {
       const local = await runCli(["whoami", "--local", "--json"]);
       // A managed sign-in starts a Task on this machine as the door's
       // account, so it asks the door (and only the door) who that is.
-      expect(
-        network.mock.calls.every(
-          ([, init]) => mode === "managed" && init?.method === "HEAD",
-        ),
-      ).toBe(true);
+      const asked = network.mock.calls.map(([, init]) => init?.method);
+      expect(asked).toEqual(
+        mode === "managed" ? expect.arrayContaining(["HEAD"]) : [],
+      );
+      expect(asked.every((method) => method === "HEAD")).toBe(true);
       const ordinary = mode === "absent" || mode === "malformed";
       expect(task.exitCode).toBe(ordinary ? 0 : 1);
       expect(

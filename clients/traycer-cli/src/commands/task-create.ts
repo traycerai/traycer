@@ -1034,8 +1034,8 @@ async function sendCreate(
  * dispatch or a refusal known to precede creation can release the key.
  */
 function creationRuledOut(error: unknown, managedTeam: boolean): boolean {
-  if (error instanceof RetryEpisodeOutcomeUnknownError) return false;
   if (hostRpcWroteNoRequest(error)) return true;
+  if (error instanceof RetryEpisodeOutcomeUnknownError) return false;
   // Refused at a managed door's method gate, before any handler ran.
   if (isManagedDoorRefusal(error)) return true;
   // For a managed team, epic.create checks the write seat before entering
