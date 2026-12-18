@@ -53,7 +53,7 @@ export function MoveProgressLine(
     return (
       <div className="flex flex-wrap items-center gap-1">
         <p data-testid="host-settings-card-progress">
-          {moveProgressText(progress.applied, progress.total)}
+          {moveProgressText(progress.applied, progress.total, "Personal")}
         </p>
         <OverviewCardDetailsLine {...lineProps} />
       </div>

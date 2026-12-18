@@ -219,7 +219,11 @@ function registeringStatus(): EnvironmentStatusResponseV13 {
 }
 
 /** What the computer can read once a Retry has run the stopped move again. */
-const RESUMED_STATUSES: readonly [string, EnvironmentStatusResponseV13][] = [
+const RESUMED_STATUSES: readonly [
+  string,
+  EnvironmentStatusResponseV13,
+  string,
+][] = [
   [
     "running",
     environmentStatusFixture({
@@ -231,6 +235,7 @@ const RESUMED_STATUSES: readonly [string, EnvironmentStatusResponseV13][] = [
         target: PERSONAL_TARGET,
       },
     }),
+    "Moving Old laptop to Personal",
   ],
   [
     "applying",
@@ -243,6 +248,7 @@ const RESUMED_STATUSES: readonly [string, EnvironmentStatusResponseV13][] = [
         target: PERSONAL_TARGET,
       },
     }),
+    "Moving Old laptop to Personal",
   ],
   [
     "already done",
@@ -255,6 +261,7 @@ const RESUMED_STATUSES: readonly [string, EnvironmentStatusResponseV13][] = [
         target: PERSONAL_TARGET,
       },
     }),
+    "Old laptop is on Personal",
   ],
 ];
 
@@ -936,7 +943,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
 
   it.each(RESUMED_STATUSES)(
     "hands over to the move's progress when the re-run resumes without asking and the status reads %s",
-    async (_name, resumedStatus) => {
+    async (_name, resumedStatus, title) => {
       const harness = mountSheet({
         plan: STALE_PLAN,
         planFailure: null,
@@ -970,9 +977,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
         hostId: HOST_ID,
         hostName: "Old laptop",
       });
-      expect(
-        within(dialog).getByText("Moving Old laptop to Personal"),
-      ).toBeTruthy();
+      expect(within(dialog).getByText(title)).toBeTruthy();
       expect(screen.queryByTestId("move-sheet-accept")).toBeNull();
       expect(harness.planReads()).toBe(readsBeforeRetry);
       expect(harness.stages()).toBe(0);
@@ -1004,7 +1009,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
     await settle();
 
     expect(
-      screen.getByText("Moving stopped: it couldn't finish. 0 items left."),
+      screen.getByText("Moving stopped: it couldn't finish."),
     ).toBeTruthy();
     expect(screen.queryByTestId("move-sheet-loading")).toBeNull();
     expect(planIsDrawn()).toBe(false);
@@ -1040,8 +1045,8 @@ describe("<MoveSheet /> after a refused plan read", () => {
       await deliverNextStatusRead();
       const stoppedLine =
         state === "stalled"
-          ? "Moving stopped: it timed out. 0 items left."
-          : "Moving stopped: it couldn't finish. 0 items left.";
+          ? "Moving stopped: it timed out."
+          : "Moving stopped: it couldn't finish.";
       expect(screen.getByText(stoppedLine)).toBeTruthy();
       const readsBeforeSecondRetry = harness.planReads();
 
@@ -1217,7 +1222,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
     await deliverNextStatusRead();
     const readsBeforeRetry = harness.planReads();
     expect(
-      screen.getByText("Moving stopped: it couldn't finish. 0 items left."),
+      screen.getByText("Moving stopped: it couldn't finish."),
     ).toBeTruthy();
 
     harness.computer.planFailure = null;
@@ -1654,7 +1659,7 @@ describe("<MoveSheet /> reopened over an earlier opening's answer", () => {
     answerStatus();
     await settle();
     expect(
-      screen.getByText("Moving stopped: it couldn't finish. 0 items left."),
+      screen.getByText("Moving stopped: it couldn't finish."),
     ).toBeTruthy();
     const readsAfterReopen = harness.planReads();
     expect(readsAfterReopen).toBe(readsBeforeReopen + 1);

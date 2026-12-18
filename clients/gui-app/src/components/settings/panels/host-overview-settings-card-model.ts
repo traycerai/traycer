@@ -39,14 +39,19 @@ export type HostSettingsCardState =
   | { readonly kind: "other" };
 
 /** Never `0 of 0`: no count until the move has registered an item. */
-export function moveProgressText(applied: number, total: number): string {
+export function moveProgressText(
+  applied: number,
+  total: number,
+  destination: string,
+): string {
   return total === 0
-    ? "Moving this computer's settings to Personal"
-    : `Moving this computer's settings to Personal · ${String(applied)} of ${String(total)} items applied`;
+    ? `Moving this computer's settings to ${destination}`
+    : `Moving this computer's settings to ${destination} · ${String(applied)} of ${String(total)} items applied`;
 }
 
-/** `Moving stopped: it timed out. 3 items left.` */
+/** `Moving stopped: it timed out. 3 items left.`, with no count when no item is left. */
 export function moveStoppedText(reason: string, left: number): string {
+  if (left <= 0) return `Moving stopped: ${reason}.`;
   return `Moving stopped: ${reason}. ${left === 1 ? "1 item" : `${String(left)} items`} left.`;
 }
 

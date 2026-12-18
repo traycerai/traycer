@@ -16,6 +16,7 @@ import {
   moveProgressText,
   moveStoppedText,
 } from "@/components/settings/panels/host-overview-settings-card-model";
+import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -197,6 +198,7 @@ function MoveProgressDialogBody(props: {
     finished: moved,
     allApplied,
     owedCounts: owedMoveCounts(state, data),
+    following: computerFollows(data, destinationKind, destinationLabel),
     away: moveAway({ scope, readError, refusal }),
     client,
     lineProps,
@@ -237,24 +239,55 @@ function moveFinishedForDestination(
     case "local":
       return state.kind === "local";
     case "team":
+      return computerRunsTeam(data, destinationLabel);
+  }
+}
+
+function computerRunsTeam(
+  data: EnvironmentStatusResponseV13,
+  destinationLabel: string,
+): boolean {
+  return (
+    data.principal?.kind === "team" &&
+    (destinationLabel === "Team" ||
+      data.principal.teamName === destinationLabel)
+  );
+}
+
+/** Whether the computer already runs the environment it is moving to, whatever steps are still owed. */
+function computerFollows(
+  data: EnvironmentStatusResponseV13 | null,
+  destinationKind: "local" | "personal" | "team",
+  destinationLabel: string,
+): boolean {
+  if (data === null) return false;
+  switch (destinationKind) {
+    case "personal":
       return (
-        data.principal?.kind === "team" &&
-        (destinationLabel === "Team" ||
-          data.principal.teamName === destinationLabel)
+        data.principal?.kind === "personal" &&
+        localRowCohort(data).kind === "none"
       );
+    case "local":
+      return false;
+    case "team":
+      return computerRunsTeam(data, destinationLabel);
   }
 }
 
 /**
  * A one-plan move into Personal ends with the computer on Personal's planes
  * and no accepted-move marker: its status keeps `consent` null, which reads as
- * `other`, never `moved`.
+ * `other`, never `moved`. It is finished once no setup stage is left to run.
  */
 function computerRunsPersonal(
   state: HostSettingsCardState,
   data: EnvironmentStatusResponseV13,
 ): boolean {
-  return state.kind === "other" && data.principal?.kind === "personal";
+  return (
+    state.kind === "other" &&
+    data.principal?.kind === "personal" &&
+    (data.setup === null || data.setup.stage === "done")
+  );
 }
 
 /** What the finished move applied, once the status shows it finished; null before. */
@@ -290,6 +323,7 @@ function moveDialogView(input: {
   readonly allApplied: number | null;
   /** The count of a move that still owes uploads; null while it owes none. */
   readonly owedCounts: MovingCounts | null;
+  readonly following: boolean;
   readonly away: MoveAway | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
@@ -317,6 +351,7 @@ function moveDialogView(input: {
         hostName={target.hostName}
         destinationLabel={destinationLabel}
         text={moveStoppedText(state.reason, state.left)}
+        following={input.following}
         client={input.client}
         lineProps={input.lineProps}
       />
@@ -404,9 +439,15 @@ function MovingView(props: {
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
       </DialogHeader>
-      <p data-testid="move-progress-dialog-progress">
-        {moveProgressText(props.counts?.applied ?? 0, props.counts?.total ?? 0)}
-      </p>
+      {props.destinationKind === "local" ? null : (
+        <p data-testid="move-progress-dialog-progress">
+          {moveProgressText(
+            props.counts?.applied ?? 0,
+            props.counts?.total ?? 0,
+            props.destinationLabel,
+          )}
+        </p>
+      )}
       <UpdateProgressBar percent={null} label={title} className={undefined} />
       {props.destinationKind === "local" ? null : (
         <DialogDescription>
@@ -505,6 +546,8 @@ function MoveStoppedView(props: {
   readonly hostName: string;
   readonly destinationLabel: string;
   readonly text: string;
+  /** The computer already runs the environment it is moving to. */
+  readonly following: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
 }): ReactNode {
@@ -522,7 +565,9 @@ function MoveStoppedView(props: {
         {props.text}
       </p>
       <DialogDescription>
-        This computer is still on its own settings. Retry applies nothing twice.
+        {props.following
+          ? "Retry applies nothing twice."
+          : "This computer is still on its own settings. Retry applies nothing twice."}
       </DialogDescription>
       <DialogFooter>
         {lineProps === null ? null : (

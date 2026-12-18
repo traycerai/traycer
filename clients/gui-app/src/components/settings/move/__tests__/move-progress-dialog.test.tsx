@@ -1045,6 +1045,99 @@ describe("<MoveProgressDialog />", () => {
       ).toBe("3 of 3 items applied");
     });
 
+    it("stays on Moving while the host still reports a setup stage to run after the follow", async () => {
+      const harness = mount(localStatus());
+      openDialog();
+      await settle();
+
+      harness.feed.answer = {
+        ...followedStatus(),
+        setup: { stage: "applying", state: "running" },
+      };
+      await advance(10_000);
+
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+    });
+
+    it("names the computer's real destination in the moving line, and shows none for Local", async () => {
+      mount(movingStatus(1, 3));
+      act(() => {
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-team",
+          destinationLabel: "Acme",
+          destinationKind: "team",
+        });
+      });
+      await settle();
+      expect(
+        screen.getByTestId("move-progress-dialog-progress").textContent,
+      ).toBe("Moving this computer's settings to Acme");
+
+      act(() => {
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-local",
+          destinationLabel: "Local",
+          destinationKind: "local",
+        });
+      });
+      await settle();
+      expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+    });
+
+    it("shows no count of items left when none is owed", async () => {
+      mount(
+        environmentStatusFixture({
+          setup: { stage: "moving_settings", state: "stalled" },
+          items: itemStatusesOf(3, 3).map((status, index) =>
+            itemStatusFixture({
+              kind: "variable",
+              key: `ITEM_${String(index)}`,
+              status,
+            }),
+          ),
+        }),
+      );
+      openDialog();
+      await settle();
+
+      expect(
+        screen.getByTestId("move-progress-dialog-stopped").textContent,
+      ).toBe("Moving stopped: it timed out.");
+    });
+
+    it("cuts 'still on its own settings' once the computer follows Personal, and Retry resumes the move", async () => {
+      const harness = mount(owedStatus("stalled", ["a:x"]));
+      openDialog();
+      await settle();
+
+      expect(
+        screen.getByTestId("move-progress-dialog-stopped").textContent,
+      ).toBe("Moving stopped: it timed out. 1 item left.");
+      expect(screen.getByText("Retry applies nothing twice.")).toBeTruthy();
+      expect(screen.queryByText(/still on its own settings/)).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(harness.requests("environment.setup.retry")).toEqual([{}]),
+      );
+      harness.feed.answer = owedStatus("running", ["a:x"]);
+      await advance(10_000);
+
+      expect(harness.requests("environment.setup.retry")).toEqual([{}]);
+      expect(screen.queryByTestId("move-progress-dialog-stopped")).toBeNull();
+      expect(
+        screen.getByTestId("move-progress-dialog-progress").textContent,
+      ).toBe(
+        "Moving this computer's settings to Personal · 3 of 4 items applied",
+      );
+    });
+
     it.each([
       ["personal", true],
       ["local", false],
