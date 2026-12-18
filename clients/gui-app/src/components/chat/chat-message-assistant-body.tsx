@@ -85,6 +85,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   COURIER_BOT_BUBBLE_WIDTH,
+  COURIER_BOT_CORNER,
   CourierBotBubble,
 } from "@/components/courier/courier-cards";
 import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
@@ -892,6 +893,7 @@ function CourierBubbleWithNextSteps(props: {
           blockId={props.blockId}
           steps={props.nextSteps}
           actionHandler={props.nextStepActions}
+          rowCorner={COURIER_BOT_CORNER}
         />
       </div>
     </div>
@@ -2221,6 +2223,9 @@ export function AssistantSegment({
                 blockId={segment.id}
                 steps={segment.nextSteps}
                 actionHandler={nextStepActions}
+                // The Detailed view draws the message as plain text, with no
+                // bubble whose corner the steps would match.
+                rowCorner={null}
               />
             )
           }

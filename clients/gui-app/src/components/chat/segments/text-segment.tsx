@@ -136,6 +136,9 @@ function TextSegmentPart(props: TextSegmentPartProps) {
         lockedOptionIds={lockedOptionIds}
         actionHandler={props.nextStepActions}
         onLockOption={props.onLockOption}
+        // Inside a bubble when there is one, whose own rule is a smaller,
+        // concentric corner (`COURIER_BOT_BUBBLE`).
+        rowCorner={null}
       />
     </div>
   );
