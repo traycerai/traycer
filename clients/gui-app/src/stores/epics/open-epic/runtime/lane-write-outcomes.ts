@@ -83,6 +83,7 @@ import type {
 import {
   sameLaneIdentity,
   sightingShowsOwnArtifact,
+  withConfirmed,
   UNCONFIRMED_WRITE_EXPIRY,
   type EpicWriteCommandIntent,
   type LaneChainLink,
@@ -147,10 +148,10 @@ export interface LaneWriteOutcomes {
     confirmed: readonly (string | number | null)[],
   ): void;
   /**
-   * An earlier write of a carried write's field committed: `values`, its
-   * target and the values it was confirmed on, join the carried write's
-   * confirmed values, so they hold after the earlier write leaves the queue.
-   * Nothing for a write not carried here.
+   * An earlier write of a lane write's field committed: `values`, its target
+   * and the values it was confirmed on, join the write's confirmed values, so
+   * they hold after the earlier write leaves the queue. The write keeps the
+   * authority it executes under.
    */
   confirm(commandId: string, values: readonly (string | number | null)[]): void;
   /**
@@ -332,18 +333,14 @@ export function createLaneWriteOutcomes(
    * artifact it was made on, as main judged that same sighting.
    */
   const ownAtReply = new Map<string, number>();
+  /** Each carried write's authority in this session, by its command. */
+  const boundAuthority = new Map<string, string>();
   /**
-   * Each carried write's authority in this session, and the targets earlier
-   * writes of its field committed, before it was carried or since, by its
-   * command.
+   * The targets earlier writes of a write's field committed, by its command:
+   * a carried write's before it was carried, and any lane write's since
+   * (`confirm`). Each anchors its chain as its baseline does.
    */
-  const bindings = new Map<
-    string,
-    {
-      readonly authorityEpoch: string;
-      readonly confirmed: readonly (string | number | null)[];
-    }
-  >();
+  const confirmedOf = new Map<string, readonly (string | number | null)[]>();
   // The queue judges a path when it is asked, so an ending veto owes nothing.
   const moveVetoes = createMoveVetoes(environment.scheduler, null);
   const chainTimers = new Map<string, RuntimeTimer>();
@@ -490,8 +487,7 @@ export function createLaneWriteOutcomes(
         anchors.push(baseline);
         witnessed.push(baseline.identity);
       }
-      for (const confirmed of bindings.get(command.commandId)?.confirmed ??
-        []) {
+      for (const confirmed of confirmedOf.get(command.commandId) ?? []) {
         anchors.push({ identity, value: confirmed });
       }
       if (isShownUnknown(command)) {
@@ -606,7 +602,7 @@ export function createLaneWriteOutcomes(
   /** The authority the write executes under; see `LaneWriteOutcomes.adopt`. */
   function authorityOf(command: AdmittedCommand): string {
     return (
-      bindings.get(command.commandId)?.authorityEpoch ??
+      boundAuthority.get(command.commandId) ??
       command.intent.lane.authorityEpoch
     );
   }
@@ -845,12 +841,14 @@ export function createLaneWriteOutcomes(
     for (const commandId of [
       ...finished,
       ...ownAtReply.keys(),
-      ...bindings.keys(),
+      ...boundAuthority.keys(),
+      ...confirmedOf.keys(),
     ]) {
       if (!listed.has(commandId)) {
         finished.delete(commandId);
         ownAtReply.delete(commandId);
-        bindings.delete(commandId);
+        boundAuthority.delete(commandId);
+        confirmedOf.delete(commandId);
       }
     }
   }
@@ -937,16 +935,15 @@ export function createLaneWriteOutcomes(
     },
     adopt(command, authorityEpoch, confirmed) {
       if (!isAdmitted(command)) return;
-      bindings.set(command.commandId, { authorityEpoch, confirmed });
+      boundAuthority.set(command.commandId, authorityEpoch);
+      confirmedOf.set(command.commandId, confirmed);
       for (const artifactId of namedBy(command)) heard.delete(artifactId);
     },
     confirm(commandId, values) {
-      const binding = bindings.get(commandId);
-      if (binding === undefined) return;
-      bindings.set(commandId, {
-        ...binding,
-        confirmed: [...binding.confirmed, ...values],
-      });
+      confirmedOf.set(
+        commandId,
+        withConfirmed(confirmedOf.get(commandId) ?? [], values),
+      );
     },
     authorityOf: (command) =>
       isAdmitted(command) ? authorityOf(command) : null,

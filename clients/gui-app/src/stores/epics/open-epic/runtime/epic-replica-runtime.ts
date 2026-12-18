@@ -157,6 +157,7 @@ import {
   laneWriteTarget,
   laneWriteTouches,
   setsSameLaneField,
+  withConfirmed,
   UNCONFIRMED_WRITE_EXPIRY,
   EpicWriteCommandTransportUnavailableError,
   type EpicWriteCommandIntent,
@@ -1400,13 +1401,13 @@ export function createEpicReplicaRuntime(
     later: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void {
     if (!isLaneWriteIntent(intent)) return;
-    const values = [...confirmed, laneWriteTarget(intent)];
+    const values = withConfirmed(confirmed, [laneWriteTarget(intent)]);
     for (const { commandId, intent: next } of later) {
       const proof = writeAdoptionBaselines.get(commandId);
       if (proof?.kind !== "lane" || !setsSameLaneField(intent, next)) continue;
       writeAdoptionBaselines.set(commandId, {
         kind: "lane",
-        confirmedTargets: [...proof.confirmedTargets, ...values],
+        confirmedTargets: withConfirmed(proof.confirmedTargets, values),
       });
       laneOutcomes.confirm(commandId, values);
     }

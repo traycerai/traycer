@@ -22,6 +22,7 @@ import {
   laneWriteTarget,
   laneWriteTouches,
   setsSameLaneField,
+  withConfirmed,
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
@@ -104,10 +105,10 @@ function proofWithCommitted(
   return proof.kind === "lane"
     ? {
         kind: "lane",
-        confirmedTargets: [
-          ...proof.confirmedTargets,
-          ...committedSinceFence(intent, committed),
-        ],
+        confirmedTargets: withConfirmed(
+          proof.confirmedTargets,
+          committedSinceFence(intent, committed),
+        ),
       }
     : proof;
 }

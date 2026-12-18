@@ -1300,6 +1300,53 @@ describe("a lane write in the real runtime", () => {
       });
     });
 
+    describe("the confirmed values a long queue of one field passes on", () => {
+      it("hands the last write each earlier target once, however many writes committed ahead of it", async () => {
+        const { rig, held } = await openPoolWithHeld();
+        try {
+          const titles = Array.from(
+            { length: 18 },
+            (_, index) => `t${String(index)}`,
+          );
+          for (const title of titles) {
+            await enqueue(rig, renameIntent("artifact", title, EPOCH));
+          }
+          await enqueue(rig, renameIntent("independent", "x", EPOCH));
+          const last = await enqueue(
+            rig,
+            renameIntent("artifact", "last", EPOCH),
+          );
+          for (const [index] of titles.entries()) {
+            await vi.waitFor(() => {
+              expect(held).toHaveLength(index + 1);
+            });
+            held[index]?.answer(COMMITTED);
+          }
+          await vi.waitFor(() => {
+            expect(held).toHaveLength(titles.length + 1);
+          });
+          rig.status.emitFrame(
+            statusSnapshot(`${EPOCH}-replacement`, "state2Index1"),
+            null,
+          );
+          await rig.settle();
+
+          const entry = rig
+            .view()
+            .poolReplacementWriteEvidence?.find(
+              ({ command }) => command.commandId === last,
+            );
+
+          expect(entry).toMatchObject({
+            dispatch: "not-sent",
+            baseline: { kind: "lane", confirmedTargets: titles },
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+    });
+
     describe("a row that cannot be bound at prepare", () => {
       const laneRow = (
         commandId: string,

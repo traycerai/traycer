@@ -269,6 +269,22 @@ export function setsSameLaneField(
   );
 }
 
+/**
+ * A lane write's confirmed values with `more` merged in, each value once:
+ * every commit passes on what its write was confirmed on, which the writes
+ * behind it mostly hold already.
+ */
+export function withConfirmed(
+  values: readonly (string | number | null)[],
+  more: readonly (string | number | null)[],
+): (string | number | null)[] {
+  const merged = [...values];
+  for (const value of more) {
+    if (!merged.includes(value)) merged.push(value);
+  }
+  return merged;
+}
+
 /** The value a lane write sets its field to. */
 export function laneWriteTarget(
   intent: LaneWriteIntent,

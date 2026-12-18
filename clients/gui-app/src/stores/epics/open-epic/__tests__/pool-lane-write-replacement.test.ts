@@ -471,6 +471,59 @@ describe("a lane write behind a write the replaced session sent, handed to the d
     });
   });
 
+  it("lists a value once in the carried proof when two committed predecessors were confirmed on it", async () => {
+    const source = await openOn(FIRST_EPOCH);
+    const successor = await openOn(SECOND_EPOCH);
+    const command = (commandId: string, intent: EpicWriteCommandIntent) => ({
+      commandId,
+      intent,
+      issuedAtMs: 1,
+      attempts: 0,
+      expectedEntityVersion: null,
+    });
+    const committedOn = (commandId: string, title: string) => ({
+      command: command(commandId, {
+        kind: "rename-artifact",
+        artifactId: "a",
+        title,
+        lane: laneOf("base", null),
+      }),
+      dispatch: "sent-or-possibly-sent" as const,
+      baseline: null,
+      ended: "committed" as const,
+      confirmed: ["Zero"],
+    });
+    const settlements = adoptPoolReplacementWrites({
+      outgoing: source.handle,
+      successor: successor.handle,
+      ownsSuccessor: () => true,
+      writes: [
+        committedOn("first", "One"),
+        committedOn("second", "Two"),
+        {
+          command: command("later-write", renameA),
+          dispatch: "not-sent",
+          baseline: { kind: "lane", confirmedTargets: [] },
+          ended: null,
+          confirmed: [],
+        },
+      ],
+    });
+    for (const settlement of settlements.values()) {
+      void settlement.catch(() => undefined);
+    }
+    await successor.worker.settle();
+
+    expect(successor.adoptions[0]).toMatchObject({
+      commands: [
+        {
+          command: { commandId: "later-write" },
+          baseline: { kind: "lane", confirmedTargets: ["Zero", "One", "Two"] },
+        },
+      ],
+    });
+  });
+
   it("does not carry it behind a deletion that was sent and has expired as superseded, whose cascade names nothing of it", async () => {
     const { successor, settlements } = await handed(
       deleteOf("q", ["b"]),
@@ -1846,6 +1899,74 @@ describe("a write carried on from a successor behind writes that committed befor
       ],
     });
   });
+});
+
+describe("a write made on the successor behind a carried one that committed and was dismissed", () => {
+  it.each([
+    ["dismissed before the independent write is answered", true],
+    ["still listed", false],
+  ])(
+    "is not superseded while the pin shows the carried write's confirmed value, and keeps its own authority (%s)",
+    async (_label, dismissed) => {
+      const source = await openOn(FIRST_EPOCH);
+      const successor = await openOn(SECOND_EPOCH);
+      const one = await enqueue(source, renameOf("a", "One"));
+      await sentCount(source, 1);
+      await enqueue(source, renameOf("q", "BlockerA"));
+      const two = await enqueue(source, renameOf("a", "Two"));
+      source.records.lane.upsert([entryOf("a", { title: "One" })]);
+      source.records.settle();
+      source.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+      await vi.waitFor(() => {
+        expect(
+          source.handle.store
+            .getState()
+            .writeCommands.find((command) => command.commandId === one)?.state,
+        ).toBe("committed");
+      });
+      await sentCount(source, 2);
+      await fence(source, FIRST_EPOCH);
+      swap(source, successor, "not mounted yet");
+      await sentCount(successor, 1);
+      expect(successor.requests.at(0)?.commandId).toBe(two);
+      const independent = await enqueue(successor, renameOf("q", "BlockerB"));
+      const three = await enqueue(successor, renameOf("a", "Three"));
+
+      successor.records.lane.upsert([entryOf("a", { title: "One" })]);
+      successor.records.settle();
+      successor.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+      await vi.waitFor(() => {
+        expect(
+          successor.handle.store
+            .getState()
+            .writeCommands.find((command) => command.commandId === two)?.state,
+        ).toBe("committed");
+      });
+      await sentCount(successor, 2);
+      expect(successor.requests.at(1)?.commandId).toBe(independent);
+      if (dismissed) {
+        successor.handle.store.getState().discardWriteCommand(two);
+        await vi.waitFor(() => {
+          expect(
+            successor.handle.store
+              .getState()
+              .writeCommands.some((command) => command.commandId === two),
+          ).toBe(false);
+        });
+      }
+      expect(successor.commandOf(three).state).toBe("pending");
+
+      successor.requests.at(1)?.answer(COMMITTED_AT_SEAM);
+      await sentCount(successor, 3);
+
+      expect(successor.requests.at(2)?.commandId).toBe(three);
+      expect(successor.requests.at(2)?.intent).toMatchObject({
+        lane: { authorityEpoch: SECOND_EPOCH },
+      });
+      expect(successor.commandOf(three).state).not.toBe("superseded");
+      expect(successor.refused).toEqual([]);
+    },
+  );
 });
 
 describe("a lane write carried on to a third session behind one that committed on the second", () => {

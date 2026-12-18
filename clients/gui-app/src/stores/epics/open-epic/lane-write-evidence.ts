@@ -659,7 +659,8 @@ export function createLaneWriteEvidence(
       ) {
         continue;
       }
-      anchors.push(earlier.baseline, ...earlier.confirmed);
+      anchors.push(earlier.baseline);
+      for (const value of earlier.confirmed) anchors.push(value);
       const command = commandsById.get(earlier.commandId);
       if (
         carriedEnds.get(earlier.commandId) === "committed" ||
