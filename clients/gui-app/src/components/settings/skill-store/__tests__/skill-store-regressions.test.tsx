@@ -16,6 +16,7 @@ import {
   lockOf,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButtons,
   noticeIsShown,
   pickInPicker,
   searchBoxText,
@@ -461,11 +462,9 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
   return shell;
 }
 
-async function openDecision(
-  user: UserEvent,
-  name: "Review" | "View",
-): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("button", { name }));
+async function openDecision(user: UserEvent): Promise<HTMLElement> {
+  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  await user.click(needsApprovalRowButtons(strip, false)[0]);
   const review = await screen.findByRole("dialog");
   await waitFor(() => {
     expect(diffLines().added).toContain("brought back");
@@ -478,7 +477,7 @@ describe("Accepting restores this skill", () => {
     mountSkillsPage(restoringProposal({}), "team", "admin");
     const user = userEvent.setup();
 
-    const review = await openDecision(user, "Review");
+    const review = await openDecision(user);
 
     const text = review.textContent;
     const useAt = text.indexOf("Already in use");
@@ -505,7 +504,8 @@ describe("Accepting restores this skill", () => {
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Review" }));
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 
     expect(await within(review).findByText("brought back")).toBeTruthy();
@@ -538,7 +538,7 @@ describe("Accepting restores this skill", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const review = await openDecision(user, "Review");
+    const review = await openDecision(user);
 
     expect(within(review).queryByText(RESTORES)).toBeNull();
     expect(within(review).queryByText("Removes this skill.")).toBeNull();
@@ -567,18 +567,19 @@ describe("Accepting restores this skill", () => {
     goneVersion(shell, "w-back");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Review" }));
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 
     expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
     expect(within(review).queryByText(RESTORES)).toBeNull();
   });
 
-  it("does not show it to a member opening View", async () => {
+  it("does not show it to a member opening a waiting review", async () => {
     mountSkillsPage(restoringProposal({ reviewer: false }), "team", "editor");
     const user = userEvent.setup();
 
-    const review = await openDecision(user, "View");
+    const review = await openDecision(user);
 
     expect(within(review).queryByText(RESTORES)).toBeNull();
     expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();

@@ -9,13 +9,16 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPick } from "@/lib/skill-store/skills-pick";
 import {
+  isCustomizedSourcedSkill,
   listedRows,
   listRows,
+  orderedWaitingChanges,
   pickList,
-  waitingLinesFor,
+  waitingRowsFor,
   type PickList,
   type ShippedSkill,
   type SubGroup,
+  type WaitingRow,
 } from "../skill-list-model";
 import {
   ACME_OWNER,
@@ -42,6 +45,8 @@ import {
   withWaiting,
 } from "./skill-list-world";
 import {
+  BY_TRAYCER,
+  byBot,
   deletedSkill,
   listedSkill,
   minutesAgo,
@@ -633,22 +638,30 @@ describe("where Traycer's built-ins are listed", () => {
 });
 
 describe("what Needs approval holds for a pick", () => {
-  /** Each line as "skill:change:opens", oldest first. */
-  function linesFor(
+  function waitingRows(
     pick: SkillsPick,
     skills: readonly ListedSkill[],
-  ): string[] {
+  ): readonly WaitingRow[] {
     const answeredSkills = answered(skills);
     const rows = listRows(pick.environment, answeredSkills, SHIPPED, []);
     const list = pickList(pick, rows, false);
-    return waitingLinesFor(pick, rows, list, answeredSkills).map(
-      (line) => `${skillName(line.skill)}:${line.change.version}:${line.opens}`,
+    return waitingRowsFor(pick, rows, list, answeredSkills);
+  }
+
+  /** Each row as "skill:[v1,v2]", longest-waiting first. */
+  function rowsSummary(
+    pick: SkillsPick,
+    skills: readonly ListedSkill[],
+  ): string[] {
+    return waitingRows(pick, skills).map(
+      (row) =>
+        `${skillName(row.skill)}:${row.changes.map((c) => c.version).join(",")}`,
     );
   }
 
-  it("lists a bot's changes only on the skills listed for that bot, and on a new skill that would apply to it", () => {
+  it("lists one row per skill for a bot's skills and a new skill that would apply to it", () => {
     expect(
-      linesFor(RELEASE_BOT_PICK, [
+      rowsSummary(RELEASE_BOT_PICK, [
         withWaiting(
           skillOn(TEAM_OWNER, "review-steps", [RELEASE_BOT]),
           "w-steps",
@@ -668,13 +681,13 @@ describe("what Needs approval holds for a pick", () => {
         newSkillWaiting("new-for-hotfix-bot", [HOTFIX_BOT], 20),
       ]),
     ).toEqual([
-      "review-steps:w-steps:skill",
-      "style-guide:w-style:skill",
-      "new-for-release-bot:new-for-release-bot-w:change",
+      "review-steps:w-steps",
+      "style-guide:w-style",
+      "new-for-release-bot:new-for-release-bot-w",
     ]);
   });
 
-  it("lists changes made at the same moment by skill and then version, whatever order the store sent them in", () => {
+  it("collapses multiple waiting versions on one skill into one row ordered newest first and orders rows longest-waiting first then by skill id", () => {
     const sameMoment = minutesAgo(30);
     const waitingAt = (
       skill: ListedSkill,
@@ -687,7 +700,7 @@ describe("what Needs approval holds for a pick", () => {
     });
 
     expect(
-      linesFor(TEAM_PICK, [
+      rowsSummary(TEAM_PICK, [
         waitingAt(skillOn(TEAM_OWNER, "beta", [WHOLE_ENVIRONMENT]), "b-w1"),
         waitingAt(
           skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
@@ -695,7 +708,101 @@ describe("what Needs approval holds for a pick", () => {
           "a-w1",
         ),
       ]),
-    ).toEqual(["alpha:a-w1:skill", "alpha:a-w2:skill", "beta:b-w1:skill"]);
+    ).toEqual(["alpha:a-w1,a-w2", "beta:b-w1"]);
+  });
+
+  it("orders competing changes newest first, placing an agent proposal ahead of a source update on the same timestamp", () => {
+    const sameMoment = minutesAgo(25);
+    const earlier = minutesAgo(180);
+    const [skill] = answered([
+      {
+        ...skillOn(TEAM_OWNER, "deploy-checklist", [WHOLE_ENVIRONMENT]),
+        waiting: [
+          waitingChange({ version: "v-traycer-tie", by: BY_TRAYCER, at: sameMoment }),
+          waitingChange({ version: "v-bot-tie", by: byBot("Release bot"), at: sameMoment }),
+          waitingChange({ version: "v-older", by: byBot("Other bot"), at: earlier }),
+        ],
+      },
+    ]);
+
+    expect(
+      orderedWaitingChanges(skill.waiting).map((change) => change.version),
+    ).toEqual(["v-bot-tie", "v-traycer-tie", "v-older"]);
+  });
+
+  it("carries a new skill's waiting description, collapses multiline descriptions, and tracks oldestAt vs latestAt", () => {
+    const olderAt = minutesAgo(180);
+    const newerAt = minutesAgo(25);
+    const [rowNew, rowCompeting] = waitingRows(TEAM_PICK, [
+      {
+        ...listedSkill({ skillId: "brand-new", owner: TEAM_OWNER }),
+        shared: null,
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "w-new",
+            name: "brand-new",
+            description: "First line\nsecond line",
+            places: [RELEASE_BOT],
+            at: olderAt,
+          }),
+        ],
+      },
+      {
+        ...changedCopyOn([WHOLE_ENVIRONMENT]),
+        waiting: [
+          waitingChange({
+            version: "w-traycer",
+            name: "traycer-review",
+            by: BY_TRAYCER,
+            at: olderAt + 1000,
+          }),
+          waitingChange({
+            version: "w-bot",
+            name: "traycer-review",
+            by: byBot("Release bot"),
+            at: newerAt,
+          }),
+        ],
+      },
+    ]);
+
+    expect(rowNew.descriptionLine).toBe("First line second line");
+    expect(rowNew.places).toEqual([RELEASE_BOT]);
+    expect(rowNew.customized).toBe(false);
+    expect(rowCompeting.descriptionLine).toBe("The team's text.");
+    expect(rowCompeting.customized).toBe(true);
+    expect(rowCompeting.oldestAt).toBe(olderAt + 1000);
+    expect(rowCompeting.latestAt).toBe(newerAt);
+    expect(rowCompeting.changes.map((c) => c.version)).toEqual([
+      "w-bot",
+      "w-traycer",
+    ]);
+  });
+
+  it("marks only sourced skills with an in-use copy as customized", () => {
+    const [customBuiltIn, uncustomizedBuiltIn, derivedCopy, ordinary] =
+      answered([
+        changedCopyOn([WHOLE_ENVIRONMENT]),
+        listedSkill({
+          skillId: "follow-review",
+          owner: TEAM_OWNER,
+          builtIn: { name: "traycer-review", settled: "s1" },
+          inUse: null,
+        }),
+        listedSkill({
+          skillId: "derived-review",
+          owner: TEAM_OWNER,
+          builtIn: null,
+          followsBuiltIn: "traycer-review",
+        }),
+        skillOn(TEAM_OWNER, "ordinary", [WHOLE_ENVIRONMENT]),
+      ]);
+
+    expect(isCustomizedSourcedSkill(customBuiltIn)).toBe(true);
+    expect(isCustomizedSourcedSkill(uncustomizedBuiltIn)).toBe(false);
+    expect(isCustomizedSourcedSkill(derivedCopy)).toBe(true);
+    expect(isCustomizedSourcedSkill(ordinary)).toBe(false);
   });
 
   it("lists a waiting restore of a removed skill, which has no row, only where it would apply", () => {
@@ -709,16 +816,16 @@ describe("what Needs approval holds for a pick", () => {
     });
 
     expect(
-      linesFor(RELEASE_BOT_PICK, [
+      rowsSummary(RELEASE_BOT_PICK, [
         restoring("restore-for-release-bot", [RELEASE_BOT]),
         restoring("restore-for-hotfix-bot", [HOTFIX_BOT]),
       ]),
-    ).toEqual(["restore-for-release-bot:restore-for-release-bot-w:change"]);
+    ).toEqual(["restore-for-release-bot:restore-for-release-bot-w"]);
   });
 
   it("leaves a change to a team's skill out of Personal, which the team decides", () => {
     expect(
-      linesFor(PERSONAL_PICK, [
+      rowsSummary(PERSONAL_PICK, [
         withWaiting(
           skillOn(PERSONAL_OWNER, "my-notes", [WHOLE_ENVIRONMENT]),
           "w-mine",
@@ -730,6 +837,6 @@ describe("what Needs approval holds for a pick", () => {
           40,
         ),
       ]),
-    ).toEqual(["my-notes:w-mine:skill"]);
+    ).toEqual(["my-notes:w-mine"]);
   });
 });

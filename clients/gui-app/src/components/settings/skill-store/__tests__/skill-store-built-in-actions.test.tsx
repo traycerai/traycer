@@ -22,12 +22,14 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   ENVIRONMENT_ID,
   answered,
+  findListRow,
   findNotice,
   historyVersion,
   listedSkill,
   lockOf,
   lockState,
   minutesAgo,
+  needsApprovalRowButton,
   signInAsPerson,
   SIGNED_IN_USER,
   expectRemoveOffForWaiting,
@@ -1139,12 +1141,12 @@ describe("built-ins on the Skills tab", () => {
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(
-      within(strip).getByRole("button", { name: "traycer-changed" }),
+      needsApprovalRowButton(strip, "traycer-changed", false),
     ).toBeTruthy();
     expect(
-      screen.getByRole("button", {
-        name: /traycer-changed.*Changed copy description\./,
-      }),
+      within(await findListRow("traycer-changed")).getByText(
+        "Changed copy description.",
+      ),
     ).toBeTruthy();
   });
 
@@ -1223,12 +1225,12 @@ describe("built-ins on the Skills tab", () => {
           .getAttribute("aria-selected"),
       ).toBe("true");
       expect(
-        within(strip).getByRole("button", { name: "traycer-new" }),
+        needsApprovalRowButton(strip, "traycer-new", false),
       ).toBeTruthy();
       expect(
-        screen.getByRole("button", {
-          name: /traycer-new.*The current shipped instructions\./,
-        }),
+        within(await findListRow("traycer-new")).getByText(
+          "The current shipped instructions.",
+        ),
       ).toBeTruthy();
     } finally {
       releaseDeleted();

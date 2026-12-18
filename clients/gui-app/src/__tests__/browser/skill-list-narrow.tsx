@@ -3,7 +3,7 @@ import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import {
   listRows,
   pickList,
-  waitingLinesFor,
+  waitingRowsFor,
 } from "@/components/settings/skill-store/skill-list-model";
 import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
 import type { PickListing } from "@/components/settings/skill-store/use-pick-listing";
@@ -87,7 +87,7 @@ function listingOf(skills: SkillList | null | undefined): PickListing {
   return {
     list: {
       groups,
-      waiting: waitingLinesFor(PICK, rows, groups, skills.skills),
+      waiting: waitingRowsFor(PICK, rows, groups, skills.skills),
     },
     shipped: { kind: "listed" },
     noComputer: false,
@@ -120,7 +120,6 @@ export function SkillListPage(): ReactNode {
         onSearch={noop}
         onPick={noop}
         onOpen={noop}
-        onOpenSkill={noop}
       />
     </div>
   );

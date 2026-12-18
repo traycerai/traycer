@@ -23,7 +23,10 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButton,
+  needsApprovalRowButtons,
   noticeIsShown,
+  queryNeedsApprovalRowButton,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -153,15 +156,13 @@ function shellOf(...skills: ListedSkill[]): SkillStoreShell {
   return shell;
 }
 
-/** Opens the review of one line of Needs approval, counted from the longest waiting. */
+/** Opens the review of one row of Needs approval, counted from the longest waiting. */
 async function openReviewAt(
   user: UserEvent,
   index: number,
 ): Promise<HTMLElement> {
   const strip = await screen.findByRole("region", { name: "Needs approval" });
-  await user.click(
-    within(strip).getAllByRole("button", { name: "Review" })[index],
-  );
+  await user.click(needsApprovalRowButtons(strip, false)[index]);
   return screen.findByRole("dialog");
 }
 
@@ -175,15 +176,20 @@ async function reviewShowing(
   return review;
 }
 
-/** The skills on Needs approval's lines, in order, also while a review hides the page behind it. */
+/** The skills on Needs approval's rows, in order, also while a review hides the page behind it. */
 function needsApprovalNames(): string[] {
   const strip = screen.getByRole("region", {
     name: "Needs approval",
     hidden: true,
   });
   return within(strip)
-    .getAllByRole("button", { name: /^[a-z]+$/, hidden: true })
-    .map((button) => button.textContent);
+    .queryAllByRole("checkbox", { hidden: true })
+    .flatMap((box) => {
+      const label = box.getAttribute("aria-label") ?? "";
+      return label.startsWith("Select ") && label !== "Select all waiting changes"
+        ? [label.slice("Select ".length)]
+        : [];
+    });
 }
 
 async function decide(
@@ -293,14 +299,14 @@ describe("a review that steps through the changes waiting", () => {
     });
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     await waitFor(() => {
-      expect(within(strip).queryByRole("button", { name: "gamma" })).toBeNull();
+      expect(queryNeedsApprovalRowButton(strip, "gamma", false)).toBeNull();
     });
-    expect(within(strip).getByRole("button", { name: "alpha" })).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "beta" })).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "alpha", false)).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "beta", false)).toBeTruthy();
     expect(noticeIsShown(CHANGED)).toBe(false);
   });
 
-  it("passes over the decided skill's other changes, which the decision settled with it", async () => {
+  it("passes over the decided skill's competing changes, which the decision settled with it", async () => {
     const alpha = skillWaiting("alpha", [
       changeOn("alpha", "alpha-w1", minutesAgo(90)),
       changeOn("alpha", "alpha-w2", minutesAgo(60)),
@@ -312,12 +318,30 @@ describe("a review that steps through the changes waiting", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReviewAt(user, 0);
-    await reviewShowing("alpha", "alpha-w1");
+    expect(within(review).getByText("1 of 2")).toBeTruthy();
+    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+    const accept = await waitFor(() => {
+      const found = within(review).getByRole("button", {
+        name: "Accept Scribe's",
+      });
+      if (found.hasAttribute("disabled")) throw new Error("Accept is off");
+      return found;
+    });
 
-    await decide(user, review, "Accept");
+    await user.click(accept);
 
     await reviewShowing("beta", "beta-w");
-    expect(shell.writes()).toHaveLength(1);
+    expect(shell.writes()).toEqual([
+      {
+        kind: "reconcile",
+        skillId: "alpha",
+        base: "alpha-v1",
+        replaced: ["alpha-w1", "alpha-w2"],
+        result: { version: "alpha-w2" },
+        reason: "Accepted",
+        frozen: null,
+      },
+    ]);
     expect(noticeIsShown(CHANGED)).toBe(false);
   });
 
@@ -710,6 +734,22 @@ describe("the stepper in a review's header", () => {
     await user.click(stepButton(review, "Previous change"));
     const previous = await reviewShowing("zeta", "zeta-w");
     expect(within(previous).getByText("1 of 4")).toBeTruthy();
+  });
+
+  it("holds the widest step label in data-widest so stepping past double digits keeps the arrows steady", async () => {
+    const ten = Array.from({ length: 10 }, (_, index) => {
+      const id = `skill-${String(index + 1).padStart(2, "0")}`;
+      return skillWaiting(id, [
+        changeOn(id, `${id}-w`, minutesAgo(100 - index)),
+      ]);
+    });
+    mountSkillsPage(shellOf(...ten), "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+
+    const review = await reviewShowing("skill-01", "skill-01-w");
+    const counter = within(review).getByText("1 of 10").parentElement;
+    expect(counter?.getAttribute("data-widest")).toBe("10 of 10");
   });
 });
 

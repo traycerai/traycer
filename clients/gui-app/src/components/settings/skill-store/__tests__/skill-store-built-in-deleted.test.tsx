@@ -11,8 +11,13 @@ import {
 } from "./skill-store-built-in-test-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
+import {
+  armSkillReviewOpenIntent,
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
 import {
   ENVIRONMENT_ID,
   answered,
@@ -23,11 +28,16 @@ import {
   historyVersion,
   listedSkill,
   minutesAgo,
+  needsApprovalRowButton,
   pageTab,
   SIGNED_IN_USER,
   waitingChange,
   whenQueryState,
 } from "./skill-store-test-support";
+
+afterEach(() => {
+  resetSettingsOpenIntentForTests();
+});
 
 describe("built-ins on the Skills tab", () => {
   it("declines a pending restore for a removed built-in, then restores it from Deleted", async () => {
@@ -107,9 +117,7 @@ describe("built-ins on the Skills tab", () => {
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(
-      within(strip).getByRole("button", { name: "traycer-removed" }),
-    );
+    await user.click(needsApprovalRowButton(strip, "traycer-removed", false));
 
     const review = await screen.findByRole("dialog", {
       name: "traycer-removed",
@@ -127,7 +135,7 @@ describe("built-ins on the Skills tab", () => {
       name: "Needs approval",
     });
     await user.click(
-      within(pendingStrip).getByRole("button", { name: "traycer-removed" }),
+      needsApprovalRowButton(pendingStrip, "traycer-removed", false),
     );
     const decision = await screen.findByRole("dialog", {
       name: "traycer-removed",
@@ -170,7 +178,6 @@ describe("built-ins on the Skills tab", () => {
   it("waits for the current Deleted answer before opening a pending built-in restore", async () => {
     const shell = shellWith();
     const harness = mountBuiltInPage(shell, true, "admin");
-    const user = userEvent.setup();
     await waitFor(() => {
       expect(
         harness.queryClient.getQueryState(
@@ -226,12 +233,27 @@ describe("built-ins on the Skills tab", () => {
         )?.fetchStatus,
       ).toBe("fetching");
     });
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await screen.findByRole("region", { name: "Needs approval" });
 
     try {
-      await user.click(
-        within(strip).getByRole("button", { name: "traycer-removed" }),
+      const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
+      const confirmKey = skillStoreQueryKeys.reviewConfirmation(
+        SIGNED_IN_USER,
+        ENVIRONMENT_ID,
+        reviewId,
       );
+      const confirmed = whenQueryState(harness, confirmKey, () => {
+        const state = harness.queryClient.getQueryState(confirmKey);
+        return state?.fetchStatus === "idle" && state.dataUpdateCount > 0;
+      });
+      act(() =>
+        armSkillReviewOpenIntent({
+          environmentId: ENVIRONMENT_ID,
+          skillId: "copy-removed",
+          opens: { kind: "skill" },
+        }),
+      );
+      await confirmed;
       expect(
         screen.queryByRole("dialog", { name: "traycer-removed" }),
       ).toBeNull();
@@ -306,14 +328,8 @@ describe("built-ins on the Skills tab", () => {
       SIGNED_IN_USER,
       ENVIRONMENT_ID,
     );
-    const releaseList = shell.hold("list");
     const releaseDeleted = shell.hold("deleted");
-    const listStarted = whenQueryState(
-      harness,
-      listKey,
-      () =>
-        harness.queryClient.getQueryState(listKey)?.fetchStatus === "fetching",
-    );
+    let releaseList = (): void => {};
     const deletedStarted = whenQueryState(
       harness,
       deletedKey,
@@ -322,19 +338,51 @@ describe("built-ins on the Skills tab", () => {
         "fetching",
     );
     try {
+      const listBeforeFocus =
+        harness.queryClient.getQueryState(listKey)?.dataUpdateCount ?? 0;
+      const listFinished = whenQueryState(harness, listKey, () => {
+        const state = harness.queryClient.getQueryState(listKey);
+        return (
+          state?.fetchStatus === "idle" &&
+          state.dataUpdateCount > listBeforeFocus
+        );
+      });
       act(() => {
         window.dispatchEvent(new Event("focus"));
       });
-      await Promise.all([listStarted, deletedStarted]);
-      const strip = screen.getByRole("region", { name: "Needs approval" });
-      const secondLine = within(strip)
-        .getByText(/Second submitter/)
-        .closest("div");
-      if (secondLine === null) throw new Error("No row for Second submitter");
-      await user.click(
-        within(secondLine).getByRole("button", { name: "traycer-removed" }),
+      await Promise.all([deletedStarted, listFinished]);
+      const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
+      const confirmKey = skillStoreQueryKeys.reviewConfirmation(
+        SIGNED_IN_USER,
+        ENVIRONMENT_ID,
+        reviewId,
       );
+      const confirmed = whenQueryState(harness, confirmKey, () => {
+        const state = harness.queryClient.getQueryState(confirmKey);
+        return state?.fetchStatus === "idle" && state.dataUpdateCount > 0;
+      });
+      act(() =>
+        armSkillReviewOpenIntent({
+          environmentId: ENVIRONMENT_ID,
+          skillId: "copy-removed",
+          opens: { kind: "skill" },
+        }),
+      );
+      await confirmed;
       expect(screen.queryByRole("dialog")).toBeNull();
+
+      releaseList = shell.hold("list");
+      const listStarted = whenQueryState(
+        harness,
+        listKey,
+        () =>
+          harness.queryClient.getQueryState(listKey)?.fetchStatus ===
+          "fetching",
+      );
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await listStarted;
 
       releaseDeleted();
       await whenQueryState(
@@ -347,14 +395,18 @@ describe("built-ins on the Skills tab", () => {
         name: "traycer-removed",
       });
       const comparison = await within(review).findByTestId("diff-patch");
+      expect(within(review).getByText("2 changes waiting")).toBeTruthy();
       expect(
-        within(review).getByText(/Change from Second submitter/),
+        within(review).getByRole("tab", {
+          name: /Second submitter/,
+          selected: true,
+        }),
       ).toBeTruthy();
       expect(comparison.textContent).toContain("Second proposal instructions.");
       expect(comparison.textContent).not.toContain(
         "First proposal instructions.",
       );
-      expect(within(review).queryByText("Built-in")).toBeNull();
+      expect(within(review).queryByText("Follows Traycer")).toBeNull();
     } finally {
       releaseDeleted();
       releaseList();
@@ -380,7 +432,6 @@ describe("built-ins on the Skills tab", () => {
         "admin",
         options,
       );
-      const user = userEvent.setup();
       const deletedKey = skillStoreQueryKeys.deleted(
         SIGNED_IN_USER,
         ENVIRONMENT_ID,
@@ -390,7 +441,13 @@ describe("built-ins on the Skills tab", () => {
         review: HTMLElement,
       ): Promise<void> => {
         expect(
-          await within(review).findByText(/Change from Second submitter/),
+          await within(review).findByText("2 changes waiting"),
+        ).toBeTruthy();
+        expect(
+          within(review).getByRole("tab", {
+            name: /Second submitter/,
+            selected: true,
+          }),
         ).toBeTruthy();
         const comparison = await within(review).findByTestId("diff-patch");
         expect(comparison.textContent).toContain(
@@ -401,16 +458,14 @@ describe("built-ins on the Skills tab", () => {
         );
       };
 
-      const strip = await screen.findByRole("region", {
+      await screen.findByRole("region", {
         name: "Needs approval",
       });
-      const secondLine = within(strip)
-        .getByText(/Second submitter/)
-        .closest("div");
-      if (secondLine === null) throw new Error("No row for Second submitter");
-      await user.click(
-        within(secondLine).getByRole("button", {
-          name: "traycer-removed",
+      act(() =>
+        armSkillReviewOpenIntent({
+          environmentId: ENVIRONMENT_ID,
+          skillId: "copy-removed",
+          opens: { kind: "skill" },
         }),
       );
 
@@ -473,19 +528,22 @@ describe("built-ins on the Skills tab", () => {
         window.dispatchEvent(new Event("focus"));
       });
       await refetching;
-      const strip = screen.getByRole("region", { name: "Needs approval" });
-      const secondLine = within(strip)
-        .getByText(/Second submitter/)
-        .closest("div");
-      if (secondLine === null) throw new Error("No row for Second submitter");
-      await user.click(
-        within(secondLine).getByRole("button", { name: "traycer-removed" }),
+      act(() =>
+        armSkillReviewOpenIntent({
+          environmentId: ENVIRONMENT_ID,
+          skillId: "copy-removed",
+          opens: { kind: "skill" },
+        }),
       );
       const review = await screen.findByRole("dialog", {
         name: "traycer-removed",
       });
+      expect(await within(review).findByText("2 changes waiting")).toBeTruthy();
       expect(
-        await within(review).findByText(/Change from Second submitter/),
+        within(review).getByRole("tab", {
+          name: /Second submitter/,
+          selected: true,
+        }),
       ).toBeTruthy();
 
       const refused = whenQueryState(harness, deletedKey, () => {
@@ -613,7 +671,7 @@ describe("built-ins on the Skills tab", () => {
     await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(
-      within(strip).getByRole("button", { name: "traycer-removed" }),
+      needsApprovalRowButton(strip, "traycer-removed", false),
     ).toBeTruthy();
     expect(harness.queryClient.isFetching()).toBe(0);
   });
@@ -1363,7 +1421,7 @@ describe("built-ins on the Skills tab", () => {
     const user = userEvent.setup();
     mountBuiltInPage(shell, true, "admin");
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    await user.click(needsApprovalRowButton(strip, "traycer-changed", false));
     const review = await screen.findByRole("dialog");
     const keep = within(review).getByRole("button", { name: "Keep yours" });
     await waitFor(() => expect(keep.hasAttribute("disabled")).toBe(false));

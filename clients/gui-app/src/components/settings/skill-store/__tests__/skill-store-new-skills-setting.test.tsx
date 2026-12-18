@@ -30,6 +30,7 @@ import {
   findNotice,
   listedSkill,
   minutesAgo,
+  needsApprovalRowButtons,
   signInAsPerson,
   unmountSkillsPage,
   waitingChange,
@@ -289,12 +290,9 @@ function shellWithNewSkillWaiting(reviewer: boolean): SkillStoreShell {
   return shell;
 }
 
-async function openReview(
-  user: UserEvent,
-  name: "Review" | "View",
-): Promise<HTMLElement> {
+async function openReview(user: UserEvent): Promise<HTMLElement> {
   const strip = await screen.findByRole("region", { name: "Needs approval" });
-  await user.click(within(strip).getByRole("button", { name }));
+  await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
 }
 
@@ -312,7 +310,7 @@ describe("the review of a new skill waiting for approval", () => {
     mountPage(shellWithNewSkillWaiting(true), ACME, "admin");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
     expect(
       within(review).getByRole("heading", { name: "pr-review" }),
@@ -395,7 +393,7 @@ describe("the review of a new skill waiting for approval", () => {
     };
     mountPage(shell, ACME, "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
     await accept(user, review);
 
@@ -419,7 +417,7 @@ describe("the review of a new skill waiting for approval", () => {
     const shell = shellWithNewSkillWaiting(true);
     mountPage(shell, ACME, "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
     const choice = within(review).getByRole("group", { name: "Once accepted" });
 
     await user.click(
@@ -452,7 +450,7 @@ describe("the review of a new skill waiting for approval", () => {
     const release = shell.hold("files");
     mountPage(shell, ACME, "admin");
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
     const decision = (name: "Accept" | "Decline") =>
       within(review).getByRole("button", { name });
 
@@ -490,7 +488,7 @@ describe("the review of a new skill waiting for approval", () => {
       gcTime: Number.POSITIVE_INFINITY,
     });
     const user = userEvent.setup();
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
     expect(
       await within(review).findByText(/Read the whole diff first/),
     ).toBeTruthy();
@@ -509,7 +507,7 @@ describe("the review of a new skill waiting for approval", () => {
     expect(harness.queryClient.getQueryData(versionKey)).toBeDefined();
     shell.failing.set("version", { kind: "no_response" });
 
-    const again = await openReview(user, "Review");
+    const again = await openReview(user);
 
     expect(
       await within(again).findByText("Couldn't read this skill."),
@@ -532,7 +530,7 @@ describe("the review of a new skill waiting for approval", () => {
     mountPage(shellWithNewSkillWaiting(false), ACME, "editor");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "View");
+    const review = await openReview(user);
 
     const choice = within(review).getByRole("group", { name: "Once accepted" });
     expect(choice.getAttribute("aria-disabled")).toBe("true");
@@ -584,7 +582,7 @@ describe("the review of a new skill waiting for approval", () => {
     mountPage(shell, ACME, "admin");
     const user = userEvent.setup();
 
-    const review = await openReview(user, "Review");
+    const review = await openReview(user);
 
     expect(within(review).getByText("Change from Scribe · 45m")).toBeTruthy();
     expect(within(review).queryByText(/^New skill from/)).toBeNull();

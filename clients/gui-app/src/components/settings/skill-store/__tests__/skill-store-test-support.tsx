@@ -105,6 +105,8 @@ export type WaitingChange = {
   readonly environment: Owner;
   readonly gone: boolean;
   readonly name: string;
+  /** The waiting version's description; a server from before it was sent leaves it out. */
+  readonly description?: string | null;
   readonly by: Author;
   readonly reason: string;
   readonly at: number;
@@ -1124,6 +1126,62 @@ export async function findListRow(name: string): Promise<HTMLElement> {
     (button) => button.closest('[aria-label="Needs approval"]') === null,
   );
   if (row === undefined) throw new Error(`no row for ${name}`);
+  return row;
+}
+
+const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
+  "Decline",
+  "Accept",
+  "Review with an agent",
+]);
+
+/** Every row-body button in Needs approval, top to bottom, excluding header actions. */
+export function needsApprovalRowButtons(
+  strip: HTMLElement,
+  hidden: boolean,
+): HTMLElement[] {
+  return within(strip)
+    .queryAllByRole("button", { hidden })
+    .filter(
+      (button) =>
+        button.getAttribute("aria-label") !== "An admin decides." &&
+        !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
+    );
+}
+
+/** The row-body button in Needs approval for `skillName`, or null when absent. */
+export function queryNeedsApprovalRowButton(
+  strip: HTMLElement,
+  skillName: string,
+  hidden: boolean,
+): HTMLElement | null {
+  return (
+    needsApprovalRowButtons(strip, hidden).find(
+      (button) => within(button).queryAllByText(skillName).length > 0,
+    ) ?? null
+  );
+}
+
+/** The row-body button in Needs approval for `skillName`; throws when absent. */
+export function needsApprovalRowButton(
+  strip: HTMLElement,
+  skillName: string,
+  hidden: boolean,
+): HTMLElement {
+  const button = queryNeedsApprovalRowButton(strip, skillName, hidden);
+  if (button === null)
+    throw new Error(`No Needs approval row for ${skillName}`);
+  return button;
+}
+
+/** The full row container in Needs approval (checkbox + row body) for `skillName`. */
+export function needsApprovalRowOf(
+  strip: HTMLElement,
+  skillName: string,
+): HTMLElement {
+  const row = needsApprovalRowButton(strip, skillName, false).parentElement;
+  if (row === null)
+    throw new Error(`No Needs approval row container for ${skillName}`);
   return row;
 }
 

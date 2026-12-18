@@ -20,10 +20,14 @@ import {
 } from "./skill-store-built-in-test-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import {
+  armSkillReviewOpenIntent,
+  resetSettingsOpenIntentForTests,
+} from "@/stores/tabs/settings-open-intent-store";
 import { RELEASE_BOT } from "./skill-list-world";
 import {
   SkillStoreShell,
@@ -36,13 +40,19 @@ import {
   listedSkill,
   lockOf,
   minutesAgo,
+  needsApprovalRowButton,
   noticeIsShown,
+  queryNeedsApprovalRowButton,
   SIGNED_IN_USER,
   waitingChange,
   whenQueryState,
   type ListedSkill,
   type Place,
 } from "./skill-store-test-support";
+
+afterEach(() => {
+  resetSettingsOpenIntentForTests();
+});
 
 /** What the built-in group says, in place of built-ins, while no computer can be read from. */
 const BUILT_INS_SHOW_WHEN_ONLINE =
@@ -243,12 +253,10 @@ describe("built-ins on the Skills tab", () => {
     });
     const shell = shellWith(changedSkill({ waiting: [waiting] }));
     mountBuiltInPageWithOptions(shell, true, "admin", { hosts: [] });
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await screen.findByRole("region", { name: "Needs approval" });
     const user = userEvent.setup();
 
-    await user.click(
-      within(strip).getByRole("button", { name: "traycer-changed" }),
-    );
+    await user.click(await findListRow("traycer-changed"));
 
     const detail = await screen.findByRole("dialog", {
       name: "traycer-changed",
@@ -291,9 +299,9 @@ describe("built-ins on the Skills tab", () => {
   describe("accepting its waiting change with no computer to read Traycer's text from", () => {
     /**
      * The built-in's change is first on Needs approval and an ordinary skill's
-     * follows it. The built-in's name is pressed while Deleted is being read
-     * again and the page still holds the answer before it, which opens its
-     * review provisionally; Accept is pressed with the write held.
+     * follows it. Opening the waiting built-in as a skill while Deleted is
+     * being read again (with the page still holding the answer before it)
+     * opens its review provisionally; Accept is pressed with the write held.
      */
     async function acceptWhileDeletedIsRead(): Promise<{
       readonly shell: SkillStoreShell;
@@ -364,9 +372,12 @@ describe("built-ins on the Skills tab", () => {
         window.dispatchEvent(new Event("focus"));
       });
       await rereading;
-      const strip = screen.getByRole("region", { name: "Needs approval" });
-      await user.click(
-        within(strip).getByRole("button", { name: "traycer-new" }),
+      act(() =>
+        armSkillReviewOpenIntent({
+          environmentId: ENVIRONMENT_ID,
+          skillId: "copy-new",
+          opens: { kind: "skill" },
+        }),
       );
       const review = await screen.findByRole("dialog", { name: "traycer-new" });
       const accept = await waitFor(() => {
@@ -414,12 +425,7 @@ describe("built-ins on the Skills tab", () => {
           name: "Needs approval",
           hidden: true,
         });
-        expect(
-          within(strip).queryByRole("button", {
-            name: "traycer-new",
-            hidden: true,
-          }),
-        ).toBeNull();
+        expect(queryNeedsApprovalRowButton(strip, "traycer-new", true)).toBeNull();
       });
       return screen.getByRole("dialog", { name: "traycer-new" });
     }
@@ -639,10 +645,8 @@ describe("built-ins on the Skills tab", () => {
     );
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(
-      within(strip).getByRole("button", { name: "ordinary-skill" }),
-    );
+    await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(await findListRow("ordinary-skill"));
     expect(
       await screen.findByRole("dialog", { name: "ordinary-skill" }),
     ).toBeTruthy();
@@ -978,9 +982,7 @@ describe("built-ins on the Skills tab", () => {
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(
-      within(strip).getByRole("button", { name: "traycer-changed" }),
-    );
+    await user.click(needsApprovalRowButton(strip, "traycer-changed", false));
 
     const dialog = await screen.findByRole("dialog", {
       name: "traycer-changed",

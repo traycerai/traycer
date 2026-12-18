@@ -25,6 +25,7 @@ import {
   lockState,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButtons,
   pageTab,
   searchBoxText,
   unmountSkillsPage,
@@ -116,7 +117,7 @@ async function openReview(user: UserEvent): Promise<HTMLElement> {
   const approval = await screen.findByRole("region", {
     name: "Needs approval",
   });
-  await user.click(within(approval).getByRole("button", { name: "Review" }));
+  await user.click(needsApprovalRowButtons(approval, false)[0]);
   const review = await screen.findByRole("dialog");
   await waitFor(() => {
     expect(
@@ -625,7 +626,8 @@ describe("while a write is on its way", () => {
     ).toBe(true);
 
     await user.click(within(review).getByRole("button", { name: "Close" }));
-    await user.click(await screen.findByRole("button", { name: "Review" }));
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(needsApprovalRowButtons(strip, false)[0]);
     const reopened = await screen.findByRole("dialog");
 
     expect(
