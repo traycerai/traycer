@@ -102,6 +102,8 @@ const MOUSE_BUTTON_BITS = {
  * tap into a one-pixel scroll.
  */
 const TOUCH_SCROLL_SLOP_PX = 8;
+/** Chromium caps CDP touch point ids at MAX_POINTER_ID = 31 (0..31). */
+const NATIVE_TOUCH_ID_SLOTS = 32;
 
 /**
  * A lifted swipe keeps moving the page as a phone's own scroller does. Its
@@ -818,6 +820,12 @@ interface NativeContact {
   travelled: boolean;
   /** Cancelled by the platform or here, or it left the painted frame. */
   cancelled: boolean;
+  /** Part of this gesture panned the local keyboard band. */
+  pannedKeyboard: boolean;
+  /** Signed vertical pixels absorbed by the local keyboard band. */
+  keyboardPanY: number;
+  /** A finger moved past slop relative to the remote page. */
+  movedOnPage: boolean;
 }
 
 /**
@@ -843,7 +851,14 @@ function touchMayTap(touch: ActiveTouch | null): boolean {
 
 /** A gesture's first finger, which could still tap. */
 function landedContact(): NativeContact {
-  return { secondFinger: false, travelled: false, cancelled: false };
+  return {
+    secondFinger: false,
+    travelled: false,
+    cancelled: false,
+    pannedKeyboard: false,
+    keyboardPanY: 0,
+    movedOnPage: false,
+  };
 }
 
 /**
@@ -1312,10 +1327,12 @@ export function createScreencastController(options: {
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
   let fling: Fling | null = null;
+  let nextNativeTouchId = 0;
   const nativeTouches = new Map<
     number,
     {
       readonly capture: CapturedPointer | null;
+      readonly touchId: number;
       readonly contact: NativeContact;
       readonly downSurface: PressSurface;
       readonly startX: number;
@@ -5728,9 +5745,25 @@ export function createScreencastController(options: {
     if (nativeContactIsPress(gesture.contact)) noteLostPress();
   };
 
+  const allocateNativeTouchId = (): number => {
+    for (let step = 0; step < NATIVE_TOUCH_ID_SLOTS; step += 1) {
+      const candidate = (nextNativeTouchId + step) % NATIVE_TOUCH_ID_SLOTS;
+      let inUse = false;
+      for (const active of nativeTouches.values()) {
+        if (active.touchId === candidate) {
+          inUse = true;
+          break;
+        }
+      }
+      if (!inUse) return candidate;
+    }
+    return nextNativeTouchId;
+  };
+
   const nativeTouchFrame = (
     event: ReactPointerEvent<HTMLButtonElement>,
     type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+    touchId: number,
   ): ScreencastPointerInput | null => {
     const frame = buildPointerFrame({
       event,
@@ -5741,7 +5774,48 @@ export function createScreencastController(options: {
     });
     return frame === null
       ? null
-      : { ...frame, touchId: event.pointerId, clientTimeMs: event.timeStamp };
+      : { ...frame, touchId, clientTimeMs: event.timeStamp };
+  };
+
+  /**
+   * While a phone keyboard covers part of the tile, a single-finger native
+   * drag pans the local keyboard band first. Answers whether this segment was
+   * absorbed by the band alone, leaving the finger stationary on the page.
+   */
+  const panNativeKeyboardBand = (
+    touch: {
+      readonly contact: NativeContact;
+      readonly startX: number;
+      readonly startY: number;
+      readonly lastY: number;
+    },
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): boolean => {
+    const deltaY = event.clientY - touch.lastY;
+    const pan =
+      touch.contact.travelled &&
+      !touch.contact.secondFinger &&
+      nativeTouches.size === 1
+        ? refs.keyboardPanRef.current
+        : null;
+    let absorbedY = false;
+    if (pan !== null && deltaY !== 0) {
+      const wheelY = 0 - deltaY;
+      const remainder = pan(wheelY);
+      if (remainder !== wheelY) {
+        touch.contact.pannedKeyboard = true;
+        touch.contact.keyboardPanY += wheelY - remainder;
+        absorbedY = remainder === 0;
+      }
+    }
+    if (
+      Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
+      Math.abs(event.clientY - touch.startY + touch.contact.keyboardPanY) >
+        TOUCH_SCROLL_SLOP_PX
+    ) {
+      touch.contact.movedOnPage = true;
+    }
+    return absorbedY && !touch.contact.movedOnPage;
   };
 
   const onNativeTouchDown = (
@@ -5755,18 +5829,21 @@ export function createScreencastController(options: {
       nativeTouches.size >= 2
     )
       return;
-    const frame = nativeTouchFrame(event, "touchStart");
+    const touchId = allocateNativeTouchId();
+    const frame = nativeTouchFrame(event, "touchStart", touchId);
     if (frame === null) {
       // A first finger off the painted frame is a gesture the page never
       // gets, lost if it lifts as a tap.
       if (first === undefined) refuseTouch(event);
       return;
     }
+    nextNativeTouchId = (touchId + 1) % NATIVE_TOUCH_ID_SLOTS;
     retiredTouches.delete(event.pointerId);
     if (first !== undefined) first.contact.secondFinger = true;
     const contact = first?.contact ?? landedContact();
     nativeTouches.set(event.pointerId, {
       capture: capturePointer(event),
+      touchId,
       contact,
       downSurface: currentSurface(),
       startX: event.clientX,
@@ -5789,19 +5866,21 @@ export function createScreencastController(options: {
   ): void => {
     const touch = nativeTouches.get(event.pointerId);
     if (touch === undefined) return;
-    const frame = nativeTouchFrame(event, "touchMove");
-    if (frame === null) {
-      cancelNativeTouch(event.timeStamp);
-      settlePressWaiters();
-      return;
-    }
     touch.contact.travelled ||= travelExceedsSlop(
       touch,
       event.clientX,
       event.clientY,
     );
+    const absorbedByBand = panNativeKeyboardBand(touch, event);
     touch.lastX = event.clientX;
     touch.lastY = event.clientY;
+    if (absorbedByBand) return;
+    const frame = nativeTouchFrame(event, "touchMove", touch.touchId);
+    if (frame === null) {
+      cancelNativeTouch(event.timeStamp);
+      settlePressWaiters();
+      return;
+    }
     touch.lastFrame = frame;
     sendNativeTouch(touch.contact, frame);
   };
@@ -5812,12 +5891,42 @@ export function createScreencastController(options: {
   ): void => {
     const touch = nativeTouches.get(event.pointerId);
     if (touch === undefined) return;
-    const frame = cancelled ? null : nativeTouchFrame(event, "touchEnd");
+    if (cancelled) {
+      cancelNativeTouch(event.timeStamp);
+      return;
+    }
+    touch.contact.travelled ||= travelExceedsSlop(
+      touch,
+      event.clientX,
+      event.clientY,
+    );
+    const absorbedByBand = panNativeKeyboardBand(touch, event);
+    // A one-finger drag absorbed entirely by the local keyboard band never
+    // moved on the page; cancel the held start so Chromium does not click the
+    // start point. A cancel ends every finger, so a second one that joined
+    // keeps its gesture and each lift ends its own finger.
+    if (
+      touch.contact.pannedKeyboard &&
+      !touch.contact.movedOnPage &&
+      !touch.contact.secondFinger
+    ) {
+      cancelNativeTouch(event.timeStamp);
+      return;
+    }
+    const frame = nativeTouchFrame(event, "touchEnd", touch.touchId);
     if (frame === null) {
       cancelNativeTouch(event.timeStamp);
       return;
     }
-    if (event.clientX !== touch.lastX || event.clientY !== touch.lastY) {
+    // The lift's point is a move only for a finger that sent none: Android
+    // can report a flick's lift a few pixels behind its last move, and that
+    // step back as a last sample halves the glide. A phone's own browser
+    // takes no sample from a lift either.
+    if (
+      !absorbedByBand &&
+      touch.lastFrame.type === "touchStart" &&
+      (event.clientX !== touch.lastX || event.clientY !== touch.lastY)
+    ) {
       sendNativeTouch(touch.contact, {
         ...frame,
         type: "touchMove",
@@ -5825,11 +5934,6 @@ export function createScreencastController(options: {
         buttons: touch.lastFrame.buttons,
       });
     }
-    touch.contact.travelled ||= travelExceedsSlop(
-      touch,
-      event.clientX,
-      event.clientY,
-    );
     const focus = nativeContactIsPress(touch.contact)
       ? focusTapFor(
           touch.imeFocus ?? commitCompositionForPress(),
