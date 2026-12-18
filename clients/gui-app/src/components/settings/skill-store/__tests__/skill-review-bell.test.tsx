@@ -340,7 +340,13 @@ function ReviewBell(props: {
             key={skillReviewFeedId(request)}
             aria-label={`${skillName(request.skill)} ${request.change.version} ${request.configurationId}`}
           >
-            <SkillReviewItem request={request} onReview={() => undefined} />
+            <SkillReviewItem
+              request={request}
+              read={false}
+              isMarkingRead={false}
+              onMarkRead={() => undefined}
+              onReview={() => undefined}
+            />
           </li>
         ))}
       </ul>
@@ -414,7 +420,10 @@ afterEach(() => {
   __setBrowserDocumentHiddenForTests(false);
   __resetDocumentVisibilitySubscribersForTests();
   viewer.current = "";
-  useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillReviewRequestsStore.setState(
+    useSkillReviewRequestsStore.getInitialState(),
+    true,
+  );
   useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   signOut();
 });
@@ -615,7 +624,11 @@ describe("the bell's skill requests", () => {
       screen.getByRole("listitem", { name: "Draft w-old env-team" }),
     ).toBeTruthy();
     expect(screen.queryByText("Quiet")).toBeNull();
-    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(3);
+    // Each row's one button is named by its title: no Review button beside it.
+    expect(
+      screen.getAllByRole("button", { name: /^(Notes|Draft)$/ }),
+    ).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
   it("shows the bell's list on the Skills page while that page's own read is still out", async () => {

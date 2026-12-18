@@ -10,7 +10,9 @@ import {
   organizationHistoryV10,
   organizationHistoryV11,
   organizationHistoryV12,
+  organizationHistoryV13,
   organizationHistoryUpgradeV10ToV11,
+  organizationHistoryUpgradeV12ToV13,
   organizationSubscribeV10,
   organizationSubscribeV11,
   organizationViewSchemaV10,
@@ -105,7 +107,7 @@ describe("organization contract registry minors", () => {
     };
     const line = hostRpcRegistry["organization.history"][1];
 
-    expect(line.latestMinor).toBe(2);
+    expect(line.latestMinor).toBe(3);
     expect(line.versions[2].contract).toBe(organizationHistoryV12);
     expect(
       organizationHistoryV10.requestSchema.safeParse(request).success,
@@ -116,6 +118,70 @@ describe("organization contract registry minors", () => {
     expect(organizationHistoryV12.requestSchema.parse(request).sort).toBe(
       "created-desc",
     );
+  });
+
+  it("carries taskKinds and kind/appearance on history v1.3 while keeping v1.2 frozen", () => {
+    const request = {
+      limit: 20,
+      filters: {
+        taskKinds: ["factory" as const],
+        labelNames: ["Ops"],
+        labelMatchMode: "all" as const,
+      },
+      sort: "created-desc" as const,
+      extensionPhaseVersion: "1.0.0",
+      extensionEpicVersion: "2.0.0",
+    };
+    const response = {
+      tasks: [
+        {
+          epic: null,
+          phase: null,
+          recentAt: 1_234,
+          kind: "factory" as const,
+          appearance: { color: "green" },
+        },
+      ],
+      hasMore: false,
+    };
+    const line = hostRpcRegistry["organization.history"][1];
+
+    expect(line.versions[3].contract).toBe(organizationHistoryV13);
+    expect(line.versions[3].upgradeFromPreviousVersion).toBe(
+      organizationHistoryUpgradeV12ToV13,
+    );
+
+    const v12Request = organizationHistoryV12.requestSchema.parse(request);
+    const v13Request = organizationHistoryV13.requestSchema.parse(request);
+    expect(v12Request.filters).not.toHaveProperty("taskKinds");
+    expect(v13Request.filters?.taskKinds).toEqual(["factory"]);
+    expect(
+      organizationHistoryV13.requestSchema.safeParse({
+        ...request,
+        filters: { taskKinds: ["unknown"] },
+      }).success,
+    ).toBe(false);
+
+    const v12Response = organizationHistoryV12.responseSchema.parse(response);
+    const v13Response = organizationHistoryV13.responseSchema.parse(response);
+    expect(v12Response.tasks[0]).not.toHaveProperty("kind");
+    expect(v12Response.tasks[0]).not.toHaveProperty("appearance");
+    expect(v13Response.tasks[0]).toMatchObject({
+      recentAt: 1_234,
+      kind: "factory",
+      appearance: { color: "green" },
+    });
+
+    const upgradedRequest =
+      organizationHistoryUpgradeV12ToV13.upgradeRequest(v12Request);
+    const upgradedResponse =
+      organizationHistoryUpgradeV12ToV13.upgradeResponse(v12Response);
+    expect(organizationHistoryV13.requestSchema.parse(upgradedRequest)).toEqual(
+      v12Request,
+    );
+    expect(
+      organizationHistoryV13.responseSchema.parse(upgradedResponse),
+    ).toEqual(v12Response);
   });
 
   it("installs v1.0 and v1.1 for unary organization reads", () => {

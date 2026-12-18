@@ -3,7 +3,6 @@ import {
   APPROVAL_TONE,
   DONE_TONE,
   FAILURE_TONE,
-  FORK_TONE,
   INTERVIEW_TONE,
   type IndicatorTone,
 } from "@/components/notifications/notification-indicator-tones";
@@ -38,7 +37,6 @@ const CHAT_DESCENDANT_STATUS_TONES: Record<
   IndicatorTone
 > = {
   failure: FAILURE_TONE,
-  fork: FORK_TONE,
   interview: INTERVIEW_TONE,
   approval: APPROVAL_TONE,
   done: DONE_TONE,

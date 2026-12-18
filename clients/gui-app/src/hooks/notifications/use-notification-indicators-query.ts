@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   useNotificationFeedMode,
   useNotificationFeedModeSettling,
@@ -10,10 +11,9 @@ import {
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
+import { forgetNotificationIndicators } from "@/lib/notifications/notification-indicator-cache";
 import {
-  cloudFeedLiveElsewhere,
   EMPTY_INDICATOR_STATE_RESPONSE,
-  mergeHostPendingForkIntoCloudIndicators,
   mergeLocalPartitionIntoCloudIndicators,
   selectCloudNotificationIndicatorProjection,
   type SurfaceNotificationIndicators,
@@ -40,19 +40,22 @@ const NO_SURFACE_INDICATORS: SurfaceNotificationIndicators = {
  * itself (`complete`, `mergeLocalPartitionIntoCloudIndicators`), because
  * adding the two would count a notification held by both twice.
  *
- * `pendingFork` comes from the host in both modes, as one flag of its answer:
- * fork truth lives on the connected host's notice board, which is part of
- * that host's local plane.
+ * ## Mixed mode: when the host is asked at all
+ *
+ * Only the serving host, and only while the cloud feed is not live and that
+ * host serves this client no copy delta. While the feed is live the host's
+ * local partition is empty by construction, and under a delta the merged set
+ * below already holds its rows, so neither answer would add a row. No other
+ * host is asked in this mode: its rows are the cloud's.
  *
  * While a host serves this client a copy delta (`host-copy-delta.ts`) - the
  * notification host on its feed stream, or, while this client's cloud lane
  * does not serve, any other host on a stream opened for its delta alone -
  * the cloud rows here are the merged set: the copy under every accepted
- * delta plus those deltas' own rows. That host's answer then gives
- * `pendingFork` alone, whether or not the cloud feed is live: its whole
- * origin would light rows the copy let go of. Its fresh answer attests its
- * delta's rows and `pendingFork`, not the copy's rows beside them. A host
- * below `feed.subscribe@1.9` keeps the fold above.
+ * delta plus those deltas' own rows. That host is then not asked, whether or
+ * not the cloud feed is live: its whole origin would light rows the copy let
+ * go of. Its stream attests its delta's rows, not the copy's rows beside
+ * them. A host below `feed.subscribe@1.9` keeps the fold above.
  *
  * The cloud store keeps owning optimistic cloud-row reads, so its visible row
  * and its contribution to the indicator stay coherent while a mark-read
@@ -73,9 +76,8 @@ const NO_SURFACE_INDICATORS: SurfaceNotificationIndicators = {
  * surface listing TASKS and wrong for every surface listing chats. A chat is
  * bound to a host for life; the host RPC answers only about its own rows; and
  * `chatId` is host-minted, so two hosts can legitimately mint the same one. An
- * active-host read therefore both missed a retained tab's `pendingFork` and
- * could light it from an unrelated chat of the same name on the connected
- * machine.
+ * active-host read could therefore light a retained tab from an unrelated chat
+ * of the same name on the connected machine.
  *
  * `null` means the NOTIFICATION host - the machine whose feed the centre
  * renders - and it is the right answer for exactly one shape of caller: one
@@ -132,6 +134,16 @@ function useNotificationIndicatorsBase(
   // read as an exact local partition. The query resumes when the mode
   // settles either way; its last data stays rendered meanwhile.
   const feedModeSettling = useNotificationFeedModeSettling();
+  const { rows: cloudRows, deltaRows, deltaHostIds } = useCloudIndicatorRows();
+  const cloudFresh = useCloudNotificationsStore(
+    (state) => state.hasSnapshot && state.connectionState === "connected",
+  );
+  const hostAsked = useIndicatorHostAsked({
+    isMixed,
+    hostId: args.hostId,
+    cloudFresh,
+    deltaHostIds,
+  });
   const hostIndicators = useHostNotificationIndicators({
     freshnessMode,
     hostId: args.hostId,
@@ -139,7 +151,7 @@ function useNotificationIndicatorsBase(
     chatIds: args.chatIds,
     chatEpicIds: args.chatEpicIds,
     home: isMixed ? "local" : undefined,
-    enabled: args.enabled && !(isMixed && feedModeSettling),
+    enabled: args.enabled && hostAsked && !(isMixed && feedModeSettling),
   });
   // The SAME owner as the RPC, read off the response rather than looked up
   // again: the query resolved the host it ASKED (the caller-named owner, or
@@ -150,29 +162,14 @@ function useNotificationIndicatorsBase(
   // same-id tabs with them. Taking the id from the query instead of asking a
   // second hook is what makes the two unable to disagree.
   const readHostId = hostIndicators.hostId;
-  const servingHostId = useNotificationsServingHostId();
-  const {
-    rows: cloudRows,
-    deltaRows,
-    forkOnlyHostIds,
-  } = useCloudIndicatorRows();
-  const cloudFresh = useCloudNotificationsStore(
-    (state) => state.hasSnapshot && state.connectionState === "connected",
-  );
   const cloudIndicators = useMemo<SurfaceNotificationIndicators>(() => {
     if (!isMixed || !args.enabled) return EMPTY_INDICATOR_STATE_RESPONSE;
     return projectIndicators(cloudRows, args.epicIds, args.chatIds);
   }, [isMixed, args.enabled, cloudRows, args.epicIds, args.chatIds]);
-  // The answering host's copy-delta rows alone, which its stream attests
-  // while the copy beside them is stale (`cloudFresh` is false through the
-  // outage), with or without a fresh answer.
-  const readHostServesDelta = servesDeltaTo(forkOnlyHostIds, readHostId);
+  // The named host's copy-delta rows alone, which its stream attests while
+  // the copy beside them is stale (`cloudFresh` is false through the outage).
   const deltaIndicators = useMemo<SurfaceNotificationIndicators>(() => {
-    if (
-      !isMixed ||
-      !args.enabled ||
-      !servesDeltaTo(forkOnlyHostIds, readHostId)
-    ) {
+    if (!isMixed || !args.enabled || !servesDeltaTo(deltaHostIds, readHostId)) {
       return NO_SURFACE_INDICATORS;
     }
     const projected = projectIndicators(deltaRows, args.epicIds, args.chatIds);
@@ -183,32 +180,20 @@ function useNotificationIndicatorsBase(
   }, [
     isMixed,
     args.enabled,
-    forkOnlyHostIds,
+    deltaHostIds,
     readHostId,
     deltaRows,
     args.epicIds,
     args.chatIds,
   ]);
-  const hostForkOnly =
-    isMixed &&
-    answerGivesForkOnly({
-      cloudFresh,
-      servingHostId,
-      readHostId,
-      readHostServesDelta,
-    });
-  const mixedIndicators = hostForkOnly
-    ? mergeHostPendingForkIntoCloudIndicators(
-        cloudIndicators,
-        hostIndicators.data,
-        readHostId,
-      )
-    : mergeLocalPartitionIntoCloudIndicators(
+  const mixedIndicators = hostAsked
+    ? mergeLocalPartitionIntoCloudIndicators(
         cloudIndicators,
         hostIndicators.data,
         readHostId,
         { epicIds: args.epicIds, chatIds: args.chatIds },
-      );
+      )
+    : cloudIndicators;
   const indicators = isMixed
     ? mixedIndicators
     : scopeIndicatorsToOrigin(hostIndicators.data, readHostId);
@@ -217,19 +202,16 @@ function useNotificationIndicatorsBase(
     !feedModeSettling &&
     feedMode !== "upgrade-required" &&
     readHostId !== null &&
-    hostIndicators.hasAnswer &&
-    !hostIndicators.isPending &&
-    hostIndicators.error === null;
+    hostAnswerSettled(hostAsked, hostIndicators);
   const fresh = positiveFresh && isMixed && cloudFresh;
   return {
     indicators,
     ...attestedPositivePartitions({
       cloudFresh: isMixed && cloudFresh,
       cloud: cloudIndicators,
-      hostFresh: positiveFresh,
+      hostFresh: positiveFresh && hostAsked,
       host: hostIndicators.data,
       hostId: readHostId,
-      hostForkOnly,
       hostDelta: deltaIndicators,
     }),
     fresh,
@@ -238,34 +220,60 @@ function useNotificationIndicatorsBase(
   };
 }
 
-/** Whether `hostId` serves this client a copy delta (`forkOnlyHostIds`). */
-function servesDeltaTo(
-  forkOnlyHostIds: ReadonlySet<string>,
-  hostId: string | null,
-): hostId is string {
-  return hostId !== null && forkOnlyHostIds.has(hostId);
+/**
+ * Whether the target host's indicator state is requested. In cloud mode only
+ * the serving host is, and only while the cloud feed is not live and that host
+ * serves no copy delta; an unasked host's cached answer is dropped so a later
+ * request starts from nothing.
+ */
+function useIndicatorHostAsked({
+  isMixed,
+  hostId,
+  cloudFresh,
+  deltaHostIds,
+}: {
+  isMixed: boolean;
+  hostId: string | null;
+  cloudFresh: boolean;
+  deltaHostIds: ReadonlySet<string>;
+}): boolean {
+  const servingHostId = useNotificationsServingHostId();
+  const targetHostId = hostId ?? servingHostId;
+  const hostAsked =
+    !isMixed ||
+    (targetHostId !== null &&
+      targetHostId === servingHostId &&
+      !cloudFresh &&
+      !servesDeltaTo(deltaHostIds, targetHostId));
+  const queryClient = useQueryClient();
+  const unaskedHostId = hostAsked ? null : targetHostId;
+  useEffect(() => {
+    if (unaskedHostId !== null) {
+      forgetNotificationIndicators(queryClient, unaskedHostId);
+    }
+  }, [queryClient, unaskedHostId]);
+  return hostAsked;
 }
 
-/**
- * Whether the answering host's `indicatorState` gives `pendingFork` alone:
- * the cloud feed is live through another host (`cloudFeedLiveElsewhere`), or
- * the answering host serves this client a copy delta, whose rows the cloud
- * indicators already hold (`useCloudIndicatorRows`' `forkOnlyHostIds`).
- */
-function answerGivesForkOnly(input: {
-  readonly cloudFresh: boolean;
-  readonly servingHostId: string | null;
-  readonly readHostId: string | null;
-  readonly readHostServesDelta: boolean;
-}): boolean {
-  return (
-    input.readHostServesDelta ||
-    cloudFeedLiveElsewhere(
-      input.cloudFresh,
-      input.servingHostId,
-      input.readHostId,
-    )
-  );
+/** A host that is not asked has no answer outstanding. */
+function hostAnswerSettled(
+  hostAsked: boolean,
+  answer: {
+    readonly hasAnswer: boolean;
+    readonly isPending: boolean;
+    readonly error: unknown;
+  },
+): boolean {
+  if (!hostAsked) return true;
+  return answer.hasAnswer && !answer.isPending && answer.error === null;
+}
+
+/** Whether `hostId` serves this client a copy delta (`deltaHostIds`). */
+function servesDeltaTo(
+  deltaHostIds: ReadonlySet<string>,
+  hostId: string | null,
+): hostId is string {
+  return hostId !== null && deltaHostIds.has(hostId);
 }
 
 /** Positive facts contribute independently from each attested source. */
@@ -275,7 +283,6 @@ function attestedPositivePartitions({
   hostFresh,
   host,
   hostId,
-  hostForkOnly,
   hostDelta,
 }: {
   cloudFresh: boolean;
@@ -283,8 +290,6 @@ function attestedPositivePartitions({
   hostFresh: boolean;
   host: SurfaceNotificationIndicators;
   hostId: string | null;
-  /** The answer attests `pendingFork` alone (`answerGivesForkOnly`). */
-  hostForkOnly: boolean;
   /** The answering host's copy-delta rows, which its stream attests on its
    * own (empty unless it serves this client a delta). */
   hostDelta: SurfaceNotificationIndicators;
@@ -296,31 +301,11 @@ function attestedPositivePartitions({
     cloudPositiveIndicators: cloudFresh
       ? cloud
       : EMPTY_INDICATOR_STATE_RESPONSE,
-    hostPositiveIndicators: hostPositivePartition(
-      hostFresh,
-      host,
-      hostId,
-      hostForkOnly,
-      hostDelta,
-    ),
+    // The delta rows stand without an answer; an answer is the whole origin.
+    hostPositiveIndicators: hostFresh
+      ? scopeIndicatorsToOrigin(host, hostId)
+      : hostDelta,
   };
-}
-
-// eslint-disable-next-line max-params -- each is one attested input of the host's partition.
-function hostPositivePartition(
-  hostFresh: boolean,
-  host: SurfaceNotificationIndicators,
-  hostId: string | null,
-  forkOnly: boolean,
-  hostDelta: SurfaceNotificationIndicators,
-): SurfaceNotificationIndicators {
-  // The delta rows stand without the answer: only `pendingFork` waits on it.
-  if (!hostFresh) return hostDelta;
-  if (forkOnly) {
-    // A fork-only answer attests `pendingFork` beside the delta rows.
-    return mergeHostPendingForkIntoCloudIndicators(hostDelta, host, hostId);
-  }
-  return scopeIndicatorsToOrigin(host, hostId);
 }
 
 function projectIndicators(

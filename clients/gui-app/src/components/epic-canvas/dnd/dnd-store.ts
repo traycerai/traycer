@@ -61,7 +61,6 @@ function isNotificationIndicatorState(
   if (!isRecord(value)) return false;
   return (
     typeof value.unreadFailure === "boolean" &&
-    typeof value.pendingFork === "boolean" &&
     typeof value.pendingApproval === "boolean" &&
     typeof value.pendingInterview === "boolean" &&
     typeof value.unreadDone === "boolean"
