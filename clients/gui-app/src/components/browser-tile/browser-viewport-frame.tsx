@@ -9,11 +9,8 @@ import {
   type RefObject,
 } from "react";
 import { cn } from "@/lib/utils";
-import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportHandles } from "./browser-viewport-handles";
-import { Button } from "@/components/ui/button";
-import { OverGuestPage } from "./over-guest-page";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import {
   readNativeKeyboardHeight,
@@ -52,7 +49,6 @@ export function BrowserViewportFrame({
   keyboardPanRef,
   pinnedKeyboardInput,
   onPinchStart,
-  registrationId,
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
@@ -69,7 +65,6 @@ export function BrowserViewportFrame({
   readonly focusRect?: PageRect | null;
   /** The focused field's caret line, in the same page coordinates. */
   readonly caretRect?: PageRect | null;
-  readonly registrationId?: string | null;
 }) {
   const { areaRef, scrollRef, controller, paintedSize } = viewport;
   const { expanded, origin, width, height } = viewportFrameGeometry(viewport);
@@ -152,11 +147,12 @@ export function BrowserViewportFrame({
         });
         if (fingers.current.size < 2 || controller === null) return;
         const [[firstId, first], [, second]] = fingers.current;
-        if (!viewport.takeoverRequired && !onPinchStart?.(firstId)) return;
+        if (!viewport.agentHoldsSize && !onPinchStart?.(firstId)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (!viewport.takeoverRequired || fingers.current.size !== 2) return;
-        // Keep a watcher's pinch local even outside the painted picture.
+        if (!viewport.agentHoldsSize || fingers.current.size !== 2) return;
+        // While the agent's size holds, a pinch zooms only this picture, even
+        // outside its painted area.
         try {
           event.currentTarget.setPointerCapture(firstId);
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -178,7 +174,7 @@ export function BrowserViewportFrame({
         const points = [...fingers.current.values()];
         const [first, second] = points;
         if (
-          !viewport.takeoverRequired ||
+          !viewport.agentHoldsSize ||
           gesture === null ||
           controller === null ||
           points.length < 2 ||
@@ -240,11 +236,6 @@ export function BrowserViewportFrame({
               scrollRef={scrollRef}
             />
             {children}
-            <ViewportGate
-              viewport={viewport}
-              registrationId={registrationId ?? null}
-              scrollRef={scrollRef}
-            />
           </div>
         </div>
         <div aria-hidden="true" style={{ height: keyboardPanInset }} />
@@ -282,57 +273,6 @@ function tapPoint(
     x: ((point.clientX - box.left) / box.width) * applied.width,
     y: ((point.clientY - box.top) / box.height) * applied.height,
   };
-}
-
-function ViewportGate({
-  viewport,
-  registrationId,
-  scrollRef,
-}: {
-  readonly viewport: BrowserViewportPresentation;
-  readonly registrationId: string | null;
-  readonly scrollRef: RefObject<HTMLDivElement | null>;
-}): ReactNode {
-  // Inline gates scroll natively. Only the desktop guest portal sits outside
-  // the scroller and needs to redirect wheel input to the preview.
-  const bindGuestWheel = useCallback(
-    (gate: HTMLDivElement | null) => {
-      if (gate === null || registrationId === null) return;
-      const pan = (event: WheelEvent): void => {
-        const scroll = scrollRef.current;
-        if (scroll === null || scroll.contains(gate)) return;
-        event.preventDefault();
-        scroll.scrollLeft += wheelDeltaToPixels(
-          event.deltaX,
-          event.deltaMode,
-          scroll.clientWidth,
-          16,
-        );
-        scroll.scrollTop += wheelDeltaToPixels(
-          event.deltaY,
-          event.deltaMode,
-          scroll.clientHeight,
-          16,
-        );
-      };
-      gate.addEventListener("wheel", pan, { passive: false });
-      return () => gate.removeEventListener("wheel", pan);
-    },
-    [registrationId, scrollRef],
-  );
-  if (!viewport.takeoverRequired) return null;
-  return (
-    <ViewportGateLayer registrationId={registrationId}>
-      <div
-        ref={bindGuestWheel}
-        className="pointer-events-auto absolute inset-0 z-30 flex touch-pan-x touch-pan-y items-center justify-center"
-      >
-        <Button type="button" onClick={viewport.takeOver}>
-          Take over
-        </Button>
-      </div>
-    </ViewportGateLayer>
-  );
 }
 
 function viewportFrameGeometry(viewport: BrowserViewportPresentation): {
@@ -543,19 +483,6 @@ function panFieldIntoView(
     target.top < top
       ? target.top - top - margin
       : targetBottom - bottom + margin;
-}
-
-function ViewportGateLayer(props: {
-  readonly registrationId: string | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  return props.registrationId === null ? (
-    props.children
-  ) : (
-    <OverGuestPage registrationId={props.registrationId}>
-      {props.children}
-    </OverGuestPage>
-  );
 }
 
 function frameStyle(

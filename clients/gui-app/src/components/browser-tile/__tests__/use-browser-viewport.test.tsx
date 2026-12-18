@@ -220,14 +220,12 @@ function sessionsState(...args: SessionsStateArgs): BrowserSessionsState {
   };
 }
 
-/** The tab is one an agent is acting on, so another viewer's hold shows Take over. */
+/** The tab is one an agent is acting on, so another viewer's hold keeps the agent's size. */
 function agentDrivenSessions(
   sessions: BrowserSessionsState,
-  takeOverTab: NonNullable<BrowserSessionsState["takeOverTab"]>,
 ): BrowserSessionsState {
   return {
     ...sessions,
-    takeOverTab,
     items: [
       sessionInfo({
         sessionId: "session-1",
@@ -2371,7 +2369,6 @@ describe("useBrowserViewport", () => {
               () => undefined,
               true,
             ),
-            vi.fn(),
           )}
         >
           <PreviewScaleProbe />
@@ -2457,7 +2454,6 @@ describe("useBrowserViewport", () => {
           () => undefined,
           true,
         ),
-        vi.fn(),
       );
     const tree = (fitOwnerId: string): ReactElement => (
       <QueryClientProvider client={queryClient}>
@@ -2502,7 +2498,6 @@ describe("useBrowserViewport", () => {
               reportViewport,
               true,
             ),
-            vi.fn(),
           )}
         >
           <NativeFrameProbe
@@ -2575,191 +2570,6 @@ describe("useBrowserViewport", () => {
     });
     expect(setViewport).not.toHaveBeenCalled();
     expect(reportViewport).not.toHaveBeenCalled();
-  });
-
-  it("lets a keyboard-accessible Take over button take an agent's tab and claim the native shape", () => {
-    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
-      Promise.resolve(),
-    );
-    const events: string[] = [];
-    const takeOverTab = vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>(
-      () => {
-        events.push("takeover");
-      },
-    );
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>(
-      (report) => {
-        events.push(report.claim ? "claim" : "shape");
-      },
-    );
-    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <BrowserSessionsContext.Provider
-          value={agentDrivenSessions(
-            sessionsState(
-              setViewport,
-              {
-                ...viewportState(),
-                applied: { width: 800, height: 600, dpr: 1 },
-                fitOwnerId: "another-viewer",
-              },
-              reportViewport,
-              true,
-            ),
-            takeOverTab,
-          )}
-        >
-          <NativeFrameProbe
-            focusRect={null}
-            caretRect={null}
-            focusTarget={null}
-            keyboardPanRef={null}
-          />
-        </BrowserSessionsContext.Provider>
-      </QueryClientProvider>,
-    );
-    events.length = 0;
-
-    const takeOver = screen.getByRole("button", { name: "Take over" });
-    act(() => takeOver.focus());
-    expect(document.activeElement).toBe(takeOver);
-    fireEvent.click(takeOver);
-
-    expect(events).toEqual(["takeover", "claim"]);
-    expect(setViewport).not.toHaveBeenCalled();
-  });
-
-  it("asks a non-holder to Take over only while the agent is acting on the tab", () => {
-    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const queryClient = new QueryClient();
-    const tree = (agentDriven: boolean): ReactElement => (
-      <QueryClientProvider client={queryClient}>
-        <BrowserSessionsContext.Provider
-          value={{
-            ...sessionsState(
-              vi.fn<BrowserSessionsState["setViewport"]>(() =>
-                Promise.resolve(),
-              ),
-              {
-                ...viewportState(),
-                applied: { width: 800, height: 600, dpr: 1 },
-              },
-              vi.fn<BrowserSessionsState["reportViewport"]>(),
-              true,
-            ),
-            items: [
-              sessionInfo({
-                sessionId: "session-1",
-                hostId: "host-1",
-                tabs: [tabInfo({ tabId: "tab-1", agentDriven })],
-              }),
-            ],
-          }}
-        >
-          <NativeFrameProbe
-            focusRect={null}
-            caretRect={null}
-            focusTarget={null}
-            keyboardPanRef={null}
-          />
-        </BrowserSessionsContext.Provider>
-      </QueryClientProvider>
-    );
-    const view = render(tree(true));
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
-
-    view.rerender(tree(false));
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-
-    view.rerender(tree(true));
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
-  });
-
-  it("puts no claim layer or Take over button over a person's own tab", () => {
-    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <BrowserSessionsContext.Provider
-          value={sessionsState(
-            vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
-            {
-              ...viewportState(),
-              applied: { width: 800, height: 600, dpr: 1 },
-              fitOwnerId: "another-viewer",
-            },
-            () => undefined,
-            true,
-          )}
-        >
-          <NativeFrameProbe
-            focusRect={null}
-            caretRect={null}
-            focusTarget={null}
-            keyboardPanRef={null}
-          />
-        </BrowserSessionsContext.Provider>
-      </QueryClientProvider>,
-    );
-
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-    expect(document.querySelector('div[aria-hidden="true"].touch-none')).toBe(
-      null,
-    );
-  });
-
-  it("leaves wheel handling to the browser over an inline Take over layer", () => {
-    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <BrowserSessionsContext.Provider
-          value={agentDrivenSessions(
-            sessionsState(
-              vi.fn<BrowserSessionsState["setViewport"]>(() =>
-                Promise.resolve(),
-              ),
-              {
-                ...viewportState(),
-                applied: { width: 800, height: 600, dpr: 1 },
-                fitOwnerId: "another-viewer",
-              },
-              () => undefined,
-              true,
-            ),
-            vi.fn(),
-          )}
-        >
-          <NativeFrameProbe
-            focusRect={null}
-            caretRect={null}
-            focusTarget={null}
-            keyboardPanRef={null}
-          />
-        </BrowserSessionsContext.Provider>
-      </QueryClientProvider>,
-    );
-    const gate = screen.getByRole("button", {
-      name: "Take over",
-    }).parentElement;
-    if (!(gate instanceof HTMLDivElement))
-      throw new Error("expected the inline Take over layer");
-    const wheel = new WheelEvent("wheel", {
-      bubbles: true,
-      cancelable: true,
-      deltaY: 45,
-    });
-
-    gate.dispatchEvent(wheel);
-
-    expect(wheel.defaultPrevented).toBe(false);
   });
 
   it.each([
@@ -3477,6 +3287,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   const VIEWER = JSON.stringify(["window-a", "chrome-tile"]);
   const LOCAL = {
     agentDriven: false,
+    sharedInput: false,
     notice: false,
     native: true,
     focused: true,
@@ -3620,6 +3431,9 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
           >
             <div data-testid="page" />
           </BrowserViewportFrame>
+          <output data-testid="input-disabled">
+            {String(viewport.inputDisabled)}
+          </output>
           <output data-testid="scale">
             {controller?.previewScale ?? "none"}
           </output>
@@ -3636,9 +3450,6 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   interface Calls {
     readonly setViewport: Mock<BrowserSessionsState["setViewport"]>;
     readonly reportViewport: Mock<BrowserSessionsState["reportViewport"]>;
-    readonly takeOverTab: Mock<
-      NonNullable<BrowserSessionsState["takeOverTab"]>
-    >;
   }
   type Report = Parameters<BrowserSessionsState["reportViewport"]>[0];
   type Setup = typeof LOCAL;
@@ -3685,7 +3496,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       ),
       viewports: viewport === null ? {} : { "tab-1": viewport },
       connectionGeneration: generation,
-      takeOverTab: calls.takeOverTab,
+      supportsSharedAgentInput: setup.sharedInput,
       items: [
         sessionInfo({
           sessionId: "session-1",
@@ -3745,7 +3556,6 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
           if (report.claim) layout.log.push("claim");
         },
       ),
-      takeOverTab: vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>(),
     };
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
@@ -4079,30 +3889,59 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     },
   );
 
-  it("claims the full closed-area geometry on Take over from a fixed agent tab", async () => {
-    const setup = { ...LOCAL, agentDriven: true };
+  it("keeps an agent-held fixed tab at the agent's size through a press, and claims Fit on the first press after the agent's step ends", async () => {
+    const agentHeld = { ...LOCAL, agentDriven: true };
     const { calls, reports, rerender } = await mount(
       fixedState(false, 1, { width: 390, height: 844 }),
-      setup,
+      agentHeld,
     );
     calls.reportViewport.mockClear();
 
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    fireEvent.pointerDown(screen.getByTestId("page"));
     await settle();
 
-    expect(calls.takeOverTab).toHaveBeenCalledWith(
-      "session-1",
-      "tab-1",
-      VIEWER,
-    );
+    expect(reports()).toEqual([]);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(screen.getByTestId("guest").textContent).toBe("390x844");
+
+    await rerender(fixedState(false, 2, { width: 390, height: 844 }), 1, LOCAL);
+    fireEvent.pointerDown(screen.getByTestId("page"));
+    await settle();
+
     expect(reports()).toMatchObject([{ claim: true, geometry: FULL }]);
-
-    await rerender(fixedState(true, 2, { width: 390, height: 844 }), 1, setup);
-
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-    expect(reports()).toHaveLength(1);
     expect(calls.setViewport).not.toHaveBeenCalled();
   });
+
+  it("paints the agent's size scaled into the pane while an agent holds the size", async () => {
+    await mount(fixedState(false, 1, { width: 746, height: 1264 }), {
+      ...LOCAL,
+      agentDriven: true,
+    });
+
+    expect(screen.getByTestId("guest").textContent).toBe("746x1264");
+    const width = parseFloat(layout.surface?.style.width ?? "");
+    const height = parseFloat(layout.surface?.style.height ?? "");
+    expect(scale()).toBeLessThan(1);
+    expect(width).toBeCloseTo(746 * scale(), 1);
+    expect(height).toBeCloseTo(1264 * scale(), 1);
+  });
+
+  it.each([
+    { name: "a host at 2.10", sharedInput: true, disabled: "false" },
+    { name: "a host below 2.10", sharedInput: false, disabled: "true" },
+  ])(
+    "reports inputDisabled $disabled on an agent-driven tab this viewer does not hold, with no Take over button ($name)",
+    async ({ sharedInput, disabled }) => {
+      await mount(fixedState(false, 1, { width: 390, height: 844 }), {
+        ...LOCAL,
+        agentDriven: true,
+        sharedInput,
+      });
+
+      expect(screen.getByTestId("input-disabled").textContent).toBe(disabled);
+      expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    },
+  );
 
   it("advertises the unchanged geometry once on reconnect with the row open", async () => {
     const { calls, reports, rerender } = await mount(fitState(true, 1), LOCAL);
@@ -4229,31 +4068,26 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     },
   );
 
-  it.each([
-    { name: "a background mount", setup: { ...LOCAL, focused: false } },
-    { name: "a watch-only view", setup: { ...LOCAL, agentDriven: true } },
-  ])(
-    "follows a real other holder in $name until this viewer claims",
-    async ({ setup }) => {
-      layout.width = MINE.width;
-      vi.spyOn(document, "hasFocus").mockReturnValue(true);
-      const { reports } = await mount(staleOther(1), setup);
+  it("follows a real other holder in a background mount until this viewer claims", async () => {
+    layout.width = MINE.width;
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { reports } = await mount(staleOther(1), {
+      ...LOCAL,
+      focused: false,
+    });
 
-      expect(reports().filter((report) => report.claim)).toEqual([]);
-      expect(screen.getByTestId("guest").textContent).toBe("373x632");
+    expect(reports().filter((report) => report.claim)).toEqual([]);
+    expect(screen.getByTestId("guest").textContent).toBe("373x632");
 
-      if (setup.agentDriven)
-        fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-      else fireEvent.pointerDown(screen.getByTestId("page"));
-      await settle();
+    fireEvent.pointerDown(screen.getByTestId("page"));
+    await settle();
 
-      expect(reports().filter((report) => report.claim)).toMatchObject([
-        { geometry: MINE },
-      ]);
-      expect(screen.getByTestId("guest").textContent).toBe("none");
-      expect(widthsAfterClaim()).not.toContain(FULL.width);
-    },
-  );
+    expect(reports().filter((report) => report.claim)).toMatchObject([
+      { geometry: MINE },
+    ]);
+    expect(screen.getByTestId("guest").textContent).toBe("none");
+    expect(widthsAfterClaim()).not.toContain(FULL.width);
+  });
 
   const IPHONE_SE = { mode: "fixed", width: 375, height: 667 };
 
@@ -4317,7 +4151,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     ).toBeNull();
   });
 
-  it("keeps preview controls usable on a watch-only fixed tab and scales locally", async () => {
+  it("keeps preview controls usable on an agent-held fixed tab and scales locally", async () => {
     const { calls, reports } = await mount(
       fixedState(false, 1, { width: 390, height: 844 }),
       { ...LOCAL, agentDriven: true },
@@ -4325,7 +4159,6 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     calls.reportViewport.mockClear();
     await openRow();
 
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
     for (const name of [
       "Preview scale",
       "Viewport dimensions",
@@ -4368,7 +4201,6 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Responsive viewport" }),
     );
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
     expect(calls.setViewport).not.toHaveBeenCalled();
     expect(reports()).toEqual([]);
   });

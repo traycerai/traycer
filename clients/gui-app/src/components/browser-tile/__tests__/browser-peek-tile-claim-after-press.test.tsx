@@ -604,6 +604,75 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     },
   );
 
+  it("delivers a press during an agent's burst on a host at 2.10 with no claim or size change, then fits on the first press after the burst", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const reports: SentReport[] = [];
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    let stream: FakeStreamSession | null = null;
+    const base = sessionsState((report) => {
+      reports.push({
+        claim: report.claim,
+        framesBefore: stream?.sentFrames.length ?? 0,
+      });
+    }, true);
+    const item = peekSessions(PEEK_NODE, null).items[0];
+    const tile = (agentDriven: boolean) => (
+      <BrowserSessionsContext.Provider
+        value={{
+          ...base,
+          setViewport,
+          supportsSharedAgentInput: true,
+          items: [
+            {
+              ...item,
+              tabs: item.tabs.map((tab) => ({ ...tab, agentDriven })),
+            },
+          ],
+        }}
+      >
+        <PaneSurfaceActivityContext.Provider
+          value={{ visible: true, focused: true }}
+        >
+          <BrowserPeekTile
+            scope={{ kind: "epic", epicId: "epic-1" }}
+            visible={hookState.visible}
+            onConvertToPip={() => {}}
+            onRequestNewTab={null}
+            onRequestCloseTab={null}
+            node={PEEK_NODE}
+            completeMeans="ended"
+          />
+        </PaneSurfaceActivityContext.Provider>
+      </BrowserSessionsContext.Provider>
+    );
+    const view = renderPeekTile(tile(true));
+    stream = fixtureLiveStream(hookState);
+    presentLiveFrame(stream);
+    reports.length = 0;
+    const button = overlayButton();
+
+    fireEvent.pointerDown(button, pressInit("mouse", 1));
+    fireEvent.pointerUp(button, pressInit("mouse", 0));
+    emitArmed(stream, 1);
+    const during = lastPointerFrame(stream, "up");
+    emitInputAck(stream, 1, during.seq);
+
+    expect(claims(reports)).toEqual([]);
+    expect(setViewport).not.toHaveBeenCalled();
+
+    view.rerender(tile(false));
+    fireEvent.pointerDown(button, pressInit("mouse", 1));
+    fireEvent.pointerUp(button, pressInit("mouse", 0));
+    const after = lastPointerFrame(stream, "up");
+    emitInputAck(stream, 1, after.seq);
+
+    expectClaimedAfter(reports, after.index);
+    expect(setViewport).not.toHaveBeenCalled();
+  });
+
   it("delivers a first swipe on a native tab another viewer holds, then fits only after the host acks its scroll", () => {
     const { stream, reports } = renderTile(true);
     const button = overlayButton();
