@@ -511,11 +511,11 @@ function sameDeletions(
  * open or before it opens again; the previous answer shows until the new
  * one arrives. `generation` names it, `undefined` off the lane.
  *
- * `records` is the records page to show, `null` for the legacy layout: the
- * page read, or, while a read of a new generation has failed and so has no
- * data of its own, the last page read on this host, as a failed refetch
- * keeps its data. The layout, and the kept files inside it, stay as they
- * were. `current` says the page is this generation's own.
+ * `records` is the records page to show, `null` for the legacy layout. It
+ * follows the first page's answer, or, while a read of a new generation has
+ * failed and so has no answer of its own, the last answer on this host, as
+ * a failed refetch keeps its data. The layout, and the kept files inside it,
+ * stay as they were. `current` says the page is this generation's own.
  */
 function useDeletedFirstPage(
   epicId: string,
@@ -535,48 +535,49 @@ function useDeletedFirstPage(
       placeholderData: keepPreviousDataForSameHost(hostId),
     },
   });
-  const { data } = deleted;
-  const read = isRecordsPage(data) ? data : null;
   return {
     deleted,
     generation: generation?.key,
-    records: useShownRecordsPage(
-      read,
-      deleted.isError,
-      deleted.isPlaceholderData,
-      hostId,
-    ),
+    records: useShownRecordsPage(deleted, hostId),
   };
 }
 
 /**
- * The records page to show of `read`, the page the first page's read
- * answered, `null` for the legacy layout. While that read has failed, it is
- * the last records page read on this host.
+ * The records page to show of the first page's read, `null` for the legacy
+ * layout. A read with an answer shows that answer. A failed read with none
+ * shows the last answer on this host: a records page as it was, and a
+ * legacy answer as the legacy layout.
  */
 function useShownRecordsPage(
-  read: RecordsDeletedPage | null,
-  failed: boolean,
-  placeholder: boolean,
+  read: {
+    readonly data: unknown;
+    readonly isError: boolean;
+    readonly isPlaceholderData: boolean;
+  },
   hostId: string,
 ): { readonly page: RecordsDeletedPage; readonly current: boolean } | null {
-  const [lastRead, setLastRead] = useState<{
+  const { data } = read;
+  const [lastAnswer, setLastAnswer] = useState<{
     readonly hostId: string;
-    readonly page: RecordsDeletedPage;
+    readonly answer: unknown;
   } | null>(null);
   if (
-    read !== null &&
-    (lastRead === null || lastRead.page !== read || lastRead.hostId !== hostId)
+    data !== undefined &&
+    (lastAnswer === null ||
+      lastAnswer.answer !== data ||
+      lastAnswer.hostId !== hostId)
   )
-    setLastRead({ hostId, page: read });
-  const kept =
-    failed && lastRead !== null && lastRead.hostId === hostId
-      ? lastRead.page
-      : null;
-  const page = read ?? kept;
-  return page === null
-    ? null
-    : { page, current: page === read && !placeholder };
+    setLastAnswer({ hostId, answer: data });
+  const shown =
+    data === undefined &&
+    read.isError &&
+    lastAnswer !== null &&
+    lastAnswer.hostId === hostId
+      ? lastAnswer.answer
+      : data;
+  return isRecordsPage(shown)
+    ? { page: shown, current: shown === data && !read.isPlaceholderData }
+    : null;
 }
 
 const NO_CURSORS: readonly string[] = [];

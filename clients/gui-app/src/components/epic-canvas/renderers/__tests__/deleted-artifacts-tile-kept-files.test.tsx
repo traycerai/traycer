@@ -346,6 +346,13 @@ const openCopyLabels = (region: HTMLElement): string[] =>
   within(region)
     .getAllByRole("button", { name: /^Open copy of / })
     .map((button) => button.getAttribute("aria-label") ?? "");
+const deletedEntry = (title: string) => ({
+  artifactId: `artifact-${title}`,
+  deleteId: `delete-${title}`,
+  deletedAt: 1_700_000_000_000,
+  title,
+  kind: "spec",
+});
 
 const NOTES = kept("k-notes", "Project/Sub/Notes.md");
 const PLAN = kept("k-plan", "Project/Plan.md");
@@ -1068,13 +1075,6 @@ describe("the Kept files section of the Deleted tile", () => {
   });
 
   describe("a failed read of the Deleted list on the index lane", () => {
-    const deletedEntry = (title: string) => ({
-      artifactId: `artifact-${title}`,
-      deleteId: `delete-${title}`,
-      deletedAt: 1_700_000_000_000,
-      title,
-      kind: "spec",
-    });
     const previewOf = (title: string): HTMLElement =>
       screen.getByRole("button", {
         name: `Preview deleted artifact ${title}`,
@@ -1134,6 +1134,94 @@ describe("the Kept files section of the Deleted tile", () => {
         expect(loadMoreOf().hasAttribute("disabled")).toBe(false),
       );
       expect(screen.getByRole("dialog")).toBe(dialog);
+    });
+
+    it("shows the legacy error view, and brings back none of the records page an earlier generation read, when a generation fails after a legacy answer", async () => {
+      const { lane, session } = await connectedIndexSession(EPIC_ID);
+      indexSession = session;
+      indexSessions.push(session);
+      state.deletedPage = {
+        entries: [deletedEntry("Old")],
+        nextCursor: null,
+      };
+      state.lists.set(null, listed([NOTES], null, null));
+      await renderTile();
+      await screen.findByRole("button", {
+        name: "Preview deleted artifact Old",
+      });
+
+      state.deletedSource = "legacy";
+      act(() => lane.touchDeletions());
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", {
+            name: "Preview deleted artifact Old",
+          }),
+        ).toBeNull(),
+      );
+
+      state.failDeleted = true;
+      act(() => lane.touchDeletions());
+
+      await screen.findByText("Couldn't load deleted artifacts.");
+      expect(
+        screen.queryByRole("button", { name: "Preview deleted artifact Old" }),
+      ).toBeNull();
+    });
+  });
+
+  describe("a failed refetch of the Deleted list after it answered the legacy way", () => {
+    const isDeletedList = (query: { readonly queryKey: readonly unknown[] }) =>
+      JSON.stringify(query.queryKey).includes("epic.deletedArtifacts.list");
+
+    it("keeps the legacy entries and an open kept-file copy, and brings back none of the records page it had read", async () => {
+      state.deletedPage = { entries: [deletedEntry("Old")], nextCursor: null };
+      state.lists.set(null, listed([NOTES], null, null));
+      state.reads.set("k-notes", {
+        kind: "text",
+        text: "Remember the milk",
+        truncated: false,
+        size: 17,
+      });
+      await renderTile();
+      await screen.findByRole("button", {
+        name: "Preview deleted artifact Old",
+      });
+
+      // The layout changes with the answer, so the copy is opened after it.
+      state.deletedSource = "legacy";
+      await act(() =>
+        queryClient.invalidateQueries({ predicate: isDeletedList }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", {
+            name: "Preview deleted artifact Old",
+          }),
+        ).toBeNull(),
+      );
+      const region = await findRegion();
+      press(region, "Open copy of Notes.md");
+      const dialog = await screen.findByRole("dialog");
+      await within(dialog).findByText("Remember the milk");
+
+      state.failDeleted = true;
+      await act(() =>
+        queryClient.invalidateQueries({ predicate: isDeletedList }),
+      );
+      await screen.findByText("Couldn't load deleted artifacts.");
+
+      expect(screen.getAllByText("Recovered plan").length).toBeGreaterThan(0);
+      expect(
+        screen.queryByRole("button", {
+          name: "Preview deleted artifact Old",
+          hidden: true,
+        }),
+      ).toBeNull();
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(
+        screen.getByRole("region", { name: "Kept files", hidden: true }),
+      ).toBe(region);
     });
   });
 });
