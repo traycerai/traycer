@@ -527,7 +527,12 @@ describe("what marks a row", () => {
         {
           ...skillOn(PERSONAL_OWNER, "repo-skill", [WHOLE_ENVIRONMENT]),
           mode: "frozen",
-          source: { kind: "repo", label: "acme/skills" },
+          source: { kind: "repo", label: "acme/skills", customized: true },
+        },
+        {
+          ...skillOn(PERSONAL_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
+          mode: "frozen",
+          source: { kind: "repo", label: "acme/untouched" },
         },
       ]),
       PERSONAL_PICK,
@@ -537,6 +542,7 @@ describe("what marks a row", () => {
 
     const personalFrozen = await findListRow("personal-frozen");
     const repoRow = await findListRow("repo-skill");
+    const untouchedRepoRow = await findListRow("untouched-repo");
     const untouched = await findListRow("traycer-review");
 
     expect(
@@ -550,5 +556,7 @@ describe("what marks a row", () => {
     expect(await tooltipOf(within(repoRow).getByText("Customized"))).toBe(
       "Updates from acme/skills wait for approval.",
     );
+    expect(within(untouchedRepoRow).getByText("From acme/untouched")).toBeTruthy();
+    expect(within(untouchedRepoRow).queryByText("Customized")).toBeNull();
   });
 });

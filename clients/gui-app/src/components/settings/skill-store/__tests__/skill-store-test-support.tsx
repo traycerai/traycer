@@ -119,7 +119,11 @@ export type WaitingChange = {
 
 export type SkillMode = "follows" | "self_evolving" | "frozen";
 
-export type SkillSource = { readonly kind: "repo"; readonly label: string };
+export type SkillSource = {
+  readonly kind: "repo";
+  readonly label: string;
+  readonly customized?: boolean;
+};
 
 export type ListedSkill = {
   readonly skillId: string;
@@ -574,7 +578,6 @@ export class SkillStoreShell {
         mode: operation.mode,
         held: [],
         released: [],
-        resetFromCustomized: false,
       });
     }
     return answered({ outcome: "live", skillId: "any", version: "any" });

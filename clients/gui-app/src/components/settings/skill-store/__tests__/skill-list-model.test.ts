@@ -484,6 +484,62 @@ describe("where Traycer's built-ins are listed", () => {
     });
   });
 
+  it("omits fallbackReview for a pinned Frozen built-in with a waiting update while keeping it for a Follows built-in", () => {
+    const shipped: readonly ShippedSkill[] = [
+      { id: "traycer-pinned", name: "traycer-pinned", description: "Shipped." },
+      {
+        id: "traycer-follows",
+        name: "traycer-follows",
+        description: "Shipped.",
+      },
+    ];
+    const pinnedFrozen = withWaiting(
+      listedSkill({
+        skillId: "copy-pinned",
+        owner: TEAM_OWNER,
+        builtIn: { name: "traycer-pinned", settled: "s1" },
+        shared: "s1",
+        mode: "frozen",
+        inUse: null,
+      }),
+      "update-v2",
+      5,
+    );
+    const followsWaiting = withWaiting(
+      listedSkill({
+        skillId: "copy-follows",
+        owner: TEAM_OWNER,
+        builtIn: { name: "traycer-follows", settled: "s1" },
+        shared: "s1",
+        mode: "follows",
+        inUse: null,
+      }),
+      "change-v1",
+      5,
+    );
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([pinnedFrozen, followsWaiting]),
+      shipped,
+      [],
+    );
+
+    expect(
+      Object.fromEntries(rows.map((row) => [row.name, row.opens])),
+    ).toEqual({
+      "traycer-pinned": { kind: "built-in", name: "traycer-pinned" },
+      "traycer-follows": {
+        kind: "built-in",
+        name: "traycer-follows",
+        fallbackReview: {
+          kind: "review",
+          skillId: "copy-follows",
+          version: "change-v1",
+        },
+      },
+    });
+  });
+
   it("follows a built-in by its fixed id when the app renames it, keying a shipped row by that id", () => {
     const shipped: readonly ShippedSkill[] = [
       {
@@ -648,11 +704,20 @@ describe("where Traycer's built-ins are listed", () => {
     const repoSkill = {
       ...skillOn(TEAM_OWNER, "deploy-checks", [WHOLE_ENVIRONMENT]),
       mode: "frozen" as const,
+      source: {
+        kind: "repo" as const,
+        label: "acme/skills",
+        customized: true,
+      },
+    };
+    const untouchedRepoSkill = {
+      ...skillOn(TEAM_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
+      mode: "frozen" as const,
       source: { kind: "repo" as const, label: "acme/skills" },
     };
     const rows = listRows(
       TEAM_ENVIRONMENT,
-      answered([pinnedFrozen, repoSkill]),
+      answered([pinnedFrozen, repoSkill, untouchedRepoSkill]),
       SHIPPED,
       [],
     );
@@ -672,6 +737,11 @@ describe("where Traycer's built-ins are listed", () => {
       mode: "frozen",
       source: { kind: "repo", label: "acme/skills" },
       customized: true,
+    });
+    expect(byName.get("untouched-repo")).toMatchObject({
+      mode: "frozen",
+      source: { kind: "repo", label: "acme/skills" },
+      customized: false,
     });
   });
 

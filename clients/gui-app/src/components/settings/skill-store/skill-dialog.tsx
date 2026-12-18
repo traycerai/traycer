@@ -40,6 +40,7 @@ import {
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import {
+  skillIsCustomized,
   skillSourceOf,
   type Author,
   type SkillDerivation,
@@ -167,9 +168,7 @@ export function SkillDialog(props: {
       personal={skill.owner.kind === "user"}
       mode={skill.mode}
       source={source}
-      customized={
-        skill.builtIn !== null || (source !== null && skill.mode !== "follows")
-      }
+      customized={skillIsCustomized(skill)}
       waiting={skill.waiting.at(0)}
       pending={writing}
       modePending={setMode.isPending}
@@ -269,7 +268,7 @@ function CopyAppliesTo(props: {
   );
 }
 
-/** An in-use copy with a source carries local edits, so it shows Customized. */
+/** Marks beside an opened skill's name: source chip, Customized (when edited), and derivation link. */
 function copyMarks(
   skill: SkillWithCopy,
   source: SkillDerivation | null,
@@ -279,9 +278,7 @@ function copyMarks(
   const skillSource = skillSourceOf(skill);
   return {
     source: skillSource,
-    customized:
-      skill.builtIn !== null ||
-      (skillSource !== null && skill.mode !== "follows"),
+    customized: skillIsCustomized(skill),
     derivedFrom:
       source === null || label === null
         ? null
@@ -361,6 +358,7 @@ function SkillDialogLayer(props: {
         <FollowAgainDialog
           source={props.followSource}
           personal={props.personal}
+          disabled={props.pending}
           pending={props.modePending}
           onCancel={props.onCancelFollow}
           onConfirm={props.onConfirmFollow}
@@ -750,6 +748,7 @@ function SkillModeSelect(props: {
 function FollowAgainDialog(props: {
   readonly source: SkillSource;
   readonly personal: boolean;
+  readonly disabled: boolean;
   readonly pending: boolean;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
@@ -787,7 +786,7 @@ function FollowAgainDialog(props: {
           <Button
             type="button"
             size="default-touch"
-            disabled={props.pending}
+            disabled={props.disabled || props.pending}
             onClick={props.onConfirm}
           >
             {props.pending ? <MutedAgentSpinner /> : null}

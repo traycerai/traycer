@@ -317,6 +317,7 @@ function ChangeReview(props: {
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
         <ChangeSummary
+          environmentId={props.environmentId}
           skill={props.skill}
           change={props.change}
           compared={versions.kind === "read" ? versions.change : null}
@@ -416,6 +417,7 @@ function useRemovesCopyInUse(
 }
 
 function ChangeSummary(props: {
+  readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly compared: VersionChange | null;
@@ -423,16 +425,26 @@ function ChangeSummary(props: {
   const traycerWaiting =
     !props.change.by.traycer &&
     props.skill.waiting.some((change) => change.by.traycer);
+  const restoresUntouched = useRemovesCopyInUse(
+    props.environmentId,
+    props.skill,
+    props.change,
+  );
   const inUseWhereMade =
     props.skill.mode === "self_evolving" &&
     !props.change.by.traycer &&
     props.compared !== null &&
     !movesOnly(props.compared);
+  const restoresSettledBuiltIn =
+    props.compared?.restores === true &&
+    props.skill.builtIn !== null &&
+    restoresUntouched !== false;
   const movesFollowsToFrozen =
     props.skill.mode === "follows" &&
     !props.change.by.traycer &&
     props.change.changes.text &&
-    !props.change.gone;
+    !props.change.gone &&
+    !restoresSettledBuiltIn;
   return (
     <>
       {props.change.by.traycer ? null : (

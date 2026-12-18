@@ -1,4 +1,5 @@
 import {
+  FILED_BY_TRAYCER,
   RELEASE,
   SHIPPED,
   changedSkill,
@@ -23,6 +24,7 @@ import {
   answered,
   chooseSkillMode,
   closeModeSelect,
+  findListRow,
   findNotice,
   historyVersion,
   listedSkill,
@@ -144,7 +146,6 @@ describe("built-ins on the Skills tab", () => {
             mode: "self_evolving",
             held: [],
             released: [],
-            resetFromCustomized: false,
           });
     const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
       builtInId: "traycer-review",
@@ -258,7 +259,6 @@ describe("built-ins on the Skills tab", () => {
         mode: "self_evolving",
         held: [],
         released: [],
-        resetFromCustomized: false,
       });
     };
     mountBuiltInPageWithOptions(shell, true, "admin", { builtInId });
@@ -356,7 +356,6 @@ describe("built-ins on the Skills tab", () => {
         mode: "self_evolving",
         held: [],
         released: [],
-        resetFromCustomized: false,
       });
     };
     mountBuiltInPageWithOptions(shell, true, "admin", {
@@ -421,7 +420,6 @@ describe("built-ins on the Skills tab", () => {
         mode: "frozen",
         held: [],
         released: [],
-        resetFromCustomized: false,
       });
     };
     const shippedRead = Promise.withResolvers<void>();
@@ -984,7 +982,6 @@ describe("built-ins on the Skills tab", () => {
           mode: "follows",
           held: [],
           released: [],
-          resetFromCustomized: true,
         });
       }
       if (operation.kind === "adopt") {
@@ -1229,7 +1226,7 @@ describe("built-ins on the Skills tab", () => {
     }
   });
 
-  it("removes an unfrozen built-in live and moves it to Deleted", async () => {
+  it("removes a Self-evolving built-in live and moves it to Deleted", async () => {
     const shell = shellWith(
       changedSkill({
         reviewer: false,
@@ -1404,6 +1401,90 @@ describe("built-ins on the Skills tab", () => {
       expectRemoveOffForWaiting(menu),
     ]);
     expect(shell.writes()).toEqual([]);
+  });
+
+  it("opens a pinned Frozen built-in's stored detail offline even with a waiting update, and keeps Applies to active", async () => {
+    const pinnedWithUpdate = listedSkill({
+      skillId: "copy-pinned",
+      builtIn: {
+        name: "traycer-new",
+        settled: "pinned-v1",
+        places: [{ kind: "environment" }],
+      },
+      shared: "pinned-v1",
+      mode: "frozen",
+      frozen: true,
+      inUse: null,
+      waiting: [
+        waitingChange({
+          version: "traycer-v2",
+          name: "traycer-new",
+          by: FILED_BY_TRAYCER,
+          reason: "",
+        }),
+      ],
+    });
+    const pinnedQuiet = listedSkill({
+      skillId: "copy-quiet",
+      builtIn: {
+        name: "traycer-quiet",
+        settled: "quiet-v1",
+        places: [{ kind: "environment" }],
+      },
+      shared: "quiet-v1",
+      mode: "frozen",
+      frozen: true,
+      inUse: null,
+      waiting: [],
+    });
+    const shell = shellWith(pinnedWithUpdate, pinnedQuiet);
+    shell.addVersion(
+      "pinned-v1",
+      { "SKILL.md": "Pinned stored version.\n" },
+      { name: "traycer-new" },
+    );
+    shell.addVersion(
+      "quiet-v1",
+      { "SKILL.md": "Quiet pinned version.\n" },
+      { name: "traycer-quiet" },
+    );
+    mountBuiltInPageWithOptions(shell, true, "admin", { hosts: [] });
+    const user = userEvent.setup();
+
+    await user.click(await findListRow("traycer-new"));
+    const pinnedDetail = await screen.findByRole("dialog", {
+      name: "traycer-new",
+    });
+    expect(
+      await within(pinnedDetail).findByText("Pinned stored version."),
+    ).toBeTruthy();
+    expect(within(pinnedDetail).getByText("Built-in")).toBeTruthy();
+    expect(modeLabelOf(pinnedDetail)).toBe("Frozen");
+    expect(
+      within(pinnedDetail).getByRole("button", { name: "Review" }),
+    ).toBeTruthy();
+    expect(
+      within(pinnedDetail).queryByRole("button", { name: "Decline" }),
+    ).toBeNull();
+    await user.click(
+      within(pinnedDetail).getByRole("button", { name: "Close" }),
+    );
+
+    await user.click(await findListRow("traycer-quiet"));
+    const quietDetail = await screen.findByRole("dialog", {
+      name: "traycer-quiet",
+    });
+    expect(
+      await within(quietDetail).findByText("Quiet pinned version."),
+    ).toBeTruthy();
+    const appliesTo = within(quietDetail).getByRole("button", {
+      name: /^Applies to/,
+    });
+    expect(appliesTo.hasAttribute("disabled")).toBe(false);
+    await user.click(appliesTo);
+    expect(
+      await screen.findByRole("dialog", { name: "Applies to" }),
+    ).toBeTruthy();
   });
 });
 

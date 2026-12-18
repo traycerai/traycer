@@ -120,7 +120,11 @@ export function BuiltInFollowingDialog(
           skill={props.skill}
           reviewer={props.reviewer}
           storeStatus={props.storeStatus}
-          canRead={!props.overridden && canRead}
+          canRead={
+            !props.overridden &&
+            (canRead ||
+              (props.skill?.mode === "frozen" && props.skill.shared !== null))
+          }
           read={reread}
         />
       }

@@ -21,6 +21,8 @@ import {
   SIGNED_IN_USER,
   answered,
   byBot,
+  byPerson,
+  deletedSkill,
   diffLines,
   findListRow,
   listedSkill,
@@ -1236,6 +1238,84 @@ describe("accepting an agent or member change on a Follows skill", () => {
 
       expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
       expect(within(review).queryByText(PERSONAL_NOTICE)).toBeNull();
+    },
+  );
+
+  it.each([
+    {
+      label:
+        "omits the moves-to-Frozen notice when restoring Traycer's settled version of a deleted Follows built-in",
+      version: "restore-settled-v1",
+      text: "the settled wording\n",
+      expectsMovesNotice: false,
+    },
+    {
+      label:
+        "shows both restore and moves-to-Frozen notices when restoring a customized version of a deleted Follows built-in",
+      version: "restore-custom-v1",
+      text: "custom restored wording\n",
+      expectsMovesNotice: true,
+    },
+  ] as const)(
+    "$label",
+    async ({ version, text, expectsMovesNotice }) => {
+      const change = waitingChange({
+        version,
+        name: "traycer-review",
+        by: byBot("Scribe"),
+        changes: { text: true, places: false },
+      });
+      const shell = shellWith(
+        builtinSkill([change], {
+          mode: "follows",
+          frozen: true,
+          shared: "gone-v1",
+          inUse: null,
+        }),
+      );
+      shell.deleted = [
+        deletedSkill({
+          skillId: "traycer-review",
+          name: "traycer-review",
+          deleted: {
+            version: "gone-v1",
+            by: byPerson("Dana"),
+            at: minutesAgo(30),
+          },
+          restore: "app-v0",
+          builtIn: true,
+        }),
+      ];
+      shell.addVersion("gone-v1", {}, { name: "traycer-review", gone: true });
+      shell.addVersion(
+        version,
+        { "SKILL.md": text },
+        { name: "traycer-review" },
+      );
+      const harness = mountReviewPage(shell);
+      const review = await openReview(userEvent.setup(), "traycer-review");
+
+      expect(
+        await within(review).findByText("Accepting restores this skill."),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(
+          harness.queryClient.getQueryState(
+            skillStoreQueryKeys.version(
+              SIGNED_IN_USER,
+              ENVIRONMENT_ID,
+              "traycer-review",
+              "app-v0",
+            ),
+          )?.status,
+        ).toBe("success");
+        expect(diffLines().added).toEqual([text.trim()]);
+      });
+      if (expectsMovesNotice) {
+        expect(await within(review).findByText(TEAM_NOTICE)).toBeTruthy();
+      } else {
+        expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
+      }
     },
   );
 });

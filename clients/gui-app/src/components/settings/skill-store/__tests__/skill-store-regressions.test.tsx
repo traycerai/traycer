@@ -102,7 +102,6 @@ function notesHistory(): SkillStoreShell {
           mode: operation.mode,
           held: [],
           released: [],
-          resetFromCustomized: false,
         })
       : answered({ outcome: "live", skillId: "notes", version: "v3" });
   return shell;

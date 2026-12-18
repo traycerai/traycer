@@ -254,8 +254,6 @@ function changedNotice(
         return `${done}. Sent for approval.`;
       case "waiting":
         return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
       case "mode_set":
       case "adopted":
         return null;
@@ -545,8 +543,6 @@ function liveOrSentNotice(
       case "live_here":
       case "waiting":
         return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
       case "mode_set":
       case "adopted":
         return null;

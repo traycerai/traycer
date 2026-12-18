@@ -396,6 +396,58 @@ function EntryComparison(props: {
  * While a change waits it is drawn off and says why (`unavailableAria`), and
  * restores nothing.
  */
+function RestoreMovesToFrozenDialog(props: {
+  readonly personal: boolean;
+  readonly pending: boolean;
+  readonly confirmDisabled: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !props.pending) props.onCancel();
+      }}
+    >
+      <DialogContent
+        layout="banded"
+        showCloseButton={false}
+        className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
+      >
+        <div className="flex flex-col gap-1.5 p-5">
+          <DialogTitle className="wrap-anywhere">
+            {RESTORE_MOVES_TO_FROZEN_TITLE}
+          </DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            {restoreMovesToFrozenDescription(props.personal)}
+          </DialogDescription>
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="default-touch"
+            disabled={props.pending}
+            onClick={props.onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="default-touch"
+            disabled={props.confirmDisabled}
+            onClick={props.onConfirm}
+          >
+            {props.pending ? <MutedAgentSpinner /> : null}
+            Restore
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
@@ -406,17 +458,25 @@ function RestoreThisVersion(props: {
   readonly personal: boolean;
   readonly onRestored: (version: string) => void;
 }): ReactNode {
-  const [confirming, setConfirming] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<{
+    readonly base: string;
+  } | null>(null);
   const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
     props.onRestored(request.version),
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const canRestore = props.available && !props.waiting;
+  const showConfirm =
+    confirmTarget !== null &&
+    (restore.isPending || (props.confirmMovesToFrozen && canRestore));
+  if (confirmTarget !== null && !showConfirm) setConfirmTarget(null);
+  const activeConfirm = showConfirm ? confirmTarget : null;
   const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
-  const runRestore = (): void => {
-    if (!props.available || props.waiting) return;
+  const runRestore = (base: string): void => {
+    if (!canRestore) return;
     restore.mutate(
-      { base: props.skill.base, version: props.version },
-      { onSettled: () => setConfirming(false) },
+      { base, version: props.version },
+      { onSettled: () => setConfirmTarget(null) },
     );
   };
   return (
@@ -435,57 +495,24 @@ function RestoreThisVersion(props: {
           {...unavailableAria(reason)}
           className="aria-disabled:opacity-50"
           onClick={() => {
-            if (!props.available || props.waiting) return;
-            if (props.confirmMovesToFrozen) setConfirming(true);
-            else runRestore();
+            if (!canRestore) return;
+            if (props.confirmMovesToFrozen)
+              setConfirmTarget({ base: props.skill.base });
+            else runRestore(props.skill.base);
           }}
         >
           {restore.isPending ? <MutedAgentSpinner /> : null}
           Restore this version
         </Button>
       </TooltipWrapper>
-      {confirming ? (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (!open && !restore.isPending) setConfirming(false);
-          }}
-        >
-          <DialogContent
-            layout="banded"
-            showCloseButton={false}
-            className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
-          >
-            <div className="flex flex-col gap-1.5 p-5">
-              <DialogTitle className="wrap-anywhere">
-                {RESTORE_MOVES_TO_FROZEN_TITLE}
-              </DialogTitle>
-              <DialogDescription className="wrap-anywhere">
-                {restoreMovesToFrozenDescription(props.personal)}
-              </DialogDescription>
-            </div>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                size="default-touch"
-                disabled={restore.isPending}
-                onClick={() => setConfirming(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                size="default-touch"
-                disabled={restore.isPending}
-                onClick={runRestore}
-              >
-                {restore.isPending ? <MutedAgentSpinner /> : null}
-                Restore
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+      {activeConfirm !== null ? (
+        <RestoreMovesToFrozenDialog
+          personal={props.personal}
+          pending={restore.isPending}
+          confirmDisabled={writing || !canRestore}
+          onCancel={() => setConfirmTarget(null)}
+          onConfirm={() => runRestore(activeConfirm.base)}
+        />
       ) : null}
     </>
   );

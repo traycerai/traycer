@@ -150,7 +150,6 @@ describe("changing the skill setting", () => {
         mode: "frozen",
         held: [],
         released: [],
-        resetFromCustomized: false,
       });
     };
     mountSkillsPage(shell, "team", "admin");
@@ -186,7 +185,6 @@ describe("changing the skill setting", () => {
         mode: "self_evolving",
         held: [],
         released: [],
-        resetFromCustomized: false,
       });
     };
     mountSkillsPage(shell, "team", "admin");
@@ -231,7 +229,6 @@ describe("changing the skill setting", () => {
             environmentName: "Acme",
           })),
           released: [],
-          resetFromCustomized: false,
         });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
@@ -265,7 +262,6 @@ describe("changing the skill setting", () => {
           released: Array.from({ length: released }, () => ({
             environmentName: "Acme",
           })),
-          resetFromCustomized: false,
         });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
@@ -288,19 +284,6 @@ describe("changing the skill setting", () => {
 
     await findNotice("Couldn't update notes.");
     expect(modeLabelOf(dialog)).toBe("Self-evolving");
-  });
-
-  it("leaves Frozen selected and says it could not update when switching to Self-evolving fails", async () => {
-    const shell = shellWith(notes({ frozen: true }));
-    shell.onWrite = () => ({ status: 500, body: { code: "internal" } });
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await openSkill(user);
-
-    chooseSkillMode(dialog, "self_evolving");
-
-    await findNotice("Couldn't update notes.");
-    expect(modeLabelOf(dialog)).toBe("Frozen");
   });
 });
 

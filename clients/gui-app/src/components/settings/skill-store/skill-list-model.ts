@@ -2,6 +2,7 @@ import type { QueryState } from "@tanstack/react-query";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import {
   builtInIdOf,
+  skillIsCustomized,
   skillSourceOf,
   type Author,
   type DeletedSkill,
@@ -256,11 +257,14 @@ function givenAsAppFolder(places: readonly SkillPlace[]): boolean {
 
 /**
  * A following built-in opens its detail. Without a computer to read Traycer's
- * text from, that detail cannot show, so a waiting change opens instead.
+ * text from, a non-pinned detail cannot show, so a waiting change opens
+ * instead; an uncustomized Frozen built-in renders its pinned stored version
+ * directly so it still opens its detail offline.
  */
 function followingOpens(skill: ListedSkill, name: string): OpenOverList {
   const waiting = skill.waiting.at(0);
-  if (waiting === undefined) return { kind: "built-in", name };
+  if (waiting === undefined || (skill.mode === "frozen" && skill.shared !== null))
+    return { kind: "built-in", name };
   return {
     kind: "built-in",
     name,
@@ -311,8 +315,7 @@ function rowInUse(
         ? null
         : { id: builtInIdOf(skill.builtIn), customized: true },
     source,
-    customized:
-      skill.builtIn !== null || (source !== null && skill.mode !== "follows"),
+    customized: skillIsCustomized(skill),
     mode: skill.mode,
     waiting: skill.waiting,
     lastChange: { by: inUse.by, at: inUse.changedAt },

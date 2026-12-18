@@ -19,6 +19,7 @@ export type SkillSource =
 const repoSourceSchema = z.object({
   kind: z.literal("repo"),
   label: z.string(),
+  customized: z.boolean().default(false),
 });
 
 /**
@@ -149,7 +150,7 @@ const builtInSchema = z.object({
   id: z.string().optional(),
   /** The shipped name the copy stands for. */
   name: z.string(),
-  /** Traycer's version this copy last settled against: what Reset restores. */
+  /** Traycer's version this copy last settled against: what switching back to Follows Traycer restores. */
   settled: z.string(),
   /**
    * Where the copy applies here, also while it follows the app. Empty from a
@@ -282,7 +283,16 @@ export type ListedSkill = z.infer<typeof listedSkillSchema>;
 /** The update source a listed skill can follow, or null for an ordinary or derived skill. */
 export function skillSourceOf(skill: ListedSkill): SkillSource | null {
   if (skill.builtIn !== null) return { kind: "built_in" };
-  return skill.source;
+  return skill.source === null
+    ? null
+    : { kind: "repo", label: skill.source.label };
+}
+
+/** Whether a sourced skill carries local edits distinct from its update source. */
+export function skillIsCustomized(skill: ListedSkill): boolean {
+  if (skill.builtIn !== null) return skill.inUse !== null;
+  if (skill.source !== null) return skill.source.customized;
+  return false;
 }
 
 /** A listed skill with a copy in use here: the only kind that opens. */
@@ -387,7 +397,7 @@ const skillDerivationSchema = z.discriminatedUnion("kind", [
 ]);
 export type SkillDerivation = z.infer<typeof skillDerivationSchema>;
 
-/** `history`: one skill's versions, oldest first. Whether it is frozen, and its shared version, come from the list. */
+/** `history`: one skill's versions, oldest first. Its current mode and shared version come from the list. */
 export const skillHistorySchema = z.object({
   /** Null for a skill written from scratch, and from a server that does not say. */
   derivedFrom: skillDerivationSchema.nullable().default(null),
@@ -418,8 +428,8 @@ export const skillFilesSchema = z.object({
 });
 
 /**
- * A write that was made (200). A freeze lists the environments whose change
- * went out of use, an unfreeze those whose change went into use; the screen
+ * A write that was made (200). Setting a skill's mode lists the environments
+ * whose change went out of use (`held`) or into use (`released`); the screen
  * reads only how many. A change names the skill it made, which for an add is
  * the new skill.
  */
@@ -427,14 +437,11 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("live"), skillId: z.string() }),
   z.object({ outcome: z.literal("live_here"), skillId: z.string() }),
   z.object({ outcome: z.literal("waiting"), skillId: z.string() }),
-  z.object({ outcome: z.literal("frozen"), held: z.array(z.unknown()) }),
-  z.object({ outcome: z.literal("unfrozen"), released: z.array(z.unknown()) }),
   z.object({
     outcome: z.literal("mode_set"),
     mode: skillModeSchema,
     held: z.array(z.unknown()),
     released: z.array(z.unknown()),
-    resetFromCustomized: z.boolean().default(false),
   }),
   // The first change to a built-in starts by adopting it: the answer names
   // the environment's copy and the version the change builds on.
