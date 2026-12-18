@@ -34,8 +34,8 @@ import {
   findListRow,
   historyVersion,
   listedSkill,
-  lockOf,
   minutesAgo,
+  modeSelectOf,
   noticeIsShown,
   SIGNED_IN_USER,
   waitingChange,
@@ -1387,7 +1387,7 @@ describe("an opened built-in beside a team's changed copy", () => {
     return { copyRow, ownRow };
   }
 
-  it("opens Traycer's own from its row with the shipped text, and offers no Freeze, Remove or Applies to there", async () => {
+  it("opens Traycer's own from its row with the shipped text, and offers no setting change, Remove or Applies to there", async () => {
     mountBuiltInPage(shellWith(changedCopyOn([RELEASE_BOT])), true, "admin");
     const user = userEvent.setup();
     await user.click((await copyAndOwnRows()).ownRow);
@@ -1406,7 +1406,7 @@ describe("an opened built-in beside a team's changed copy", () => {
       ),
     ).toBeTruthy();
     expect(within(dialog).queryByText("Changed copy.")).toBeNull();
-    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(true);
+    expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(true);
     // Read before the menu opens: its modal layer hides the dialog from role
     // queries, and a missing button would then read as a disabled one.
     expect(
@@ -1432,7 +1432,7 @@ describe("an opened built-in beside a team's changed copy", () => {
 
     expect(await within(dialog).findByText("Changed copy.")).toBeTruthy();
     expect(within(dialog).getByText("Customized")).toBeTruthy();
-    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(false);
+    expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false);
     expect(
       within(dialog).getByRole("button", { name: /^Applies to/ }),
     ).toBeTruthy();
@@ -1463,11 +1463,11 @@ describe("an opened built-in beside a team's changed copy", () => {
     });
     expect(within(source).getByText("Built-in")).toBeTruthy();
     expect(within(source).queryByText("Customized")).toBeNull();
-    expect(lockOf(source).frozen.hasAttribute("disabled")).toBe(true);
+    expect(modeSelectOf(source).hasAttribute("disabled")).toBe(true);
   });
 
   /**
-   * traycer-new is open as the app's own and active: read, Frozen and Applies
+   * traycer-new is open as the app's own and active: read, setting and Applies
    * to enabled. Then the list gains a changed copy of it on `places`.
    */
   async function openActiveOwnThenGainCopyOn(
@@ -1478,7 +1478,7 @@ describe("an opened built-in beside a team's changed copy", () => {
     const user = userEvent.setup();
     const own = await openShippedSkill(user, "traycer-new");
     await waitFor(() =>
-      expect(lockOf(own).frozen.hasAttribute("disabled")).toBe(false),
+      expect(modeSelectOf(own).hasAttribute("disabled")).toBe(false),
     );
     expect(
       within(own)
@@ -1528,9 +1528,9 @@ describe("an opened built-in beside a team's changed copy", () => {
 
     await waitFor(() =>
       expect(
-        lockOf(
+        modeSelectOf(
           screen.getByRole("dialog", { name: "traycer-new" }),
-        ).frozen.hasAttribute("disabled"),
+        ).hasAttribute("disabled"),
       ).toBe(true),
     );
     expect(

@@ -40,6 +40,14 @@ export const WINDOWS_SANDBOX_LIMITATION =
 export const SANDBOX_SETUP_CHARGES =
   "Running the sandbox is charged separately from build work. Build work is charged once, even if the build fails. Keeping the result is charged as storage for as long as you keep it.";
 
+/** The control plane's code for a stop that the deletion of the sandbox's node caused. */
+export const SANDBOX_NODE_DELETED_CODE = "node-deleted";
+
+export const NODE_DELETED_STOPPED_LINE =
+  "Stopped unexpectedly. Start brings it back as it was last saved.";
+
+export const NODE_DELETED_HISTORY_VERB = "Stopped unexpectedly";
+
 /** A configuration as copy reads it: Personal, or a team by its name. */
 export type SandboxConfigurationCopy =
   | { readonly kind: "personal" }

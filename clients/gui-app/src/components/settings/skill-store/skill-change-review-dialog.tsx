@@ -14,6 +14,7 @@ import {
 } from "@/hooks/host/use-start-host-landing-draft";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import {
   SKILL_ENTRY_FILE,
   parseSkillMarkdown,
@@ -60,6 +61,7 @@ import {
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
   SELF_EVOLVING,
+  acceptingFollowsNotice,
   alreadyInUseLine,
   alreadyRemovedLine,
   changeFrom,
@@ -296,13 +298,30 @@ function ChangeReview(props: {
     if (failedReadSeen) setDrawnPair(null);
   }
   // A re-read that fails replaces the comparison drawn before it.
+  const classification = useRemovesCopyInUse(
+    props.environmentId,
+    props.skill,
+    props.change,
+  );
   const shown = drawnPair === pair && versions.kind === "read";
-  let headings = REVIEW_DIFF_HEADINGS;
-  if (props.change.by.traycer) {
-    headings = traycerChanges
-      ? { before: "Before", after: "Now" }
-      : { before: "Yours", after: "Traycer's" };
-  }
+  const acceptReady = reviewClassificationReady(
+    props.skill,
+    props.change,
+    classification.removes,
+  );
+  const classificationFailed =
+    needsBuiltInClassification(props.skill, props.change) &&
+    classification.failed;
+  // An uncustomized Frozen built-in has no local edits, so Traycer's update is
+  // a simple two-choice review (Decline / Accept) without TraycerCompare or
+  // Merge with an agent.
+  const customizedSourceUpdate =
+    props.change.by.traycer && props.skill.inUse !== null;
+  const headings = reviewDiffHeadings(
+    props.change.by.traycer,
+    customizedSourceUpdate,
+    traycerChanges,
+  );
   return (
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
@@ -310,10 +329,13 @@ function ChangeReview(props: {
           skill={props.skill}
           change={props.change}
           compared={versions.kind === "read" ? versions.change : null}
+          restoresUntouched={classification.removes}
+          classificationFailed={classificationFailed}
+          onRetryClassification={classification.retry}
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-        {props.change.by.traycer && props.skill.builtIn !== null ? (
+        {customizedSourceUpdate && props.skill.builtIn !== null ? (
           <TraycerCompare
             traycerChanges={traycerChanges}
             onChange={(next) => {
@@ -341,6 +363,7 @@ function ChangeReview(props: {
           skill={props.skill}
           change={props.change}
           shown={shown}
+          acceptReady={acceptReady}
           frozen={null}
           onDecided={props.onDecided}
           onClose={props.onClose}
@@ -357,7 +380,7 @@ function RequestReach(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
 }): ReactNode {
-  const removes = useRemovesCopyInUse(
+  const { removes } = useRemovesCopyInUse(
     props.environmentId,
     props.skill,
     props.change,
@@ -383,11 +406,19 @@ function RequestReach(props: {
  * Traycer's own or nothing. Null until the versions to tell it by are read,
  * and when either read fails.
  */
+interface RemovesCopyState {
+  readonly removes: boolean | null;
+  readonly failed: boolean;
+  readonly retry: () => void;
+}
+
+const NOOP = (): void => {};
+
 function useRemovesCopyInUse(
   environmentId: string,
   skill: ListedSkill,
   change: WaitingChange,
-): boolean | null {
+): RemovesCopyState {
   const comparesWithTraycers = !change.gone && skill.builtIn !== null;
   const traycers = useSkillVersionQuery(
     environmentId,
@@ -399,20 +430,98 @@ function useRemovesCopyInUse(
     skill.skillId,
     comparesWithTraycers ? change.version : null,
   );
-  if (change.gone) return true;
-  if (!comparesWithTraycers) return false;
-  if (traycers.data === undefined || proposed.data === undefined) return null;
-  return changedSkillFiles(traycers.data, proposed.data).length === 0;
+  if (change.gone) return { removes: true, failed: false, retry: NOOP };
+  if (!comparesWithTraycers)
+    return { removes: false, failed: false, retry: NOOP };
+  if (traycers.isError || proposed.isError)
+    return {
+      removes: null,
+      failed: true,
+      retry: () => {
+        if (traycers.isError) void traycers.refetch();
+        if (proposed.isError) void proposed.refetch();
+      },
+    };
+  if (traycers.data === undefined || proposed.data === undefined)
+    return { removes: null, failed: false, retry: NOOP };
+  return {
+    removes: changedSkillFiles(traycers.data, proposed.data).length === 0,
+    failed: false,
+    retry: NOOP,
+  };
+}
+
+function reviewDiffHeadings(
+  byTraycer: boolean,
+  customizedSourceUpdate: boolean,
+  traycerChanges: boolean,
+): { readonly before: string; readonly after: string } {
+  if (!byTraycer) return REVIEW_DIFF_HEADINGS;
+  if (!customizedSourceUpdate) return { before: "Now", after: "Traycer's" };
+  return traycerChanges
+    ? { before: "Before", after: "Now" }
+    : { before: "Yours", after: "Traycer's" };
+}
+
+function needsBuiltInClassification(
+  skill: ListedSkill,
+  change: WaitingChange,
+): boolean {
+  return skill.builtIn !== null && isFollowsTextProposal(skill, change);
+}
+
+function reviewClassificationReady(
+  skill: ListedSkill,
+  change: WaitingChange,
+  restoresUntouched: boolean | null,
+): boolean {
+  if (!needsBuiltInClassification(skill, change)) return true;
+  return restoresUntouched !== null;
+}
+
+function isFollowsTextProposal(
+  skill: ListedSkill,
+  change: WaitingChange,
+): boolean {
+  return (
+    skill.mode === "follows" &&
+    !change.by.traycer &&
+    change.changes.text &&
+    !change.gone
+  );
+}
+
+function changeMovesFollowsToFrozen(
+  skill: ListedSkill,
+  change: WaitingChange,
+  restoresUntouched: boolean | null,
+): boolean {
+  if (!isFollowsTextProposal(skill, change)) return false;
+  if (skill.builtIn !== null) return restoresUntouched === false;
+  return true;
 }
 
 function ChangeSummary(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly compared: VersionChange | null;
+  readonly restoresUntouched: boolean | null;
+  readonly classificationFailed: boolean;
+  readonly onRetryClassification: () => void;
 }): ReactNode {
   const traycerWaiting =
     !props.change.by.traycer &&
     props.skill.waiting.some((change) => change.by.traycer);
+  const inUseWhereMade =
+    props.skill.mode === "self_evolving" &&
+    !props.change.by.traycer &&
+    props.compared !== null &&
+    !movesOnly(props.compared);
+  const movesFollowsToFrozen = changeMovesFollowsToFrozen(
+    props.skill,
+    props.change,
+    props.restoresUntouched,
+  );
   return (
     <>
       {props.change.by.traycer ? null : (
@@ -420,6 +529,12 @@ function ChangeSummary(props: {
           {props.change.reason}
         </p>
       )}
+      {props.classificationFailed ? (
+        <TeamReadFailed
+          message="Couldn't check whether this changes Traycer's version."
+          onRetry={props.onRetryClassification}
+        />
+      ) : null}
       {traycerWaiting ? (
         <p className="text-muted-foreground">
           Traycer's update is also waiting on this skill. Either choice drops
@@ -433,13 +548,10 @@ function ChangeSummary(props: {
         <DecisionNotes
           change={props.change}
           otherCount={props.skill.waiting.length - 1 - (traycerWaiting ? 1 : 0)}
-          inUseWhereMade={
-            !props.skill.frozen &&
-            !props.change.by.traycer &&
-            props.compared !== null &&
-            !movesOnly(props.compared)
-          }
+          inUseWhereMade={inUseWhereMade}
           restores={props.compared?.restores === true}
+          movesFollowsToFrozen={movesFollowsToFrozen}
+          personal={props.skill.owner.kind === "user"}
         />
       ) : null}
     </>
@@ -531,8 +643,10 @@ function NewSkillReview(props: {
           <DecisionNotes
             change={props.change}
             otherCount={props.skill.waiting.length - 1}
-            inUseWhereMade={!props.skill.frozen}
+            inUseWhereMade={props.skill.mode === "self_evolving"}
             restores={false}
+            movesFollowsToFrozen={false}
+            personal={props.skill.owner.kind === "user"}
           />
         ) : null}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2">
@@ -582,6 +696,7 @@ function NewSkillReview(props: {
           skill={props.skill}
           change={props.change}
           shown={shown}
+          acceptReady
           frozen={frozen}
           onDecided={props.onDecided}
           onClose={props.onClose}
@@ -601,6 +716,9 @@ function DecisionNotes(props: {
   readonly inUseWhereMade: boolean;
   /** Accepting it brings back a skill that was removed. */
   readonly restores: boolean;
+  /** Accepting a text change on a Follows skill moves it to Frozen. */
+  readonly movesFollowsToFrozen: boolean;
+  readonly personal: boolean;
 }): ReactNode {
   return (
     <>
@@ -618,6 +736,11 @@ function DecisionNotes(props: {
       ) : null}
       {props.restores ? (
         <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
+      ) : null}
+      {props.movesFollowsToFrozen ? (
+        <p className="text-muted-foreground">
+          {acceptingFollowsNotice(props.personal)}
+        </p>
       ) : null}
     </>
   );
@@ -647,6 +770,8 @@ function ReviewerFooter(props: {
   readonly change: WaitingChange;
   /** The change is on screen: compared and drawn, or for a new skill, read. */
   readonly shown: boolean;
+  /** Extra readiness required before Accept (Decline remains available once shown). */
+  readonly acceptReady: boolean;
   /** The lock Accept leaves the skill with; null keeps the one it has. */
   readonly frozen: boolean | null;
   readonly onDecided: () => void;
@@ -655,6 +780,7 @@ function ReviewerFooter(props: {
   const settle = useSkillSettle(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const unavailable = !props.shown || writing;
+  const acceptUnavailable = unavailable || !props.acceptReady;
   const choose = (settlement: SkillSettlement): void => {
     settle.mutate(settlement, {
       onSuccess: (result) => {
@@ -664,10 +790,12 @@ function ReviewerFooter(props: {
     });
   };
   const pending = settle.isPending ? settle.variables.choice : null;
+  const threeWaySourceUpdate =
+    props.change.by.traycer && props.skill.inUse !== null;
   return (
     <DialogFooter className="flex-row justify-end">
       <TooltipWrapper
-        label={props.change.by.traycer ? "Keeps yours." : null}
+        label={threeWaySourceUpdate ? "Keeps yours." : null}
         side="top"
         sideOffset={undefined}
         align="center"
@@ -679,10 +807,10 @@ function ReviewerFooter(props: {
           onClick={() => choose({ choice: "decline" })}
         >
           {pending === "decline" ? <MutedAgentSpinner /> : null}
-          {props.change.by.traycer ? "Keep yours" : "Decline"}
+          {threeWaySourceUpdate ? "Keep yours" : "Decline"}
         </Button>
       </TooltipWrapper>
-      {props.change.by.traycer ? (
+      {threeWaySourceUpdate ? (
         <MergeWithAgent
           request={mergeRequest(props.skill, props.change)}
           disabled={unavailable}
@@ -690,16 +818,14 @@ function ReviewerFooter(props: {
         />
       ) : null}
       <TooltipWrapper
-        label={
-          props.change.by.traycer ? "Replaces yours with Traycer's." : null
-        }
+        label={threeWaySourceUpdate ? "Replaces yours with Traycer's." : null}
         side="top"
         sideOffset={undefined}
         align="center"
       >
         <Button
           type="button"
-          disabled={unavailable}
+          disabled={acceptUnavailable}
           onClick={() =>
             choose({
               choice: "accept",
@@ -709,7 +835,7 @@ function ReviewerFooter(props: {
           }
         >
           {pending === "accept" ? <MutedAgentSpinner /> : null}
-          {props.change.by.traycer ? "Take Traycer's" : "Accept"}
+          {threeWaySourceUpdate ? "Take Traycer's" : "Accept"}
         </Button>
       </TooltipWrapper>
     </DialogFooter>

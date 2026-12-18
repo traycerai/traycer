@@ -1,6 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { useRef, useState, type ReactNode } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
   afterEach,
@@ -11,29 +10,8 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import { Toaster } from "sonner";
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  RouterProvider,
-} from "@tanstack/react-router";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
-import type {
-  EnvironmentDescriptor,
-  EnvironmentListResponseV11,
-} from "@traycer/protocol/host/environment/contracts";
-import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
-import { NotificationsPopover } from "@/components/notifications/notifications-popover";
-import {
-  mountTeamPage,
-  poolSource,
-  type TeamPageHarness,
-} from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
-import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -41,13 +19,34 @@ import {
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
-import { BellReader } from "./bell-reader";
+import {
+  ENVIRONMENT_ROW,
+  ENVIRONMENT_TICK,
+  PERSONAL,
+  REQUEST_ROW,
+  REQUEST_TICK,
+  TRAYCERAI,
+  clock,
+  environmentNamed,
+  environmentOf,
+  knownEmptyFeed,
+  mountBell,
+  mountWaitingWorld,
+  readAgain,
+  recentActivitySection,
+  rowAround,
+  seenUpTo,
+  skillWithChange,
+  waitingRowIn,
+  waitingRows,
+  waitingWorld,
+  type WaitingWorld,
+} from "./skill-bell-surface";
 import {
   EVERYWHERE,
   PERSONAL_OWNER,
   PERSONAL_PICK,
   TEAM_OWNER,
-  TEAM_PICK,
   skillOn,
   withWaiting,
 } from "./skill-list-world";
@@ -63,19 +62,9 @@ import {
   byPerson,
   findNotice,
   minutesAgo,
-  signInAsPerson,
   unmountSkillsPage,
   waitingChange,
-  type ShellCall,
 } from "./skill-store-test-support";
-
-/**
- * The account's directory, which names the line. The host's own environment
- * list stays Acme: the line uses this label, and the page's pick is the same
- * environment by id.
- */
-const PERSONAL = environmentNamed(PERSONAL_ENVIRONMENT_ID, "Personal", true);
-const TRAYCERAI = environmentNamed(ENVIRONMENT_ID, "traycerai", false);
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
 
@@ -87,73 +76,15 @@ afterEach(() => {
   unmountSkillsPage();
   hasFocus?.mockRestore();
   hasFocus = null;
+  __resetHostNotificationsStoreForTests();
   useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   useSettingsOpenIntentStore.setState({ intent: null, lastId: 0 });
 });
-
-function environmentNamed(
-  environmentId: string,
-  label: string,
-  personal: boolean,
-): EnvironmentDescriptor {
-  return {
-    environmentId,
-    ownerKind: personal ? "user" : "organization",
-    ownerId: personal ? SIGNED_IN_USER : `team-${environmentId}`,
-    roomId: `room-${environmentId}`,
-    label,
-  };
-}
-
-/** The computers Settings lists. The bell does not read this; the page's frame does. */
-function hostEnvironments(): EnvironmentListResponseV11 {
-  return {
-    environments: [
-      {
-        environmentId: PERSONAL_ENVIRONMENT_ID,
-        ownerKind: "user",
-        ownerId: SIGNED_IN_USER,
-        roomId: "room-personal",
-        label: "Personal",
-        effectiveRole: "owner",
-        kind: "personal",
-        hostCount: 1,
-        providerHandle: null,
-      },
-      {
-        environmentId: ENVIRONMENT_ID,
-        ownerKind: "organization",
-        ownerId: "team-a",
-        roomId: "room-a",
-        label: "Acme",
-        effectiveRole: "admin",
-        kind: "team",
-        hostCount: 1,
-        providerHandle: "handle-a",
-      },
-    ],
-  };
-}
-
-function environmentOf(call: ShellCall): string {
-  const caller = call.body.caller;
-  if (typeof caller !== "object" || caller === null) return "";
-  if (!("environmentId" in caller)) return "";
-  return typeof caller.environmentId === "string" ? caller.environmentId : "";
-}
 
 function postedSeen(shell: SkillStoreShell, environmentId: string): boolean {
   return shell
     .callsTo("seen")
     .some((call) => environmentOf(call) === environmentId);
-}
-
-function clock(): {
-  readonly readAt: number;
-  readonly at: (minutes: number) => number;
-} {
-  const readAt = Date.now();
-  return { readAt, at: (minutes) => readAt - minutes * 60_000 };
 }
 
 /**
@@ -173,100 +104,6 @@ function showChanges(
     }
     return { readAt, seenUpTo: seen ? readAt : null, skills };
   };
-}
-
-/**
- * The bell, its panel and the Skills page, as one window has them. The app
- * unmounts the center when it closes; the toggle does the same here.
- */
-function BellSurface(): ReactNode {
-  const headingRef = useRef<HTMLHeadingElement>(null);
-  const shellRef = useRef<HTMLDivElement>(null);
-  const [centerOpen, setCenterOpen] = useState(true);
-  return (
-    <>
-      <BellReader />
-      <button
-        type="button"
-        data-testid="toggle-center"
-        onClick={() => setCenterOpen((open) => !open)}
-      />
-      {centerOpen ? (
-        <NotificationsPopover
-          variant="center"
-          onNavigate={() => undefined}
-          headingRef={headingRef}
-          shellRef={shellRef}
-          shellStyle={{}}
-          onFilterMenuOpenChange={() => undefined}
-        />
-      ) : null}
-      <div data-settings-panel-pane="" data-testid="settings-pane">
-        <SkillsSettingsPage />
-      </div>
-      <MobileNotificationsButton />
-      <Toaster />
-    </>
-  );
-}
-
-function mountBell(
-  shell: SkillStoreShell,
-  environments: readonly EnvironmentDescriptor[],
-): TeamPageHarness {
-  const harness = mountTeamPage(poolSource("admin"), {
-    "environment.list": () => hostEnvironments(),
-  });
-  harness.auth.listEnvironments = () =>
-    Promise.resolve({
-      kind: "ok",
-      list: { environments: [...environments] },
-    });
-  signInAsPerson(harness, shell);
-  useSkillsPickStore.setState({ pick: TEAM_PICK });
-  const rootRoute = createRootRoute({ component: BellSurface });
-  const indexRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/",
-    component: () => null,
-  });
-  const router = createRouter({
-    routeTree: rootRoute.addChildren([indexRoute]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
-  });
-  render(
-    <harness.Wrapper>
-      <RunnerHostProvider runnerHost={harness.runnerHost}>
-        <RouterProvider router={router} />
-      </RunnerHostProvider>
-    </harness.Wrapper>,
-  );
-  return harness;
-}
-
-/** The bell's Needs attention section, where its skill rows sit among the notifications. */
-function needsAttentionSection(): HTMLElement {
-  const section = screen.getByText("Needs attention").closest("section");
-  if (section === null) throw new Error("Needs attention has no section");
-  return section;
-}
-
-/** The bell's Recent activity section, where its changed-without-approval lines sit among the notifications. */
-function recentActivitySection(): HTMLElement {
-  const section = screen.getByText("Recent activity").closest("section");
-  if (section === null) throw new Error("Recent activity has no section");
-  return section;
-}
-
-/** Where the person's seen moment for `environmentId` was moved to, in the order it was posted. */
-function seenUpTo(
-  shell: SkillStoreShell,
-  environmentId: string,
-): readonly unknown[] {
-  return shell
-    .callsTo("seen")
-    .filter((call) => environmentOf(call) === environmentId)
-    .map((call) => call.body.upTo);
 }
 
 function activityList(): HTMLElement {
@@ -675,7 +512,7 @@ describe("while a changed-without-approval line's read is on its way", () => {
 });
 
 describe("the bell's Changed without approval line", () => {
-  it("names one skill, counts the line once, opens Activity, and then the line is gone", async () => {
+  it("names one skill, gives the bell its quiet dot and no number, opens Activity, and then the line is gone", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     showChanges(
@@ -694,6 +531,7 @@ describe("the bell's Changed without approval line", () => {
       ]),
     );
     shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
+    knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
     const user = userEvent.setup();
 
@@ -705,11 +543,19 @@ describe("the bell's Changed without approval line", () => {
         name: "Integration head updated migrations",
       }),
     ).toEqual([line]);
+    // An unread line is unread activity: the bell's quiet dot, in no number.
+    const bell = screen.getByRole("button", {
+      name: "Notifications, unread activity",
+    });
     expect(
-      screen.getByRole("button", {
-        name: "Notifications, 1 changed without approval, status unavailable",
-      }),
+      within(bell).getByTestId("mobile-notifications-quiet-dot"),
     ).toBeTruthy();
+    expect(
+      within(bell).queryByTestId("mobile-notifications-attention-badge"),
+    ).toBeNull();
+    expect(
+      within(bell).queryByTestId("mobile-notifications-needs-you-badge"),
+    ).toBeNull();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
 
     await user.click(line);
@@ -740,15 +586,11 @@ describe("the bell's Changed without approval line", () => {
         "You're all caught up",
       ),
     ).toBeTruthy();
-    // Still on the page, and named without the notice.
-    expect(
-      screen.getByRole("button", {
-        name: "Notifications, status unavailable",
-      }),
-    ).toBeTruthy();
+    // Still on the page, and named without the dot.
+    expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
   });
 
-  it("counts two skills as one line, and leaves out a change that does not count", async () => {
+  it("draws two skills as one line, and leaves out a change that does not count", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     showChanges(
@@ -791,6 +633,7 @@ describe("the bell's Changed without approval line", () => {
         ],
       ]),
     );
+    knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
 
     expect(
@@ -801,11 +644,9 @@ describe("the bell's Changed without approval line", () => {
     expect(
       screen.queryByRole("button", { name: /updated migrations/ }),
     ).toBeNull();
-    // Two skills are one line, so the bell says 1, not 2.
+    expect(screen.getAllByTestId("skill-change-line")).toHaveLength(1);
     expect(
-      screen.getByRole("button", {
-        name: "Notifications, 1 changed without approval, status unavailable",
-      }),
+      screen.getByRole("button", { name: "Notifications, unread activity" }),
     ).toBeTruthy();
   });
 
@@ -951,6 +792,7 @@ describe("the bell's Changed without approval line", () => {
         ],
       ]),
     );
+    knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI, restored, places]);
 
     expect(
@@ -974,14 +816,12 @@ describe("the bell's Changed without approval line", () => {
       }),
     ).toBeTruthy();
     expect(
-      screen.getByRole("button", {
-        name: "Notifications, 4 changed without approval, status unavailable",
-      }),
+      screen.getByRole("button", { name: "Notifications, unread activity" }),
     ).toBeTruthy();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
-  it("shows the waiting decision as a row among Needs attention's and no changed-without-approval line", async () => {
+  it("shows the waiting decision as an unread row among Recent activity's, with no Needs attention section and no changed-without-approval line", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.skillsIn.set(ENVIRONMENT_ID, [
@@ -1010,7 +850,8 @@ describe("the bell's Changed without approval line", () => {
 
     await screen.findByTestId("skill-review-item");
     // The waiting skill is also on the Skills page, so the name is read from the bell's section.
-    expect(within(needsAttentionSection()).getByText("pending")).toBeTruthy();
+    expect(within(recentActivitySection()).getByText("pending")).toBeTruthy();
+    expect(screen.queryByText("Needs attention")).toBeNull();
     expect(screen.queryByTestId("needs-you-group")).toBeNull();
     expect(screen.queryByTestId("skill-change-line")).toBeNull();
   });
@@ -1125,7 +966,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     __resetHostNotificationsStoreForTests();
   });
 
-  it("draws the team's two skills as one row named for its newest request, beside Personal's own row, among Needs attention's", async () => {
+  it("draws the team's two skills as one row named for its newest request, beside Personal's own row, among Recent activity's", async () => {
     mountWaitingInTeamAndPersonal();
 
     const group = await screen.findByTestId("skill-review-environment-item");
@@ -1135,11 +976,9 @@ describe("the bell's row for several skills waiting in one environment", () => {
     expect(
       within(group).getByText("traycerai · latest from Linter"),
     ).toBeTruthy();
-    // The newest change's age, not the older one's 30m.
-    expect(within(group).getByText("10m")).toBeTruthy();
-    // One Review for the row, not one for each skill.
-    expect(within(group).getByText("Review")).toBeTruthy();
-    const rows = within(needsAttentionSection()).getAllByTestId(
+    // The newest change's age, not the older one's 30m, beside the body.
+    expect(within(rowAround(group)).getByText("10m")).toBeTruthy();
+    const rows = within(recentActivitySection()).getAllByTestId(
       /^skill-review(-environment)?-item$/,
     );
     expect(rows.map((row) => row.dataset.testid)).toEqual([
@@ -1150,7 +989,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     expect(screen.queryByTestId("needs-you-group")).toBeNull();
   });
 
-  it("counts each skill row once in the red number, not each waiting change", async () => {
+  it("gives the bell its quiet dot and no number for the waiting rows", async () => {
     // A known summary: while the feed's state is unknown, skill rows leave it so.
     useHostNotificationsStore.getState().applySnapshot({
       attention: { entries: [], nextCursor: null },
@@ -1161,12 +1000,14 @@ describe("the bell's row for several skills waiting in one environment", () => {
     mountWaitingInTeamAndPersonal();
 
     const bell = await screen.findByRole("button", {
-      name: "Notifications, 2 notifications need attention",
+      name: "Notifications, unread activity",
     });
     expect(
-      within(bell).getByTestId("mobile-notifications-attention-badge")
-        .textContent,
-    ).toBe("2");
+      within(bell).getByTestId("mobile-notifications-quiet-dot"),
+    ).toBeTruthy();
+    expect(
+      within(bell).queryByTestId("mobile-notifications-attention-badge"),
+    ).toBeNull();
   });
 
   it("leaves the bell unknown while the feed's state is unknown, though skills wait", async () => {
@@ -1263,11 +1104,11 @@ describe("the bell's row for several skills waiting in one environment", () => {
     expect(rows).toHaveLength(2);
     expect(screen.queryByTestId("skill-review-environment-item")).toBeNull();
     expect(
-      within(needsAttentionSection()).getAllByTestId("skill-review-item"),
+      within(recentActivitySection()).getAllByTestId("skill-review-item"),
     ).toEqual(rows);
   });
 
-  it("keeps two team skills that only Personal has listed as two rows, and Review opens the change itself", async () => {
+  it("keeps two team skills that only Personal has listed as two rows, and pressing one opens the change itself", async () => {
     const shell = new SkillStoreShell();
     // Personal lists a team's skill that applies everywhere before the team's
     // own list holds it, but only the team's Needs approval list shows it.
@@ -1282,7 +1123,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     expect(rows).toHaveLength(2);
     expect(screen.queryByTestId("skill-review-environment-item")).toBeNull();
     expect(
-      within(needsAttentionSection()).getAllByTestId("skill-review-item"),
+      within(recentActivitySection()).getAllByTestId("skill-review-item"),
     ).toEqual(rows);
 
     await user.click(screen.getByText("gamma"));
@@ -1310,5 +1151,417 @@ describe("the bell's row for several skills waiting in one environment", () => {
     // alpha waits twice, once for each version.
     expect(within(teamList).getAllByText("alpha")).toHaveLength(2);
     expect(within(teamList).queryByText("journal")).toBeNull();
+  });
+});
+
+/** What the Skills entry in Settings counts as waiting. */
+function settingsWaitingCount(): string | null {
+  return (
+    screen.queryByTestId("settings-skills-waiting-count")?.textContent ?? null
+  );
+}
+
+describe("the bell's waiting rows, read by the person's seen moment", () => {
+  afterEach(() => {
+    __resetHostNotificationsStoreForTests();
+  });
+
+  it("draws a row unread when its request is after its environment's seen moment, and read when it is at or before it", async () => {
+    const world = waitingWorld();
+    // gamma, the team's newest request, is asked for at the moment itself, and
+    // journal a minute after Personal's.
+    world.openingSeen.set(ENVIRONMENT_ID, world.at(10));
+    world.openingSeen.set(PERSONAL_ENVIRONMENT_ID, world.at(21));
+    mountWaitingWorld(world);
+
+    // Both are listed in Recent activity, told apart by the tick beside the unread one.
+    const unread = await waitingRowIn("unread", REQUEST_ROW);
+    expect(within(unread).getByText("journal")).toBeTruthy();
+    const read = await waitingRowIn("read", ENVIRONMENT_ROW);
+    expect(
+      within(read).getByText("2 skills waiting for approval"),
+    ).toBeTruthy();
+    expect(waitingRows("unread", ENVIRONMENT_ROW)).toEqual([]);
+    expect(screen.queryByText("Needs attention")).toBeNull();
+    // The unread row gives the bell its dot, in no number.
+    expect(
+      screen.getByRole("button", { name: "Notifications, unread activity" }),
+    ).toBeTruthy();
+  });
+
+  it("reads a request's row with its tick up to its time, leaves it in Recent activity as read and takes the quiet dot away, and leaves the Settings count alone", async () => {
+    const world = waitingWorld();
+    // The team's row is read already, so journal's is the one giving the dot.
+    world.openingSeen.set(ENVIRONMENT_ID, world.at(10));
+    mountWaitingWorld(world);
+    const user = userEvent.setup();
+    const row = await waitingRowIn("unread", REQUEST_ROW);
+    expect(
+      screen.getByRole("button", { name: "Notifications, unread activity" }),
+    ).toBeTruthy();
+    // alpha, gamma and journal: every request, whatever the bell has read.
+    expect(settingsWaitingCount()).toBe("3 waiting");
+
+    await user.click(within(rowAround(row)).getByTestId(REQUEST_TICK));
+
+    const read = await waitingRowIn("read", REQUEST_ROW);
+    expect(within(read).getByText("journal")).toBeTruthy();
+    expect(seenUpTo(world.shell, PERSONAL_ENVIRONMENT_ID)).toEqual([
+      world.at(20),
+    ]);
+    expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([]);
+    expect(
+      await screen.findByRole("button", { name: "Notifications" }),
+    ).toBeTruthy();
+    expect(settingsWaitingCount()).toBe("3 waiting");
+  });
+
+  it("reads an environment's row with its tick up to its newest request, and Recent activity's row still says how many skills wait", async () => {
+    const world = waitingWorld();
+    mountWaitingWorld(world);
+    const user = userEvent.setup();
+    const row = await waitingRowIn("unread", ENVIRONMENT_ROW);
+
+    await user.click(within(rowAround(row)).getByTestId(ENVIRONMENT_TICK));
+
+    const moved = await waitingRowIn("read", ENVIRONMENT_ROW);
+    expect(
+      within(moved).getByText("2 skills waiting for approval"),
+    ).toBeTruthy();
+    // gamma's request, not alpha's older one.
+    expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]);
+  });
+
+  it("draws a row without a Review button: its one button is named by its title and described by its detail", async () => {
+    mountWaitingWorld(waitingWorld());
+
+    const team = await waitingRowIn("unread", ENVIRONMENT_ROW);
+    const personal = await waitingRowIn("unread", REQUEST_ROW);
+
+    // The Skills page beside the bell has buttons of its own, Review among them.
+    const bell = within(recentActivitySection());
+    expect(
+      bell.getByRole("button", {
+        name: "2 skills waiting for approval",
+        description: "traycerai · latest from Linter",
+      }),
+    ).toBe(team);
+    expect(bell.getByRole("button", { name: "journal" })).toBe(personal);
+    expect(bell.queryByText("Review")).toBeNull();
+  });
+
+  it("reads an unread environment row when it is pressed, and opens the team's Needs approval list", async () => {
+    const world = waitingWorld();
+    mountWaitingWorld(world);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    await user.click(await waitingRowIn("unread", ENVIRONMENT_ROW));
+
+    expect(
+      await screen.findByRole("region", { name: "Needs approval" }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]),
+    );
+  });
+
+  it("reads an unread request's row when it is pressed, and opens its review", async () => {
+    const world = waitingWorld();
+    mountWaitingWorld(world);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    await user.click(await waitingRowIn("unread", REQUEST_ROW));
+
+    expect(await screen.findByRole("dialog", { name: "journal" })).toBeTruthy();
+    await waitFor(() =>
+      expect(seenUpTo(world.shell, PERSONAL_ENVIRONMENT_ID)).toEqual([
+        world.at(20),
+      ]),
+    );
+  });
+
+  it("opens a read row's review and sends no write", async () => {
+    const world = waitingWorld();
+    world.openingSeen.set(PERSONAL_ENVIRONMENT_ID, world.at(20));
+    mountWaitingWorld(world);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    await user.click(await waitingRowIn("read", REQUEST_ROW));
+
+    expect(await screen.findByRole("dialog", { name: "journal" })).toBeTruthy();
+    expect(world.shell.callsTo("seen")).toEqual([]);
+  });
+
+  describe.each([
+    {
+      control: "Mark all read",
+      press: async (user: UserEvent): Promise<void> => {
+        await user.click(screen.getByTestId("notifications-mark-all-read"));
+      },
+      button: "notifications-mark-all-read",
+    },
+    {
+      control: "Clear, confirmed",
+      press: async (user: UserEvent): Promise<void> => {
+        await user.click(screen.getByTestId("notifications-clear-all"));
+        await user.click(await screen.findByTestId("confirm-action"));
+      },
+      button: "notifications-clear-all",
+    },
+  ])("$control", ({ press, button }) => {
+    it("moves each environment's seen moment once, up to the newest line change or unread request there, and the waiting rows stay listed as read", async () => {
+      const world = waitingWorld();
+      // The team's newest change is a line's, after its requests; Personal's
+      // is its request, after the line's change.
+      world.counted.set(ENVIRONMENT_ID, [
+        { skillId: "checks", at: world.at(2) },
+      ]);
+      world.counted.set(PERSONAL_ENVIRONMENT_ID, [
+        { skillId: "notes", at: world.at(25) },
+      ]);
+      mountWaitingWorld(world);
+      const user = userEvent.setup();
+      await screen.findAllByTestId("skill-change-line");
+      await waitingRowIn("unread", ENVIRONMENT_ROW);
+      await waitingRowIn("unread", REQUEST_ROW);
+
+      await press(user);
+
+      await waitFor(() => {
+        expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(2)]);
+        expect(seenUpTo(world.shell, PERSONAL_ENVIRONMENT_ID)).toEqual([
+          world.at(20),
+        ]);
+      });
+      const read = await waitingRowIn("read", ENVIRONMENT_ROW);
+      expect(
+        within(rowAround(read)).queryByTestId(ENVIRONMENT_TICK),
+      ).toBeNull();
+      await waitingRowIn("read", REQUEST_ROW);
+      await waitFor(() =>
+        expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+      );
+      expect(world.shell.callsTo("seen")).toHaveLength(2);
+    });
+
+    it("stays enabled when only unread waiting rows are left, and reads them", async () => {
+      const world = waitingWorld();
+      mountWaitingWorld(world);
+      const user = userEvent.setup();
+      await waitingRowIn("unread", ENVIRONMENT_ROW);
+      expect(screen.getByTestId(button).hasAttribute("disabled")).toBe(false);
+
+      await press(user);
+
+      await waitFor(() => {
+        expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]);
+        expect(seenUpTo(world.shell, PERSONAL_ENVIRONMENT_ID)).toEqual([
+          world.at(20),
+        ]);
+      });
+      await waitingRowIn("read", ENVIRONMENT_ROW);
+      await waitingRowIn("read", REQUEST_ROW);
+      expect(waitingRows("unread", REQUEST_ROW)).toEqual([]);
+      // Rows read into Recent leave nothing for the control to read.
+      await waitFor(() => {
+        const control = screen.getByTestId(button);
+        expect(control.hasAttribute("disabled")).toBe(true);
+        expect(control.getAttribute("aria-busy")).toBe("false");
+      });
+    });
+  });
+
+  it("makes a row unread again when a newer request arrives after it was read, with its tick back", async () => {
+    const world = waitingWorld();
+    world.openingSeen.set(ENVIRONMENT_ID, world.at(10));
+    const harness = mountWaitingWorld(world);
+    await waitingRowIn("read", ENVIRONMENT_ROW);
+
+    world.shell.skillsIn.set(ENVIRONMENT_ID, [
+      ...(world.shell.skillsIn.get(ENVIRONMENT_ID) ?? []),
+      skillWithChange(
+        skillOn(TEAM_OWNER, "delta", [WHOLE_ENVIRONMENT]),
+        waitingChange({ version: "delta-w", at: world.at(1) }),
+      ),
+    ]);
+    await readAgain(harness);
+
+    const unread = await waitingRowIn("unread", ENVIRONMENT_ROW);
+    expect(
+      within(unread).getByText("3 skills waiting for approval"),
+    ).toBeTruthy();
+    expect(
+      within(rowAround(unread)).getByTestId(ENVIRONMENT_TICK),
+    ).toBeTruthy();
+    expect(waitingRows("read", ENVIRONMENT_ROW)).toEqual([]);
+  });
+
+  it("takes a row from the bell once nothing waits, whether it was read or not", async () => {
+    const world = waitingWorld();
+    world.openingSeen.set(ENVIRONMENT_ID, world.at(10));
+    const harness = mountWaitingWorld(world);
+    await waitingRowIn("read", ENVIRONMENT_ROW);
+    await waitingRowIn("unread", REQUEST_ROW);
+
+    // The decisions are made elsewhere: the lists no longer hold a waiting change.
+    for (const environmentId of [ENVIRONMENT_ID, PERSONAL_ENVIRONMENT_ID]) {
+      world.shell.skillsIn.set(
+        environmentId,
+        (world.shell.skillsIn.get(environmentId) ?? []).map((skill) => ({
+          ...skill,
+          waiting: [],
+        })),
+      );
+    }
+    await readAgain(harness);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId(ENVIRONMENT_ROW)).toBeNull();
+      expect(screen.queryByTestId(REQUEST_ROW)).toBeNull();
+    });
+    // With the unread row gone, the dot goes too.
+    expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
+  });
+
+  it("disables a tick with dots while its read is on its way and keeps focus on the row, which stays in Recent activity as read, holding the focus, when it lands", async () => {
+    const world = waitingWorld();
+    const writes = holdSeenWrites(world.shell);
+    const landing = writes.holdNext(PERSONAL_ENVIRONMENT_ID);
+    mountWaitingWorld(world);
+    const user = userEvent.setup();
+    const body = await waitingRowIn("unread", REQUEST_ROW);
+    const tick = within(rowAround(body)).getByTestId(REQUEST_TICK);
+    tick.focus();
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(tick.hasAttribute("disabled")).toBe(true));
+    expect(within(tick).getByTestId(`${REQUEST_TICK}-spinner`)).toBeTruthy();
+    expect(tick.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(rowAround(body));
+
+    landing.land();
+
+    const read = await waitingRowIn("read", REQUEST_ROW);
+    // The row does not leave a section, so the focus stays where the tick handed it.
+    expect(document.activeElement).toBe(rowAround(read));
+  });
+
+  it("reads a waiting row asked for before a line's newest change with that line's tick, and leaves one asked for after it unread", async () => {
+    const world = waitingWorld();
+    // Personal's line counts a change after journal's request; the team's
+    // counts one before gamma's.
+    world.counted.set(PERSONAL_ENVIRONMENT_ID, [
+      { skillId: "notes", at: world.at(15) },
+    ]);
+    world.counted.set(ENVIRONMENT_ID, [
+      { skillId: "checks", at: world.at(12) },
+    ]);
+    mountWaitingWorld(world);
+    const user = userEvent.setup();
+    await waitingRowIn("unread", REQUEST_ROW);
+    await screen.findByRole("button", {
+      name: "Integration head updated checks",
+    });
+    await screen.findByRole("button", {
+      name: "Integration head updated notes",
+    });
+
+    await user.click(
+      within(lineOf("notes")).getByTestId("skill-change-line-mark-read"),
+    );
+
+    await waitingRowIn("read", REQUEST_ROW);
+    expect(seenUpTo(world.shell, PERSONAL_ENVIRONMENT_ID)).toEqual([
+      world.at(15),
+    ]);
+
+    await user.click(
+      within(lineOf("checks")).getByTestId("skill-change-line-mark-read"),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", {
+          name: "Integration head updated checks",
+        }),
+      ).toBeNull(),
+    );
+    expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(12)]);
+    const stillUnread = await waitingRowIn("unread", ENVIRONMENT_ROW);
+    expect(
+      within(rowAround(stillUnread)).getByTestId(ENVIRONMENT_TICK),
+    ).toBeTruthy();
+  });
+
+  describe("a read on its way in an environment with an older and a newer item", () => {
+    /**
+     * The team's line counts a change older than both its requests. Personal
+     * has nothing waiting, so only the team's newer row can leave Mark all read
+     * enabled.
+     */
+    function worldWithAnOlderLine(): WaitingWorld {
+      const world = waitingWorld();
+      world.counted.set(ENVIRONMENT_ID, [
+        { skillId: "checks", at: world.at(40) },
+      ]);
+      world.shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+        skillOn(PERSONAL_OWNER, "journal", [WHOLE_ENVIRONMENT]),
+      ]);
+      return world;
+    }
+
+    it("leaves a newer row's tick idle while the older line's read is held, and Mark all read still reads the newer row", async () => {
+      const world = worldWithAnOlderLine();
+      const writes = holdSeenWrites(world.shell);
+      const lineRead = writes.holdNext(ENVIRONMENT_ID);
+      mountWaitingWorld(world);
+      const user = userEvent.setup();
+      await screen.findByTestId("skill-change-line");
+      const row = await waitingRowIn("unread", ENVIRONMENT_ROW);
+      const rowTick = within(rowAround(row)).getByTestId(ENVIRONMENT_TICK);
+
+      await user.click(
+        within(lineOf("checks")).getByTestId("skill-change-line-mark-read"),
+      );
+
+      await waitFor(() => expect(writes.sent).toEqual([ENVIRONMENT_ID]));
+      expect(rowTick.hasAttribute("disabled")).toBe(false);
+      expect(rowTick.getAttribute("aria-busy")).toBe("false");
+      const markAll = screen.getByTestId("notifications-mark-all-read");
+      expect(markAll.hasAttribute("disabled")).toBe(false);
+
+      await user.click(markAll);
+
+      await waitFor(() =>
+        expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]),
+      );
+      lineRead.land();
+      await waitFor(() =>
+        expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([
+          world.at(10),
+          world.at(40),
+        ]),
+      );
+      await waitingRowIn("read", ENVIRONMENT_ROW);
+    });
+
+    it("shows the older line as on its way too while the newer row's read is held, as that read reaches it", async () => {
+      const world = worldWithAnOlderLine();
+      const writes = holdSeenWrites(world.shell);
+      const rowRead = writes.holdNext(ENVIRONMENT_ID);
+      mountWaitingWorld(world);
+      const user = userEvent.setup();
+      const line = await screen.findByTestId("skill-change-line");
+      const row = await waitingRowIn("unread", ENVIRONMENT_ROW);
+
+      await user.click(within(rowAround(row)).getByTestId(ENVIRONMENT_TICK));
+
+      expect(await within(line).findByTestId(LINE_DOTS)).toBeTruthy();
+      rowRead.land();
+      await waitFor(() =>
+        expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+      );
+    });
   });
 });

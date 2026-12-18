@@ -4,8 +4,10 @@ import {
   type Author,
   type ListedSkill,
   type SkillInUse,
+  type SkillMode,
   type SkillOwner,
   type SkillPlace,
+  type SkillSource,
   type WaitingChange,
 } from "./skill-store-answers";
 
@@ -21,10 +23,39 @@ export function sayChangedWhileLooking(): void {
 }
 
 /** The frozen lock's tooltip, on a row. */
-export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents' changes wait for approval.";
+const FROZEN_LOCK_TOOLTIP =
+  "Frozen. Nothing changes until an admin accepts it.";
 
-/** The ⋯ menu's item on a customized built-in, and what it says once done; the version it makes gives it as its reason. */
-export const RESET_TO_TRAYCERS = "Reset to Traycer's";
+export function frozenLockTooltip(personal: boolean): string {
+  return personal
+    ? "Frozen. Nothing changes until you accept it."
+    : FROZEN_LOCK_TOOLTIP;
+}
+
+/** Display name of a skill's update source: "Traycer" for built-ins, or the repo label. */
+export function sourceDisplayName(source: SkillSource): string {
+  return source.kind === "built_in" ? "Traycer" : source.label;
+}
+
+/** Short label for the `follows` mode option and toast. */
+export function followsModeLabel(source: SkillSource): string {
+  return `Follows ${sourceDisplayName(source)}`;
+}
+
+/** Short label for a skill's current mode. */
+export function skillModeLabel(
+  mode: SkillMode,
+  source: SkillSource | null,
+): string {
+  switch (mode) {
+    case "follows":
+      return source === null ? "Follows Traycer" : followsModeLabel(source);
+    case "self_evolving":
+      return "Self-evolving";
+    case "frozen":
+      return "Frozen";
+  }
+}
 
 /** Beside View, where the person is not the reviewer, on a strip line and in a review. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";

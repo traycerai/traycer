@@ -85,6 +85,23 @@ const feedMode = vi.hoisted((): { value: "local" | "cloud" } => ({
   value: "local",
 }));
 
+// The window runs on the local host, so in cloud mode it is the one asked.
+vi.mock(
+  "@/hooks/host/use-notifications-serving-host-entry",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/host/use-notifications-serving-host-entry")
+      >();
+    const directory =
+      await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
+    return {
+      ...actual,
+      useNotificationsServingHostId: () => directory.mockLocalHostEntry.hostId,
+    };
+  },
+);
+
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null ? null : (clientsByHostId.value.get(hostId) ?? null),
@@ -176,8 +193,8 @@ type LitChats = Readonly<Record<string, HostNotificationsIndicatorState>>;
 /** The chats each request's answer lights; every other chat of the request is answered dark. */
 const LIT_BY_CHUNK: ReadonlyArray<LitChats> = [
   {
-    [FIRST]: lit({ pendingFork: true }),
-    [NEIGHBOUR]: lit({ pendingFork: true }),
+    [FIRST]: lit({ pendingApproval: true }),
+    [NEIGHBOUR]: lit({ pendingApproval: true }),
   },
   { [MIDDLE]: lit({ pendingApproval: true }) },
   { [LAST]: lit({ pendingInterview: true }) },
@@ -453,10 +470,10 @@ describe("rows of a surface whose requests answer one by one", () => {
     const view = render(tree(initialIds));
     await expectReads(harness, 1);
     await answerChunk(harness, 0, {
-      [FIRST]: lit({ pendingFork: true }),
+      [FIRST]: lit({ pendingInterview: true }),
       [CHAT_IDS[CHUNK + 1]]: lit({ unreadDone: true }),
     });
-    await expectShown(cleared, "pendingFork");
+    await expectShown(cleared, "pendingInterview");
 
     view.rerender(tree(rekeyedIds));
     await expectReads(harness, 3);
@@ -482,7 +499,7 @@ describe("rows of a surface whose requests answer one by one", () => {
     await expectReads(harness, 3);
 
     await answerChunk(harness, 0, LIT_BY_CHUNK[0]);
-    await expectShown(rowOf(FIRST), "pendingFork");
+    await expectShown(rowOf(FIRST), "pendingApproval");
     expect(shownBy(rowOf(MIDDLE))).toBe("");
     expect(shownBy(rowOf(LAST))).toBe("");
 
@@ -492,7 +509,7 @@ describe("rows of a surface whose requests answer one by one", () => {
 
     await answerChunk(harness, 2, LIT_BY_CHUNK[2]);
     await expectShown(rowOf(LAST), "pendingInterview");
-    expect(shownBy(rowOf(FIRST))).toBe("pendingFork");
+    expect(shownBy(rowOf(FIRST))).toBe("pendingApproval");
   });
 
   it("re-renders only the rows an answer changed", async () => {
@@ -503,7 +520,7 @@ describe("rows of a surface whose requests answer one by one", () => {
 
     let mark = log.length;
     await answerChunk(harness, 0, LIT_BY_CHUNK[0]);
-    await expectShown(rowOf(FIRST), "pendingFork");
+    await expectShown(rowOf(FIRST), "pendingApproval");
     expect(log.length - mark).toBe(2);
     expect(new Set(log.slice(mark).map((rendered) => rendered.rowId))).toEqual(
       new Set([rowIdOf(rowOf(FIRST)), rowIdOf(rowOf(NEIGHBOUR))]),
@@ -589,7 +606,7 @@ describe("rows of a surface whose requests answer one by one", () => {
       await answerRead(readsFor(harness, chunk)[1], {
         [FIRST]: lit({ unreadFailure: true }),
         [MIDDLE]: lit({ unreadDone: true }),
-        [LAST]: lit({ pendingFork: true }),
+        [LAST]: lit({ unreadFailure: true }),
       });
     }
     await answerChunk(harness, 0, { [FIRST]: lit({ unreadDone: true }) });
@@ -599,7 +616,7 @@ describe("rows of a surface whose requests answer one by one", () => {
 
     expect(historyOf(log, rowOf(FIRST))).toEqual([
       "",
-      "pendingFork",
+      "pendingApproval",
       "unreadDone",
     ]);
     expect(historyOf(log, rowOf(MIDDLE))).toEqual(["", "pendingApproval", ""]);
@@ -613,7 +630,7 @@ describe("rows of a surface whose requests answer one by one", () => {
 
 describe("what the rows show for the answers of several requests", () => {
   const ANSWERS: ReadonlyArray<LitChats> = [
-    { [FIRST]: lit({ pendingFork: true, unreadFailure: true }) },
+    { [FIRST]: lit({ pendingApproval: true, unreadFailure: true }) },
     { [MIDDLE]: lit({ unreadDone: true }) },
     { [LAST]: lit({ pendingInterview: true }) },
   ];
@@ -639,7 +656,7 @@ describe("what the rows show for the answers of several requests", () => {
 
     for (const originHostId of [HOST_ID, null]) {
       expect(shownBy({ chatId: FIRST, originHostId })).toBe(
-        "unreadFailure,unreadTerminalFailure,pendingFork",
+        "unreadFailure,unreadTerminalFailure,pendingApproval",
       );
       expect(shownBy({ chatId: MIDDLE, originHostId })).toBe("unreadDone");
       expect(shownBy({ chatId: LAST, originHostId })).toBe("pendingInterview");
@@ -688,7 +705,7 @@ describe("what the rows show for the answers of several requests", () => {
 
     for (const originHostId of [HOST_ID, null]) {
       expect(shownBy({ chatId: FIRST, originHostId })).toBe(
-        "unreadFailure,unreadTerminalFailure,pendingFork",
+        "unreadFailure,unreadTerminalFailure,pendingApproval",
       );
       expect(shownBy({ chatId: MIDDLE, originHostId })).toBe(
         "pendingApproval,unreadDone",
@@ -707,14 +724,14 @@ describe("a row's first render", () => {
       <NotificationIndicatorsProvider
         indicators={{
           epics: {},
-          chats: { [FIRST]: lit({ pendingFork: true }) },
+          chats: { [FIRST]: lit({ pendingApproval: true }) },
         }}
       >
         {rowsOf([{ chatId: FIRST, originHostId: null }], log)}
       </NotificationIndicatorsProvider>,
     );
 
-    expect(log.map((rendered) => rendered.shown)).toEqual(["pendingFork"]);
+    expect(log.map((rendered) => rendered.shown)).toEqual(["pendingApproval"]);
   });
 
   it("is lit when the surface remounts over cached answers", async () => {
@@ -728,7 +745,7 @@ describe("a row's first render", () => {
     const log: RenderedRow[] = [];
     renderScope(harness, SPOT_ROWS, log);
 
-    expect(historyOf(log, rowOf(FIRST))).toEqual(["pendingFork"]);
+    expect(historyOf(log, rowOf(FIRST))).toEqual(["pendingApproval"]);
     expect(historyOf(log, rowOf(MIDDLE))).toEqual(["pendingApproval"]);
     expect(historyOf(log, rowOf(LAST))).toEqual(["pendingInterview"]);
   });

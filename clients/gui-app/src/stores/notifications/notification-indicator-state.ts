@@ -29,7 +29,6 @@ export interface NotificationIndicatorState {
   /** GUI-local subtype used to distinguish terminal failures on aggregate
    * task surfaces. When true, `unreadFailure` is also true. */
   readonly unreadTerminalFailure?: boolean;
-  readonly pendingFork: boolean;
   readonly pendingApproval: boolean;
   readonly pendingInterview: boolean;
   readonly unreadDone: boolean;
@@ -57,7 +56,6 @@ export const EMPTY_NOTIFICATION_INDICATOR_STATE: NotificationIndicatorState = {
   unreadFailure: false,
   unreadNonTerminalFailure: false,
   unreadTerminalFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,
@@ -145,7 +143,6 @@ export function notificationIndicatorStateOf(
     unreadTerminalFailure:
       unreadLocalTerminalFailure ||
       (hostState.unreadFailure && !hostFailureIsAggregateAttention),
-    pendingFork: hostState.pendingFork,
     pendingApproval: hostState.pendingApproval,
     pendingInterview: hostState.pendingInterview,
     unreadDone: hostState.unreadDone,
@@ -336,9 +333,6 @@ function selectHostIndicatorState(
  * per-host winners are then rolled into epic state. This lets a later success
  * replace an earlier failure's GLYPH without comparing clocks across hosts or
  * altering the historical failure row retained in the feed.
- * `pendingFork` is always false here: fork truth is host-local and is merged
- * from the host response after this feed-row derivation, never inferred from a
- * retained cloud row.
  *
  * Sparse on purpose: an entity with nothing lit is omitted, which
  * `selectNotificationIndicatorState`'s `?? EMPTY` lookup reads identically to
@@ -761,28 +755,6 @@ export function mergeLocalPartitionIntoCloudIndicators(
   return { ...result, byOriginHostId: result.byOriginHostId };
 }
 
-/**
- * Whether this client's cloud feed is live through a host other than the one
- * that answered. That host's lane then says nothing about this client's rows,
- * which are current, while its answer is a cached read no stream refreshes
- * and it learns a cloud read only at its next downward merge. Folding the
- * answer's read state would keep a notification unread after the feed marked
- * it read, so such an answer gives `pendingFork` alone
- * (`mergeHostPendingForkIntoCloudIndicators`).
- */
-export function cloudFeedLiveElsewhere(
-  cloudFresh: boolean,
-  servingHostId: string | null,
-  answeringHostId: string | null,
-): boolean {
-  return (
-    cloudFresh &&
-    servingHostId !== null &&
-    answeringHostId !== null &&
-    answeringHostId !== servingHostId
-  );
-}
-
 /** The ids an indicator answer was asked about. */
 export interface RequestedIndicatorIds {
   readonly epicIds: ReadonlyArray<string>;
@@ -911,63 +883,6 @@ function entityUnreadCount(
 }
 
 /**
- * Cloud mode has two deliberately separate authorities: feed rows own the
- * read/unread and approval/interview flags across hosts, while the connected
- * host's fork notice board owns `pendingFork`. Merge only that one host-local
- * bit so local SQLite read markers can never override the cloud feed view.
- *
- * The fold for a host answer taken while `cloudFeedLiveElsewhere` holds.
- */
-export function mergeHostPendingForkIntoCloudIndicators(
-  cloud: SurfaceNotificationIndicators,
-  host: NotificationIndicatorRecords,
-  originHostId: string | null,
-): SurfaceNotificationIndicators {
-  const pendingChats = Object.entries(host.chats).filter(
-    ([, state]) => state.pendingFork,
-  );
-  if (pendingChats.length === 0) return cloud;
-  const aggregate = mergePendingForkChats(cloud, pendingChats);
-  if (originHostId === null || cloud.byOriginHostId === undefined) {
-    return { ...aggregate, byOriginHostId: cloud.byOriginHostId };
-  }
-  const scoped =
-    cloud.byOriginHostId[originHostId] ?? EMPTY_INDICATOR_STATE_RESPONSE;
-  return {
-    ...aggregate,
-    byOriginHostId: {
-      ...cloud.byOriginHostId,
-      [originHostId]: mergePendingForkChats(scoped, pendingChats),
-    },
-  };
-}
-
-function mergePendingForkChats(
-  response: NotificationIndicatorRecords,
-  pendingChats: ReadonlyArray<
-    readonly [string, HostNotificationsIndicatorState]
-  >,
-): NotificationIndicatorRecords {
-  const chats = { ...response.chats };
-  addPendingForkChats(chats, pendingChats);
-  return { epics: response.epics, chats };
-}
-
-function addPendingForkChats(
-  chats: NotificationIndicatorRecords["chats"],
-  pendingChats: ReadonlyArray<
-    readonly [string, HostNotificationsIndicatorState]
-  >,
-): void {
-  for (const [chatId] of pendingChats) {
-    chats[chatId] = {
-      ...(chats[chatId] ?? EMPTY_HOST_INDICATOR_STATE),
-      pendingFork: true,
-    };
-  }
-}
-
-/**
  * Two indicator responses folded into one, flag by flag.
  *
  * Used to combine per-HOST reads of one surface: chat ids on a canvas tab strip
@@ -1054,24 +969,6 @@ export class NotificationIndicatorAccumulator {
         answer,
         hostCounts ? HOST_COUNTS : CLOUD_COUNTS,
         requested,
-      );
-    }
-  }
-
-  mergePendingForks(
-    hostId: string,
-    answer: NotificationIndicatorRecords,
-  ): void {
-    const pendingChats = Object.entries(answer.chats).filter(
-      ([, state]) => state.pendingFork,
-    );
-    if (pendingChats.length === 0) return;
-    addPendingForkChats(this.aggregate.chats, pendingChats);
-    const origins = this.byOriginHostId;
-    if (origins !== undefined) {
-      origins[hostId] = mergePendingForkChats(
-        origins[hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE,
-        pendingChats,
       );
     }
   }
