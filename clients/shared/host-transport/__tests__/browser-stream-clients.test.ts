@@ -794,12 +794,14 @@ describe("BrowserScreencastStreamClient", () => {
           end: { x: 90, y: 20, width: 2, height: 16 },
           editable: false,
         },
-      } as const;
+      } as const satisfies BrowserScreencastServerFrame;
       const clipboard = {
         kind: "clipboardText",
         hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 1,
         text: "copied",
-      } as const;
+      } as const satisfies BrowserScreencastServerFrame;
       const handle = {
         kind: "touchSelectionHandle",
         hasBinaryPayload: false,
