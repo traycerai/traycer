@@ -25,5 +25,6 @@ export const INERT_ROOT_STATE_PORT = {
 export const INERT_ARTIFACT_RECORDS = {
   pinnedArtifactRecordIn: (): null => null,
   holdArtifactRecord: (): (() => void) => () => undefined,
+  refreshArtifactRecord: (): void => undefined,
   subscribeArtifactRecords: (): (() => void) => () => undefined,
 };

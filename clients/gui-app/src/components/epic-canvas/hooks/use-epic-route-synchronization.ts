@@ -28,9 +28,11 @@ import {
   useEpicCanvasStore,
   type PlacedFocusTarget,
 } from "@/stores/epics/canvas/store";
+import { agentOpenTaskServed } from "@/components/chat/agent-artifact-record-hold";
 import {
   agentFocusRefusalNoticeId,
   canSpendAgentFocusAnswer,
+  latchedAgentFocusMatch,
   setAgentFocusRequestApplied,
   useRouteFocusRequest,
   type AgentFocusOpen,
@@ -984,9 +986,11 @@ export function useEpicRouteSynchronization(
     });
     // The person acted while this request was waiting, so it is theirs to lose
     // rather than ours to honour over whatever they moved to. Spend the key so
-    // a later arrival of the same record cannot revive it.
+    // a later arrival of the same record cannot revive it, and the public-id
+    // request with it, which releases its wait's hold.
     if (hasExplicitFocus && focusRequestRetired) {
       lastAutoOpenKey.current = key;
+      setAgentFocusRequestApplied(agentRequest, true);
       return;
     }
     // The index lane has not answered what the landing needs: the key stays
@@ -1050,7 +1054,13 @@ export function useEpicRouteSynchronization(
           },
           instanceId,
         ),
+      // Read at install and at placement: a match the request's wait latched
+      // since the answer was read stands over it, and a handle no longer
+      // serving the task proves nothing.
       readListed: (answer: AgentFocusOpen): ListedAgentMatch => {
+        const latched = latchedAgentFocusMatch(agentRequest);
+        if (latched !== null) return latched;
+        if (!agentOpenTaskServed(handle)) return "pending";
         const hostId = getEpicSessionHandleHostId(handle) ?? sessionHostId;
         return hostId === null
           ? "absent"

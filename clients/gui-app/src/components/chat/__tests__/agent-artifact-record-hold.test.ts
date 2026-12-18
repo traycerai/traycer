@@ -12,18 +12,25 @@ import {
   type Mock,
 } from "vitest";
 import { waitFor } from "@testing-library/react";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
   laneOf,
   openLaneListing,
   replaceInRegistry,
   untilIndexConfirmed,
+  untilPinAnswered,
   untilRecordIs,
   type LaneListing,
   type LaneListingInput,
 } from "@/components/chat/__tests__/agent-record-lane-listing";
 import {
+  agentArtifactRecordBudget,
   holdAgentArtifactRecord,
+  type AgentArtifactRecordBudget,
   type AgentArtifactRecordEnd,
   type AgentArtifactRecordHold,
 } from "@/components/chat/agent-artifact-record-hold";
@@ -58,19 +65,38 @@ interface ObservedHold {
   readonly onEnd: Mock<(end: AgentArtifactRecordEnd) => void>;
 }
 
-function holdOn(
+function holdWith(
   handle: OpenEpicStoreHandle,
   signal: AbortSignal,
+  budget: AgentArtifactRecordBudget,
+  endsOnLive: boolean,
 ): ObservedHold {
   const onEnd = vi.fn<(end: AgentArtifactRecordEnd) => void>();
   return {
     hold: holdAgentArtifactRecord(handle, CHAT_ID, {
       signal,
-      deadline: Date.now() + WAIT_MS,
+      budget,
+      endsOnLive,
       onEnd,
     }),
     onEnd,
   };
+}
+
+function holdOn(
+  handle: OpenEpicStoreHandle,
+  signal: AbortSignal,
+): ObservedHold {
+  return holdWith(handle, signal, agentArtifactRecordBudget(), true);
+}
+
+/** How many `pin` frames the lane's session was sent for the chat id. */
+function pinFramesFor(lane: FakeEpicIndexLane): number {
+  return lane.session.sentFrames.filter(
+    (frame) =>
+      frame.kind === "pin" &&
+      frame.pins.some((pin) => pin.artifactId === CHAT_ID),
+  ).length;
 }
 
 /** Whether `settled` has resolved by the time the fake clock has run `ms`. */
@@ -97,7 +123,7 @@ afterEach(() => {
 
 describe("holdAgentArtifactRecord", () => {
   it("settles on the pin's answer before the deadline and ends nothing", async () => {
-    const lane = laneOf([entryOf(CHAT_ID, { kind: "spec" })], "queued");
+    const lane = laneOf([], "queued");
     const { handle } = opened(laneInput(lane));
     const { hold, onEnd } = holdOn(handle, new AbortController().signal);
 
@@ -109,7 +135,7 @@ describe("holdAgentArtifactRecord", () => {
     expect(onEnd).not.toHaveBeenCalled();
     expect(
       handle.pinnedArtifactRecordIn(handle.store.getState(), CHAT_ID),
-    ).toEqual({ state: "live", kind: "spec" });
+    ).toEqual({ state: "unknown" });
     hold.release();
     expect(onEnd).not.toHaveBeenCalled();
   });
@@ -202,7 +228,7 @@ describe("holdAgentArtifactRecord", () => {
     hold.release();
   });
 
-  it("expires a hold taken before the previous holder's release flushes, on a negative answer made stale by a same-epoch drop and restore", async () => {
+  it("asks a negative answer made stale by a same-epoch drop and restore once more, and a hold taken before the previous holder's release flushes settles on the fresh answer", async () => {
     const lane = laneOf([], "sync");
     const view = opened(laneInput(lane));
     const index = view.session();
@@ -218,8 +244,127 @@ describe("holdAgentArtifactRecord", () => {
     const second = holdOn(view.handle, new AbortController().signal);
     await vi.advanceTimersByTimeAsync(WAIT_MS * 2);
 
-    expect(second.hold.ended()).toBe("expired");
-    expect(second.onEnd).toHaveBeenCalledExactlyOnceWith("expired");
+    expect(second.hold.ended()).toBeNull();
+    expect(second.onEnd).not.toHaveBeenCalled();
+    expect(
+      view.handle.pinnedArtifactRecordIn(view.handle.store.getState(), CHAT_ID)
+        ?.state,
+    ).toBe("unknown");
+    expect(pinFramesFor(lane), "the pin, and one re-pin").toBe(2);
+    second.hold.release();
+  });
+
+  it("ends collided, once, releasing the pin, when the lane answers a live artifact at the chat id", async () => {
+    const view = opened(
+      laneInput(laneOf([entryOf(CHAT_ID, { kind: "spec" })], "sync")),
+    );
+    const session = view.session();
+    if (session === null) throw new Error("no index session is open");
+    const { hold, onEnd } = holdOn(view.handle, new AbortController().signal);
+
+    await hold.settled;
+
+    expect(hold.ended()).toBe("collided");
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith("collided");
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(view.isPinned(session, CHAT_ID)).toBe(false);
+    });
+  });
+
+  it("settles on a live answer, ending nothing and holding the pin, where the hold does not end on live", async () => {
+    const view = opened(
+      laneInput(laneOf([entryOf(CHAT_ID, { kind: "spec" })], "sync")),
+    );
+    const session = view.session();
+    if (session === null) throw new Error("no index session is open");
+    const { hold, onEnd } = holdWith(
+      view.handle,
+      new AbortController().signal,
+      agentArtifactRecordBudget(),
+      false,
+    );
+
+    await hold.settled;
+    await vi.advanceTimersByTimeAsync(WAIT_MS * 2);
+
+    expect(hold.ended()).toBeNull();
+    expect(onEnd).not.toHaveBeenCalled();
+    expect(
+      view.handle.pinnedArtifactRecordIn(view.handle.store.getState(), CHAT_ID),
+    ).toEqual({ state: "live", kind: "spec" });
+    expect(view.isPinned(session, CHAT_ID)).toBe(true);
+    hold.release();
+  });
+
+  it("ends collided when an answered negative record turns live during the wait", async () => {
+    const lane = laneOf([], "sync");
+    const view = opened(laneInput(lane));
+    const { hold, onEnd } = holdOn(view.handle, new AbortController().signal);
+    await hold.settled;
+    expect(hold.ended()).toBeNull();
+
+    lane.upsert([entryOf(CHAT_ID, { kind: "spec" })]);
+    await untilRecordIs(view.handle, CHAT_ID, "live");
+
+    expect(hold.ended()).toBe("collided");
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith("collided");
+  });
+
+  it("carries whether the record was pending from one hold to the next on one budget: a successor that first sees an answer past the deadline ends expired", async () => {
+    const budget = agentArtifactRecordBudget();
+    const first = opened(laneInput(laneOf([], "queued")));
+    const earlier = holdWith(
+      first.handle,
+      new AbortController().signal,
+      budget,
+      true,
+    );
+    expect(budget.pending).toBe(true);
+    vi.setSystemTime(budget.deadline - 1);
+    const successor = replaceInRegistry(first, laneInput(laneOf([], "sync")));
+    listings.push(successor);
+    await earlier.hold.settled;
+    expect(earlier.hold.ended()).toBe("lost");
+    successor.handle.holdArtifactRecord(CHAT_ID);
+    await untilRecordIs(successor.handle, CHAT_ID, "unknown");
+
+    vi.setSystemTime(budget.deadline + 1);
+    const later = holdWith(
+      successor.handle,
+      new AbortController().signal,
+      budget,
+      true,
+    );
+
+    expect(later.hold.ended()).toBe("expired");
+    expect(later.onEnd).toHaveBeenCalledExactlyOnceWith("expired");
+  });
+
+  it("asks a negative answer that read pending for want of a confirmation once, not again for the same answer", async () => {
+    const lane = laneOf([], "sync");
+    lane.setIndexConfirmed(false);
+    lane.remove([markerOf(CHAT_ID)]);
+    const view = opened(laneInput(lane));
+    const index = view.session();
+    if (index === null) throw new Error("no index session is open");
+    const { hold } = holdOn(view.handle, new AbortController().signal);
+    await untilPinAnswered(index, CHAT_ID);
+    expect(
+      view.handle.pinnedArtifactRecordIn(view.handle.store.getState(), CHAT_ID)
+        ?.state,
+    ).toBe("pending");
+    expect(pinFramesFor(lane)).toBe(1);
+
+    lane.setIndexConfirmed(true);
+    await hold.settled;
+
+    expect(
+      view.handle.pinnedArtifactRecordIn(view.handle.store.getState(), CHAT_ID)
+        ?.state,
+    ).toBe("deleted");
+    expect(pinFramesFor(lane), "the pin, and one re-pin").toBe(2);
+    hold.release();
   });
 
   it("ends nothing when an answered record stays answered through the deadline", async () => {
@@ -307,7 +452,7 @@ describe("holdAgentArtifactRecord", () => {
   });
 
   it("releases the pin once: the lane's pin drops with the last holder, and a second release changes nothing", async () => {
-    const lane = laneOf([entryOf(CHAT_ID, { kind: "spec" })], "sync");
+    const lane = laneOf([], "sync");
     const view = opened(laneInput(lane));
     const session = view.session();
     if (session === null) throw new Error("no index session is open");

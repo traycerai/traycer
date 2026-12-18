@@ -69,8 +69,9 @@ import {
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
-  AGENT_ARTIFACT_RECORD_WAIT_MS,
+  agentArtifactRecordBudget,
   holdAgentArtifactRecord,
+  type AgentArtifactRecordBudget,
 } from "@/components/chat/agent-artifact-record-hold";
 import type { ResolveAgentReferenceResponse } from "@traycer/protocol/host/agent/reference";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
@@ -191,6 +192,14 @@ export function canSpendAgentFocusAnswer(viewerUserId: string): boolean {
  */
 const published = new Map<string, AgentFocusRequest>();
 const appliedRequests = new Set<string>();
+/**
+ * The match each request's wait for its task's index lane latched, for good:
+ * `pending` once its one budget ran out with the record unanswered,
+ * `collides` once the lane answered a live artifact at the chat id.
+ */
+const latchedMatches = new Map<string, "pending" | "collides">();
+/** The refusal notice each request last said, until it stands otherwise. */
+const saidRefusals = new Map<string, string>();
 const listeners = new Set<() => void>();
 
 function keyOf(key: AgentFocusRequestKey): string {
@@ -227,6 +236,23 @@ export function setAgentFocusRequestApplied(
   if (applied) appliedRequests.add(key);
   else appliedRequests.delete(key);
   for (const listener of listeners) listener();
+}
+
+function latchMatch(key: string, match: "pending" | "collides"): void {
+  if (latchedMatches.has(key)) return;
+  latchedMatches.set(key, match);
+  for (const listener of listeners) listener();
+}
+
+/**
+ * The match the request's wait latched, `null` while none is. Read at the
+ * moment of each check, so an open answer published before the latch places
+ * nothing from then on, whatever the route read before.
+ */
+export function latchedAgentFocusMatch(
+  request: AgentFocusRequestKey | null,
+): ListedAgentMatch | null {
+  return request === null ? null : (latchedMatches.get(keyOf(request)) ?? null);
 }
 
 export function agentFocusRefusalNoticeId(
@@ -807,15 +833,14 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
 /**
  * A focus request's wait for its task's index lane to say whether an
  * artifact holds the answered chat id. It holds the record until the route
- * has spent the request (`applied`), the request ends, or its budget runs
- * out: one budget per request (`key`), counted from its first hold and kept
- * across a handle replacement. Returns whether the record was pending at
- * the deadline or at any moment after it; from then on nothing is held
- * again. An answer that cannot open for this request holds nothing.
- *
- * A refusal on a known collision keeps the hold: a refusal is decided again
- * on the facts as they move, and a released pin would read `pending` and
- * turn the request back to asking.
+ * has spent the request (`applied`), the request ends, or the wait latches
+ * its match: `pending` when its budget runs out with the record pending, or
+ * `collides` when the lane answers a live artifact at the chat id. From a
+ * latch on nothing is held again and the match stays latched. One budget per
+ * request (`key`), counted from its first hold and carried, with whether the
+ * record was pending, across a handle replacement. A return to a request the
+ * route spent is a new ask, with a new budget. An answer that cannot open for
+ * this request holds nothing. Returns the latched match, `null` while none is.
  */
 function useAnsweredRecordWait(input: {
   readonly handle: OpenEpicStoreHandle;
@@ -824,37 +849,41 @@ function useAnsweredRecordWait(input: {
   readonly publicId: string;
   readonly agent: ReferencedAgent | null;
   readonly applied: boolean;
-}): boolean {
-  const { handle, key, agent } = input;
-  const [expiredKey, setExpiredKey] = useState<string | null>(null);
-  const expired = expiredKey === key;
+}): ListedAgentMatch | null {
+  const { handle, key, agent, applied } = input;
+  const latched = useSyncExternalStore(
+    subscribe,
+    () => latchedMatches.get(key) ?? null,
+  );
   const budget = useRef<{
     readonly key: string;
-    readonly deadline: number;
+    readonly budget: AgentArtifactRecordBudget;
   } | null>(null);
   const chatId =
-    !input.applied &&
-    !expired &&
+    !applied &&
+    latched === null &&
     agent !== null &&
     answersFocusRequest(agent, input.epicId, input.publicId)
       ? agent.identity.chatId
       : null;
   useEffect(() => {
+    if (applied) budget.current = null;
+  }, [applied]);
+  useEffect(() => {
     if (chatId === null) return undefined;
     if (budget.current?.key !== key) {
-      budget.current = {
-        key,
-        deadline: Date.now() + AGENT_ARTIFACT_RECORD_WAIT_MS,
-      };
+      budget.current = { key, budget: agentArtifactRecordBudget() };
     }
     const ended = new AbortController();
     // A replaced handle ends its hold `lost`: the next handle takes the rest
     // of the budget when this effect runs again for it.
     const hold = holdAgentArtifactRecord(handle, chatId, {
       signal: ended.signal,
-      deadline: budget.current.deadline,
+      budget: budget.current.budget,
+      endsOnLive: true,
       onEnd: (end) => {
-        if (end === "expired") setExpiredKey(key);
+        if (end === "expired") latchMatch(key, "pending");
+        else if (end === "collided") latchMatch(key, "collides");
       },
     });
     return () => {
@@ -862,7 +891,7 @@ function useAnsweredRecordWait(input: {
       hold.release();
     };
   }, [chatId, handle, key]);
-  return expired;
+  return latched;
 }
 
 /** Whether `agent` is an agent of task `epicId` under the public id the request names. */
@@ -932,24 +961,27 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const applied = useSyncExternalStore(subscribe, () =>
     appliedRequests.has(key),
   );
-  // From the moment this request's one wait ran out with the match
-  // `pending`, the match stays `pending` and the request is not checked,
-  // whatever answer arrives later.
-  const listedWaitExpired = useAnsweredRecordWait({
-    handle,
-    key,
-    epicId,
-    publicId,
-    agent,
-    applied,
-  });
+  // From the moment this request's wait latched its match, the match stays
+  // latched, whatever answer arrives later: `pending` is not checked, and
+  // `collides` refuses.
+  const listedWaitExpired =
+    useAnsweredRecordWait({
+      handle,
+      key,
+      epicId,
+      publicId,
+      agent,
+      applied,
+    }) === "pending";
   const listedIn = useCallback(
     (task: OpenEpicStoreHandle): ListedAgentMatch => {
       if (agent === null || sessionHostId === null) return "absent";
-      if (listedWaitExpired) return "pending";
-      return listedAgentMatchIn(task, agent, sessionHostId);
+      return (
+        latchedMatches.get(key) ??
+        listedAgentMatchIn(task, agent, sessionHostId)
+      );
     },
-    [agent, sessionHostId, listedWaitExpired],
+    [agent, sessionHostId, key],
   );
   // The match reads the store and the index lane's answers, which do not
   // reach the store.
@@ -1105,7 +1137,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed: currentListed,
-        listedWaitExpired,
+        listedWaitExpired: latchedMatches.get(key) === "pending",
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null
@@ -1133,6 +1165,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       isRefusal(verdict) || verdict.kind === "open" ? revalidate() : verdict;
     if (isRefusal(verdict) && !isRefusal(standing)) return;
     if (standing.kind === "fault") {
+      saidRefusals.delete(key);
       toastFromHostError(
         standing.error,
         isUnservedMethodCode(standing.error.code)
@@ -1141,19 +1174,25 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       );
       publish(key, REFUSED);
     } else if (standing.kind === "refused") {
-      toast.error(standing.notice, {
-        id: `agent-focus-refused:${key}`,
-        ...(standing.connectComputer === true
-          ? {
-              action: {
-                label: "Connect a computer",
-                onClick: openConnectComputer,
-              },
-            }
-          : {}),
-      });
+      // A refusal decided again unchanged is said once: a latch read in the
+      // commit that rendered an open answer decides it before the next render.
+      if (saidRefusals.get(key) !== standing.notice) {
+        saidRefusals.set(key, standing.notice);
+        toast.error(standing.notice, {
+          id: `agent-focus-refused:${key}`,
+          ...(standing.connectComputer === true
+            ? {
+                action: {
+                  label: "Connect a computer",
+                  onClick: openConnectComputer,
+                },
+              }
+            : {}),
+        });
+      }
       publish(key, standing.holdsLanding ? REFUSED_WITH_LANDING_HELD : REFUSED);
     } else {
+      saidRefusals.delete(key);
       publish(key, standing);
     }
   }, [verdict, key, applied, openConnectComputer]);
@@ -1161,6 +1200,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   useEffect(
     () => () => {
       appliedRequests.delete(key);
+      latchedMatches.delete(key);
+      saidRefusals.delete(key);
       publish(key, null);
     },
     [key],

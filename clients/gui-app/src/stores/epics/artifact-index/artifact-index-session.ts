@@ -198,6 +198,12 @@ export interface ArtifactIndexSession {
    */
   pinAnswerConfirmed(artifactId: string): boolean;
   /**
+   * Asks the lane, on the next flush, to answer `artifactId`'s pin again at
+   * the grade it holds on the wire then, as re-pinning a pinned id does.
+   * Nothing for an id not on the wire.
+   */
+  reanswerPin(artifactId: string): void;
+  /**
    * The first answer a holder at `grade` may act on, pinning `artifactId`
    * until it arrives: for an action on an artifact nothing on screen holds (a
    * click on a search hit, a chip, a reference). Ends only on that answer,
@@ -384,6 +390,8 @@ export function createArtifactIndexSession(
   let pinOrder = 0;
   /** The grade each id is held at on the wire. */
   const wirePins = new Map<string, EpicIndexPinGrade>();
+  /** Ids on the wire to be pinned again at their grade on the next flush. */
+  const reanswers = new Set<string>();
   const recentAnswers = new Map<string, ArtifactPinAnswer>();
   /** Each answer taken while the index was confirmed: the confirmation it came under. */
   const answeredUnder = new WeakMap<ArtifactPinAnswer, number>();
@@ -1287,10 +1295,21 @@ export function createArtifactIndexSession(
 
   // ─── Session ────────────────────────────────────────────────────────────
 
+  /** Pins again, at the grade each holds, the ids still on the wire. */
+  function flushReanswers(): void {
+    const pin = [...reanswers].flatMap((artifactId) => {
+      const grade = wirePins.get(artifactId);
+      return grade === undefined ? [] : [{ artifactId, grade }];
+    });
+    reanswers.clear();
+    if (pin.length > 0) adapter.pin(pin);
+  }
+
   function flush(): void {
     if (disposed) return;
     flushLevels();
     flushPins();
+    flushReanswers();
     // A window that moved or a holder that let go leaves rows to count.
     if (cachedRows === null) update(boundCache);
   }
@@ -1311,6 +1330,11 @@ export function createArtifactIndexSession(
         state.indexConfirmed &&
         answeredUnder.get(answer) === state.indexConfirmations
       );
+    },
+    reanswerPin(artifactId) {
+      if (!wirePins.has(artifactId)) return;
+      reanswers.add(artifactId);
+      scheduleFlush();
     },
     awaitPinAnswer,
 

@@ -1,8 +1,10 @@
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
+  indexPinOf,
   isHeldRangeCurrent,
   type ArtifactIndexState,
+  type ArtifactPinAnswer,
 } from "@/stores/epics/artifact-index/artifact-index-store";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
@@ -46,6 +48,8 @@ export function createArtifactRecordPort(
   /** The lane decision `read` last answered by, while watching. */
   let decision: boolean | null = null;
   let stopWatching: (() => void) | null = null;
+  /** Stale negative answers already asked again: each is asked once. */
+  const refreshedNegatives = new WeakSet<ArtifactPinAnswer>();
 
   const notify = (): void => {
     for (const listener of [...listeners]) listener();
@@ -140,6 +144,22 @@ export function createArtifactRecordPort(
       laneSession()?.store.getState().authorityEpoch ?? null,
     answerConfirmed: (artifactId) =>
       laneSession()?.pinAnswerConfirmed(artifactId) ?? false,
+    refreshNegative(artifactId) {
+      const session = laneSession();
+      if (session === null) return;
+      const state = session.store.getState();
+      const answer = indexPinOf(state, artifactId)?.answer ?? null;
+      if (
+        answer === null ||
+        answer.state === "live" ||
+        !state.indexConfirmed ||
+        refreshedNegatives.has(answer) ||
+        session.pinAnswerConfirmed(artifactId)
+      )
+        return;
+      refreshedNegatives.add(answer);
+      session.reanswerPin(artifactId);
+    },
     hold(artifactId) {
       holds.set(artifactId, (holds.get(artifactId) ?? 0) + 1);
       settleWatching();

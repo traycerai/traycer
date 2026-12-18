@@ -1820,6 +1820,13 @@ export interface OpenEpicStoreHandle {
    */
   readonly holdArtifactRecord: (artifactId: string) => () => void;
   /**
+   * Asks the lane once to answer the artifact's pin again when a negative
+   * answer reads `pending` in {@link pinnedArtifactRecordIn} only because it
+   * arrived under no confirmation holding now, and the index is confirmed
+   * now. Nothing otherwise.
+   */
+  readonly refreshArtifactRecord: (artifactId: string) => void;
+  /**
    * Calls `listener` whenever the lane's answers or its decision may change
    * {@link pinnedArtifactRecordIn}; the arm it reads is the store's.
    */
@@ -7720,6 +7727,9 @@ export function createOpenEpicStore(
     },
     holdArtifactRecord: (artifactId) =>
       options.artifactRecords?.hold(artifactId) ?? NO_RECORD_HOLD,
+    refreshArtifactRecord: (artifactId) => {
+      options.artifactRecords?.refreshNegative(artifactId);
+    },
     subscribeArtifactRecords: (listener) =>
       options.artifactRecords?.subscribe(listener) ?? NO_RECORD_HOLD,
     setExternalDisplayedWriterLoss: (artifactId, lost) => {

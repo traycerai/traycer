@@ -231,3 +231,21 @@ export function untilUnpinned(
     check();
   });
 }
+
+/** Resolves once the session holds an answer for the artifact's pin, whatever it says. */
+export function untilPinAnswered(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const check = (): void => {
+      const pin = indexPinOf(session.store.getState(), artifactId);
+      if ((pin?.answer ?? null) !== null) {
+        off();
+        resolve();
+      }
+    };
+    const off = session.store.subscribe(check);
+    check();
+  });
+}

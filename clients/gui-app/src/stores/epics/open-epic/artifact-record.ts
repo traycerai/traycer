@@ -60,6 +60,13 @@ export interface ArtifactRecordPort {
    * projection.
    */
   readonly answerConfirmed: (artifactId: string) => boolean;
+  /**
+   * Asks the lane once to answer the artifact's pin again when its answer is
+   * a `deleted` or `unknownId` that came under no confirmation holding now,
+   * and the index is confirmed now: an answer the lane will not send again on
+   * its own. Nothing otherwise.
+   */
+  readonly refreshNegative: (artifactId: string) => void;
   /** Keeps the artifact's record answered until the release. */
   readonly hold: (artifactId: string) => () => void;
   /** Calls `listener` whenever any of the reads above may answer differently. */

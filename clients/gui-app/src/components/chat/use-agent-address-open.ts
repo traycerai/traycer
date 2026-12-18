@@ -99,7 +99,7 @@ import {
   observeOpenedAgentTile,
 } from "./focus-loading-agent-tile";
 import {
-  AGENT_ARTIFACT_RECORD_WAIT_MS,
+  agentArtifactRecordBudget,
   agentOpenTaskServed,
   holdAgentArtifactRecord,
 } from "./agent-artifact-record-hold";
@@ -484,7 +484,7 @@ export function useAgentAddressOpen(args: {
           ...(joinConnection ? { joinConnection: true as const } : {}),
           checkDestination: (canvasState, tabId, placement) => {
             const serving = servingTask(address.epicId);
-            if (serving === null) return false;
+            if (click.signal.aborted || serving === null) return false;
             const listed = listedAgentMatchIn(
               serving.task,
               agent,
@@ -812,7 +812,8 @@ export function useAgentAddressOpen(args: {
           ? null
           : holdAgentArtifactRecord(ownTask, shown.identity.chatId, {
               signal: click.signal,
-              deadline: Date.now() + AGENT_ARTIFACT_RECORD_WAIT_MS,
+              budget: agentArtifactRecordBudget(),
+              endsOnLive: false,
               onEnd: () => {
                 if (!click.signal.aborted) raiseNotice(unavailableOpenNotice);
                 click.abort();

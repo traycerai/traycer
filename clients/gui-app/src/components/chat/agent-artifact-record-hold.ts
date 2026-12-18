@@ -10,10 +10,33 @@ export const AGENT_ARTIFACT_RECORD_WAIT_MS = 5_000;
 
 /**
  * How a hold ended before its click or request released it: the budget ran
- * out with the record pending (`expired`), or `handle` stopped serving the
- * task (`lost`).
+ * out with the record pending (`expired`), `handle` stopped serving the task
+ * (`lost`), or the lane answered a live artifact at the chat id (`collided`).
  */
-export type AgentArtifactRecordEnd = "expired" | "lost";
+export type AgentArtifactRecordEnd = "expired" | "lost" | "collided";
+
+/**
+ * One click's or focus request's wait, carried by every hold it takes, a
+ * replaced handle's successor included.
+ */
+export interface AgentArtifactRecordBudget {
+  /** When the wait runs out, in `Date.now()` time. */
+  readonly deadline: number;
+  /**
+   * Whether the record read `pending` at the last check of the latest hold:
+   * an answer a later hold first sees past the deadline may have come after
+   * it.
+   */
+  pending: boolean;
+}
+
+/** A fresh wait of {@link AGENT_ARTIFACT_RECORD_WAIT_MS}, counted from now. */
+export function agentArtifactRecordBudget(): AgentArtifactRecordBudget {
+  return {
+    deadline: Date.now() + AGENT_ARTIFACT_RECORD_WAIT_MS,
+    pending: false,
+  };
+}
 
 /**
  * One click's or focus request's hold on the record of an agent's chat id in
@@ -48,8 +71,13 @@ export function agentOpenTaskServed(handle: OpenEpicStoreHandle): boolean {
 export interface AgentArtifactRecordWait {
   /** Stops watching, with no end, once the click or request is cancelled. */
   readonly signal: AbortSignal;
-  /** When the click's or request's one budget runs out, in `Date.now()` time. */
-  readonly deadline: number;
+  readonly budget: AgentArtifactRecordBudget;
+  /**
+   * Whether a live answer ends the hold `collided`: a focus request's refusal
+   * on it is final. A click decides on it as on any answer, holding the pin
+   * through its decision.
+   */
+  readonly endsOnLive: boolean;
   /** Called once if the hold ends before its release. */
   readonly onEnd: (end: AgentArtifactRecordEnd) => void;
 }
@@ -59,17 +87,21 @@ export interface AgentArtifactRecordWait {
  * click's or request's one budget. The deadline holds through the placement
  * or refusal and is read from the clock at every check, not only when its
  * timer runs: a record pending at a check past it, or pending at the check
- * before and first answered past it, ends the hold `expired`. That comes
- * ahead of `handle` no longer serving the task, which ends it `lost`. Either
- * end releases the pin and calls `onEnd` once, possibly before this returns.
- * A handle that reads its projection answers at once.
+ * before (on this hold or the budget's previous one) and first answered past
+ * it, ends the hold `expired`. That comes ahead of `handle` no longer serving
+ * the task, which ends it `lost`, and ahead of a live answer, which ends it
+ * `collided` where `endsOnLive`. Any end releases the pin and calls `onEnd`
+ * once, possibly before this returns. A negative answer that reads `pending`
+ * only for want of a current confirmation is asked again once
+ * (`refreshArtifactRecord`). A handle that reads its projection answers at
+ * once.
  */
 export function holdAgentArtifactRecord(
   handle: OpenEpicStoreHandle,
   chatId: string,
   wait: AgentArtifactRecordWait,
 ): AgentArtifactRecordHold {
-  const { signal, deadline, onEnd } = wait;
+  const { signal, budget, endsOnLive, onEnd } = wait;
   const releasePin = handle.holdArtifactRecord(chatId);
   let resolveSettled: () => void = () => undefined;
   const settled = new Promise<void>((resolve) => {
@@ -79,9 +111,6 @@ export function holdAgentArtifactRecord(
   let timer: number | null = null;
   let watching = true;
   let timerRan = false;
-  // Whether the record read `pending` at the last check: an answer first seen
-  // past the deadline may have come after it.
-  let wasPending = false;
   let ended: AgentArtifactRecordEnd | null = null;
   let released = false;
   const stopWatching = (): void => {
@@ -105,23 +134,30 @@ export function holdAgentArtifactRecord(
   };
   const check = (): void => {
     if (!watching) return;
-    const pending =
-      handle.pinnedArtifactRecordIn(handle.store.getState(), chatId)?.state ===
-      "pending";
-    if ((timerRan || Date.now() >= deadline) && (pending || wasPending)) {
+    const record = handle.pinnedArtifactRecordIn(
+      handle.store.getState(),
+      chatId,
+    );
+    const pending = record?.state === "pending";
+    if (
+      (timerRan || Date.now() >= budget.deadline) &&
+      (pending || budget.pending)
+    ) {
       end("expired");
       return;
     }
-    wasPending = pending;
+    budget.pending = pending;
     if (!agentOpenTaskServed(handle)) end("lost");
-    else if (!pending) resolveSettled();
+    else if (endsOnLive && record?.state === "live") end("collided");
+    else if (pending) handle.refreshArtifactRecord(chatId);
+    else resolveSettled();
   };
   timer = window.setTimeout(
     () => {
       timerRan = true;
       check();
     },
-    Math.max(0, deadline - Date.now()),
+    Math.max(0, budget.deadline - Date.now()),
   );
   if (signal.aborted) stopWatching();
   else {
