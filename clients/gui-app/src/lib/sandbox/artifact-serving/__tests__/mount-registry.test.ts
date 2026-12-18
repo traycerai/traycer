@@ -224,11 +224,12 @@ describe("mountArtifact", () => {
 
     bridge.emit(requestFor(second.mountId, "a.txt", "req-second"));
     await vi.waitFor(() => expect(bridge.responses).toHaveLength(1));
-    expect(bridge.responses[0]).toMatchObject({
-      requestId: "req-second",
-      kind: "bytes",
-    });
-    expect(decodedText(bridge.responses[0])).toBe("ZZZZZ");
+    const reply = bridge.responses[0];
+    expect(reply).toMatchObject({ requestId: "req-second", kind: "bytes" });
+    // The server's span identity reaches the shell with its bytes.
+    if (reply.kind !== "bytes") throw new Error("expected a bytes reply");
+    expect(reply.representationId).toMatch(/^[a-f0-9]{64}$/u);
+    expect(decodedText(reply)).toBe("ZZZZZ");
   });
 
   it("answers a request for an unknown or already-disposed mount as unavailable, while another mount keeps the dispatcher alive", async () => {

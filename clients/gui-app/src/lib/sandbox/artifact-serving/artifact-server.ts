@@ -3,7 +3,10 @@ import {
   EPIC_READ_ARTIFACT_OBJECT_TEXT_MAX_BYTES,
   type EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
-import { ARTIFACT_OBJECT_SPAN_BYTES } from "@traycer-clients/shared/platform/sandbox-artifacts";
+import {
+  ARTIFACT_OBJECT_SPAN_BYTES,
+  sandboxArtifactRepresentationId,
+} from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { isArtifactPath } from "./artifact-address";
 import {
@@ -61,6 +64,7 @@ export type ArtifactServeResult =
       readonly offset: number;
       readonly totalBytes: number;
       readonly mediaType: string;
+      readonly representationId: string;
     }
   | {
       readonly kind: "unavailable";
@@ -270,6 +274,11 @@ export class ArtifactServer {
         offset,
         totalBytes: document.bytes.length,
         mediaType: "text/html; charset=utf-8",
+        representationId: sandboxArtifactRepresentationId([
+          "document",
+          this.options.document.nonce,
+          document.sha256,
+        ]),
       };
     }
     // The native v1 response has no 416 variant; a range past EOF maps to 404.
@@ -283,6 +292,7 @@ export class ArtifactServer {
       offset,
       totalBytes: entry.byteLength,
       mediaType: entry.mediaType,
+      representationId: sandboxArtifactRepresentationId(["raw", entry.sha256]),
     };
   }
 
@@ -294,7 +304,7 @@ export class ArtifactServer {
         artifactRootPath: `/${this.treePrefix}`,
       }),
     );
-    return this.standInPage(this.missingPageBytes, offset, length);
+    return this.standInPage(this.missingPageBytes, offset, length, "missing");
   }
 
   private unreachablePage(offset: number, length: number): ArtifactServeResult {
@@ -306,13 +316,19 @@ export class ArtifactServer {
         artifactRootPath: `/${this.treePrefix}`,
       }),
     );
-    return this.standInPage(this.unreachablePageBytes, offset, length);
+    return this.standInPage(
+      this.unreachablePageBytes,
+      offset,
+      length,
+      "unreachable",
+    );
   }
 
   private standInPage(
     bytes: Uint8Array,
     offset: number,
     length: number,
+    status: "missing" | "unreachable",
   ): ArtifactServeResult {
     // The native v1 response has no 416 variant; a range past EOF maps to 404.
     if (offset > bytes.length) return unavailable("invalid-range", 404);
@@ -322,6 +338,11 @@ export class ArtifactServer {
       offset,
       totalBytes: bytes.length,
       mediaType: "text/html; charset=utf-8",
+      representationId: sandboxArtifactRepresentationId([
+        "stand-in",
+        this.options.document.nonce,
+        status,
+      ]),
     };
   }
 
