@@ -55,15 +55,19 @@ function specEntry(
   return { ...entry, artifact: { ...entry.artifact, createdManually } };
 }
 
-/** The projection's row of `t`: a hand-created spec made at `createdAt`. */
-function seedProjection(seam: LaneSeam, createdAt: number): void {
+/** The projection's row of `t`: a hand-created spec titled `title`, made at `createdAt`. */
+function seedProjection(
+  seam: LaneSeam,
+  createdAt: number,
+  title: string,
+): void {
   seam.handle.store.setState({
     artifacts: {
       byId: {
         t: {
           id: "t",
           kind: "spec",
-          title: DEFAULT_TITLE,
+          title,
           folderName: "t",
           parentId: null,
           artifactRoomId: null,
@@ -82,6 +86,16 @@ function seedProjection(seam: LaneSeam, createdAt: number): void {
 interface Readiness {
   ready: boolean;
   readonly listeners: (() => void)[];
+}
+
+/** A readiness subscription that is the same function on every render, as the app's is. */
+function subscribeTo(
+  readiness: Readiness,
+): (listener: () => void) => () => void {
+  return (listener) => {
+    readiness.listeners.push(listener);
+    return () => undefined;
+  };
 }
 
 /** What the follow hook is mounted with, which a case changes between runs. */
@@ -112,6 +126,25 @@ function contexts(
   );
 }
 
+/**
+ * The session ends its writes and the run restarts on `session`, as the app's
+ * change of record mode does: a run owing a rename carries it, and the next
+ * takes it when it reads the task the same way.
+ */
+function handOff(
+  seam: LaneSeam,
+  mount: FollowMount,
+  session: ArtifactIndexSession | null,
+): void {
+  seam.handle.store.setState({ writeSessionEnded: true });
+  act(() => mount.setEditable(false));
+  seam.handle.store.setState({ writeSessionEnded: false });
+  act(() => {
+    mount.session.current = session;
+    mount.setEditable(true);
+  });
+}
+
 /** The follow hook over `seam`, with the row pin of `t` not yet held. */
 function mountFollow(seam: LaneSeam, readiness: Readiness): FollowMount {
   const editor = new Editor({ extensions: [StarterKit], content: "" });
@@ -119,6 +152,7 @@ function mountFollow(seam: LaneSeam, readiness: Readiness): FollowMount {
   const session: { current: ArtifactIndexSession | null } = {
     current: seam.records.session,
   };
+  const subscribeReadiness = subscribeTo(readiness);
   const view = renderHook(
     ({ editable }: { readonly editable: boolean }) =>
       useArtifactDocTitleFollow({
@@ -135,10 +169,7 @@ function mountFollow(seam: LaneSeam, readiness: Readiness): FollowMount {
         editable,
         serverReady: true,
         isServerReady: () => readiness.ready,
-        subscribeReadiness: (listener) => {
-          readiness.listeners.push(listener);
-          return () => undefined;
-        },
+        subscribeReadiness,
       }),
     {
       initialProps: { editable: true },
@@ -489,67 +520,15 @@ describe("the title follow of a hand-created artifact read through the index lan
       },
     );
 
-    it("carries a heading owed on the projection to the index lane bound to the artifact it was read against: the original sends it, a replacement does not", async () => {
-      for (const createdAt of [1, 2]) {
-        const seam = await openLaneSeam([
-          specEntry(DEFAULT_TITLE, true, "spec"),
-        ]);
-        seams.push(seam);
-        const readiness: Readiness = { ready: false, listeners: [] };
-        const mount = mountFollow(seam, readiness);
-        seam.handle.store.setState({
-          artifacts: {
-            byId: {
-              t: {
-                id: "t",
-                kind: "spec",
-                title: DEFAULT_TITLE,
-                folderName: "t",
-                parentId: null,
-                artifactRoomId: null,
-                createdAt: 1,
-                updatedAt: 1,
-                status: null,
-                createdManually: true,
-              },
-            },
-            allIds: ["t"],
-          },
-        });
-        act(() => {
-          mount.session.current = null;
-          mount.redraw();
-        });
-        await typeHeading(mount.editor, "Hello");
-
-        // The session ends its writes, and the run that owes "Hello" carries it.
-        seam.handle.store.setState({ writeSessionEnded: true });
-        act(() => mount.setEditable(false));
-        seam.handle.store.setState({ writeSessionEnded: false });
-        act(() => {
-          mount.session.current = seam.records.session;
-          mount.setEditable(true);
-        });
-        if (createdAt === 2) deliver(seam, replacement());
-        act(() => {
-          seam.records.pin("t");
-        });
-        act(() => {
-          readiness.ready = true;
-          for (const listener of readiness.listeners) listener();
-        });
-
-        if (createdAt === 2) {
-          await nothingSent(seam);
-        } else {
-          await sentCount(seam, 1);
-          expect(seam.requests[0].intent).toMatchObject(renameOf("Hello"));
-        }
-      }
-    });
+    function readyHost(readiness: Readiness): void {
+      act(() => {
+        readiness.ready = true;
+        for (const listener of readiness.listeners) listener();
+      });
+    }
 
     it.each([[1], [2]])(
-      "keeps the artifact an owed projected heading was read against across a paragraph edit, once the projected row is created at %d and the lane's pin answers it",
+      "drops a heading owed on the projection when the task is read through the lane, whichever artifact the pin answers (created at %d), and follows the next edit",
       async (createdAt) => {
         const seam = await openLaneSeam([
           specEntry(DEFAULT_TITLE, true, "spec"),
@@ -557,40 +536,124 @@ describe("the title follow of a hand-created artifact read through the index lan
         seams.push(seam);
         const readiness: Readiness = { ready: false, listeners: [] };
         const mount = mountFollow(seam, readiness);
-        seedProjection(seam, 1);
+        seedProjection(seam, 1, DEFAULT_TITLE);
         act(() => {
           mount.session.current = null;
           mount.redraw();
         });
         await typeHeading(mount.editor, "Hello");
-        // The row becomes another one while only a paragraph is edited.
-        seedProjection(seam, createdAt);
-        await typeContent(mount.editor, "<h1>Hello</h1><p>below</p>");
 
-        seam.handle.store.setState({ writeSessionEnded: true });
-        act(() => mount.setEditable(false));
-        seam.handle.store.setState({ writeSessionEnded: false });
-        act(() => {
-          mount.session.current = seam.records.session;
-          mount.setEditable(true);
-        });
+        handOff(seam, mount, seam.records.session);
         if (createdAt === 2) deliver(seam, replacement());
         act(() => {
           seam.records.pin("t");
         });
-        act(() => {
-          readiness.ready = true;
-          for (const listener of readiness.listeners) listener();
-        });
+        readyHost(readiness);
+        await nothingSent(seam);
 
-        if (createdAt === 2) {
-          await nothingSent(seam);
-        } else {
+        if (createdAt === 1) {
+          await typeHeading(mount.editor, "Hello world");
           await sentCount(seam, 1);
-          expect(seam.requests[0].intent).toMatchObject(renameOf("Hello"));
+          expect(seam.requests[0].intent).toMatchObject(
+            renameOf("Hello world"),
+          );
         }
       },
     );
+
+    it("sends nothing of a heading pending on the projection when a replacement row is read through the lane", async () => {
+      const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+      seams.push(seam);
+      const readiness: Readiness = { ready: true, listeners: [] };
+      const mount = mountFollow(seam, readiness);
+      seedProjection(seam, 1, DEFAULT_TITLE);
+      act(() => {
+        mount.session.current = null;
+        mount.redraw();
+      });
+      vi.useFakeTimers();
+      act(() => {
+        mount.editor.commands.setContent("<h1>Hello</h1>", {
+          emitUpdate: true,
+        });
+      });
+      // The row becomes another one before the debounce, and the heading is cleared.
+      seedProjection(seam, 2, DEFAULT_TITLE);
+      act(() => {
+        mount.editor.commands.setContent("<p>below</p>", { emitUpdate: true });
+      });
+      handOff(seam, mount, seam.records.session);
+      vi.useRealTimers();
+      deliver(seam, replacement());
+      act(() => {
+        seam.records.pin("t");
+      });
+      readyHost(readiness);
+
+      await nothingSent(seam);
+    });
+
+    it("sends the heading deferred on the lane to the next run on the lane: the same record mode keeps it", async () => {
+      const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+      seams.push(seam);
+      seam.records.pin("t");
+      const readiness: Readiness = { ready: false, listeners: [] };
+      const mount = mountFollow(seam, readiness);
+      await typeHeading(mount.editor, "Hello");
+
+      handOff(seam, mount, seam.records.session);
+      readyHost(readiness);
+
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Hello"));
+    });
+
+    it("sends nothing of a heading pending on the lane once the task is read through the projection, and follows the next edit there", async () => {
+      const { seam, editor, mount } = await openFollow(
+        specEntry(DEFAULT_TITLE, true, "spec"),
+      );
+      vi.useFakeTimers();
+      act(() => {
+        editor.commands.setContent("<h1>Hello</h1>", { emitUpdate: true });
+      });
+      seedProjection(seam, 1, DEFAULT_TITLE);
+      act(() => {
+        mount.session.current = null;
+        mount.redraw();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(801);
+      });
+      vi.useRealTimers();
+      await nothingSent(seam);
+
+      await typeHeading(editor, "Hello world");
+
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Hello world"));
+    });
+
+    it("follows no heading on a row with an explicit title when the task changes record mode", async () => {
+      const seam = await openLaneSeam([specEntry("Foo", true, "spec")]);
+      seams.push(seam);
+      const readiness: Readiness = { ready: false, listeners: [] };
+      const mount = mountFollow(seam, readiness);
+      seedProjection(seam, 1, "Foo");
+      act(() => {
+        mount.session.current = null;
+        mount.redraw();
+      });
+      await typeHeading(mount.editor, "Hello");
+
+      handOff(seam, mount, seam.records.session);
+      act(() => {
+        seam.records.pin("t");
+      });
+      readyHost(readiness);
+      await typeHeading(mount.editor, "Hello world");
+
+      await nothingSent(seam);
+    });
 
     it("leaves a body-only edit alone while the heading stays what was typed before any answer, and follows the first heading that changes", async () => {
       const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
@@ -632,20 +695,24 @@ describe("the title follow of a hand-created artifact read through the index lan
       return { doc, fragment, awareness: new Awareness(doc) };
     }
 
-    /** The collab editor over body `Alpha`, with the follow mounted on it and the pin bound to the original. */
-    async function openCollabFollow(): Promise<{
-      readonly seam: LaneSeam;
+    interface CollabFollow {
       readonly editor: Editor;
       readonly handoff: EditorHandoff;
-      readonly docs: Y.Doc[];
-    }> {
-      const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
-      seams.push(seam);
-      seam.records.pin("t");
-      const first = body("Alpha");
+      readonly unmount: () => void;
+      readonly doc: Y.Doc;
+    }
+
+    /** The collab editor over a body headed `text`, with the follow mounted on it over `seam`. */
+    async function mountCollab(
+      seam: LaneSeam,
+      readiness: Readiness,
+      text: string,
+    ): Promise<CollabFollow> {
+      const first = body(text);
       const registration: { current: EditorHandoff | null } = {
         current: null,
       };
+      const subscribeReadiness = subscribeTo(readiness);
       const hook = renderHook(
         () => {
           const editor = useCollabTileEditor({
@@ -676,8 +743,8 @@ describe("the title follow of a hand-created artifact read through the index lan
             viewTabId: "tab-1",
             editable: true,
             serverReady: true,
-            isServerReady: () => true,
-            subscribeReadiness: () => () => undefined,
+            isServerReady: () => readiness.ready,
+            subscribeReadiness,
           });
           return editor;
         },
@@ -692,10 +759,33 @@ describe("the title follow of a hand-created artifact read through the index lan
         throw new Error("Missing handoff");
       editors.push(editor);
       return {
-        seam,
         editor,
         handoff: registration.current,
-        docs: [first.doc],
+        unmount: hook.unmount,
+        doc: first.doc,
+      };
+    }
+
+    /** The collab editor over body `Alpha`, with the pin bound to the original. */
+    async function openCollabFollow(): Promise<{
+      readonly seam: LaneSeam;
+      readonly editor: Editor;
+      readonly handoff: EditorHandoff;
+      readonly docs: Y.Doc[];
+    }> {
+      const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+      seams.push(seam);
+      seam.records.pin("t");
+      const collab = await mountCollab(
+        seam,
+        { ready: true, listeners: [] },
+        "Alpha",
+      );
+      return {
+        seam,
+        editor: collab.editor,
+        handoff: collab.handoff,
+        docs: [collab.doc],
       };
     }
 
@@ -737,19 +827,37 @@ describe("the title follow of a hand-created artifact read through the index lan
       };
     }
 
-    it("follows a heading typed in the replacement's body, installed in place under the same id", async () => {
-      const { seam, editor, handoff, docs } = await openCollabFollow();
+    it("follows nothing typed in the replacement's body installed in place, and follows its next heading edit once the tile is reopened", async () => {
+      const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+      seams.push(seam);
+      seam.records.pin("t");
+      const first = await mountCollab(
+        seam,
+        { ready: true, listeners: [] },
+        "Alpha",
+      );
       act(() => {
         seam.records.lane.upsert([replacementPin()]);
         seam.records.settle();
       });
-      docs.push(installBody(handoff, "Bravo"));
+      const installed = installBody(first.handoff, "Bravo");
 
-      await typeAtHeadingEnd(editor, " two");
+      await typeAtHeadingEnd(first.editor, " two");
+
+      await nothingSent(seam);
+
+      // Reopened: a fresh follow binds to the pin's answer, the replacement.
+      first.unmount();
+      const reopened = await mountCollab(
+        seam,
+        { ready: true, listeners: [] },
+        "Bravo",
+      );
+      await typeAtHeadingEnd(reopened.editor, " two");
 
       await sentCount(seam, 1);
       expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo two"));
-      for (const doc of docs) doc.destroy();
+      for (const doc of [first.doc, installed, reopened.doc]) doc.destroy();
     });
 
     it("follows nothing typed in the original's body once the pin names a replacement and no body was installed", async () => {
@@ -765,7 +873,7 @@ describe("the title follow of a hand-created artifact read through the index lan
       for (const doc of docs) doc.destroy();
     });
 
-    it("follows the first heading typed in a body delivered before the replacement's pin", async () => {
+    it("follows nothing typed in a body installed for the same artifact once the replacement's pin arrives", async () => {
       const { seam, editor, handoff, docs } = await openCollabFollow();
       vi.useFakeTimers();
       // The body is installed while the pin still names the original.
@@ -787,9 +895,39 @@ describe("the title follow of a hand-created artifact read through the index lan
       });
       vi.useRealTimers();
 
-      await sentCount(seam, 1);
-      expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo two"));
+      await nothingSent(seam);
       for (const doc of docs) doc.destroy();
+    });
+
+    it("sends nothing for a replacement with an explicit title, whose body is installed while the host is not ready", async () => {
+      const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+      seams.push(seam);
+      seam.records.pin("t");
+      const readiness: Readiness = { ready: false, listeners: [] };
+      const collab = await mountCollab(seam, readiness, "Alpha");
+      const explicit = entryOf("t", {
+        kind: "spec",
+        title: "Alpha",
+        createdAt: 2,
+      });
+      act(() => {
+        seam.records.lane.upsert([
+          {
+            ...explicit,
+            artifact: { ...explicit.artifact, createdManually: true },
+          },
+        ]);
+        seam.records.settle();
+      });
+      const installed = installBody(collab.handoff, "Bravo");
+      act(() => {
+        readiness.ready = true;
+        for (const listener of readiness.listeners) listener();
+      });
+
+      await nothingSent(seam);
+      collab.doc.destroy();
+      installed.destroy();
     });
 
     it("does not send the old body's pending rename to the replacement", async () => {
