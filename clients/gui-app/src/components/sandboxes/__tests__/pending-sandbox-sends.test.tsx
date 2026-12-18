@@ -38,7 +38,7 @@ import {
   seed,
   RUNNER_HOST,
   mount,
-  mountWithCachedSandboxList,
+  mountDroppableStrip,
   mountInChat,
   waitForCreateChats,
   createChatCalls,
@@ -2865,7 +2865,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
 
     async function mountQueued(
       send: (typeof SEND_BY_KIND)[keyof typeof SEND_BY_KIND] | null,
-    ): Promise<void> {
+    ): Promise<{ readonly dropStrip: () => void }> {
       mocks.capacityWaitSupported = true;
       userSignedIn();
       onTestFinished(installImmediateExclusiveLocks());
@@ -2889,10 +2889,11 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       mocks.listReadAt = FRESH;
       mocks.sandboxes = [queued];
       mocks.listSandboxes.mockResolvedValue(listAnswers([queued]));
-      mountWithCachedSandboxList();
+      const view = mountDroppableStrip();
       await waitFor(() => {
         expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBe(OPERATION_ID);
       });
+      return view;
     }
 
     it("draws one Cancel for a pending terminal send, and its press cancels the wait and ends the send", async () => {
@@ -2948,6 +2949,78 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
         ).toBeDefined();
       },
     );
+
+    /** The terminal send's Cancel is pressed and its answer is held. */
+    async function pressHeldCancel(): Promise<{
+      readonly held: PromiseWithResolvers<SandboxCancelWakeFetchResult>;
+      readonly dropStrip: () => void;
+    }> {
+      const held = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+      mocks.cancelSandboxWake.mockReturnValueOnce(held.promise);
+      const { dropStrip } = await mountQueued({
+        request: { kind: "terminal" },
+        text: "",
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      });
+      return { held, dropStrip };
+    }
+
+    async function answerOk(
+      held: PromiseWithResolvers<SandboxCancelWakeFetchResult>,
+    ): Promise<void> {
+      await act(async () => {
+        held.resolve({ kind: "ok" });
+        await held.promise;
+      });
+      await act(async () => {});
+    }
+
+    it("leaves the send alone when its stage holds a newer start by the time the cancel answers", async () => {
+      const { held } = await pressHeldCancel();
+      const older = readStagedSandbox(SURFACE)?.clientRequestId;
+      act(() => {
+        useStagedSandboxStore.getState().stage(SURFACE, RESUME_TARGET);
+      });
+      expect(readStagedSandbox(SURFACE)?.clientRequestId).not.toBe(older);
+
+      await answerOk(held);
+
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    });
+
+    it("still ends the send when the wait line is gone before the cancel answers", async () => {
+      const { held } = await pressHeldCancel();
+      act(() => {
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { failure: { kind: "rested" } });
+      });
+
+      await answerOk(held);
+
+      expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(
+        undefined,
+      );
+    });
+
+    it("ends nothing when the strip is gone before the cancel answers", async () => {
+      const { held, dropStrip } = await pressHeldCancel();
+      act(() => {
+        dropStrip();
+      });
+      expect(screen.queryByTestId("pending-sandbox-send")).toBeNull();
+
+      await answerOk(held);
+
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    });
 
     it("keeps a pending message send's Cancel the message beside the wait's Cancel, and only the wait's sends the cancel", async () => {
       await mountQueued(null);

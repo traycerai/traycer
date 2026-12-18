@@ -1843,6 +1843,49 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
       });
     });
 
+    it("keeps a start that a message took while its cancel was out", async () => {
+      const held = holdCancel();
+      const client = mountQueued("terminal");
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      });
+      act(() => {
+        useStagedSandboxStore.getState().report(SURFACE, { sendTaken: true });
+      });
+
+      await act(async () => {
+        held.resolve({ kind: "ok" });
+        await held.promise;
+      });
+      await settled(client);
+
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        phase: "creating",
+        sendTaken: true,
+      });
+    });
+
+    it("leaves the store alone when the surface is gone before the cancel answers", async () => {
+      const held = holdCancel();
+      const client = mountQueued("terminal");
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      });
+      cleanup();
+
+      await act(async () => {
+        held.resolve({ kind: "ok" });
+        await held.promise;
+      });
+      await settled(client);
+
+      expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "creating" });
+    });
+
     it("still returns the start to staged when the wait line is gone before the cancel answers", async () => {
       const held = holdCancel();
       const client = mountQueued("terminal");

@@ -3588,7 +3588,7 @@ function registerWorktreeCommands(program: Command): void {
 function registerSandboxCommands(program: Command): void {
   const sandbox = program
     .command("sandbox")
-    .description("Manage sandboxes waiting for capacity");
+    .description("Manage sandboxes waiting for room");
   withRunner(
     sandbox
       .command("waits")
@@ -3600,9 +3600,7 @@ function registerSandboxCommands(program: Command): void {
       .command("cancel-wake")
       .argument("<sandbox-id>", "Sandbox ID from traycer sandbox waits")
       .argument("<operation-id>", "Operation ID of the wait to cancel")
-      .description(
-        "Cancel a start or resume that is still waiting for capacity",
-      ),
+      .description("Cancel a start or resume that is still waiting for room"),
     (_opts, [sandboxId, operationId]) =>
       cancelSandboxWakeCommand(sandboxId ?? "", operationId ?? ""),
   );

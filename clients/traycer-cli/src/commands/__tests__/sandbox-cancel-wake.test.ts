@@ -153,7 +153,7 @@ describe("traycer sandbox cancel-wake", () => {
     expect(verbMock).not.toHaveBeenCalled();
   });
 
-  it("rereads the row once on a 409 and ends with its state, sending no second cancel or wake", async () => {
+  it("rereads the row once on a 409 and points to the wait list when the row is not replaced by another wait, sending no second cancel or wake", async () => {
     cancelMock.mockResolvedValue(
       refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
     );
@@ -170,8 +170,9 @@ describe("traycer sandbox cancel-wake", () => {
       cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID)(makeCtx()),
     );
 
-    expect(error.message).toContain("starting");
-    expect(error.message).not.toContain("cancelled");
+    expect(error.message).toBe(
+      "traycer: That wake is no longer waiting. Check `traycer sandbox waits`.",
+    );
     expect(cancelMock).toHaveBeenCalledTimes(1);
     expect(listMock).toHaveBeenCalledTimes(1);
     expect(verbMock).not.toHaveBeenCalled();

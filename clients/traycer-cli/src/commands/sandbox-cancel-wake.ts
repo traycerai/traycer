@@ -133,13 +133,13 @@ export function cancelSandboxWakeCommand(
       ) {
         const rows = await readTaskSandboxes(cloud, null);
         const current = rows?.find((row) => row.id === sandboxId);
-        const detail =
-          current === undefined
-            ? "Check `traycer sandbox waits`."
-            : current.wakeOperationId !== operationId &&
-                sandboxCapacityWait(current) !== null
-              ? "A different start or resume is waiting for room."
-              : `The sandbox is ${current.state}.`;
+        const replaced =
+          current !== undefined &&
+          current.wakeOperationId !== operationId &&
+          sandboxCapacityWait(current) !== null;
+        const detail = replaced
+          ? "A different start or resume is waiting for room."
+          : "Check `traycer sandbox waits`.";
         throw failure(
           CLI_ERROR_CODES.HOST_BUSY,
           `That wake is no longer waiting. ${detail}`,

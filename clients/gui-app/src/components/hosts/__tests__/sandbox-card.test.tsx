@@ -392,7 +392,7 @@ describe("per state", () => {
   });
 
   it.each([
-    ["creating", false, "This takes about 10 seconds once capacity is found."],
+    ["creating", false, "This takes about 10 seconds once there is room."],
     ["stopping", false, "Its disk is kept; running processes end."],
     [
       "stopped",

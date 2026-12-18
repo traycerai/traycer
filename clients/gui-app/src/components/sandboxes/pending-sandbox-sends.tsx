@@ -1,3 +1,4 @@
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   claimMarkedPendingDispatch,
@@ -4742,13 +4743,7 @@ function PendingStagedSendItem(props: {
   const facts = useSetupLineFacts(stage, send.request.kind === "terminal");
   // A cancelled wait ends its send only while this item still shows the start
   // the press acted on: a late answer must not end a newer one.
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useLiveFlag(true);
   const runner = useStagedSandboxRunner();
   const retrySend = usePendingStagedSendRetry(send, runner);
   const sandboxId = stage?.createdSandboxId ?? "";
@@ -4926,7 +4921,7 @@ function PendingStagedSendItem(props: {
             onCancel: cancelSend,
             onWaitCancelled: (clientRequestId) => {
               if (
-                !mounted.current ||
+                !mounted() ||
                 readStagedSandbox(surfaceKey)?.clientRequestId !==
                   clientRequestId
               )

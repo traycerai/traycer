@@ -1358,8 +1358,10 @@ export function mount() {
 /**
  * `mount`, with the rows the setup line shows also in the signed-in account's
  * cached sandbox list, which is what a wait's Cancel checks its queue against.
+ * Its strip can be taken out while the driver, the sign-in, the host binding
+ * and the stores stay, as when the task's panel closes in a running app.
  */
-export function mountWithCachedSandboxList() {
+export function mountDroppableStrip(): { readonly dropStrip: () => void } {
   const client = new QueryClient({
     // No observer holds the seeded list, which a zero gcTime would drop.
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -1371,18 +1373,25 @@ export function mountWithCachedSandboxList() {
     ),
     { sandboxes: mocks.sandboxes },
   );
-  return mountStripOn(client);
+  const view = render(stripTree(client, true));
+  return { dropStrip: () => view.rerender(stripTree(client, false)) };
 }
 
-function mountStripOn(client: QueryClient) {
-  return render(
+function stripTree(client: QueryClient, strip: boolean) {
+  return (
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+        {strip ? (
+          <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+        ) : null}
       </QueryClientProvider>
-    </RunnerHostContext.Provider>,
+    </RunnerHostContext.Provider>
   );
+}
+
+function mountStripOn(client: QueryClient) {
+  return render(stripTree(client, true));
 }
 
 /** The app's driver alone: no task tab shows a strip. */

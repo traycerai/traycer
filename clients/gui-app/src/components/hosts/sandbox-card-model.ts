@@ -131,7 +131,7 @@ export const SANDBOX_CARD_ACTION_LABEL: Record<SandboxCardAction, string> = {
 
 const STATE_LINE: Record<HostSandboxState, string> = {
   creating:
-    "Provisioning and booting. This takes about 10 seconds once capacity is found.",
+    "Provisioning and booting. This takes about 10 seconds once there is room.",
   awake: "Running. Billed at the awake rate.",
   suspending: "Suspending. Billing moves to storage.",
   suspended:
@@ -332,7 +332,7 @@ export function sandboxOperationalLine(
     case "failed":
       return null;
     case "creating":
-      return "This takes about 10 seconds once capacity is found.";
+      return "This takes about 10 seconds once there is room.";
     case "stopping":
       return "Its disk is kept; running processes end.";
     case "stopped":

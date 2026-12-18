@@ -1,3 +1,4 @@
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
@@ -546,22 +547,18 @@ export function useStagedSandboxSend(input: {
   }, [stage, surfaceKey, verb]);
 
   // A cancelled wait clears its start only while this surface still holds
-  // that start: a late answer must not clear a newer one, or one it gave up.
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  // that start and it still carries no message: a late answer must not clear
+  // a newer start, one it gave up, or one a message has taken since.
+  const mounted = useLiveFlag(true);
   const onWaitCancelled = useCallback(
     (clientRequestId: string | null): void => {
-      if (surfaceKey === null || !mounted.current) return;
-      if (readStagedSandbox(surfaceKey)?.clientRequestId !== clientRequestId)
-        return;
+      if (surfaceKey === null || !mounted()) return;
+      const current = readStagedSandbox(surfaceKey);
+      if (current?.clientRequestId !== clientRequestId) return;
+      if (!stagedTerminalOnly(surfaceKey, current)) return;
       useStagedSandboxStore.getState().cancel(surfaceKey);
     },
-    [surfaceKey],
+    [mounted, surfaceKey],
   );
 
   const line =
