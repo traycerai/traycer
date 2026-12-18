@@ -4,13 +4,13 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // SETTINGS > SKILLS, IN REAL CHROME: the picker's button keeps to its name.
 //
-// The page lays its parts out in a flex column, which stretches a child that
-// does not say otherwise. The picker's button must stay as wide as its name,
-// at the column's left, and a name wider than the column must truncate inside
-// the button instead of pushing past the page. Only real layout decides that,
-// so the fixture is the real Settings (`settings-modal-only`) on its real
-// Skills page: the dialog on a wide window, and the phone's own page, which
-// has no rail beside the column.
+// The page lays its parts out in a flex column, with the picker sitting at
+// the left of a wrapping flex row beside the New skills control. The picker's
+// button must stay as wide as its name, at the column's left, and a name
+// wider than the column must truncate inside the button instead of pushing
+// past the page. Only real layout decides that, so the fixture is the real
+// Settings (`settings-modal-only`) on its real Skills page: the dialog on a
+// wide window, and the phone's own page, which has no rail beside the column.
 
 const PANEL_BODY = "[data-settings-panel-body]";
 // The pane a page too wide for it would scroll sideways.
@@ -61,9 +61,14 @@ const LAYOUTS = [
   },
 ];
 
-/** The flex column the page lays the picker's button out in. */
-function columnOf(button: Locator): Locator {
+/** The wrapping flex row holding the picker's button and the New skills control. */
+function pickerRowOf(button: Locator): Locator {
   return button.locator("..");
+}
+
+/** The flex column the page lays the picker row out in. */
+function columnOf(button: Locator): Locator {
+  return pickerRowOf(button).locator("..");
 }
 
 /**
@@ -87,9 +92,9 @@ async function openSkillsPage(
     .locator(PANEL_BODY)
     .getByRole("button", { name: pickName });
   await expect(button).toBeVisible();
-  // The column the button is laid out in must be the flex column the fault
-  // needs: if the page stops laying out in one, this test stops saying
-  // anything.
+  // The picker sits in its flex row inside the page's flex column: if either
+  // container changes layout, this test stops exercising the real geometry.
+  await expect(pickerRowOf(button)).toHaveCSS("flex-direction", "row");
   await expect(columnOf(button)).toHaveCSS("flex-direction", "column");
   // The dialog scales in as it opens, and boxes read mid-scale are not the
   // ones it rests at. The phone's page has no dialog.
