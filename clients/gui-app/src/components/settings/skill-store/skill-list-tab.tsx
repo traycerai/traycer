@@ -18,6 +18,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
+  isNewSkill,
   skillName,
   type Author,
   type ListedSkill,
@@ -66,6 +67,7 @@ export function SkillListTab(props: {
   readonly search: string;
   readonly onSearch: (search: string) => void;
   readonly onPick: (pick: SkillsPick) => void;
+  readonly onChangeNewSkills: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
 }): ReactNode {
@@ -88,7 +90,10 @@ export function SkillListTab(props: {
         {props.failed ? readFailure : null}
         <NeedsApproval
           lines={listing.list.waiting}
+          environmentName={props.pick.environment.name}
+          newSkillsFrozen={list.data.newSkillsFrozen}
           reviewer={list.data.reviewer}
+          onChangeNewSkills={props.onChangeNewSkills}
           onOpenSkill={props.onOpenSkill}
           onOpenReview={(skillId, version) =>
             props.onOpen({ kind: "review", skillId, version })
@@ -160,6 +165,7 @@ function PickGroups(props: {
   readonly list: PickList;
   readonly shipped: ShippedRead;
   readonly onPick: (pick: SkillsPick) => void;
+  readonly onChangeNewSkills: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { pick, list } = props;
@@ -253,6 +259,7 @@ function SubGroupRows(props: {
   /** Said under the rows: why Traycer's built-ins are not all listed. */
   readonly notice: ReactNode;
   readonly onPick: (pick: SkillsPick) => void;
+  readonly onChangeNewSkills: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { group } = props;
@@ -586,12 +593,17 @@ function authorChatMark(author: Author): ResolvedTaskChatMark | null {
  */
 function NeedsApproval(props: {
   readonly lines: readonly WaitingLine[];
+  readonly environmentName: string;
+  readonly newSkillsFrozen: boolean;
   readonly reviewer: boolean;
+  readonly onChangeNewSkills: () => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onOpenReview: (skillId: string, version: string) => void;
 }): ReactNode {
   const { lines } = props;
   if (lines.length === 0) return null;
+  const explainsNewSkills =
+    props.newSkillsFrozen && lines.some((line) => isNewSkill(line.skill));
   return (
     <section
       aria-label="Needs approval"
@@ -612,6 +624,13 @@ function NeedsApproval(props: {
           side="top"
         />
       </div>
+      {explainsNewSkills ? (
+        <NeedsApprovalNewSkillsLine
+          environmentName={props.environmentName}
+          reviewer={props.reviewer}
+          onChange={props.onChangeNewSkills}
+        />
+      ) : null}
       {lines.map((line) => (
         <WaitingLineRow
           key={`${line.skill.skillId}:${line.change.version}`}
@@ -625,6 +644,34 @@ function NeedsApproval(props: {
         />
       ))}
     </section>
+  );
+}
+
+function NeedsApprovalNewSkillsLine(props: {
+  readonly environmentName: string;
+  readonly reviewer: boolean;
+  readonly onChange: () => void;
+}): ReactNode {
+  return (
+    <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
+      New skills in {props.environmentName} start Frozen, so new ones wait here.
+      {props.reviewer ? (
+        <>
+          {" "}
+          <span className="text-foreground">
+            <Button
+              type="button"
+              variant="plain-link"
+              size="inline-xs"
+              className="underline underline-offset-2"
+              onClick={props.onChange}
+            >
+              Change
+            </Button>
+          </span>
+        </>
+      ) : null}
+    </p>
   );
 }
 
