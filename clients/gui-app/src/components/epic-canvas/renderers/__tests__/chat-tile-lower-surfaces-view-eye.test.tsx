@@ -193,7 +193,13 @@ function render(
   chatKind: "bot" | "agent",
   outside: (inner: ReactNode) => ReactNode,
 ) {
-  warmEpic(EPIC_ID, [chatProjection(CHAT, { hostId: HOST, chatKind })]);
+  warmEpic(EPIC_ID, [
+    chatProjection(CHAT, {
+      hostId: HOST,
+      chatKind,
+      oldHistory: { version: 1, state: "new" },
+    }),
+  ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not warm");
   handleHostIds.set(handle, HOST);

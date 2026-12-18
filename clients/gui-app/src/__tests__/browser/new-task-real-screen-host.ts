@@ -305,6 +305,7 @@ export function installNewTaskRealScreen(input: {
           pendingMove: false,
           ownerEpoch: 0,
           chatKind: "bot",
+          oldHistory: { version: 1, state: "new" },
         },
       ],
       null,

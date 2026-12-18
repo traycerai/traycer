@@ -86,6 +86,7 @@ function publishBot(): void {
     pendingMove: false,
     ownerEpoch: 0,
     chatKind: kind,
+    oldHistory: { version: 1, state: "new" },
   };
   act(() => {
     handle.store.getState().applyChatRecords([record], null);

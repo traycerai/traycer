@@ -158,6 +158,7 @@ function mountBubble(overrides: Partial<BubbleInput>): void {
       userId: "owner-1",
       hostId: "host-1",
       chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(SCOPE.taskId);

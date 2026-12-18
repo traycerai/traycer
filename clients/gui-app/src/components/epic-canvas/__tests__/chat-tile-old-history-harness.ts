@@ -211,6 +211,9 @@ export async function openTile(
   oldHistory: ChatOldHistory | undefined,
   options: { readonly newMessage: boolean; readonly render: () => void },
 ): Promise<void> {
+  if (oldHistory === undefined || oldHistory.state === "unavailable") {
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
+  }
   options.render();
   await waitFor(() => {
     expect(
@@ -231,7 +234,7 @@ export async function openTile(
 /** The menu trigger of the person's first message, or `null` while it offers none. */
 export function messageMenuTrigger(messageId: string): HTMLElement | null {
   const row = document.querySelector<HTMLElement>(
-    `[data-message-id="${messageId}"]`,
+    `[data-message-id="${messageId}"][data-row-key]`,
   );
   return row === null
     ? null

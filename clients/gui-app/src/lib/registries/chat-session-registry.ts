@@ -1543,6 +1543,8 @@ function useChatSessionBinding(
           result.client.queuePauseReasonProtocolSupported(),
         managedCommandsOpenOnlyProtocolSupported: () =>
           result.client.managedCommandsOpenOnlyProtocolSupported(),
+        historyFactProtocolSupported: () =>
+          result.client.historyFactProtocolSupported(),
         queuedSteerRestartConfirmationSupported: () =>
           result.client.queuedSteerRestartConfirmationSupported(),
         queuedWorktreeIntentProtocolSupported: () =>

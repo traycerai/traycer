@@ -77,7 +77,9 @@ export function publishRecord(kind: ChatKind | null, revision: number): void {
     evicted: false,
     pendingMove: false,
     ownerEpoch: 0,
-    ...(kind === null ? {} : { chatKind: kind }),
+    ...(kind === null
+      ? {}
+      : { chatKind: kind, oldHistory: { version: 1, state: "unfolded" } }),
   };
   act(() => {
     handle.store.getState().applyChatRecords([record], null);

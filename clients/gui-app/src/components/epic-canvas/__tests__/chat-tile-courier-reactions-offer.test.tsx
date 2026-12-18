@@ -33,7 +33,7 @@ describe("React on a bot's bubble, through the chat tile", () => {
   });
 
   it("is not offered before the host's line is negotiated", async () => {
-    await openTile(undefined, PLAIN);
+    await openTile({ version: 1, state: "new" }, PLAIN);
     emitMessages([opening(), botSend()]);
     await settleLegendList();
     await screen.findByText(

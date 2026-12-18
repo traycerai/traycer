@@ -1337,6 +1337,7 @@ const PROBE_NAMES = [
   "requestsProtocolSupported",
   "queuePauseReasonProtocolSupported",
   "managedCommandsOpenOnlyProtocolSupported",
+  "historyFactProtocolSupported",
   "queuedSteerRestartConfirmationSupported",
   "queuedWorktreeIntentProtocolSupported",
   "accessPublicationProtocolSupported",
@@ -1366,6 +1367,7 @@ const STORE_READS: Record<
   requestsProtocolSupported: (s) => s.requestsProtocolSupported,
   queuePauseReasonProtocolSupported: (s) => s.queuePauseReasonProtocolSupported,
   managedCommandsOpenOnlyProtocolSupported: (s) => s.managedCommandsOpenOnly,
+  historyFactProtocolSupported: (s) => s.historyFactProtocolSupported,
   queuedSteerRestartConfirmationSupported: (s) =>
     s.queuedSteerRestartConfirmationSupported(),
   queuedWorktreeIntentProtocolSupported: (s) =>

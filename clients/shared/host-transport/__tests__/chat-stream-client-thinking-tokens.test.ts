@@ -100,6 +100,7 @@ function recordingCallbacks(readings: Reading[]): ChatStreamCallbacks {
     onHeldUpdatesChanged: () => undefined,
     onPersonWriteChanged: () => undefined,
     onAccessPublicationChanged: () => undefined,
+    onChatHistoryChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: (frame) => {
       readings.push({ turnId: frame.turnId, estimate: frame.estimate });

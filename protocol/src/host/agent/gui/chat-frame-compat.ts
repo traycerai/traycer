@@ -4,6 +4,7 @@ import {
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -11,6 +12,7 @@ export {
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 export {
@@ -1941,6 +1943,15 @@ export function chatSubscribeSupportsPersonWrite(
     negotiated.minor >= CHAT_SUBSCRIBE_PERSON_WRITE_MINOR
   );
 }
+export function chatSubscribeSupportsHistoryFact(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_HISTORY_FACT_MINOR
+  );
+}
 
 /**
  * Older peers receive no request an agent raised: no `request` stamp on a
@@ -2098,6 +2109,14 @@ export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
+  if (
+    frame.kind === "retryHistoryBackfill" &&
+    !chatSubscribeSupportsHistoryFact(negotiated)
+  ) {
+    throw new Error(
+      `retryHistoryBackfill requires chat.subscribe@1.${CHAT_SUBSCRIBE_HISTORY_FACT_MINOR} or newer`,
+    );
+  }
   let projected = projectChatClientFrameBeforeUltracode(frame, negotiated);
   // A null choice is "unchanged" and leaves a lower line's bytes as they were;
   // a real choice cannot be carried there, and dropping it would run the
@@ -2406,6 +2425,22 @@ function projectToolCallStampsFrame(
   });
 }
 
+function projectHistoryFactFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsHistoryFact(negotiated)) return frame;
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "history" in frame.snapshot
+  ) {
+    const { history: _history, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  return frame;
+}
+
 export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2420,7 +2455,10 @@ export function projectChatServerFrameForVersion(
                 projectRemoteShellsFrame(
                   projectToolCallStampsFrame(
                     projectHostCardFrame(
-                      projectHeldRecordsFrame(frame, negotiated),
+                      projectHeldRecordsFrame(
+                        projectHistoryFactFrame(frame, negotiated),
+                        negotiated,
+                      ),
                       negotiated,
                     ),
                     negotiated,

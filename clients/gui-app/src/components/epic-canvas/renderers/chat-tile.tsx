@@ -47,6 +47,12 @@ import {
 import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import { withHeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import {
+  ChatSessionHandleContext,
+  PublishedCloudChatHistoryContext,
+  type PublishedCloudChatHistoryInfo,
+} from "@/components/courier/chat-history-fact";
+import { ChatHistoryIssueNotice } from "./chat-history-issue-notice";
+import {
   useChatViewPending,
   useCourierChatSkin,
   useIsCourierChat,
@@ -376,6 +382,7 @@ import { useEpicChatStarter } from "@/hooks/chats/use-epic-chat-starter";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import { EVICTED_SEND_FAILED_MESSAGE } from "@/lib/chats/evicted-chat-refusal";
@@ -727,7 +734,8 @@ interface ChatTileProps {
 
 interface ChatTileSessionViewProps {
   readonly titleOwner?: ChatTitleOwner;
-  readonly cloudChat?: CloudChatSummary;
+  readonly cloudChat?: CloudChatSummaryV13;
+  readonly onRetryPublishedRead?: () => void;
   readonly ownerHostId?: string;
   /** The person whose chat a published copy is, as its tile names them. */
   readonly ownerUserId?: string;
@@ -2282,16 +2290,36 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
     props.handle.store,
     (s) => s.retirementHold?.kind === "previous_run",
   );
+  const cloudHistoryContext =
+    useMemo((): PublishedCloudChatHistoryInfo | null => {
+      if (
+        props.cloudChat === undefined &&
+        props.onRetryPublishedRead === undefined
+      ) {
+        return null;
+      }
+      return {
+        chatId: props.node.id,
+        chatKind: props.cloudChat?.chatKind,
+        threadOf: props.cloudChat?.threadOf,
+        oldHistory: props.cloudChat?.oldHistory,
+        restartRead: props.onRetryPublishedRead,
+      };
+    }, [props.cloudChat, props.node.id, props.onRetryPublishedRead]);
   return (
-    <ChatOpencodeLineContext.Provider value={opencodeLine}>
-      <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
-        <ChatRetirementHoldContext value={retirementHeld}>
-          <ChatTitleKindContext value={tileChatKind}>
-            <ChatTileSessionViewBody {...props} />
-          </ChatTitleKindContext>
-        </ChatRetirementHoldContext>
-      </ChatOpencodeLineHeldContext.Provider>
-    </ChatOpencodeLineContext.Provider>
+    <ChatSessionHandleContext value={props.handle}>
+      <PublishedCloudChatHistoryContext value={cloudHistoryContext}>
+        <ChatOpencodeLineContext.Provider value={opencodeLine}>
+          <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
+            <ChatRetirementHoldContext value={retirementHeld}>
+              <ChatTitleKindContext value={tileChatKind}>
+                <ChatTileSessionViewBody {...props} />
+              </ChatTitleKindContext>
+            </ChatRetirementHoldContext>
+          </ChatOpencodeLineHeldContext.Provider>
+        </ChatOpencodeLineContext.Provider>
+      </PublishedCloudChatHistoryContext>
+    </ChatSessionHandleContext>
   );
 }
 
@@ -3286,6 +3314,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 >
                   <CourierSkinContext value={courierSkin}>
                     <ChatSandboxDestroyedLine hostId={view.tabHostId} />
+                    <ChatHistoryIssueNotice
+                      chatId={view.node.id}
+                      handle={view.handle}
+                      isLiveSession={props.isLiveSession}
+                      opening={view.drawsOpening}
+                    />
                     <SandboxSetupTaskTranscript
                       hostId={view.tabHostId}
                       epicId={view.currentEpicId}
