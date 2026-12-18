@@ -46,6 +46,7 @@ import {
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
 } from "./side-strip-tokens";
+import { UnreadWord } from "./unread-word";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -73,12 +74,13 @@ export interface SideTabDisclosure {
 
 /**
  * What the Activity view's sections change about an expanded row: the title's
- * weight and tone, and, on a Needs you or To review row, the second line that
- * makes it a 52px two-line row. The Layered view passes `null`.
+ * tone, and, on a Needs you or failed To review row, the second line that
+ * makes it a 52px two-line row. The title's weight is never the section's: it
+ * is bold for an unread reply alone (`unread`). The Layered view passes `null`.
  */
 export interface SideRowSection {
-  /** `strong` is a loud row's bold title, `muted` an idle one's. */
-  readonly title: "strong" | "normal" | "muted";
+  /** `muted` is an idle row's title. */
+  readonly title: "normal" | "muted";
   /** The second line, or `null` on a one-line row. */
   readonly detail: ReactNode | null;
 }
@@ -146,6 +148,11 @@ export interface SideTabRowProps {
    * expanded, the row's weight and second line; collapsed, an idle tile's dim.
    */
   readonly section: SideRowSection | null;
+  /**
+   * Expanded: a bot in the task sent the person a message they have not read,
+   * so the title is bold, whatever the section's weight.
+   */
+  readonly unread: boolean;
   /** The chevron of a task with nested agents; `null` on every other row. */
   readonly disclosure: SideTabDisclosure | null;
   /**
@@ -579,7 +586,7 @@ function ExpandedContent(
         SIDE_TAB_TITLE_CLASS,
         "flex min-w-0 items-center",
         detail === null && "flex-1",
-        props.section?.title === "strong" && "font-semibold",
+        props.unread && "font-semibold",
       )}
     >
       {typeof props.title === "string" ? (
@@ -601,6 +608,7 @@ function ExpandedContent(
             >
               {props.title}
             </span>
+            {props.unread ? <UnreadWord /> : null}
           </span>
         </>
       ) : (

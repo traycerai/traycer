@@ -71,9 +71,10 @@ export interface CourierTranscriptInput {
  *   requests (the message Traycer delivered each answer in);
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
- * - each send the agent made to a bot or a thread of the task that finished
- *   cleanly, as a copy of its segment marked with the chat its line names
- *   (`courierExchangeOf`) and timed by its send, with no clock of its own;
+ * - each send the agent made to a bot or a thread of the task that went out
+ *   or is known not to have arrived, as a copy of its segment marked with the
+ *   chat its line names (`courierExchangeOf`) and whether it arrived, timed
+ *   by its send, with no clock of its own;
  *   sends one after another with nothing kept between them in one turn are
  *   one line, on the first, naming each chat once (across turns, see
  *   {@link joinCourierLinesAcrossRows});
@@ -626,6 +627,27 @@ function agentReceiverOf(segment: ToolSegment): string | null {
 }
 
 /**
+ * What a send to another agent is known to have done: `"reached"` when it
+ * completed and its delivery to another computer did not fail or expire,
+ * `"failed"` only on evidence that it did not arrive (the call errored or was
+ * refused, or its delivery failed or expired), and `null` when nothing says:
+ * still going out, or cut off by a Stop or a steer before its result. A
+ * completion that carries a receipt reached the agent even if an earlier
+ * error on the same block is still set. A delivery still queued, even to a
+ * computer seen offline, is not a failure.
+ */
+function sendOutcome(segment: ToolSegment): "reached" | "failed" | null {
+  const delivery = segment.agentMessageDelivery?.state;
+  if (delivery === "failed" || delivery === "expired") return "failed";
+  if (segment.status === "completed") {
+    return segment.error === null || segment.agentMessageReceipt !== null
+      ? "reached"
+      : "failed";
+  }
+  return segment.status === "errored" && !segment.stopped ? "failed" : null;
+}
+
+/**
  * Only a completed call with no error reached the person. A refused send ends
  * `errored`, and its error text can be null, so `status` decides, not `error`
  * alone.
@@ -660,6 +682,8 @@ function projectRow(
             direction: "received",
             peers: [peer],
             messages: 1,
+            failed: 0,
+            failedPeers: [],
             messageId: row.id,
           },
         );
@@ -849,11 +873,14 @@ function projectToolSegment(
   if (segment.request !== undefined) return [segment];
   const receiver = agentReceiverOf(segment);
   if (receiver !== null) {
-    // A message to a bot or a thread that went out: a line naming it. One to
-    // a worker, or one that did not go out, is not drawn.
-    // It keeps its send's time, for the day it is drawn in, and shows none.
+    // A message to a bot or a thread that went out or is known not to have
+    // arrived: a line naming it, counting the second as failed. One to a
+    // worker, or one whose outcome is unknown, is not drawn. It keeps its
+    // send's time, for the day it is drawn in, and shows none.
     const peer = exchangePeers.get(receiver);
-    return peer !== undefined && finishedCleanly(segment)
+    const outcome = sendOutcome(segment);
+    const failed = outcome === "failed";
+    return peer !== undefined && outcome !== null
       ? [
           timed(
             markCourierExchange(
@@ -862,6 +889,8 @@ function projectToolSegment(
                 direction: "sent",
                 peers: [peer],
                 messages: 1,
+                failed: failed ? 1 : 0,
+                failedPeers: failed ? [peer] : [],
                 messageId: segment.agentMessageReceipt?.messageId ?? null,
               },
             ),

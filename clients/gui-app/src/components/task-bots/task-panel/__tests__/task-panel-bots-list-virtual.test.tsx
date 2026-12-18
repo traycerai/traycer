@@ -39,6 +39,7 @@ import {
   resetBotsListBeforeEach,
   setShowArchived,
   setWorking,
+  botsListState,
   thread,
 } from "./task-panel-bots-list-test-fixture";
 
@@ -398,6 +399,52 @@ describe("virtual Bots rows", () => {
     ).toBe(true);
   });
 
+  it("bolds a bot and a thread only for their own unread replies", () => {
+    botsListState.unreadReplies = new Set(["bot-unread", "thread-unread"]);
+    mountBotsList([
+      bot("bot-unread", 100),
+      bot("bot-read", 100),
+      thread("thread-unread", "bot-unread", 100),
+      thread("thread-read", "bot-unread", 100),
+    ]);
+
+    const botNames = screen.getAllByTestId("task-panel-bot-row");
+    const threadRows = screen.getAllByTestId("task-panel-thread-row");
+    const unreadBot = botNames.find((row) =>
+      row.textContent.includes("bot-unread"),
+    );
+    const readBot = botNames.find((row) =>
+      row.textContent.includes("bot-read"),
+    );
+    const unreadThread = threadRows.find((row) =>
+      row.textContent.includes("thread-unread"),
+    );
+    const readThread = threadRows.find((row) =>
+      row.textContent.includes("thread-read"),
+    );
+    if (
+      unreadBot === undefined ||
+      readBot === undefined ||
+      unreadThread === undefined ||
+      readThread === undefined
+    ) {
+      throw new Error("expected bot and thread rows to be mounted");
+    }
+    const unreadBotName = within(unreadBot).getByRole("button", {
+      name: "Bot bot-unread, unread",
+    });
+    const readBotName = within(readBot).getByRole("button", {
+      name: "Bot bot-read",
+    });
+    expect(unreadBotName.className).toContain("font-semibold");
+    expect(readBotName.className).not.toContain("font-semibold");
+    expect(unreadThread.className).toContain("font-semibold");
+    expect(
+      unreadThread.getAttribute("aria-label") ?? unreadThread.textContent,
+    ).toContain(", unread");
+    expect(readThread.className).not.toContain("font-semibold");
+  });
+
   it("subscribes the bot activity, but not its mounted thread rows, to the clock", () => {
     const clock = vi.spyOn(relativeTime, "useSampledNow");
     const activity = vi.spyOn(taskThreadState, "botActivityParts");
@@ -453,7 +500,7 @@ describe("virtual Bots rows", () => {
       const updated = screen.getAllByTestId("task-panel-thread-row");
       expect(updated[0]?.textContent).toContain("Thread clock-1");
       expect(updated[1]?.textContent).toContain("Thread clock-0");
-      expect(updated[1]?.className).toContain("font-semibold");
+      expect(updated[1]?.className).not.toContain("font-semibold");
     } finally {
       clock.mockRestore();
       activity.mockRestore();

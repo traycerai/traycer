@@ -50,6 +50,14 @@ export type TaskListBucket = "personal" | "team" | "local";
 
 export type TaskListBadgeColor = (typeof TASK_LIST_BADGE_COLORS)[number];
 
+/** The drawn badge colour named by `appearance`, or `null` when unset or unknown. */
+export function taskBadgeColor(
+  appearance: TaskAppearance | null | undefined,
+): TaskListBadgeColor | null {
+  const color = appearance?.color ?? null;
+  return TASK_LIST_BADGE_COLORS.find((drawn) => drawn === color) ?? null;
+}
+
 /** The look a factory with tile `color` is saved with; this build draws no mascot. */
 export function factoryAppearance(
   color: TaskListBadgeColor | null,
@@ -601,10 +609,9 @@ function rowFields(task: ListTaskLight): {
   readonly localHostId: string | null;
   readonly draft: boolean;
 } {
-  const color = task.appearance?.color ?? null;
   return {
     kind: task.kind ?? null,
-    badgeColor: TASK_LIST_BADGE_COLORS.find((drawn) => drawn === color) ?? null,
+    badgeColor: taskBadgeColor(task.appearance),
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",
     // A listing does not say which computer; the task's own host does.

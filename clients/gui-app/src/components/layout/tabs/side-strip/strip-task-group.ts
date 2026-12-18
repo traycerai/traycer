@@ -122,6 +122,8 @@ export function useStripTaskGroup(
         status: "waiting",
         kind: needsYouAgentKind(item.reason),
         since: item.createdAt,
+        // Named from its prompt alone: no chat flag is read for a cold task.
+        unread: false,
       },
       notification: item.row,
       prompt: null,

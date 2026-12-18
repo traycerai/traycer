@@ -48,6 +48,7 @@ describe("useHistorySearchStore persisted-state rehydration", () => {
     await useHistorySearchStore.persist.rehydrate();
 
     const search = useHistorySearchStore.getState().search;
+    expect(search.taskKinds).toEqual([]);
     expect(search.chatHosts).toEqual([]);
     expect(search.chatHostMode).toBe("any");
     // Fields the older build DID persist must survive the normalization,
@@ -77,8 +78,9 @@ describe("useHistorySearchStore persisted-state rehydration", () => {
     );
   });
 
-  it("round-trips a current-shape persisted state, including chatHosts/chatHostMode, unchanged", async () => {
+  it("round-trips a current-shape persisted state, including taskKinds and chatHosts/chatHostMode, unchanged", async () => {
     const persistedSearch: HistorySearchState = {
+      taskKinds: ["factory"],
       query: "bug",
       repos: ["traycerai/traycer"],
       repoMode: "all",

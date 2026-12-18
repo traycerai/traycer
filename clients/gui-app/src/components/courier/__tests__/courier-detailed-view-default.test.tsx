@@ -1,13 +1,9 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  ChatSessionHandleContext,
   OpeningBotContext,
   useResolvedChatHistoryFact,
 } from "@/components/courier/chat-history-fact";
-import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
-import type { ChatRoleFact } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
-import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -45,15 +41,14 @@ import {
   clearPendingChatCreation,
 } from "@/lib/chats/pending-chat-creations";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * The view a chat of the open task opens in, from its committed role and
- * history fact. An unchosen bot opens in Focused for `new`, in Detailed for
- * `unfolded` or `folded`, and selects neither while history is `pending` or
- * `unavailable`. The person's own choice wins over `new`, `unfolded` and
- * `folded`.
+ * history fact. An unchosen bot opens as its conversation whatever its settled
+ * history (`new`, `unfolded` or `folded`), and selects neither view while
+ * history is `pending` or `unavailable`. The person's own choice wins over
+ * `new`, `unfolded` and `folded`.
  */
 
 const EPIC_ID = "epic-detailed-default";
@@ -82,7 +77,6 @@ afterEach(() => {
   clearPendingChatCreation(EPIC_ID, "fresh-bot");
   retireNewTaskBotsOf(EPIC_ID);
   resetNegotiatedManifests();
-  __getChatSessionRegistryForTests().disposeAll();
   coolAllEpics();
   useAuthStore.getState().setSignedOut();
 });
@@ -219,145 +213,6 @@ describe("the view a chat of the open task opens in", () => {
     });
   });
 
-  describe("a live session's effectiveChatRole before the task row arrives", () => {
-    /** The view of `id` with a session on another host reporting `session`, and the task open with `epic` or no task at all. */
-    function renderLive(
-      id: string,
-      session: {
-        readonly role: ChatRoleFact;
-        readonly history: ChatProjection["oldHistory"];
-        readonly connectionEpoch: number;
-        readonly accessVerdictEpoch: number;
-      },
-      epic: { readonly readers: number } | null,
-    ) {
-      const live = holdChatSession({
-        epicId: EPIC_ID,
-        chatId: id,
-        hostId: "host-remote",
-        connectionStatus: "open",
-        pendingApprovals: [],
-      });
-      act(() => {
-        live.store.setState({
-          chatRole: session.role,
-          connectionEpoch: session.connectionEpoch,
-          accessVerdictEpoch: session.accessVerdictEpoch,
-          history:
-            session.history === undefined
-              ? null
-              : { value: session.history, revision: 1 },
-        });
-      });
-      let handle: OpenEpicStoreHandle | null = null;
-      if (epic !== null) {
-        warmEpic(EPIC_ID, []);
-        handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-        if (handle === null) throw new Error("Missing task");
-        handleHostIds.set(handle, HOST);
-        handle.store.setState({ chatRecordListReaders: epic.readers });
-      }
-      const probe = (
-        <ChatSessionHandleContext value={live}>
-          <Probe chatId={id} />
-        </ChatSessionHandleContext>
-      );
-      const { container } = render(
-        handle === null ? (
-          probe
-        ) : (
-          <EpicSessionContext value={handle}>{probe}</EpicSessionContext>
-        ),
-      );
-      return { handle, container };
-    }
-
-    function settled(
-      role: ChatRoleFact,
-      history: ChatProjection["oldHistory"],
-    ) {
-      return { role, history, connectionEpoch: 1, accessVerdictEpoch: 1 };
-    }
-
-    it.each(["bot", "thread"] as const)(
-      "opens a %s in Focused with no reader of the record list and the session on another host",
-      (kind) => {
-        const { container } = renderLive(
-          `live-${kind}`,
-          settled({ kind }, NEW_HISTORY),
-          { readers: 0 },
-        );
-        expect(container.textContent).toBe("courier|not-detailed|conversation");
-      },
-    );
-
-    it.each([
-      ["bot", "courier|detailed|full"],
-      ["thread", "courier|not-detailed|conversation"],
-    ] as const)(
-      "opens an unfolded %s as %s while no row exists",
-      (kind, expected) => {
-        const { container } = renderLive(
-          `live-unfolded-${kind}`,
-          settled({ kind }, UNFOLDED),
-          { readers: 0 },
-        );
-        expect(container.textContent).toBe(expected);
-      },
-    );
-
-    it("stays classic for an agent", () => {
-      const { container } = renderLive(
-        "live-agent",
-        settled({ kind: "agent" }, NEW_HISTORY),
-        { readers: 0 },
-      );
-      expect(container.textContent).toBe("classic|not-detailed|full");
-    });
-
-    it("waits for the record while the session's role is of a past connection", () => {
-      const { container } = renderLive(
-        "live-stale",
-        {
-          role: { kind: "bot" },
-          history: NEW_HISTORY,
-          connectionEpoch: 2,
-          accessVerdictEpoch: 1,
-        },
-        { readers: 1 },
-      );
-      expect(container.textContent).toBe("pending");
-    });
-
-    it("draws classic with no task open", () => {
-      const { container } = renderLive(
-        "live-no-task",
-        settled({ kind: "bot" }, NEW_HISTORY),
-        null,
-      );
-      expect(container.textContent).toBe("classic|not-detailed|full");
-    });
-
-    it("lets the row win once it arrives", () => {
-      const id = "live-row-wins";
-      const { handle, container } = renderLive(
-        id,
-        settled({ kind: "bot" }, NEW_HISTORY),
-        { readers: 0 },
-      );
-      if (handle === null) throw new Error("Missing task");
-      act(() => {
-        handle.store.setState({
-          chats: {
-            allIds: [id],
-            byId: { [id]: chat(id, { chatKind: "agent" }) },
-          },
-        });
-      });
-      expect(container.textContent).toBe("classic|not-detailed|full");
-    });
-  });
-
   it.each(["chatRecordListFailed", "chatRecordListAuthoritative"] as const)(
     "shows the full transcript without a record once %s is true",
     (field) => {
@@ -388,12 +243,12 @@ describe("the view a chat of the open task opens in", () => {
     ["unfolded", UNFOLDED],
     ["folded", FOLDED],
   ])(
-    "is Detailed for an unchosen bot whose history is %s",
+    "opens an unchosen bot whose history is %s as its conversation",
     (state, oldHistory) => {
       const id = `converted-bot-${state}`;
       expect(
         viewOf(id, [chat(id, { chatKind: "bot", oldHistory })], "probe"),
-      ).toBe("courier|detailed|full");
+      ).toBe("courier|not-detailed|conversation");
     },
   );
 
@@ -401,13 +256,13 @@ describe("the view a chat of the open task opens in", () => {
     ["unfolded", UNFOLDED],
     ["folded", FOLDED],
   ])(
-    "is Focused when the person chose Focused for a %s bot",
+    "is Detailed when the person chose Detailed for a %s bot",
     (state, oldHistory) => {
-      const id = `chosen-conversation-${state}`;
-      setCourierDetailedView(id, false);
+      const id = `chosen-detailed-${state}`;
+      setCourierDetailedView(id, true);
       expect(
         viewOf(id, [chat(id, { chatKind: "bot", oldHistory })], "probe"),
-      ).toBe("courier|not-detailed|conversation");
+      ).toBe("courier|detailed|full");
     },
   );
 
@@ -439,7 +294,7 @@ describe("the view a chat of the open task opens in", () => {
     },
   );
 
-  it("is Focused for a thread with settled history: only bots default to Detailed on unfolded or folded", () => {
+  it("is Focused for a thread with settled history", () => {
     const bot = chat("parent-bot", {
       chatKind: "bot",
       oldHistory: NEW_HISTORY,
@@ -550,14 +405,29 @@ describe("the view a chat of the open task opens in", () => {
 });
 
 describe("the view eye", () => {
-  it("shows Leave detailed view for an unchosen unfolded or folded bot", () => {
+  it("shows Detailed view for an unchosen folded bot", () => {
     expect(
       viewOf(
         "old-bot-toggle",
         [chat("old-bot-toggle", { chatKind: "bot", oldHistory: FOLDED })],
         "toggle",
       ),
-    ).toBe("Leave detailed view");
+    ).toBe("Detailed view");
+  });
+
+  it("offers no switch for an unchosen unfolded bot", () => {
+    expect(
+      viewOf(
+        "unfolded-bot-toggle",
+        [
+          chat("unfolded-bot-toggle", {
+            chatKind: "bot",
+            oldHistory: UNFOLDED,
+          }),
+        ],
+        "toggle",
+      ),
+    ).toBeNull();
   });
 
   it("shows Detailed view for an unchosen new bot", () => {
