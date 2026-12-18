@@ -89,15 +89,18 @@ const TEAM_POD_ACTIONS_BY_STATE: Record<
 /**
  * The person's own Automations host (`kind: "automation"`, not a team's)
  * offers no lifecycle verb: its actions are Open terminal and Rename, and the
- * next shell starts it.
+ * next shell starts it. A sandbox the server holds for a Give or a Take back
+ * offers none either: the server refuses each until the change settles.
  */
-export function sandboxCardActions(
-  state: HostSandboxState | null,
-  frozen: boolean,
-  kind: SandboxKind,
-  teamOwned: boolean,
-): readonly SandboxCardAction[] {
-  if (state === null) return NO_ACTIONS;
+export function sandboxCardActions(input: {
+  readonly state: HostSandboxState | null;
+  readonly frozen: boolean;
+  readonly kind: SandboxKind;
+  readonly teamOwned: boolean;
+  readonly ownerChangeHeld: boolean;
+}): readonly SandboxCardAction[] {
+  const { state, frozen, kind, teamOwned, ownerChangeHeld } = input;
+  if (state === null || ownerChangeHeld) return NO_ACTIONS;
   if (kind === "automation" && !teamOwned) return NO_ACTIONS;
   const actions =
     kind === "automation"

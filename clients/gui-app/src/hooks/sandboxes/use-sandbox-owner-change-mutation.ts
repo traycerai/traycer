@@ -88,7 +88,7 @@ const OWNER_CHANGE_METHOD = "sandboxes.ownership";
  */
 export class SandboxOwnerChangeNotFinishedError extends Error {}
 
-/** The codes the server answers an owner change with (G-INTERFACE §7.4). */
+/** The server's owner change refusals. */
 const OWNER_CHANGE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   SANDBOX_REFUSAL_CODE_OWNER_CHANGE_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_STALE_GENERATION,
@@ -103,7 +103,8 @@ const OWNER_CHANGE_REFUSAL_CODES: ReadonlySet<string> = new Set([
  * the preview first, then the confirm, sent again while it answers `pending`
  * or its answer is lost, and only while the sign-in that pressed holds: each
  * send goes out on that sign-in or not at all. An answer this build cannot
- * read ends the change as not finished. The server stops the sandbox before
+ * read ends the change with the caller's line for one, never as not
+ * finished, since the change may have committed. The server stops the sandbox before
  * its owner changes; nothing here stops or starts it. Bound to the sandbox at
  * hook level, so a re-render cannot re-point a change already in flight.
  * Settling refreshes the host list and the sandbox list under it, ownership
@@ -151,13 +152,15 @@ export function useSandboxOwnerChange(
         };
         for (;;) {
           const answer = await send(confirm);
-          if (answer.kind === "ok" && answer.outcome === "done") return;
-          // A lost answer may have moved the change on: the same body is
-          // sent again, as for `pending`. Nothing else is followed.
-          const followed =
-            answer.kind === "network-error" ||
-            (answer.kind === "ok" && answer.outcome === "pending");
-          if (!followed) throw failureOf(answer, change);
+          // A confirm answers `done` or `pending`: the shared client reads no
+          // other outcome for it.
+          if (answer.kind === "ok") {
+            if (answer.outcome === "done") return;
+          } else if (answer.kind !== "network-error") {
+            // A lost answer may have moved the change on: the same body is
+            // sent again, as for `pending`. Nothing else is followed.
+            throw failureOf(answer, change);
+          }
           await new Promise<void>((resolve) => {
             setTimeout(resolve, OWNER_CHANGE_FOLLOW_INTERVAL_MS);
           });
@@ -222,11 +225,10 @@ function confirmRequest(
  * server's owner change codes are not finished.
  */
 function failureOf(
-  result: SandboxOwnershipFetchResult,
+  result: Exclude<SandboxOwnershipFetchResult, { readonly kind: "ok" }>,
   change: SandboxOwnerChange,
 ): Error {
   switch (result.kind) {
-    case "ok":
     case "unreadable":
       return new Error(change.unreadableLine);
     case "refused": {

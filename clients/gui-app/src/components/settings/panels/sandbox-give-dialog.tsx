@@ -1,4 +1,5 @@
-import { type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { toast } from "sonner";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { TEAM_TRANSFER_SANDBOX_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
@@ -51,6 +52,14 @@ export function SandboxGiveDialog(props: {
   else if (ownership.isSuccess && generation === null)
     ownershipLine = HOST_OWNERSHIP_NOT_CONFIRMED;
   const giving = slot.holder !== null;
+  // Whether this dialog is still there to show the Give's failure.
+  const watched = useRef(true);
+  useEffect(() => {
+    watched.current = true;
+    return () => {
+      watched.current = false;
+    };
+  }, []);
   const confirm = (): void => {
     if (generation === null) return;
     const release = slot.take("give");
@@ -67,7 +76,17 @@ export function SandboxGiveDialog(props: {
       .then(() => {
         onGiven(team);
       })
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        // The answer outlives the dialog: a failure it is no longer there to
+        // show is the toast's, in the same words, as a computer's Give does. A
+        // press whose sign-in ended says nothing.
+        if (
+          !watched.current &&
+          error instanceof Error &&
+          !(error instanceof SettingsSaveSignInEndedError)
+        )
+          toast.error(error.message);
+      })
       .finally(release);
   };
   return (

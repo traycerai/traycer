@@ -818,6 +818,31 @@ describe("TeamComputersSection: a team's sandboxes", () => {
     expect(releaseTeamComputer).not.toHaveBeenCalled();
   });
 
+  it("shows no row for a sandbox the server holds for an owner change", async () => {
+    listTeamComputers.mockResolvedValue({
+      kind: "ok",
+      hosts: [computer({}), teamSandbox()],
+    });
+    listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST_ID,
+            state: "stopped",
+            ownerChangeHeld: true,
+          }),
+        ],
+      },
+    });
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+
+    await screen.findByText("Studio");
+    await waitFor(() => expect(listSandboxes).toHaveBeenCalled());
+    expect(screen.queryByText("Build box")).toBeNull();
+  });
+
   it("does not show a Viewer a sandbox row", async () => {
     listsSandbox("take-back");
     mountSection(ENVIRONMENT_ID, "viewer", `handle-${ENVIRONMENT_ID}`);

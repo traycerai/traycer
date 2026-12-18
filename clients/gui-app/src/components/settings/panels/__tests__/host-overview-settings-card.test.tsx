@@ -99,6 +99,12 @@ vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
   useRunnerHost: () => ({ refreshHostFleet: () => Promise.resolve() }),
 }));
 
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: { error: toasts.error },
+}));
+
 const hostBindingMock = vi.hoisted(
   (): {
     current: {
@@ -522,6 +528,7 @@ function renderCardOnThisComputer(
 }
 
 beforeEach(() => {
+  toasts.error.mockReset();
   useHandedGivesStore.setState({ gives: [] });
   giveOwnerRead = (hostId) =>
     Promise.resolve({
@@ -2080,6 +2087,42 @@ describe("<HostOverviewSettingsCard /> for a sandbox", () => {
     expect(screen.queryByRole("option", { name: /Admin team/ })).toBeNull();
   });
 
+  it("offers no team to a person's sandbox the server holds for an owner change", async () => {
+    setEnvironmentDirectory(
+      [GIVE_DIRECTORY_ROW],
+      [[GIVE_ENVIRONMENT_ID, "admin"]],
+    );
+    const held = OFFERED(null);
+    const queryClient = renderCardWithBinding(
+      environmentStatusFixture({}),
+      NOT_BUSY,
+      {
+        binding: { ...PERSONAL_BINDING, hostId: SANDBOX_HOST_ID },
+        retrySupported: true,
+        owner: CURRENT_USER,
+        isLocalMachine: false,
+        hostId: SANDBOX_HOST_ID,
+        previewLocalFactsSupported: true,
+        sandbox: {
+          ...held,
+          state: "stopped",
+          summary: sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST_ID,
+            state: "stopped",
+            ownerChangeHeld: true,
+          }),
+        },
+      },
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Environment" }), {
+      key: "ArrowDown",
+    });
+    await screen.findAllByRole("option");
+    expect(screen.queryByRole("option", { name: /Admin team/ })).toBeNull();
+  });
+
   it("shows the sandbox's four lines without the restart line, and sends one preview and one confirm with the generation and the hash", async () => {
     ownershipAnswer = (step) =>
       ok(step.kind === "preview" ? "available" : "done");
@@ -2560,5 +2603,80 @@ describe("<HostOverviewSettingsCard /> for a sandbox", () => {
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).queryByText(/sign-in ended/)).toBeNull();
     expect(within(dialog).queryAllByRole("alert")).toEqual([]);
+  });
+  describe("when the confirm fails", () => {
+    async function pressConfirmAndCloseDialog(): Promise<
+      PromiseWithResolvers<SandboxOwnershipFetchResult>
+    > {
+      const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
+      ownershipAnswer = (step) =>
+        step.kind === "preview" ? ok("available") : confirm.promise;
+      renderSandboxCard("give");
+      await chooseAdminTeam();
+      fireEvent.click(confirmButton());
+      await waitFor(() => expect(ownershipSteps).toHaveLength(2));
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      return confirm;
+    }
+
+    async function answerConfirm(
+      confirm: PromiseWithResolvers<SandboxOwnershipFetchResult>,
+      answer: SandboxOwnershipFetchResult,
+    ): Promise<void> {
+      await act(async () => {
+        confirm.resolve(answer);
+        await confirm.promise;
+      });
+    }
+
+    it.each([
+      [
+        "unreadable",
+        { kind: "unreadable" } as const,
+        "Couldn't reach Traycer. Try again in a moment.",
+      ],
+      [
+        "unauthorized",
+        { kind: "unauthorized" } as const,
+        "Sign in again to try that.",
+      ],
+    ])(
+      "toasts an %s confirm answered after the dialog closed",
+      async (_name, answer, line) => {
+        const confirm = await pressConfirmAndCloseDialog();
+        await answerConfirm(confirm, answer);
+        await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(line));
+        expect(toasts.error).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("shows the dialog's line and no toast while the dialog is still open", async () => {
+      const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
+      ownershipAnswer = (step) =>
+        step.kind === "preview" ? ok("available") : confirm.promise;
+      renderSandboxCard("give");
+      await chooseAdminTeam();
+      fireEvent.click(confirmButton());
+      await waitFor(() => expect(ownershipSteps).toHaveLength(2));
+      await answerConfirm(confirm, { kind: "unauthorized" });
+      expect(
+        await within(screen.getByRole("dialog")).findByText(
+          "Sign in again to try that.",
+        ),
+      ).toBeTruthy();
+      expect(toasts.error).not.toHaveBeenCalled();
+    });
+
+    it("toasts nothing for a press whose sign-in ended, after the dialog closed", async () => {
+      const confirm = await pressConfirmAndCloseDialog();
+      const auth = hostBindingMock.current?.auth as {
+        signInCurrent: (chosen: unknown) => boolean;
+      };
+      auth.signInCurrent = () => false;
+      await answerConfirm(confirm, { kind: "unreadable" });
+      await waitFor(() => expect(screen.queryByText(GIVING)).toBeNull());
+      expect(toasts.error).not.toHaveBeenCalled();
+    });
   });
 });

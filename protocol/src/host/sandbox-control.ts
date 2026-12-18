@@ -381,6 +381,13 @@ export interface SandboxSummary {
    * act stays the computer's rule, and authn enforces it.
    */
   readonly ownerChange?: SandboxOwnerChangeOffer;
+  /**
+   * `true` while the server holds this row for a Give or a Take back: it reads
+   * `stopped` and offers nothing, and the server refuses its lifecycle verbs
+   * until the change settles. Absent otherwise, and for a value this build
+   * cannot read.
+   */
+  readonly ownerChangeHeld?: true;
 }
 
 export interface SandboxOwnerChangeOffer {
@@ -655,6 +662,7 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     // sandbox list; the row then reads as one the server does not say.
     setupBuild: z.boolean().optional().catch(undefined),
     ownerChange: sandboxOwnerChangeOfferSchema.optional().catch(undefined),
+    ownerChangeHeld: z.literal(true).optional().catch(undefined),
   }),
 );
 

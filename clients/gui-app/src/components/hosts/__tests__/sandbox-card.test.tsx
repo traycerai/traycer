@@ -458,6 +458,14 @@ describe("per state", () => {
     },
   );
 
+  it("offers a sandbox the server holds for an owner change no lifecycle button in any state", () => {
+    for (const state of HOST_SANDBOX_STATES) {
+      renderCard(sandboxOf(state, false, { ownerChangeHeld: true }));
+      expect(actionTestIds()).toEqual([]);
+      cleanup();
+    }
+  });
+
   it("shows a suspended state, a separate Out of credits badge and Destroy alone for a frozen row", () => {
     renderCard(
       sandboxOf("suspended", true, {

@@ -939,6 +939,33 @@ describe("owner change on the sandbox summary", () => {
   });
 });
 
+describe("owner change held on the sandbox summary", () => {
+  it("reads true as true", () => {
+    expect(
+      sandboxSummarySchema.parse({ ...SANDBOX_VIEW, ownerChangeHeld: true })
+        .ownerChangeHeld,
+    ).toBe(true);
+  });
+
+  it("reads absent as absent", () => {
+    expect(
+      sandboxSummarySchema.parse(SANDBOX_VIEW).ownerChangeHeld,
+    ).toBeUndefined();
+  });
+
+  it.each([false, "yes"])(
+    "reads %j as absent and keeps the row",
+    (ownerChangeHeld) => {
+      const parsed = sandboxSummarySchema.parse({
+        ...SANDBOX_VIEW,
+        ownerChangeHeld,
+      });
+      expect(parsed.ownerChangeHeld).toBeUndefined();
+      expect(parsed.id).toBe("sbx_1");
+    },
+  );
+});
+
 describe("owner change request bodies", () => {
   it("accepts a body without a host id and refuses one that carries it", () => {
     const take = { direction: "take-back", observedSharingGeneration: 3 };

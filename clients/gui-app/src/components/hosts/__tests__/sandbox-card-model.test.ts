@@ -106,9 +106,15 @@ const TEAM_POD_ACTIONS: Record<HostSandboxState, readonly SandboxCardAction[]> =
 describe("sandboxCardActions", () => {
   it("offers each state exactly the verbs the control plane accepts from it", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      expect(sandboxCardActions(state, false, "agent", false)).toEqual(
-        THAWED_ACTIONS[state],
-      );
+      expect(
+        sandboxCardActions({
+          state: state,
+          frozen: false,
+          kind: "agent",
+          teamOwned: false,
+          ownerChangeHeld: false,
+        }),
+      ).toEqual(THAWED_ACTIONS[state]);
     }
   });
 
@@ -122,9 +128,15 @@ describe("sandboxCardActions", () => {
       "stopped",
       "failed",
     ] as const) {
-      expect(sandboxCardActions(state, true, "agent", false)).toEqual([
-        "destroy",
-      ]);
+      expect(
+        sandboxCardActions({
+          state: state,
+          frozen: true,
+          kind: "agent",
+          teamOwned: false,
+          ownerChangeHeld: false,
+        }),
+      ).toEqual(["destroy"]);
     }
   });
 
@@ -136,13 +148,27 @@ describe("sandboxCardActions", () => {
       "destroyed",
       "released",
     ] as const) {
-      expect(sandboxCardActions(state, true, "agent", false)).toEqual([]);
+      expect(
+        sandboxCardActions({
+          state: state,
+          frozen: true,
+          kind: "agent",
+          teamOwned: false,
+          ownerChangeHeld: false,
+        }),
+      ).toEqual([]);
     }
   });
 
   it("never offers a wake verb to a frozen row, which would only answer sandbox_frozen", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      const actions = sandboxCardActions(state, true, "agent", false);
+      const actions = sandboxCardActions({
+        state: state,
+        frozen: true,
+        kind: "agent",
+        teamOwned: false,
+        ownerChangeHeld: false,
+      });
       expect(actions).not.toContain("resume");
       expect(actions).not.toContain("start");
     }
@@ -150,38 +176,111 @@ describe("sandboxCardActions", () => {
 
   it("offers the person's own Automations row no card action in any state, frozen or not", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      expect(sandboxCardActions(state, false, "automation", false)).toEqual([]);
-      expect(sandboxCardActions(state, true, "automation", false)).toEqual([]);
+      expect(
+        sandboxCardActions({
+          state: state,
+          frozen: false,
+          kind: "automation",
+          teamOwned: false,
+          ownerChangeHeld: false,
+        }),
+      ).toEqual([]);
+      expect(
+        sandboxCardActions({
+          state: state,
+          frozen: true,
+          kind: "automation",
+          teamOwned: false,
+          ownerChangeHeld: false,
+        }),
+      ).toEqual([]);
     }
   });
 
   it("offers a team pod Stop and Start in place of suspend, with Destroy, in each state", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      expect(sandboxCardActions(state, false, "automation", true)).toEqual(
-        TEAM_POD_ACTIONS[state],
-      );
+      expect(
+        sandboxCardActions({
+          state: state,
+          frozen: false,
+          kind: "automation",
+          teamOwned: true,
+          ownerChangeHeld: false,
+        }),
+      ).toEqual(TEAM_POD_ACTIONS[state]);
     }
   });
 
   it("offers a frozen team pod Destroy and nothing else wherever its state has Destroy", () => {
     for (const state of HOST_SANDBOX_STATES) {
-      expect(sandboxCardActions(state, true, "automation", true)).toEqual(
-        TEAM_POD_ACTIONS[state].includes("destroy") ? ["destroy"] : [],
-      );
+      expect(
+        sandboxCardActions({
+          state: state,
+          frozen: true,
+          kind: "automation",
+          teamOwned: true,
+          ownerChangeHeld: false,
+        }),
+      ).toEqual(TEAM_POD_ACTIONS[state].includes("destroy") ? ["destroy"] : []);
     }
   });
 
   it("leaves an awake agent row suspend, stop and destroy", () => {
-    expect(sandboxCardActions("awake", false, "agent", false)).toEqual([
-      "suspend",
-      "stop",
-      "destroy",
-    ]);
+    expect(
+      sandboxCardActions({
+        state: "awake",
+        frozen: false,
+        kind: "agent",
+        teamOwned: false,
+        ownerChangeHeld: false,
+      }),
+    ).toEqual(["suspend", "stop", "destroy"]);
+  });
+
+  it("offers a sandbox the server holds for a Give or a Take back nothing in any state", () => {
+    for (const state of HOST_SANDBOX_STATES) {
+      for (const frozen of [false, true]) {
+        expect(
+          sandboxCardActions({
+            state: state,
+            frozen: frozen,
+            kind: "agent",
+            teamOwned: false,
+            ownerChangeHeld: true,
+          }),
+        ).toEqual([]);
+        expect(
+          sandboxCardActions({
+            state: state,
+            frozen: frozen,
+            kind: "automation",
+            teamOwned: true,
+            ownerChangeHeld: true,
+          }),
+        ).toEqual([]);
+      }
+    }
   });
 
   it("offers an unknown state nothing, frozen or not", () => {
-    expect(sandboxCardActions(null, false, "agent", false)).toEqual([]);
-    expect(sandboxCardActions(null, true, "agent", false)).toEqual([]);
+    expect(
+      sandboxCardActions({
+        state: null,
+        frozen: false,
+        kind: "agent",
+        teamOwned: false,
+        ownerChangeHeld: false,
+      }),
+    ).toEqual([]);
+    expect(
+      sandboxCardActions({
+        state: null,
+        frozen: true,
+        kind: "agent",
+        teamOwned: false,
+        ownerChangeHeld: false,
+      }),
+    ).toEqual([]);
   });
 });
 
