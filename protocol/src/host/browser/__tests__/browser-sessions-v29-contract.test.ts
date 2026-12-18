@@ -4,6 +4,8 @@ import {
   browserSessionsServerFrameSchema,
   browserSessionsV28,
   browserSessionsV29,
+  browserSessionsV210,
+  BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR,
   projectBrowserSessionsClientFrameToV28,
   projectBrowserSessionsServerFrameToV28,
 } from "@traycer/protocol/host/browser/contracts";
@@ -58,7 +60,7 @@ const fieldSample = {
 describe("browser.sessions@2.9 native browser contract", () => {
   it("registers 2.9 and freezes the released 2.8 wire line", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(line.latestMinor).toBe(9);
+    expect(line.latestMinor).toBe(10);
     expect(line.versions[8]?.contract).toBe(browserSessionsV28);
     expect(line.versions[9]?.contract).toBe(browserSessionsV29);
     expect(browserSessionsV29.schemaVersion).toEqual({ major: 2, minor: 9 });
@@ -459,5 +461,20 @@ describe("browser.sessions@2.9 native browser contract", () => {
         result: { ...validTouchResult.result, compositionNotSent: true },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("browser.sessions@2.10 shared agent input", () => {
+  it("registers 2.10 over 2.9's frames and names the minor the apps gate on", () => {
+    const line = hostStreamRpcRegistry["browser.sessions"][2];
+    expect(BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR).toBe(10);
+    expect(line.versions[10]?.contract).toBe(browserSessionsV210);
+    expect(browserSessionsV210.schemaVersion).toEqual({ major: 2, minor: 10 });
+    expect(browserSessionsV210.serverFrameSchema).toBe(
+      browserSessionsV29.serverFrameSchema,
+    );
+    expect(browserSessionsV210.clientFrameSchema).toBe(
+      browserSessionsV29.clientFrameSchema,
+    );
   });
 });

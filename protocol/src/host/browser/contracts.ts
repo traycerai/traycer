@@ -175,9 +175,11 @@ const browserTabInfoSchema = lazySchema(() =>
   browserTabInfoV28Schema.extend({
     /**
      * An agent is acting on this tab now (an agent-opened tab with an open
-     * action burst). Only then does a viewer that does not hold the tab need
-     * `takeOverTab`; otherwise the tab is used as one the person opened. The
-     * host republishes the row when it changes.
+     * action burst). The page keeps its size until the burst ends: a viewer
+     * that does not hold the tab neither claims it nor resizes it meanwhile.
+     * From `browser.sessions@2.10` every viewer's input is admitted while it
+     * is true; before that, a viewer that does not hold the tab needs
+     * `takeOverTab`. The host republishes the row when it changes.
      */
     agentDriven: z.boolean(),
   }),
@@ -3319,6 +3321,24 @@ export const browserSessionsV29 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SESSIONS_NATIVE_INPUT_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameSchema,
+  clientFrameSchema: browserSessionsClientFrameSchema,
+});
+
+/**
+ * 2.10: the host admits every viewer's input while an agent acts on a tab it
+ * opened, and keeps only the page's size for the agent until the burst ends.
+ * Frames are 2.9's; an app on 2.9 or older keeps its own input off while
+ * `agentDriven` is true.
+ */
+export const BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR = 10;
+export const browserSessionsV210 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,

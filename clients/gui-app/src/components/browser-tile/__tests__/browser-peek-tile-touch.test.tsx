@@ -275,7 +275,6 @@ function appliedTouchSessions(
   return {
     supportsNativeBrowserShape: true,
     viewports: { [PEEK_NODE.tabId]: viewport },
-    takeOverTab: () => undefined,
     setViewport: options.setViewport ?? (() => Promise.resolve()),
     reportViewport: options.reportViewport ?? (() => undefined),
     hostId: PEEK_NODE.hostId,
@@ -687,7 +686,7 @@ describe("BrowserPeekTile touch translation", () => {
     expect(pointerFrames(stream, "touchStart")).toHaveLength(0);
   });
 
-  it("keeps a live watch-only preview pinch local to its painted frame", async () => {
+  it("keeps an agent-held preview pinch local to its painted frame", async () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -705,12 +704,10 @@ describe("BrowserPeekTile touch translation", () => {
       await vi.advanceTimersByTimeAsync(350);
     });
     reportViewport.mockClear();
-    const gate = screen.getByRole("button", {
-      name: "Take over",
-    }).parentElement;
-    if (!(gate instanceof HTMLDivElement))
-      throw new Error("expected the watcher's viewport gate");
-    const frame = gate.parentElement;
+    const gate = overlayButton();
+    const frame = screen
+      .getByAltText("Browser screencast")
+      .closest("div.shrink-0");
     if (!(frame instanceof HTMLDivElement))
       throw new Error("expected the painted native preview frame");
     const before = { width: frame.style.width, height: frame.style.height };
@@ -812,16 +809,15 @@ describe("BrowserPeekTile touch translation", () => {
     expect(setViewport).not.toHaveBeenCalled();
   });
 
-  it("paints the next layout at its own size after a watcher's pinch, as if no pinch had happened", async () => {
+  it("paints the next layout at its own size after a pinch while the agent held the size, as if no pinch had happened", async () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     const nextLayout = { width: 500, height: 700 };
     const paintedSize = () => {
-      const gate = screen.getByRole("button", {
-        name: "Take over",
-      }).parentElement;
-      const frame = gate?.parentElement;
+      const frame = screen
+        .getByAltText("Browser screencast")
+        .closest("div.shrink-0");
       if (!(frame instanceof HTMLDivElement))
         throw new Error("expected the painted native preview frame");
       return { width: frame.style.width, height: frame.style.height };
@@ -868,11 +864,7 @@ describe("BrowserPeekTile touch translation", () => {
     });
     const initial = paintedSize();
     expect(initial).not.toEqual(expected);
-    const gate = screen.getByRole("button", {
-      name: "Take over",
-    }).parentElement;
-    if (!(gate instanceof HTMLDivElement))
-      throw new Error("expected the watcher's viewport gate");
+    const gate = overlayButton();
     for (const [pointerId, clientX] of [
       [10, 100],
       [11, 200],
