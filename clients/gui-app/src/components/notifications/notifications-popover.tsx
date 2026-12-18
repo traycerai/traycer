@@ -696,7 +696,7 @@ export function NotificationsPopover(
       });
       actions.markAllAsRead();
     }
-    changeLines.markAllRead();
+    changeLines.markAllRead("mark-all");
   }, [
     actions,
     changeLines,
@@ -726,7 +726,7 @@ export function NotificationsPopover(
   const handleConfirmClearAll = (): void => {
     if (clearAllConfirmOpen) {
       if (!notificationsClearAllDisabled) actions.clearAll();
-      changeLines.markAllRead();
+      changeLines.markAllRead("clear");
     }
     setClearAllConfirmation(null);
   };
@@ -813,6 +813,7 @@ export function NotificationsPopover(
           line={line}
           onOpen={handleOpenSkillChanges}
           onMarkRead={changeLines.markRead}
+          isMarkingRead={changeLines.isMarkingRead(line)}
         />
       );
     },
@@ -887,11 +888,13 @@ export function NotificationsPopover(
             notificationsMarkAllDisabled,
             skillChangeLines,
           )}
+          isMarkingAllRead={changeLines.headerRead === "mark-all"}
           showClearAll={feedMode === "cloud" || feedMode === "local"}
           isClearAllDisabled={headerActionDisabled(
             notificationsClearAllDisabled,
             skillChangeLines,
           )}
+          isClearingAll={changeLines.headerRead === "clear"}
           onClearAll={handleClearAll}
           onOpenSettings={handleOpenSettings}
           subtitle={notificationsSubtitle(feedMode, {
@@ -1082,8 +1085,12 @@ interface NotificationsPopoverHeaderProps {
   }) => void;
   readonly onMarkAllRead: () => void;
   readonly isMarkAllReadDisabled: boolean;
+  /** Its press's reads of the changed-without-approval lines are on their way. */
+  readonly isMarkingAllRead: boolean;
   readonly showClearAll: boolean;
   readonly isClearAllDisabled: boolean;
+  /** Its confirmed press's reads of the changed-without-approval lines are on their way. */
+  readonly isClearingAll: boolean;
   readonly onClearAll: () => void;
   readonly onOpenSettings: () => void;
   readonly subtitle: string | null;
@@ -1100,8 +1107,10 @@ function NotificationsPopoverHeader({
   onFilterPointerDownOutside,
   onMarkAllRead,
   isMarkAllReadDisabled,
+  isMarkingAllRead,
   showClearAll,
   isClearAllDisabled,
+  isClearingAll,
   onClearAll,
   onOpenSettings,
   subtitle,
@@ -1137,11 +1146,20 @@ function NotificationsPopoverHeader({
               variant="muted"
               size="icon-sm"
               onClick={onMarkAllRead}
-              disabled={isMarkAllReadDisabled}
+              disabled={isMarkAllReadDisabled || isMarkingAllRead}
+              aria-busy={isMarkingAllRead}
               data-testid="notifications-mark-all-read"
               aria-label="Mark all notifications as read"
             >
-              <CheckCheck className="size-3.5" aria-hidden />
+              {isMarkingAllRead ? (
+                <AgentSpinningDots
+                  className="size-3.5"
+                  testId="notifications-mark-all-read-spinner"
+                  variant={undefined}
+                />
+              ) : (
+                <CheckCheck className="size-3.5" aria-hidden />
+              )}
             </Button>
           </TooltipWrapper>
           {showClearAll ? (
@@ -1156,11 +1174,20 @@ function NotificationsPopoverHeader({
                 variant="muted"
                 size="icon-sm"
                 onClick={onClearAll}
-                disabled={isClearAllDisabled}
+                disabled={isClearAllDisabled || isClearingAll}
+                aria-busy={isClearingAll}
                 data-testid="notifications-clear-all"
                 aria-label="Clear notifications"
               >
-                <Trash2 className="size-3.5" aria-hidden />
+                {isClearingAll ? (
+                  <AgentSpinningDots
+                    className="size-3.5"
+                    testId="notifications-clear-all-spinner"
+                    variant={undefined}
+                  />
+                ) : (
+                  <Trash2 className="size-3.5" aria-hidden />
+                )}
               </Button>
             </TooltipWrapper>
           ) : null}
@@ -1448,45 +1475,76 @@ const NO_NEEDS_YOU_ITEMS: ReadonlyArray<NeedsYouItemData> = [];
 
 const NO_CHANGE_LINES: readonly SkillChangeLine[] = [];
 
+/** The header action that reads every changed-without-approval line. */
+type ChangeLinesHeaderRead = "mark-all" | "clear";
+
 interface ChangeLinesInFeed {
   /** The lines Recent activity shows under the current filter. */
   readonly shown: readonly SkillChangeLine[];
   /** Where each shown line sorts among Recent activity's rows. */
   readonly times: readonly TimedFeedRow[];
+  /** Whether the line's read is on its way, from its tick or a header action. */
+  readonly isMarkingRead: (line: SkillChangeLine) => boolean;
+  /** The header action whose reads of the lines are on their way. */
+  readonly headerRead: ChangeLinesHeaderRead | null;
   readonly markRead: (line: SkillChangeLine) => void;
   /** Mark all read and Clear read every line, as they act on every notification whatever the filter. */
-  readonly markAllRead: () => void;
+  readonly markAllRead: (action: ChangeLinesHeaderRead) => void;
 }
 
 /**
  * The changed-without-approval lines as the feed shows and reads them.
  * Reading a line moves the person's seen moment there up to the newest change
  * it counts, not to now: a change that arrives meanwhile was never shown, so
- * it stays unread.
+ * it stays unread. A line stays until the store has the move and the seen
+ * moment is read back, so each read shows as pending until then.
  */
 function useChangeLinesInFeed(
   lines: readonly SkillChangeLine[],
   categories: ReadonlySet<NotificationCategory>,
 ): ChangeLinesInFeed {
-  const { mutate: markSeen } = useSkillSeenMutation();
+  // Each read awaits its own promise: lines in several environments are read
+  // at once, and the mutation's pending flag and per-call callbacks follow
+  // only its latest call.
+  const { mutateAsync: markSeen } = useSkillSeenMutation();
+  const [readingEnvironmentIds, setReadingEnvironmentIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [headerRead, setHeaderRead] = useState<ChangeLinesHeaderRead | null>(
+    null,
+  );
   // Skills changed by other people's bots are collaboration news. A line is
   // always unread, so of the filters only the category can hide it.
   const shown = categories.has("collaboration") ? lines : NO_CHANGE_LINES;
   return useMemo(() => {
-    const markRead = (line: SkillChangeLine): void =>
-      markSeen({ environmentId: line.environmentId, upTo: line.at });
+    const readLine = async (line: SkillChangeLine): Promise<void> => {
+      const { environmentId } = line;
+      setReadingEnvironmentIds((ids) => new Set(ids).add(environmentId));
+      // The mutation's onError tells the person; the line stays to try again.
+      await markSeen({ environmentId, upTo: line.at }).catch(() => undefined);
+      setReadingEnvironmentIds(
+        (ids) => new Set([...ids].filter((id) => id !== environmentId)),
+      );
+    };
     return {
       shown,
       times: shown.map((line) => ({
         feedId: skillChangeFeedId(line),
         at: line.at,
       })),
-      markRead,
-      markAllRead: () => {
-        for (const line of lines) markRead(line);
+      isMarkingRead: (line) => readingEnvironmentIds.has(line.environmentId),
+      headerRead,
+      markRead: (line) => void readLine(line),
+      markAllRead: (action) => {
+        const unread = lines.filter(
+          (line) => !readingEnvironmentIds.has(line.environmentId),
+        );
+        if (unread.length === 0) return;
+        setHeaderRead(action);
+        void Promise.all(unread.map(readLine)).then(() => setHeaderRead(null));
       },
     };
-  }, [lines, markSeen, shown]);
+  }, [headerRead, lines, markSeen, readingEnvironmentIds, shown]);
 }
 
 /** Mark all read and Clear also read the changed-without-approval lines, so each stays live while one waits. */

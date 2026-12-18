@@ -23,6 +23,7 @@ import {
   TERMINAL_FAILURE_TONE,
 } from "@/components/notifications/notification-indicator-tones";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
 import {
   NotificationChatMark,
@@ -434,6 +435,8 @@ function NotificationRowTrailingControl(
           : "notification-acknowledge"
       }
       onClick={() => props.onAcknowledge(props.row)}
+      // The feed store reads the row at once, so there is nothing to wait for.
+      isPending={false}
     />
   );
 }
@@ -442,6 +445,12 @@ interface NotificationRowControlButtonProps {
   readonly label: string;
   readonly testId: string;
   readonly onClick: () => void;
+  /**
+   * Its press is on its way. The tick shows dots, and a further press joins
+   * the one in flight. It stays enabled: a disabled tick drops keyboard focus
+   * out of the row, and the row's removal then can't hand it to the heading.
+   */
+  readonly isPending: boolean;
 }
 
 /** The shared right-edge tick button. Mark-as-read and acknowledge use the
@@ -460,12 +469,21 @@ export function NotificationRowControlButton(
     >
       <button
         type="button"
-        onClick={props.onClick}
+        onClick={props.isPending ? undefined : props.onClick}
+        aria-busy={props.isPending}
         aria-label={props.label}
         data-testid={props.testId}
         className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/8 hover:text-foreground active:press-scrim focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
-        <Check className="size-3.5" aria-hidden />
+        {props.isPending ? (
+          <AgentSpinningDots
+            className="size-3.5"
+            testId={`${props.testId}-spinner`}
+            variant={undefined}
+          />
+        ) : (
+          <Check className="size-3.5" aria-hidden />
+        )}
       </button>
     </TooltipWrapper>
   );

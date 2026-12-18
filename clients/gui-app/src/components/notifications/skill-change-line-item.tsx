@@ -26,6 +26,8 @@ export function SkillChangeLineItem(props: {
   readonly line: SkillChangeLine;
   readonly onOpen: (line: SkillChangeLine) => void;
   readonly onMarkRead: (line: SkillChangeLine) => void;
+  /** The line's read is on its way; it goes once the store has it. */
+  readonly isMarkingRead: boolean;
 }): ReactNode {
   const { line } = props;
   const row = useRef<HTMLDivElement>(null);
@@ -74,6 +76,7 @@ export function SkillChangeLineItem(props: {
           label="Mark as read"
           testId="skill-change-line-mark-read"
           onClick={() => props.onMarkRead(line)}
+          isPending={props.isMarkingRead}
         />
       </div>
     </div>
