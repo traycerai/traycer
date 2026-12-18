@@ -872,6 +872,9 @@ function makeChatSession(chatId: string, title: string): ChatSession {
         snapshot: {
           chat: chatRecord(chatId, title),
           access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
           queue: { status: "idle", items: [] },
           runStatus: "idle",
           turnInProgress: false,
