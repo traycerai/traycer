@@ -315,6 +315,11 @@ export interface EpicRecordsReplica extends Replica<
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  /** Rows a read by id answered for `answeredForViewer`, applied as point reads. */
+  applyLookedUpChatRows(
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
+  ): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
   /**
@@ -1977,6 +1982,15 @@ export function createEpicRecordsReplica(
       publishRecordApply(
         chatTable,
         () => chatTable.applyConfirmedMutation(mutation),
+        (publication) => ({ chatRecords: publication.chatRecords }),
+      );
+    },
+
+    applyLookedUpChatRows(records, answeredForViewer): void {
+      if (isDisposed()) return;
+      publishRecordApply(
+        chatTable,
+        () => chatTable.applyLookedUpRows(records, answeredForViewer),
         (publication) => ({ chatRecords: publication.chatRecords }),
       );
     },

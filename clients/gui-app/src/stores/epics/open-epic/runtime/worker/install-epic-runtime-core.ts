@@ -203,6 +203,8 @@ export function epicRuntimeCorePortSourceOf(
     applyChatRecordDelta: (delta) => runtime.applyChatRecordDelta(delta),
     applyConfirmedChatMutation: (mutation) =>
       runtime.applyConfirmedChatMutation(mutation),
+    applyLookedUpChatRows: (records, answeredForViewer) =>
+      runtime.applyLookedUpChatRows(records, answeredForViewer),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
     markChatRecordListNotAuthoritative: () =>

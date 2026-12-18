@@ -5,6 +5,7 @@ import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/e
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { useTaskChatLookups } from "@/hooks/chats/use-task-chat-lookups";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
@@ -90,6 +91,9 @@ function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
   // while another tab is in front. A background epic that stopped hearing about
   // its own chats would lose the rows again the moment it was swept.
   const poolChats = useEpicSyncChatRecords(props.epicId);
+  // Beside the list and for the same reason: an archived chat a background
+  // tab shows is read too.
+  useTaskChatLookups(props.tabId);
   return props.active ? (
     <EpicRouteActiveEffects {...props} poolChats={poolChats} />
   ) : null;

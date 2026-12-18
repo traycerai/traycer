@@ -40,6 +40,7 @@ import {
   createRecordTable,
   ownerScopedRowKey,
   type RecordTable,
+  type RecordTablePublication,
 } from "./record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 import {
@@ -116,6 +117,17 @@ export interface ChatRecordTable {
   applyDelta(delta: ChatRecordDelta): ChatRecordPublication | null;
   applyConfirmedMutation(
     mutation: ConfirmedChatMutation,
+  ): ChatRecordPublication | null;
+  /**
+   * Rows a read by id answered, each its id's current visible winner, archived
+   * ones included. Applied as point reads: they do not answer the list. A row
+   * whose identity this table saw deleted, an older revision, or another
+   * host's row of an identity held from one host is left out. Nothing when
+   * the viewer is no longer `answeredForViewer`.
+   */
+  applyLookedUpRows(
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
   ): ChatRecordPublication | null;
   beginPendingCreation(
     pending: PendingChatCreation,
@@ -1154,6 +1166,30 @@ export function createChatRecordTable(
         return published(table.removeRow(key));
       }
       return published(table.republish());
+    },
+
+    applyLookedUpRows: (records, answeredForViewer) => {
+      observeViewer();
+      if (getCurrentUserId() !== answeredForViewer) return null;
+      let publication: RecordTablePublication<ChatsSlice> | null = null;
+      for (const record of records) {
+        if (confirmedDeletions.has(identityKey(record))) continue;
+        const held = table.retainedRow(
+          recordKey(record.ownerUserId, record.chatId),
+        );
+        if (
+          held !== null &&
+          (held.originHostId !== record.originHostId ||
+            record.revision < held.revision)
+        ) {
+          continue;
+        }
+        publication =
+          table.applyPointRead(
+            preserveEqualRevisionCreatorPointRead(record, held),
+          ) ?? publication;
+      }
+      return published(publication);
     },
 
     applyDelta: (delta) => {

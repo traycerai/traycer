@@ -164,6 +164,11 @@ export function useCourierChatSkin(chatId: string): boolean {
  * arrives, mounting the classic list would show a bot's full transcript
  * and then replace it. A new task already knows its first bot, even when
  * the person started it in Detailed view.
+ *
+ * A list of unarchived chats may leave this one out because it is archived,
+ * so under that coverage the wait ends only when the row arrives, or when a
+ * retraction or an `absent` read says no row is coming. A read that failed
+ * keeps it waiting.
  */
 export function useChatViewPending(
   chatId: string,
@@ -174,8 +179,11 @@ export function useChatViewPending(
       !courierChat &&
       s.chatRecordListReaders > 0 &&
       !Object.hasOwn(s.chats.byId, chatId) &&
-      !s.chatRecordListAuthoritative &&
-      !s.chatRecordListFailed,
+      !s.chatRecordListFailed &&
+      (s.chatListCoverage === "whole"
+        ? !s.chatRecordListAuthoritative
+        : !s.absentIds.has(chatId) &&
+          !Object.hasOwn(s.chatRetractions, chatId)),
     false,
   );
 }

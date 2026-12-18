@@ -378,6 +378,10 @@ export interface EpicReplicaRuntime {
   markChatRecordListNotAuthoritative(): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyLookedUpChatRows(
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
+  ): void;
   republishRecordsForCurrentUser(): void;
   /**
    * Re-run the projection because the VIEWER changed, not because the doc did.
@@ -2470,6 +2474,9 @@ export function createEpicReplicaRuntime(
     },
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
+    },
+    applyLookedUpChatRows: (recordRows, answeredForViewer) => {
+      records.applyLookedUpChatRows(recordRows, answeredForViewer);
     },
     applyChatRecordDelta: (delta) => {
       records.applyChatRecordDelta(delta);
