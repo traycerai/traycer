@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -581,5 +582,214 @@ describe("Review with an agent and Merge with an agent", () => {
         name: "Merge with an agent",
       }),
     ).toBeNull();
+  });
+
+  it("never picks a physical computer moved into a team even when it has kind personal and is online", async () => {
+    const teamMovedItem: HostListItem = {
+      hostId: "team-moved-mac",
+      displayName: "Team moved Mac",
+      platform: "darwin-arm64",
+      kind: "personal",
+      publicKey: "pk",
+      createdAt: new Date(0).toISOString(),
+      updatePolicy: "manual",
+      owner: { kind: "team", id: "team-acme", name: "Acme" },
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "unknown",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "1.4.2",
+        lastSeenAt: new Date(0).toISOString(),
+      },
+    };
+    personalHost.hosts = [
+      hostScopeOptionFixture({
+        hostId: "team-moved-mac",
+        name: "Team moved Mac",
+        kind: "personal",
+        isActive: true,
+        connectable: true,
+        item: teamMovedItem,
+      }),
+      hostScopeOptionFixture({
+        hostId: "personal-offline",
+        name: "Personal Mac",
+        kind: "personal",
+        isActive: false,
+        connectable: false,
+        health: {
+          state: "offline",
+          label: "Offline",
+          detail: null,
+          tone: "idle",
+        },
+      }),
+    ];
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "team-moved-mac",
+          kind: "local",
+          teamOwned: true,
+          route: "direct",
+        },
+        {
+          hostId: "personal-offline",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      localHostId: "team-moved-mac",
+      readyComputers: ["team-moved-mac"],
+      pool: "disabled",
+    });
+
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    const reviewButton = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(reviewButton)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(reviewButton);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+  });
+
+  function seedUnavailablePersonalFleet(includeReportedReachable: boolean): void {
+    const hosts: HostScopeOption[] = [
+      hostScopeOptionFixture({
+        hostId: "personal-stopped",
+        name: "Stopped Mac",
+        kind: "personal",
+        isActive: true,
+        connectable: true,
+        health: {
+          state: "stopped",
+          label: "Stopped",
+          detail: null,
+          tone: "idle",
+        },
+      }),
+      hostScopeOptionFixture({
+        hostId: "personal-offline-grace",
+        name: "Grace Mac",
+        kind: "personal",
+        isActive: false,
+        connectable: true,
+        health: {
+          state: "offline",
+          label: "Offline",
+          detail: null,
+          tone: "idle",
+        },
+      }),
+      hostScopeOptionFixture({
+        hostId: "personal-setting-up",
+        name: "New Mac",
+        kind: "personal",
+        isActive: false,
+        connectable: true,
+        settingUp: true,
+      }),
+      ...(includeReportedReachable
+        ? [
+            hostScopeOptionFixture({
+              hostId: "personal-reported",
+              name: "Reported Mac",
+              kind: "personal",
+              isActive: false,
+              connectable: true,
+              health: {
+                state: "reported-reachable",
+                label: "Reachable",
+                detail: null,
+                tone: "live",
+              },
+            }),
+          ]
+        : []),
+    ];
+    personalHost.hosts = hosts;
+    const fleet = [
+      {
+        hostId: "personal-stopped",
+        kind: "local" as const,
+        teamOwned: false,
+        route: "direct" as const,
+      },
+      {
+        hostId: "personal-offline-grace",
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      },
+      {
+        hostId: "personal-setting-up",
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      },
+      ...(includeReportedReachable
+        ? [
+            {
+              hostId: "personal-reported",
+              kind: "remote" as const,
+              teamOwned: false,
+              route: "relay" as const,
+            },
+          ]
+        : []),
+    ];
+    mountTestSelectionAuthority({
+      hosts: fleet,
+      localHostId: "personal-stopped",
+      readyComputers: fleet.map((entry) => entry.hostId),
+      pool: "disabled",
+    });
+    if (includeReportedReachable) {
+      rememberFolderOn("personal-reported");
+    }
+  }
+
+  it("disables Review with an agent when personal hosts are stopped, offline, or setting up even if connectable", async () => {
+    seedUnavailablePersonalFleet(false);
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    const disabledButton = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(disabledButton.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(disabledButton)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(disabledButton);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a reported-reachable personal host when other personal hosts are stopped, offline, or setting up", async () => {
+    seedUnavailablePersonalFleet(true);
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    const enabledButton = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(enabledButton.getAttribute("aria-disabled")).toBeNull();
+    await user.click(enabledButton);
+
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+    expectFolderlessDraft(
+      "personal-reported",
+      "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
   });
 });
