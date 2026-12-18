@@ -632,8 +632,11 @@ export function useSkillBulkSettle(
               frozen: accept ? settlement.frozen : null,
             };
             try {
-              const answer = await sendOnPress(write, "skills.write", null, () =>
-                writeSkillStore(caller, operation),
+              const answer = await sendOnPress(
+                write,
+                "skills.write",
+                null,
+                () => writeSkillStore(caller, operation),
               );
               if (answer.kind === "stale") stale += 1;
               else if (answer.answer.outcome === "live")

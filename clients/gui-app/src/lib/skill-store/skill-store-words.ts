@@ -88,10 +88,7 @@ interface RequestWords {
   readonly from: string;
 }
 
-function requestWords(
-  skill: ListedSkill,
-  change: WaitingChange,
-): RequestWords {
+function requestWords(skill: ListedSkill, change: WaitingChange): RequestWords {
   const [only] = change.places;
   const taskOrBot =
     change.places.length === 1 &&

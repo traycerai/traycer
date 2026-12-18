@@ -165,7 +165,11 @@ describe("the Needs approval strip", () => {
   it("opens the review dialog when clicking a row body without toggling its checkbox", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [waitingOn("alpha", { version: "w-a", name: "alpha" })];
-    shell.addVersion("alpha-v1", { "SKILL.md": "# Alpha\n" }, { name: "alpha" });
+    shell.addVersion(
+      "alpha-v1",
+      { "SKILL.md": "# Alpha\n" },
+      { name: "alpha" },
+    );
     shell.addVersion(
       "w-a",
       { "SKILL.md": "# Alpha updated\n" },
@@ -393,7 +397,9 @@ describe("the Needs approval strip", () => {
     expect(within(strip).queryByRole("button", { name: "Review" })).toBeNull();
     expect(within(strip).queryByRole("button", { name: "View" })).toBeNull();
     expect(
-      within(strip).getByRole("checkbox", { name: "Select all waiting changes" }),
+      within(strip).getByRole("checkbox", {
+        name: "Select all waiting changes",
+      }),
     ).toBeTruthy();
     expect(within(strip).getByRole("button", { name: "Decline" })).toBeTruthy();
     expect(within(strip).getByRole("button", { name: "Accept" })).toBeTruthy();

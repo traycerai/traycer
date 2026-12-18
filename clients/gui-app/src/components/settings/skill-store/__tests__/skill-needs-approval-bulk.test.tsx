@@ -359,7 +359,9 @@ describe("Needs approval rows and Variation A header", () => {
     expect(within(scopeRow).getByText("Where it applies")).toBeTruthy();
     expect(within(scopeRow).getByText("Only Checkout")).toBeTruthy();
     expect(
-      within(needsApprovalRowOf(strip, "bundled")).getByText("Update · Traycer"),
+      within(needsApprovalRowOf(strip, "bundled")).getByText(
+        "Update · Traycer",
+      ),
     ).toBeTruthy();
 
     const competingRow = needsApprovalRowOf(strip, "traycer-review");
@@ -395,14 +397,14 @@ describe("Needs approval rows and Variation A header", () => {
       within(strip).getByTestId("skills-needs-approval-count").textContent,
     ).toBe("3 waiting");
     expect(
-      within(strip).getByRole("button", { name: "Decline" }).hasAttribute(
-        "disabled",
-      ),
+      within(strip)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
     ).toBe(true);
     expect(
-      within(strip).getByRole("button", { name: "Accept" }).hasAttribute(
-        "disabled",
-      ),
+      within(strip)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
     ).toBe(true);
     expect(
       within(strip).getByRole("button", { name: "Review with an agent" }),
@@ -420,14 +422,14 @@ describe("Needs approval rows and Variation A header", () => {
     expect(mixedHeader.querySelector("svg.lucide-minus")).toBeTruthy();
     expect(within(strip).getByText("1 selected")).toBeTruthy();
     expect(
-      within(strip).getByRole("button", { name: "Decline" }).hasAttribute(
-        "disabled",
-      ),
+      within(strip)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
     ).toBe(false);
     expect(
-      within(strip).getByRole("button", { name: "Accept" }).hasAttribute(
-        "disabled",
-      ),
+      within(strip)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
     ).toBe(false);
 
     // Clicking a row body opens its review dialog without toggling its checkbox.
@@ -521,12 +523,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     });
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
-      ordinaryChangeSkill(
-        "triage",
-        "triage-w1",
-        "Sort bugs.",
-        minutesAgo(60),
-      ),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
       uncustomizedBuiltIn,
     ]);
     mountSkillsPage(shell, "team", "admin");
@@ -572,7 +569,9 @@ describe("Needs approval bulk Accept and Decline", () => {
       },
     ]);
     await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull(),
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull(),
     );
   });
 
@@ -592,7 +591,9 @@ describe("Needs approval bulk Accept and Decline", () => {
       name: "traycer-review",
     });
     expect(within(dialog).getByRole("tablist")).toBeTruthy();
-    expect(within(dialog).getByText("Accepting one drops the other.")).toBeTruthy();
+    expect(
+      within(dialog).getByText("Accepting one drops the other."),
+    ).toBeTruthy();
     expect(shell.writes()).toEqual([]);
   });
 
@@ -649,7 +650,9 @@ describe("Needs approval bulk Accept and Decline", () => {
 
     await waitFor(() => expect(shell.writes()).toHaveLength(3));
     await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull(),
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull(),
     );
   });
 
@@ -723,16 +726,10 @@ describe("Needs approval bulk Accept and Decline", () => {
       "triage",
     ]);
     await waitFor(() => {
-      expect(
-        queryNeedsApprovalRowButton(strip, "deploy", false),
-      ).toBeNull();
-      expect(
-        queryNeedsApprovalRowButton(strip, "triage", false),
-      ).toBeNull();
+      expect(queryNeedsApprovalRowButton(strip, "deploy", false)).toBeNull();
+      expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull();
     });
-    expect(
-      needsApprovalRowButton(strip, "traycer-review", false),
-    ).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "traycer-review", false)).toBeTruthy();
     expect(within(strip).getByText("Needs approval")).toBeTruthy();
   });
 
@@ -782,9 +779,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     await waitFor(() =>
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull(),
     );
-    expect(
-      needsApprovalRowButton(strip, "traycer-review", false),
-    ).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "traycer-review", false)).toBeTruthy();
   });
 
   it("offers only Cancel and Review with an agent (no blind Accept) when multiple 2 changes rows are ticked alone", async () => {
@@ -807,11 +802,15 @@ describe("Needs approval bulk Accept and Decline", () => {
       name: "Accept selected changes?",
     });
     expect(within(confirm).getAllByText("2 changes")).toHaveLength(2);
-    expect(within(confirm).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(
+      within(confirm).getByRole("button", { name: "Cancel" }),
+    ).toBeTruthy();
     expect(
       within(confirm).getByRole("button", { name: "Review with an agent" }),
     ).toBeTruthy();
-    expect(within(confirm).queryByRole("button", { name: /accept/i })).toBeNull();
+    expect(
+      within(confirm).queryByRole("button", { name: /accept/i }),
+    ).toBeNull();
   });
 
   it("declines ordinary and customized source updates immediately without confirmation", async () => {
@@ -856,7 +855,9 @@ describe("Needs approval bulk Accept and Decline", () => {
       },
     ]);
     await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull(),
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull(),
     );
   });
 
@@ -923,7 +924,9 @@ describe("Needs approval bulk Accept and Decline", () => {
       },
     ]);
     await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull(),
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull(),
     );
   });
 });
@@ -966,7 +969,9 @@ describe("2 changes competing review dialog", () => {
     const acceptTraycer = within(dialog).getByRole("button", {
       name: "Accept Traycer's",
     });
-    await waitFor(() => expect(acceptTraycer.hasAttribute("disabled")).toBe(false));
+    await waitFor(() =>
+      expect(acceptTraycer.hasAttribute("disabled")).toBe(false),
+    );
     await user.click(acceptTraycer);
 
     await waitFor(() => expect(shell.writes()).toHaveLength(1));
@@ -998,7 +1003,9 @@ describe("2 changes competing review dialog", () => {
     const declineBoth = within(dialog).getByRole("button", {
       name: "Decline both",
     });
-    await waitFor(() => expect(declineBoth.hasAttribute("disabled")).toBe(false));
+    await waitFor(() =>
+      expect(declineBoth.hasAttribute("disabled")).toBe(false),
+    );
     await user.click(declineBoth);
 
     await waitFor(() => expect(shell.writes()).toHaveLength(1));
@@ -1096,9 +1103,7 @@ describe("2 changes competing review dialog", () => {
       releaseWrite();
     }
 
-    expect(
-      await screen.findByRole("dialog", { name: "triage" }),
-    ).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "triage" })).toBeTruthy();
     expect(noticeIsShown("This changed while you were looking.")).toBe(false);
   });
 
@@ -1137,7 +1142,10 @@ describe("2 changes competing review dialog", () => {
     expect(within(dialog).queryByRole("tablist")).toBeNull();
     expect(within(dialog).getByText(/Change from Dana/)).toBeTruthy();
 
-    shell.skills = [{ ...beta, waiting: [beta.waiting[0], secondChange] }, gamma];
+    shell.skills = [
+      { ...beta, waiting: [beta.waiting[0], secondChange] },
+      gamma,
+    ];
     await act(async () => {
       await harness.queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
@@ -1150,7 +1158,9 @@ describe("2 changes competing review dialog", () => {
     const acceptDana = within(dialog).getByRole("button", {
       name: "Accept Dana's",
     });
-    await waitFor(() => expect(acceptDana.hasAttribute("disabled")).toBe(false));
+    await waitFor(() =>
+      expect(acceptDana.hasAttribute("disabled")).toBe(false),
+    );
 
     const listCallsBefore = shell.callsTo("list").length;
     const releaseList = shell.hold("list");
@@ -1177,9 +1187,7 @@ describe("2 changes competing review dialog", () => {
       releaseList();
     }
 
-    expect(
-      await screen.findByRole("dialog", { name: "gamma" }),
-    ).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "gamma" })).toBeTruthy();
     expect(noticeIsShown("This changed while you were looking.")).toBe(false);
   });
 });
@@ -1272,9 +1280,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       useSkillsPickStore.getState().setPick(environmentPick(ACME_PLACE)),
     );
     await waitFor(() =>
-      expect(
-        needsApprovalRowButton(strip, "hotfix-skill", false),
-      ).toBeTruthy(),
+      expect(needsApprovalRowButton(strip, "hotfix-skill", false)).toBeTruthy(),
     );
     expect(within(strip).getByText("Needs approval")).toBeTruthy();
     expect(
@@ -1424,9 +1430,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await waitFor(() =>
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull(),
     );
-    expect(
-      needsApprovalRowButton(strip, "traycer-review", false),
-    ).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "traycer-review", false)).toBeTruthy();
     expect(within(strip).getByText("Needs approval")).toBeTruthy();
   });
 
@@ -1663,7 +1667,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
           .hasAttribute("disabled"),
       ).toBe(true);
 
-      await user.click(within(dialog).getByRole("tab", { name: /Release bot/ }));
+      await user.click(
+        within(dialog).getByRole("tab", { name: /Release bot/ }),
+      );
       expect(within(dialog).getByText("Added release checks.")).toBeTruthy();
       expect(
         within(dialog)
@@ -1747,7 +1753,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const selectBeta = within(strip).getByRole("checkbox", {
       name: "Select beta",
     });
-    await waitFor(() => expect(selectBeta.hasAttribute("disabled")).toBe(false));
+    await waitFor(() =>
+      expect(selectBeta.hasAttribute("disabled")).toBe(false),
+    );
     expect(
       within(strip)
         .getByRole("checkbox", { name: "Select all waiting changes" })
@@ -1763,7 +1771,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
     await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull(),
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull(),
     );
   });
 

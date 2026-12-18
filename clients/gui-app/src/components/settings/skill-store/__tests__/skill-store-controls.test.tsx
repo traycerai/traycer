@@ -231,8 +231,9 @@ describe("a waiting change on the Needs approval strip", () => {
         needsApprovalRowButton(strip, "release-notes", false),
       ).toBeTruthy();
       expect(
-        within(strip).queryByRole("checkbox", { name: "Select release-notes" }) !==
-          null,
+        within(strip).queryByRole("checkbox", {
+          name: "Select release-notes",
+        }) !== null,
       ).toBe(reviewer);
       expect(
         within(strip).queryByRole("button", { name: "Accept" }) !== null,
@@ -241,8 +242,9 @@ describe("a waiting change on the Needs approval strip", () => {
         within(strip).queryByRole("button", { name: "Decline" }) !== null,
       ).toBe(reviewer);
       expect(
-        within(strip).queryByRole("button", { name: "Review with an agent" }) !==
-          null,
+        within(strip).queryByRole("button", {
+          name: "Review with an agent",
+        }) !== null,
       ).toBe(reviewer);
       expect(
         within(strip).queryByRole("button", { name: "An admin decides." }) !==

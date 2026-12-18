@@ -828,7 +828,10 @@ function waitingRowDescription(
   changes: readonly [WaitingChange, ...WaitingChange[]],
   listedDescription: string,
 ): string {
-  if (skill.inUse?.description !== undefined && skill.inUse.description !== null)
+  if (
+    skill.inUse?.description !== undefined &&
+    skill.inUse.description !== null
+  )
     return collapseToSingleLine(skill.inUse.description);
   if (listedDescription !== "") return listedDescription;
   for (const change of changes) {

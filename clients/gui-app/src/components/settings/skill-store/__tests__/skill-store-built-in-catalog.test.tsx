@@ -425,7 +425,9 @@ describe("built-ins on the Skills tab", () => {
           name: "Needs approval",
           hidden: true,
         });
-        expect(queryNeedsApprovalRowButton(strip, "traycer-new", true)).toBeNull();
+        expect(
+          queryNeedsApprovalRowButton(strip, "traycer-new", true),
+        ).toBeNull();
       });
       return screen.getByRole("dialog", { name: "traycer-new" });
     }

@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { Bot, ChevronLeft, ChevronRight, Sparkles, XIcon } from "lucide-react";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
@@ -103,8 +102,6 @@ export function SkillChangeReviewDialog(props: {
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const closeButton = useRef<HTMLButtonElement>(null);
-  const focusClose = useCallback(() => closeButton.current?.focus(), []);
   const content = useRef<HTMLDivElement>(null);
   const skillKey = props.skill.skillId;
   const focusedSkill = useRef(skillKey);
@@ -182,9 +179,7 @@ export function SkillChangeReviewDialog(props: {
           change={props.change}
           waitingCount={waitingChanges.length}
           steps={props.steps}
-          closeButton={closeButton}
           onStep={props.onStep}
-          onWithdrawnWithFocus={focusClose}
         />
         {/* Each skill or change is read and drawn afresh. The header stays, so
             a step leaves focus on the stepper. */}
@@ -200,11 +195,11 @@ function ReviewDialogHeader(props: {
   readonly change: WaitingChange;
   readonly waitingCount: number;
   readonly steps: ReviewSteps | null;
-  readonly closeButton: RefObject<HTMLButtonElement | null>;
   readonly onStep: (selection: OpenOverList) => void;
-  readonly onWithdrawnWithFocus: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const focusClose = useCallback(() => closeButton.current?.focus(), []);
   const competing = props.waitingCount > 1;
   const customized = isCustomizedSourcedSkill(props.skill);
   const singleSource = competing ? null : sourceUpdateName(props.change);
@@ -256,12 +251,12 @@ function ReviewDialogHeader(props: {
         <ReviewStepper
           steps={props.steps}
           onStep={props.onStep}
-          onWithdrawnWithFocus={props.onWithdrawnWithFocus}
+          onWithdrawnWithFocus={focusClose}
         />
       )}
       <DialogClose asChild>
         <Button
-          ref={props.closeButton}
+          ref={closeButton}
           type="button"
           variant="muted"
           size="icon-sm"
@@ -599,7 +594,9 @@ function CompetingNewSkillReview(props: {
               />
               <InfoTip
                 label={
-                  props.skill.reviewer ? LOCK_TOOLTIP_ADMIN : LOCK_TOOLTIP_MEMBER
+                  props.skill.reviewer
+                    ? LOCK_TOOLTIP_ADMIN
+                    : LOCK_TOOLTIP_MEMBER
                 }
                 mark="info"
                 side="bottom"

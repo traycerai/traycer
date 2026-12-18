@@ -661,7 +661,9 @@ describe("Review with an agent and Merge with an agent", () => {
     expect(routerNavigation.navigate).not.toHaveBeenCalled();
   });
 
-  function seedUnavailablePersonalFleet(includeReportedReachable: boolean): void {
+  function seedUnavailablePersonalFleet(
+    includeReportedReachable: boolean,
+  ): void {
     const hosts: HostScopeOption[] = [
       hostScopeOptionFixture({
         hostId: "personal-stopped",

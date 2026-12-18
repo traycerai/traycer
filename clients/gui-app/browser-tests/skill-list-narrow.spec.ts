@@ -97,7 +97,9 @@ for (const width of WIDTHS_UNDER_28REM) {
       );
     }
 
-    const competingRow = section.getByRole("button", { name: /traycer-review/ });
+    const competingRow = section.getByRole("button", {
+      name: /traycer-review/,
+    });
     const bot = competingRow.getByText(LONG_BOT_NAME, { exact: true });
     await expect(bot).toBeVisible();
     const botMeasure = await measureOf(bot);
@@ -162,7 +164,9 @@ for (const width of [640, 760, 900] as const) {
       const row = section.getByRole("button", { name: rowPattern });
       await expect(row).toBeVisible();
       const rowMeasure = await measureOf(row);
-      expect(rowMeasure.scrollWidth).toBeLessThanOrEqual(rowMeasure.clientWidth);
+      expect(rowMeasure.scrollWidth).toBeLessThanOrEqual(
+        rowMeasure.clientWidth,
+      );
       const rowBox = await boxOf(row);
       expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(
         sectionBox.x + sectionBox.width + 1,

@@ -186,7 +186,8 @@ function needsApprovalNames(): string[] {
     .queryAllByRole("checkbox", { hidden: true })
     .flatMap((box) => {
       const label = box.getAttribute("aria-label") ?? "";
-      return label.startsWith("Select ") && label !== "Select all waiting changes"
+      return label.startsWith("Select ") &&
+        label !== "Select all waiting changes"
         ? [label.slice("Select ".length)]
         : [];
     });

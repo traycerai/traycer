@@ -718,9 +718,21 @@ describe("what Needs approval holds for a pick", () => {
       {
         ...skillOn(TEAM_OWNER, "deploy-checklist", [WHOLE_ENVIRONMENT]),
         waiting: [
-          waitingChange({ version: "v-traycer-tie", by: BY_TRAYCER, at: sameMoment }),
-          waitingChange({ version: "v-bot-tie", by: byBot("Release bot"), at: sameMoment }),
-          waitingChange({ version: "v-older", by: byBot("Other bot"), at: earlier }),
+          waitingChange({
+            version: "v-traycer-tie",
+            by: BY_TRAYCER,
+            at: sameMoment,
+          }),
+          waitingChange({
+            version: "v-bot-tie",
+            by: byBot("Release bot"),
+            at: sameMoment,
+          }),
+          waitingChange({
+            version: "v-older",
+            by: byBot("Other bot"),
+            at: earlier,
+          }),
         ],
       },
     ]);

@@ -360,7 +360,9 @@ function AdminNeedsApproval(props: {
         onHeaderCheckbox={handleHeaderCheckbox}
         onDecline={handleDeclineClick}
         onAccept={handleAcceptClick}
-        onAgentReview={() => handleAgentReview(hasSelection ? selectedRows : [])}
+        onAgentReview={() =>
+          handleAgentReview(hasSelection ? selectedRows : [])
+        }
       />
       {rows.map((row) => (
         <NeedsApprovalRow
@@ -413,7 +415,6 @@ function AdminNeedsApprovalHeader(props: {
   readonly onAccept: () => void;
   readonly onAgentReview: () => void;
 }): ReactNode {
-
   const hasSelection = props.selectedCount > 0;
   const headerChecked = headerCheckboxState(
     props.selectableCount,

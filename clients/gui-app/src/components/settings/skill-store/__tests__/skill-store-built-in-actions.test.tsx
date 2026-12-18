@@ -1224,9 +1224,7 @@ describe("built-ins on the Skills tab", () => {
           .getByRole("tab", { name: /^Skills/, hidden: true })
           .getAttribute("aria-selected"),
       ).toBe("true");
-      expect(
-        needsApprovalRowButton(strip, "traycer-new", false),
-      ).toBeTruthy();
+      expect(needsApprovalRowButton(strip, "traycer-new", false)).toBeTruthy();
       expect(
         within(await findListRow("traycer-new")).getByText(
           "The current shipped instructions.",
