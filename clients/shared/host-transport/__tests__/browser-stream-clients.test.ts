@@ -756,6 +756,82 @@ describe("BrowserScreencastStreamClient", () => {
     expect(received).toEqual(delivered);
     stream.close();
   });
+
+  it.each([7, 8])(
+    "at screencast 2.%s, carries touch selection, menu and clipboard frames only from 2.8",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const received: BrowserScreencastServerFrame[] = [];
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: (frame) => {
+            received.push(frame);
+          },
+          onConnectionStatus: () => undefined,
+        },
+      });
+      const socket = sockets[0];
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      const beforeInput = socket.textSent.length;
+      const selection = {
+        kind: "touchSelection",
+        hasBinaryPayload: false,
+        viewportEpoch: 4,
+        documentRevision: 1,
+        selection: {
+          start: { x: 10, y: 20, width: 2, height: 16 },
+          end: { x: 90, y: 20, width: 2, height: 16 },
+          editable: false,
+        },
+      } as const;
+      const clipboard = {
+        kind: "clipboardText",
+        hasBinaryPayload: false,
+        text: "copied",
+      } as const;
+      const handle = {
+        kind: "touchSelectionHandle",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 2,
+        which: "start",
+        castSequence: null,
+        viewportEpoch: 4,
+        normalizedX: 0.1,
+        normalizedY: 0.3,
+      } as const;
+      const paste = {
+        kind: "touchMenuAction",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 3,
+        action: "paste",
+        text: "pasted",
+      } as const;
+
+      socket.fireText(selection);
+      socket.fireText(clipboard);
+      stream.sendClientFrame(handle);
+      stream.sendClientFrame(paste);
+
+      expect(received).toEqual(minor === 8 ? [selection, clipboard] : []);
+      expect(socket.textSent.slice(beforeInput).map(parseSent)).toEqual(
+        minor === 8 ? [handle, paste] : [],
+      );
+      stream.close();
+    },
+  );
 });
 
 describe("browser.sessions / browser.screencast with independent scope", () => {
