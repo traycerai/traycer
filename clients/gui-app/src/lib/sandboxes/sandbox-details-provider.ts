@@ -283,17 +283,26 @@ const RESTING_STATES: ReadonlySet<string> = new Set([
 const OUTCOME_GUEST_IN_USE = "busy";
 
 /**
+ * The `outcomeDetail` of a move to another machine that stopped before it
+ * began, bare or followed by `:` and why.
+ */
+const OUTCOME_MOVE_UNARMED = "move-unarmed";
+
+/**
  * A request refused or rolled back to the state it left: a Suspend or Stop
- * that found the guest in use, a Resume that failed back to suspended. The
- * row never moved. A wake rolled back to stopped is not one: its line says
- * the wake failed.
+ * that found the guest in use, a move that stopped before it began, a Resume
+ * that failed back to suspended. The row never moved. A wake rolled back to
+ * stopped is not one: its line says the wake failed.
  */
 function returnedUnmoved(entry: SandboxOperation): boolean {
+  const detail = entry.outcomeDetail ?? "";
   return (
     entry.state === entry.fromState &&
     entry.state !== "stopped" &&
     (entry.outcomeCause === "failure" ||
-      entry.outcomeDetail === OUTCOME_GUEST_IN_USE)
+      detail === OUTCOME_GUEST_IN_USE ||
+      detail === OUTCOME_MOVE_UNARMED ||
+      detail.startsWith(`${OUTCOME_MOVE_UNARMED}:`))
   );
 }
 

@@ -1189,6 +1189,34 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         value: "by you · awake until Oct 25 at 12:58 · $0.01",
       },
       {
+        name: "a move that stopped before it began",
+        before: () => resumed({ untilAt: at(12, 54), millicredits: 5 }),
+        unmoved: {
+          fromState: "awake",
+          state: "awake",
+          cause: "move",
+          outcomeCause: "move",
+          outcomeDetail: "move-unarmed",
+          actor: null,
+        },
+        line: "Resumed",
+        value: "by you · awake until Oct 25 at 12:58 · $0.01",
+      },
+      {
+        name: "a move that stopped before it began, the guest in use",
+        before: () => resumed({ untilAt: at(12, 54), millicredits: 5 }),
+        unmoved: {
+          fromState: "awake",
+          state: "awake",
+          cause: "move",
+          outcomeCause: "move",
+          outcomeDetail: "move-unarmed:busy:terminal",
+          actor: null,
+        },
+        line: "Resumed",
+        value: "by you · awake until Oct 25 at 12:58 · $0.01",
+      },
+      {
         name: "a Resume that failed back to suspended",
         before: () =>
           entryOperation({
