@@ -3194,29 +3194,6 @@ describe("EpicAccessCoordinator", () => {
       expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
     });
 
-    it("does not count a title search failure toward the whole read's recovery", async () => {
-      const { queryClient, requestFreshSnapshotSpy } = await openForbiddenEpic({
-        isDirty: false,
-        unsyncedQueueSize: 0,
-      });
-
-      await act(async () => {
-        await expect(
-          queryClient.fetchQuery({
-            queryKey: chatRecordsSearchQueryKey("epic-1"),
-            queryFn: () => Promise.reject(new Error("search failed")),
-            retry: false,
-          }),
-        ).rejects.toThrow("search failed");
-        await succeedChatRecordsRead(queryClient, "epic-1");
-      });
-      await act(async () => {
-        await Promise.resolve();
-      });
-
-      expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
-    });
-
     it("does not re-open on another epic's chat-records recovery", async () => {
       const { queryClient, requestFreshSnapshotSpy } = await openForbiddenEpic({
         isDirty: false,

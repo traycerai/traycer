@@ -882,7 +882,7 @@ describe("useChatTitleSearch refusal state", () => {
     await advance(10_000);
   };
 
-  it("fails with no rows when a page is refused past a stale cursor, and its retry asks the refused page again", async () => {
+  it("fails with no rows when a page past a stale cursor is refused, and its retry starts again at the first page", async () => {
     host.pageSize = 1;
     host.rows = bots(4, "live", false);
     let refusedOnce = false;
@@ -901,11 +901,21 @@ describe("useChatTitleSearch refusal state", () => {
     await loadMore(result);
     expect(ids(result.current)).toEqual(["live-0", "live-1", "live-2"]);
 
-    host.script = (select) =>
-      select.after === "o1"
-        ? { kind: "throw", error: invalidCursor() }
-        : { kind: "throw", error: rpcFailure("FORBIDDEN") };
+    host.script = (select) => {
+      if (select.after === "o1") {
+        return { kind: "throw", error: invalidCursor() };
+      }
+      return select.after === "o2"
+        ? { kind: "throw", error: rpcFailure("FORBIDDEN") }
+        : null;
+    };
+    const beforeRefetch = recordedSearches(host).length;
     await refetchSearches();
+    expect(
+      recordedSearches(host)
+        .slice(beforeRefetch)
+        .some((search) => search.select.after === "o2"),
+    ).toBe(true);
     expect(result.current.kind).toBe("failed");
     const before = recordedSearches(host).length;
     if (result.current.kind !== "failed") return;
@@ -921,7 +931,7 @@ describe("useChatTitleSearch refusal state", () => {
         .slice(before)
         .map((search) => search.select.after),
     ).toEqual([null]);
-    expect(result.current.kind).toBe("failed");
+    expect(ids(result.current)).toEqual(["live-0"]);
   });
 
   async function refusedSecondPage(): Promise<{

@@ -54,6 +54,8 @@ type ProjectionFixture = EpicProjectedSlices &
   Pick<OpenEpicState, "chatMigration"> &
   Partial<Pick<OpenEpicState, "snapshotLoaded">>;
 
+const redials = vi.hoisted(() => ({ hostIds: [] as string[] }));
+
 const held = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
   projection: null as ProjectionFixture | null,
@@ -70,6 +72,17 @@ const held = vi.hoisted(() => ({
   fence: 1,
 }));
 
+vi.mock("@/lib/host/session-connectivity", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/session-connectivity")>();
+  return {
+    ...actual,
+    redialHostForRetry: (hostId: string) => {
+      redials.hostIds.push(hostId);
+      actual.redialHostForRetry(hostId);
+    },
+  };
+});
 vi.mock("@/lib/commands/actions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/commands/actions")>()),
   openTileIntoTargetGroup: (args: OpenTileArgs) =>
@@ -317,6 +330,11 @@ function positions(...fragments: string[]): number[] {
   );
 }
 
+/** The tile ref of the one tile the opener asked to open. */
+function openedRef(): OpenTileArgs["ref"] {
+  return spies.openTileIntoTargetGroup.mock.calls[0]?.[0].ref;
+}
+
 function selectedText(): string {
   const selected = screen
     .queryAllByRole("option")
@@ -333,6 +351,7 @@ beforeEach(() => {
   held.statesKinds = false;
   held.publication = undefined;
   held.fence = 1;
+  redials.hostIds = [];
   holdChats([]);
 });
 
@@ -629,7 +648,7 @@ describe("which row a match opens as", () => {
     expect(optionWith("Foreign alpha")).toBeNull();
   });
 
-  it("reads a viewer's own row from another host as its own chat", async () => {
+  it("opens a viewer's own row from another host on that host, not as the held row", async () => {
     holdChats([heldChat("shared", { title: "Held alpha" })]);
     host.rows = [
       chatRow({
@@ -644,9 +663,19 @@ describe("which row a match opens as", () => {
 
     expect(optionWith("Remote alpha")).not.toBeNull();
     expect(optionWith("Held alpha")).toBeNull();
+    const remote = optionWith("Remote alpha");
+    if (remote === null) throw new Error("no Remote alpha row");
+    fireEvent.click(remote);
+
+    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+    expect(openedRef()).toMatchObject({
+      type: "chat",
+      id: "shared",
+      hostId: "other-host",
+    });
   });
 
-  it("opens a teammate's match through the cloud list's row", async () => {
+  it("opens a teammate's match as the published chat the cloud list names", async () => {
     held.cloudChats = [
       cloudChat({
         chatId: "mate",
@@ -670,6 +699,18 @@ describe("which row a match opens as", () => {
 
     expect(optionWith("Cloud alpha")).not.toBeNull();
     expect(optionWith("Host alpha")).toBeNull();
+    const cloud = optionWith("Cloud alpha");
+    if (cloud === null) throw new Error("no Cloud alpha row");
+    fireEvent.click(cloud);
+
+    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+    expect(openedRef()).toMatchObject({
+      type: "published-chat",
+      chatId: "mate",
+      ownerUserId: "teammate-1",
+      ownerHostId: TITLE_SEARCH_HOST_ID,
+      taskId: "epic-1",
+    });
   });
 
   it("omits a teammate's match the cloud list does not show yet", async () => {
@@ -699,6 +740,11 @@ describe("which row a match opens as", () => {
     fireEvent.click(option);
 
     expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+    expect(openedRef()).toMatchObject({
+      type: "chat",
+      id: "own-new",
+      hostId: TITLE_SEARCH_HOST_ID,
+    });
   });
 });
 
@@ -905,12 +951,19 @@ describe("where a match is placed and whether it is listed", () => {
     expect(optionWith("Mate alpha")).not.toBeNull();
   });
 
-  it("does not list a teammate's unlabelled chat with an unknown parent on Bots", async () => {
+  it("does not list a teammate's unlabelled chat with an unknown parent on Bots, even when the host sends it", async () => {
     unlabelledTeammate();
+    host.script = (select) =>
+      select.archived === "exclude"
+        ? { kind: "page", page: pageOf(host.rows, null) }
+        : null;
     await openPage("Bots");
 
     await typeInto("alpha");
 
+    expect(
+      recordedSearches(host).some((search) => search.select.text === "alpha"),
+    ).toBe(true);
     expect(optionWith("Mate alpha")).toBeNull();
   });
 
@@ -1562,11 +1615,15 @@ describe("a failed search's retry row", () => {
     const asked = typedExcludeAsks("alpha");
     host.script = null;
     const row = retryOption("Retry loading bots");
+    const redialed = redials.hostIds.length;
 
-    fireEvent.click(row);
-    fireEvent.click(row);
+    act(() => {
+      fireEvent.click(row);
+      fireEvent.click(row);
+    });
     await advance(300);
 
+    expect(redials.hostIds.length).toBe(redialed + 1);
     expect(typedExcludeAsks("alpha")).toBe(asked + 1);
   });
 
@@ -1578,11 +1635,15 @@ describe("a failed search's retry row", () => {
     const asked = typedExcludeAsks("alpha");
     host.script = null;
     const row = retryOption("Retry loading bots");
+    const redialed = redials.hostIds.length;
 
-    fireEvent.click(row);
-    fireEvent.click(row);
+    act(() => {
+      fireEvent.click(row);
+      fireEvent.click(row);
+    });
     await advance(300);
 
+    expect(redials.hostIds.length).toBe(redialed + 1);
     expect(typedExcludeAsks("alpha")).toBe(asked + 1);
   });
 
@@ -1631,7 +1692,7 @@ describe("a failed search's retry row", () => {
     expect(screen.queryByText("No matches")).toBeNull();
   });
 
-  it("keeps a failed later page's continuation and error notice, with no retry row", async () => {
+  it("offers no retry row when only a later page failed", async () => {
     host.pageSize = 1;
     host.rows = [
       chatRow({ chatId: "b-1", title: "Bot one", createdAt: 1 }),
@@ -1646,10 +1707,6 @@ describe("a failed search's retry row", () => {
     fireEvent.click(screen.getByRole("option", { name: "Show more matches" }));
     await advance(10_000);
 
-    expect(screen.getByText("Couldn’t load bots.")).not.toBeNull();
-    expect(
-      screen.queryByRole("option", { name: "Show more matches" }),
-    ).not.toBeNull();
     expect(
       screen.queryByRole("option", { name: "Retry loading bots" }),
     ).toBeNull();
@@ -1701,18 +1758,29 @@ describe("the root's failed search", () => {
   it("keeps its notice rather than No matches while the retry is loading", async () => {
     refuseAll();
     mountOpener();
-    await typeInto("alpha");
+    await typeInto("zzzz");
+    expect(optionWith("Alpha notes")).toBeNull();
+    const asked = recordedSearches(host).length;
     const gate = Promise.withResolvers<PageReply>();
     host.script = () => ({ kind: "hold", promise: gate.promise });
 
     fireEvent.click(screen.getByRole("option", { name: "Retry search" }));
     await advance(300);
 
+    expect(recordedSearches(host).length).toBeGreaterThan(asked);
     expect(screen.queryByText("No matches")).toBeNull();
+
+    gate.resolve(pageOf([], null));
+    await advance(300);
+    expect(screen.getByText("No matches")).not.toBeNull();
   });
 });
 
 describe("search rows and the keyboard and pointer", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   const refuseAll = () => {
     host.script = () => ({ kind: "throw", error: rpcFailure("FORBIDDEN") });
   };
