@@ -58,6 +58,7 @@ export function SandboxGiveDialog(props: {
         direction: "give",
         observedSharingGeneration: generation,
         targetEnvironmentId: team.environmentId,
+        teamLabel: team.label,
         unavailableLine: giveNotFinishedLine(team.label),
       })
       .then(() => {

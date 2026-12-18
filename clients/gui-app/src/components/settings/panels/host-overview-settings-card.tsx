@@ -20,6 +20,7 @@ import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-chang
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import { useSandboxGiveShown } from "@/hooks/sandboxes/use-sandbox-owner-change-mutation";
 import { SandboxGiveDialog } from "@/components/settings/panels/sandbox-give-dialog";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -358,6 +359,7 @@ function useCardGive(card: {
   readonly status: EnvironmentStatusResponseV13 | null;
   readonly hostName: string;
   readonly owner: HostOwnerPrincipal | null;
+  readonly sandbox: HostScopeSandbox | null;
   readonly receipt: OwnershipReceipt;
 }): {
   readonly givingLine: string | null;
@@ -375,7 +377,8 @@ function useCardGive(card: {
   useEffect(() => {
     if (attemptId !== null) attemptSeen(attemptId, underWay);
   }, [attemptId, underWay, attemptSeen]);
-  const give = cardGive(status, named, followed);
+  const sandboxGive = useSandboxGiveShown(sandboxIdOf(card.sandbox));
+  const give = cardGive(status, named, followed, sandboxGive);
   const giving = give?.kind === "giving";
   return {
     givingLine: giving ? givingComputerLine(give.teamLabel) : null,
@@ -389,17 +392,26 @@ function useCardGive(card: {
  * The status says the give while it names one under way or stopped, by the
  * name the environment list has for its team. Otherwise the followed give
  * does, so a record cleared before its ending is known still reads as under
- * way. A status that names a Move shows no give.
+ * way, and a sandbox's give, which the server runs and no status names. A
+ * status that names a Move shows no give.
  */
 function cardGive(
   status: EnvironmentStatusResponseV13 | null,
   named: StartedGive | null,
   followed: CardGive | null,
+  sandbox: CardGive | null,
 ): CardGive | null {
   const shown = statusGive(status);
   if (shown !== null && named !== null)
     return { kind: shown.kind, teamLabel: named.teamLabel };
-  return status?.move?.target?.kind === "personal" ? null : followed;
+  return status?.move?.target?.kind === "personal"
+    ? null
+    : (followed ?? sandbox);
+}
+
+/** The server's id for the card's sandbox; null for a computer or before the list answers. */
+function sandboxIdOf(sandbox: HostScopeSandbox | null): string | null {
+  return sandbox?.summary?.id ?? null;
 }
 
 /** The give to a team's environment, as the environment list names it; null until it does. */

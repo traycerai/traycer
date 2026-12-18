@@ -2104,6 +2104,7 @@ describe("<HostOverviewSettingsCard /> for a sandbox", () => {
           "1cadc01109c4207e5987a03064d0711df37fae83f825678499bcc67caff1a66a",
       },
     });
+    expect(ownershipSteps[1]?.request).not.toHaveProperty("teamLabel");
   });
 
   it("sends a pending confirm again only after the follow interval", async () => {
@@ -2208,5 +2209,136 @@ describe("<HostOverviewSettingsCard /> for a sandbox", () => {
       "preview",
       "confirm",
     ]);
+  });
+
+  const GIVING = "Giving this computer to Admin team";
+  const NOT_FINISHED = "Giving this computer to Admin team was not finished.";
+
+  it("keeps the card's giving line after the dialog closes, until the confirm answers done", async () => {
+    const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
+    ownershipAnswer = (step) =>
+      step.kind === "preview" ? ok("available") : confirm.promise;
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+
+    fireEvent.click(confirmButton());
+    expect(await screen.findByText(GIVING)).toBeTruthy();
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText(GIVING)).toBeTruthy();
+
+    await act(async () => {
+      confirm.resolve({ kind: "ok", outcome: "done" });
+      await confirm.promise;
+    });
+    await waitFor(() => expect(screen.queryByText(GIVING)).toBeNull());
+    expect(
+      screen.queryByTestId("host-settings-card-give-not-finished"),
+    ).toBeNull();
+  });
+
+  it("shows the not-finished line on the card when the Give is refused owner_change_unavailable", async () => {
+    ownershipAnswer = (step) =>
+      step.kind === "preview"
+        ? ok("available")
+        : refused("owner_change_unavailable");
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+    fireEvent.click(confirmButton());
+
+    const line = await screen.findByTestId(
+      "host-settings-card-give-not-finished",
+    );
+    expect(line.textContent).toBe(NOT_FINISHED);
+    expect(screen.queryByText(GIVING)).toBeNull();
+  });
+
+  it.each([
+    ["pending", () => ok("pending")],
+    [
+      "a lost answer",
+      () =>
+        Promise.resolve<SandboxOwnershipFetchResult>({
+          kind: "network-error",
+          detail: "connection lost",
+        }),
+    ],
+  ])(
+    "follows %s past the old five minutes and ends done with no failure line",
+    async (_name, unfinished) => {
+      const SIX_MINUTES_MS = 6 * 60_000;
+      let confirms = 0;
+      ownershipAnswer = (step) => {
+        if (step.kind === "preview") return ok("available");
+        confirms += 1;
+        return confirms <= SIX_MINUTES_MS / FOLLOW_INTERVAL_MS + 5
+          ? unfinished()
+          : ok("done");
+      };
+      renderSandboxCard("give");
+      await chooseAdminTeam();
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+      try {
+        fireEvent.click(confirmButton());
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(SIX_MINUTES_MS);
+        });
+        expect(screen.getByText(GIVING)).toBeTruthy();
+        expect(
+          screen.queryByTestId("host-settings-card-give-not-finished"),
+        ).toBeNull();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10 * FOLLOW_INTERVAL_MS);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await screen.findByText(RECEIPT)).toBeTruthy();
+      expect(screen.queryByText(GIVING)).toBeNull();
+      expect(
+        screen.queryByTestId("host-settings-card-give-not-finished"),
+      ).toBeNull();
+    },
+  );
+
+  it("sends a confirm again two seconds after its answer was lost", async () => {
+    let confirms = 0;
+    ownershipAnswer = (step) => {
+      if (step.kind === "preview") return ok("available");
+      confirms += 1;
+      return confirms === 1
+        ? Promise.resolve({ kind: "network-error", detail: "connection lost" })
+        : ok("done");
+    };
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      fireEvent.click(confirmButton());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(FOLLOW_INTERVAL_MS - 1);
+      });
+      expect(ownershipSteps.map((step) => step.kind)).toEqual([
+        "preview",
+        "confirm",
+      ]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ownershipSteps.map((step) => step.kind)).toEqual([
+        "preview",
+        "confirm",
+        "confirm",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await screen.findByText(RECEIPT)).toBeTruthy();
+    expect(
+      screen.queryByTestId("host-settings-card-give-not-finished"),
+    ).toBeNull();
   });
 });

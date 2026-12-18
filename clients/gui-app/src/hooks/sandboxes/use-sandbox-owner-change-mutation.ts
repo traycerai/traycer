@@ -1,4 +1,10 @@
-import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { useCallback } from "react";
+import {
+  hashKey,
+  useQueryClient,
+  type Mutation,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import {
   TEAM_TRANSFER_SANDBOX_DISCLOSURE_HASH,
   TEAM_TRANSFER_SANDBOX_DISCLOSURE_VERSION,
@@ -12,6 +18,7 @@ import {
 import type { SandboxOwnershipFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
@@ -26,18 +33,20 @@ import {
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * A Give or a Take back as the person confirmed it, with the sharing
  * generation they saw. `unavailableLine` is what the caller shows when the
  * server says the change cannot happen now: the computer's own line for its
- * dialog.
+ * dialog. A Give names its team as the card names it while it runs.
  */
 export type SandboxOwnerChange =
   | {
       readonly direction: "give";
       readonly observedSharingGeneration: number;
       readonly targetEnvironmentId: string;
+      readonly teamLabel: string;
       readonly unavailableLine: string;
     }
   | {
@@ -52,13 +61,12 @@ interface OwnerChangeContext {
   readonly userId: string | null;
 }
 
-/** Between two follow-ups of a change the server answered `pending`. */
-export const OWNER_CHANGE_FOLLOW_INTERVAL_MS = 2_000;
 /**
- * How long a pending change is followed before the dialog says it was not
- * finished: the server's Stop and owner write fit well inside it.
+ * Between two sends of a change the server answered `pending`, or whose
+ * answer was lost. Every send moves the change on, and the server alone
+ * decides when it ends, so nothing here bounds how long it is followed.
  */
-export const OWNER_CHANGE_FOLLOW_LIMIT_MS = 5 * 60_000;
+export const OWNER_CHANGE_FOLLOW_INTERVAL_MS = 2_000;
 
 /**
  * Changes one sandbox's owner through the server
@@ -103,13 +111,13 @@ export function useSandboxOwnerChange(
           sandboxId,
           request: confirmRequest(change),
         } as const;
-        const followUntil = Date.now() + OWNER_CHANGE_FOLLOW_LIMIT_MS;
         for (;;) {
           const answer = await auth.runSandboxOwnership(confirm);
-          throwIfRefused(answer, change.unavailableLine);
           if (answer.kind === "ok" && answer.outcome === "done") return;
-          if (Date.now() >= followUntil)
-            throw new Error(change.unavailableLine);
+          // A lost answer may have moved the change on: the same body is
+          // sent again, as for `pending`.
+          if (answer.kind !== "network-error")
+            throwIfRefused(answer, change.unavailableLine);
           await new Promise<void>((resolve) => {
             setTimeout(resolve, OWNER_CHANGE_FOLLOW_INTERVAL_MS);
           });
@@ -183,4 +191,67 @@ function throwIfRefused(
   )
     throw new Error(unavailableLine);
   throw new Error(sandboxFailureMessage(result));
+}
+
+/** What the card shows of the latest Give this account sent for a sandbox. */
+export type SandboxGiveShown =
+  | { readonly kind: "giving"; readonly teamLabel: string }
+  | { readonly kind: "not_finished"; readonly teamLabel: string };
+
+/**
+ * The computer's lines for a sandbox's Give, read from the change itself: it
+ * runs on after its dialog closes, and the sandbox's own reads do not say it.
+ */
+export function useSandboxGiveShown(
+  sandboxId: string | null,
+): SandboxGiveShown | null {
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const key =
+    sandboxId === null
+      ? null
+      : hashKey(sandboxMutationKeys.ownerChange(sandboxId));
+  const predicate = useCallback(
+    (mutation: Mutation) => {
+      const context = mutation.state.context;
+      return (
+        key !== null &&
+        hashKey(mutation.options.mutationKey ?? []) === key &&
+        typeof context === "object" &&
+        context !== null &&
+        "userId" in context &&
+        context.userId === userId
+      );
+    },
+    [key, userId],
+  );
+  const select = useCallback(
+    (mutation: Mutation) => ({
+      order: mutation.mutationId,
+      status: mutation.state.status,
+      teamLabel: giveTeamLabel(mutation.state.variables),
+    }),
+    [],
+  );
+  const changes = useMutationStateOf({ predicate }, select);
+  const latest = changes.reduce<(typeof changes)[number] | null>(
+    (newest, entry) =>
+      newest === null || entry.order > newest.order ? entry : newest,
+    null,
+  );
+  if (latest === null || latest.teamLabel === null) return null;
+  if (latest.status === "pending")
+    return { kind: "giving", teamLabel: latest.teamLabel };
+  if (latest.status === "error")
+    return { kind: "not_finished", teamLabel: latest.teamLabel };
+  return null;
+}
+
+/** The team a Give's variables name; null for a Take back. */
+function giveTeamLabel(variables: unknown): string | null {
+  if (typeof variables !== "object" || variables === null) return null;
+  const direction: unknown = Reflect.get(variables, "direction");
+  const teamLabel: unknown = Reflect.get(variables, "teamLabel");
+  return direction === "give" && typeof teamLabel === "string"
+    ? teamLabel
+    : null;
 }

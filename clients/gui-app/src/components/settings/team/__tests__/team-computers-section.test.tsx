@@ -904,4 +904,50 @@ describe("TeamComputersSection: a team's sandboxes", () => {
     expect(await within(dialog).findByText(NOT_CLAIMED)).toBeTruthy();
     expect(screen.getByRole("dialog")).toBe(dialog);
   });
+
+  it("toasts a take back's refusal answered after its dialog closes", async () => {
+    listsSandbox("take-back");
+    const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
+    runSandboxOwnership.mockImplementation((step) =>
+      step.kind === "preview"
+        ? Promise.resolve({ kind: "ok", outcome: "available" })
+        : confirm.promise,
+    );
+    mountSection(ENVIRONMENT_ID, "admin", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+
+    const row = (await screen.findByText("Build box")).closest("li");
+    if (row === null) throw new Error("The sandbox row is missing");
+    await user.click(
+      within(row).getByRole("button", { name: "Claim this computer" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+    await waitFor(() =>
+      expect(runSandboxOwnership.mock.calls.map(([step]) => step.kind)).toEqual(
+        ["preview", "confirm"],
+      ),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toasts.error).not.toHaveBeenCalled();
+
+    await act(async () => {
+      confirm.resolve({
+        kind: "refused",
+        status: 409,
+        code: "owner_change_unavailable",
+        reason: null,
+        shortfallMc: null,
+        newRateMcPerHour: null,
+        currentAwakeBurnMcPerHour: null,
+        message: null,
+      });
+      await confirm.promise;
+    });
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(NOT_CLAIMED));
+    expect(toasts.error).toHaveBeenCalledOnce();
+  });
 });

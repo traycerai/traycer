@@ -216,6 +216,14 @@ function SandboxTakeBackDialog(props: {
   const takeBack = useSandboxOwnerChange(sandboxId);
   const slot = useWriteSlot<"claim">();
   const pending = slot.holder !== null;
+  // Whether this dialog is still there to show the claim's failure.
+  const watched = useRef(true);
+  useEffect(() => {
+    watched.current = true;
+    return () => {
+      watched.current = false;
+    };
+  }, []);
   return (
     <TeamComputerClaimDialog
       computer={computer}
@@ -240,7 +248,12 @@ function SandboxTakeBackDialog(props: {
               });
             onClose();
           })
-          .catch(() => undefined)
+          .catch((error: unknown) => {
+            // The answer outlives the dialog: a failure it is no longer there
+            // to show is the toast's, in the same words.
+            if (!watched.current && error instanceof Error)
+              toast.error(error.message);
+          })
           .finally(release);
       }}
     />
