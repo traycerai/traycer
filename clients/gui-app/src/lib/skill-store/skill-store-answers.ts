@@ -33,7 +33,9 @@ export interface ListedSkillSource {
 
 const repoSourceWireSchema = z.union([
   z.object({
+    kind: z.literal("repo").optional(),
     label: z.string(),
+    customized: z.boolean().optional(),
     refKind: skillSourceRefKindSchema,
     ref: z.string(),
     subpath: z.string().default(""),
@@ -52,27 +54,27 @@ function normalizeRepoSource(
   customized: boolean | undefined,
 ): ListedSkillSource | null {
   if (raw === null || raw === undefined) return null;
-  if ("kind" in raw) {
+  if ("refKind" in raw) {
     return {
       kind: "repo",
       label: raw.label,
-      refKind: "branch",
-      ref: null,
-      subpath: "",
-      commitSha: null,
-      settled: null,
-      customized: customized ?? raw.customized,
+      refKind: raw.refKind,
+      ref: raw.ref,
+      subpath: raw.subpath,
+      commitSha: raw.commitSha,
+      settled: raw.settled,
+      customized: customized ?? raw.customized ?? false,
     };
   }
   return {
     kind: "repo",
     label: raw.label,
-    refKind: raw.refKind,
-    ref: raw.ref,
-    subpath: raw.subpath,
-    commitSha: raw.commitSha,
-    settled: raw.settled,
-    customized: customized ?? false,
+    refKind: "branch",
+    ref: null,
+    subpath: "",
+    commitSha: null,
+    settled: null,
+    customized: customized ?? raw.customized,
   };
 }
 
@@ -438,7 +440,7 @@ const historyVersionSchema = z.object({
   /** Source commit SHA when recorded from a repository source; null otherwise. */
   sourceCommitSha: z.string().nullable().default(null),
   /** Whether this history version carried local text edits relative to its source marker. */
-  customized: z.boolean().default(false),
+  customized: z.boolean().optional(),
 });
 export type SkillHistoryVersion = z.infer<typeof historyVersionSchema>;
 

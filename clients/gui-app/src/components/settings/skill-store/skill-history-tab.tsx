@@ -330,7 +330,7 @@ function ChosenEntry(props: {
   const confirmMovesToFrozen =
     props.restore !== null &&
     props.restore.confirmMovesToFrozen &&
-    entry.version !== props.restore.markerVersion;
+    (entry.customized ?? entry.version !== props.restore.markerVersion);
   return (
     <EntryComparison
       environmentId={props.environmentId}

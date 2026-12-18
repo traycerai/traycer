@@ -28,7 +28,7 @@ export type HistoryEntry = {
   readonly reason: string;
   readonly at: number;
   readonly approvedBy: string | null;
-  readonly customized: boolean;
+  readonly customized: boolean | undefined;
 };
 
 /**

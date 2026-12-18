@@ -820,6 +820,79 @@ describe("imported skill mode transitions and history restore confirmations", ()
       },
     ]);
   });
+
+  it("restores a reach-only (customized: false) History version onto a Follows skill without moves-to-Frozen confirmation", async () => {
+    reachPersonalComputer();
+    const skill = importedSkill({
+      skillId: "imp-reach-history",
+      name: "deploy-flow",
+      version: "src-v2",
+      mode: "follows",
+      customized: false,
+      source: branchSkillSource("src-v2"),
+      waiting: [],
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [skill];
+    shell.histories.set("imp-reach-history", [
+      historyVersion({
+        version: "reach-v1",
+        by: byPerson("Dana"),
+        reason: "Changed Applies to",
+        at: minutesAgo(120),
+        customized: false,
+      }),
+      historyVersion({
+        version: "src-v2",
+        by: bySource("acme/skills"),
+        reason: "Updated from acme/skills",
+        at: minutesAgo(30),
+        customized: false,
+      }),
+    ]);
+    shell.addVersion(
+      "reach-v1",
+      { "SKILL.md": "Upstream steps.\n" },
+      { name: "deploy-flow" },
+    );
+    shell.addVersion(
+      "src-v2",
+      { "SKILL.md": "Upstream steps.\n" },
+      { name: "deploy-flow" },
+    );
+    shell.onWrite = () =>
+      answered({ outcome: "live", skillId: "imp-reach-history", version: "v3" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await user.click(await findListRow("deploy-flow"));
+    const dialog = await screen.findByRole("dialog", { name: "deploy-flow" });
+    await user.click(within(dialog).getByRole("tab", { name: "History" }));
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: /Changed Applies to/,
+      }),
+    );
+
+    const restoreButton = await within(dialog).findByRole("button", {
+      name: "Restore this version",
+    });
+    await user.click(restoreButton);
+
+    expect(
+      screen.queryByRole("dialog", { name: "Restore this version?" }),
+    ).toBeNull();
+    await findNotice("Restored");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "restore",
+        skillId: "imp-reach-history",
+        base: "src-v2",
+        version: "reach-v1",
+        reason: "Restored",
+      },
+    ]);
+  });
 });
 
 describe("SkillChangeReviewDialog for repository updates and competing changes", () => {

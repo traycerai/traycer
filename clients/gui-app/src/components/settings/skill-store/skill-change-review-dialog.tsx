@@ -148,7 +148,7 @@ export function SkillChangeReviewDialog(props: {
     onClose: props.onClose,
   };
   const publisher = sourceUpdatePublisher(props.change);
-  const competing = !isNewSkill(props.skill) && props.skill.waiting.length > 1;
+  const competing = props.skill.waiting.length > 1;
   const { sourceChip, customizedChip } = reviewHeaderChips(props.skill);
   return (
     <Dialog
