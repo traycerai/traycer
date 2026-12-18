@@ -90,8 +90,10 @@ import {
   organizationHistoryV10,
   organizationHistoryV11,
   organizationHistoryV12,
+  organizationHistoryV13,
   organizationHistoryUpgradeV10ToV11,
   organizationHistoryUpgradeV11ToV12,
+  organizationHistoryUpgradeV12ToV13,
   organizationSubscribeV10,
   organizationSubscribeV11,
 } from "./organization/contracts";
@@ -10167,7 +10169,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.history": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: organizationHistoryV10,
@@ -10180,6 +10182,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: organizationHistoryV12,
           upgradeFromPreviousVersion: organizationHistoryUpgradeV11ToV12,
+        },
+        3: {
+          contract: organizationHistoryV13,
+          upgradeFromPreviousVersion: organizationHistoryUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
