@@ -49,6 +49,7 @@ import {
   epicIndexLocalObjectRefSchema,
   epicIndexPositionSchema,
   type EpicIndexPosition,
+  refineAncestorChainSpellsPaths,
   refineStrictlyAscending,
 } from "@traycer/protocol/host/epic/index-subscribe";
 
@@ -358,9 +359,11 @@ export type EpicIndexSearchTitlesRequest = z.infer<
 >;
 
 /**
- * One page. `nextCursor` is `null` on the last page. A cursor the serving
- * computer can no longer continue (another computer, a reload) answers
- * `cursorExpired`, and the app starts again from the first page.
+ * One page. Each hit's `ancestors` is the chain a pin of that artifact would
+ * answer with at the same moment ({@link epicIndexAncestorSchema}).
+ * `nextCursor` is `null` on the last page. A cursor the serving computer can
+ * no longer continue (another computer, a reload) answers `cursorExpired`,
+ * and the app starts again from the first page.
  */
 export const epicIndexSearchTitlesResponseSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -368,10 +371,12 @@ export const epicIndexSearchTitlesResponseSchema = lazySchema(() =>
       kind: z.literal("answer"),
       hits: z
         .array(
-          z.object({
-            artifact: epicIndexArtifactSchema,
-            ancestors: z.array(epicIndexAncestorSchema),
-          }),
+          z
+            .object({
+              artifact: epicIndexArtifactSchema,
+              ancestors: z.array(epicIndexAncestorSchema),
+            })
+            .superRefine(refineAncestorChainSpellsPaths),
         )
         .max(EPIC_INDEX_MAX_SEARCH_HITS),
       nextCursor: z

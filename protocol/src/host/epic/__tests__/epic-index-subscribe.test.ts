@@ -487,25 +487,121 @@ describe("epic.index.subscribe@1.0 server frames", () => {
   });
 
   it("states an ancestor folder step's name as the last segment of its path", () => {
-    const row = {
-      ...pinnedRow("file", "a"),
-      ancestors: [{ step: "folder", path: "research/notes", name: "research" }],
-    };
-    const entry = {
+    const entryWith = (name: string) => ({
       artifactId: "a",
       grade: "row",
-      answer: { state: "live", row },
-    };
-    expect(serverFrame.safeParse(pinsFrame([entry])).success).toBe(false);
-    const fixed = {
-      ...row,
-      ancestors: [{ step: "folder", path: "research/notes", name: "notes" }],
-    };
+      answer: {
+        state: "live",
+        row: {
+          ...pinnedRow("file", "a"),
+          artifact: {
+            ...artifact("file", "a"),
+            relativePath: "research/notes/a",
+          },
+          ancestors: [
+            { step: "folder", path: "research", name: "research" },
+            { step: "folder", path: "research/notes", name },
+          ],
+        },
+      },
+    });
     expect(
-      serverFrame.safeParse(
-        pinsFrame([{ ...entry, answer: { state: "live", row: fixed } }]),
-      ).success,
-    ).toBe(true);
+      serverFrame.safeParse(pinsFrame([entryWith("research")])).success,
+    ).toBe(false);
+    expect(serverFrame.safeParse(pinsFrame([entryWith("notes")])).success).toBe(
+      true,
+    );
+  });
+
+  describe("an ancestor artifact step's relativePath", () => {
+    const step = {
+      step: "artifact",
+      id: "p",
+      kind: "spec",
+      title: "Plan",
+      folderName: "plan-2",
+    } as const;
+    const docs = { step: "folder", path: "docs", name: "docs" } as const;
+    const answerWith = (ancestors: readonly object[], rowPath: string | null) =>
+      pinsFrame([
+        {
+          artifactId: "a",
+          grade: "row",
+          answer: {
+            state: "live",
+            row: {
+              ...pinnedRow("file", "a"),
+              artifact: {
+                ...artifact("file", "a"),
+                parentId: "p",
+                relativePath: rowPath,
+              },
+              ancestors,
+            },
+          },
+        },
+      ]);
+
+    it("is required", () => {
+      expect(serverFrame.safeParse(answerWith([step], null)).success).toBe(
+        false,
+      );
+    });
+
+    it("keeps null", () => {
+      const frame = answerWith([{ ...step, relativePath: null }], null);
+      const parsed = serverFrame.safeParse(frame);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data).toEqual(frame);
+    });
+
+    it("keeps a path whose last segment differs from the folder name", () => {
+      const frame = answerWith(
+        [docs, { ...step, relativePath: "docs/plan" }],
+        null,
+      );
+      const parsed = serverFrame.safeParse(frame);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data).toEqual(frame);
+    });
+
+    it("refuses a chain that leaves out the folders before the step", () => {
+      const frame = answerWith([{ ...step, relativePath: "docs/plan" }], null);
+      expect(serverFrame.safeParse(frame).success).toBe(false);
+    });
+
+    it("refuses a long path whose folders the chain does not spell", () => {
+      const frame = answerWith(
+        [{ ...step, relativePath: `${"a/".repeat(10_000)}leaf` }],
+        null,
+      );
+      expect(serverFrame.safeParse(frame).success).toBe(false);
+    });
+
+    it("refuses folders before the step that are not the folders of its relativePath", () => {
+      const frame = answerWith(
+        [
+          { step: "folder", path: "work", name: "work" },
+          { ...step, relativePath: "docs/plan" },
+        ],
+        null,
+      );
+      expect(serverFrame.safeParse(frame).success).toBe(false);
+    });
+
+    it("refuses trailing folders that are not the folders of the row's own relativePath", () => {
+      const ancestors = [
+        docs,
+        { ...step, relativePath: "docs/plan" },
+        { step: "folder", path: "notes", name: "notes" },
+      ];
+      expect(
+        serverFrame.safeParse(answerWith(ancestors, "archive/a")).success,
+      ).toBe(false);
+      expect(
+        serverFrame.safeParse(answerWith(ancestors, "notes/a")).success,
+      ).toBe(true);
+    });
   });
 
   it("answers a locate as found, deleted or unknownId, and no other result", () => {

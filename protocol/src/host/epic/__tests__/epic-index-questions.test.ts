@@ -289,6 +289,45 @@ describe("epic.index.searchTitles", () => {
       true,
     );
   });
+
+  it("states each artifact step of a hit's chain with its relativePath", () => {
+    const step = {
+      step: "artifact",
+      id: "p",
+      kind: "spec",
+      title: "Plan",
+      folderName: "plan-2",
+    } as const;
+    const docs = { step: "folder", path: "docs", name: "docs" } as const;
+    const page = (ancestors: readonly object[]) => ({
+      kind: "answer",
+      hits: [{ artifact: { ...fileArtifact, parentId: "p" }, ancestors }],
+      nextCursor: null,
+    });
+    expect(responseSchema.safeParse(page([step])).success).toBe(false);
+    const withPath = { ...step, relativePath: "docs/plan" };
+    const parsed = responseSchema.safeParse(page([docs, withPath]));
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toEqual(page([docs, withPath]));
+  });
+
+  it("refuses a hit whose chain does not spell the folders of its artifact steps", () => {
+    const step = {
+      step: "artifact",
+      id: "p",
+      kind: "spec",
+      title: "Plan",
+      folderName: "plan-2",
+      relativePath: "docs/plan",
+    } as const;
+    expect(
+      responseSchema.safeParse({
+        kind: "answer",
+        hits: [{ artifact: fileArtifact, ancestors: [step] }],
+        nextCursor: null,
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe("epic.index.summarizeSubtrees", () => {

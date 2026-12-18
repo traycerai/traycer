@@ -84,7 +84,7 @@
  * tab, a chat card or chip. Each pin is answered with exactly one of `live`
  * (the row with its ancestor chain), `deleted` (the marker) or `unknownId`,
  * and answered again whenever any part of that answer changes, an ancestor's
- * title included.
+ * title or `relativePath` included.
  *
  * A pin has a GRADE. `row` is what a tab title, a chat card, a chip or the
  * comments panel needs. `content` adds the content references an open tile,
@@ -518,6 +518,21 @@ export type EpicIndexLevelRow = z.infer<typeof epicIndexLevelRowSchema>;
  * A folder step's `path` is relative to the nearest artifact step before it,
  * or to the task root when there is none, so the chain spells every level
  * position on the way down.
+ *
+ * An artifact step carries that artifact's `relativePath` exactly as its row
+ * publishes it, `null` included, beside its `folderName`. The folder steps
+ * before it already spell the plain folders its `relativePath` sits under, so
+ * the step's own segment of a path is the last segment of `relativePath`, or
+ * `folderName` when `relativePath` is `null`. The two can differ: an artifact
+ * whose `folderName` was made unique as `plan-2` can still sit at
+ * `docs/plan`, and a path built from `folderName` would then name another
+ * artifact's folder.
+ *
+ * A whole chain is checked against those paths
+ * ({@link refineAncestorChainSpellsPaths}): each run of folder steps is
+ * exactly the plain folders of the artifact step after it, one step per
+ * folder and outermost first, and the run at the end is exactly the plain
+ * folders of the row the chain belongs to.
  */
 export const epicIndexAncestorSchema = lazySchema(() =>
   z.discriminatedUnion("step", [
@@ -527,6 +542,7 @@ export const epicIndexAncestorSchema = lazySchema(() =>
       kind: epicArtifactKindSchema,
       title: z.string(),
       folderName: z.string(),
+      relativePath: artifactManifestPathSchema.nullable(),
     }),
     z
       .object({
@@ -538,6 +554,71 @@ export const epicIndexAncestorSchema = lazySchema(() =>
   ]),
 );
 export type EpicIndexAncestor = z.infer<typeof epicIndexAncestorSchema>;
+
+/**
+ * Whether `run`, folder-step paths outermost first, is exactly the plain
+ * folders `relativePath` sits in: each step the prefix of `relativePath` up to
+ * its next `/`, with none left over. Each step is read once against the next
+ * boundary and the first mismatch stops it, so the cost follows what was
+ * received, never the number of folders `relativePath` could imply.
+ */
+function runSpellsFoldersOf(
+  run: readonly string[],
+  relativePath: string | null,
+): boolean {
+  if (relativePath === null) return run.length === 0;
+  let boundary = -1;
+  for (const path of run) {
+    boundary = relativePath.indexOf("/", boundary + 1);
+    if (
+      boundary === -1 ||
+      path.length !== boundary ||
+      !relativePath.startsWith(path)
+    ) {
+      return false;
+    }
+  }
+  return relativePath.indexOf("/", boundary + 1) === -1;
+}
+
+/**
+ * A row's ancestor chain spells the paths of the artifacts on it and of the
+ * row itself (see {@link epicIndexAncestorSchema}). Shared by a pin's row and
+ * a search hit.
+ */
+export function refineAncestorChainSpellsPaths(
+  row: {
+    readonly artifact: { readonly relativePath: string | null };
+    readonly ancestors: readonly EpicIndexAncestor[];
+  },
+  ctx: z.RefinementCtx,
+): void {
+  let run: string[] = [];
+  for (let index = 0; index < row.ancestors.length; index += 1) {
+    const step = row.ancestors[index];
+    if (step.step === "folder") {
+      run.push(step.path);
+      continue;
+    }
+    if (!runSpellsFoldersOf(run, step.relativePath)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["ancestors", index],
+        message:
+          "The folder steps before an artifact step are the plain folders of its relativePath.",
+      });
+      return;
+    }
+    run = [];
+  }
+  if (runSpellsFoldersOf(run, row.artifact.relativePath)) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["ancestors"],
+    message:
+      "The folder steps at the end of a chain are the plain folders of the row's relativePath.",
+  });
+}
 
 /**
  * Where an artifact's content is, by kind: a file's object; an HTML or canvas
@@ -665,11 +746,13 @@ export type EpicIndexContent = z.infer<typeof epicIndexContentSchema>;
  * breadcrumbs, relative links, reveal and tab context without reading levels.
  */
 export const epicIndexPinnedRowSchema = lazySchema(() =>
-  z.object({
-    artifact: epicIndexArtifactSchema,
-    childCount: countSchema,
-    ancestors: z.array(epicIndexAncestorSchema),
-  }),
+  z
+    .object({
+      artifact: epicIndexArtifactSchema,
+      childCount: countSchema,
+      ancestors: z.array(epicIndexAncestorSchema),
+    })
+    .superRefine(refineAncestorChainSpellsPaths),
 );
 export type EpicIndexPinnedRow = z.infer<typeof epicIndexPinnedRowSchema>;
 
