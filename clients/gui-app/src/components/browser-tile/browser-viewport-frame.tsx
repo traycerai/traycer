@@ -147,7 +147,10 @@ export function BrowserViewportFrame({
         });
         if (fingers.current.size < 2 || controller === null) return;
         const [[firstId, first], [, second]] = fingers.current;
-        if (!viewport.agentHoldsSize && !onPinchStart?.(firstId)) return;
+        // A pinch ends the first finger's contact with the page, also while
+        // the agent's size holds and the pinch zooms only this picture.
+        const fingerEnded = onPinchStart?.(firstId) === true;
+        if (!viewport.agentHoldsSize && !fingerEnded) return;
         event.preventDefault();
         event.stopPropagation();
         if (!viewport.agentHoldsSize || fingers.current.size !== 2) return;

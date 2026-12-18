@@ -673,6 +673,81 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     expect(setViewport).not.toHaveBeenCalled();
   });
 
+  it("ends a scrolling finger that a pinch takes during an agent's burst, so the first claim after the burst does not wait on it", () => {
+    const reports: SentReport[] = [];
+    let stream: FakeStreamSession | null = null;
+    const base = sessionsState((report) => {
+      reports.push({
+        claim: report.claim,
+        framesBefore: stream?.sentFrames.length ?? 0,
+      });
+    }, true);
+    const item = peekSessions(PEEK_NODE, null).items[0];
+    const tile = (agentDriven: boolean) => (
+      <BrowserSessionsContext.Provider
+        value={{
+          ...base,
+          supportsSharedAgentInput: true,
+          items: [
+            {
+              ...item,
+              tabs: item.tabs.map((tab) => ({ ...tab, agentDriven })),
+            },
+          ],
+        }}
+      >
+        <PaneSurfaceActivityContext.Provider
+          value={{ visible: true, focused: true }}
+        >
+          <BrowserPeekTile
+            scope={{ kind: "epic", epicId: "epic-1" }}
+            visible={hookState.visible}
+            onConvertToPip={() => {}}
+            onRequestNewTab={null}
+            onRequestCloseTab={null}
+            node={PEEK_NODE}
+            completeMeans="ended"
+          />
+        </PaneSurfaceActivityContext.Provider>
+      </BrowserSessionsContext.Provider>
+    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const view = renderPeekTile(tile(true));
+    stream = fixtureLiveStream(hookState);
+    presentLiveFrame(stream);
+    reports.length = 0;
+    const button = overlayButton();
+    const picture = button.closest(
+      "[data-browser-viewport-area]",
+    )?.lastElementChild;
+    if (!(picture instanceof HTMLElement))
+      throw new Error("expected the tile's picture");
+    const finger = (pointerId: number, clientX: number, buttons: number) => ({
+      ...pressInit("touch", buttons),
+      pointerId,
+      isPrimary: pointerId === 3,
+      clientX,
+    });
+
+    touchSwipe(button);
+    emitArmed(stream, 1);
+    fireEvent.pointerDown(button, finger(4, 500, 1));
+    // The pinch holds both fingers, so they lift on the picture.
+    fireEvent.pointerUp(picture, finger(3, 400, 0));
+    fireEvent.pointerUp(picture, finger(4, 500, 0));
+    emitInputAck(stream, 1, lastPointerFrame(stream, "wheel").seq);
+    expect(claims(reports)).toEqual([]);
+
+    view.rerender(tile(false));
+    fireEvent.pointerDown(
+      screen.getByRole("textbox", { name: "Browser address" }),
+      pressInit("mouse", 1),
+    );
+
+    expect(claims(reports).length).toBeGreaterThan(0);
+  });
+
   it("delivers a first swipe on a native tab another viewer holds, then fits only after the host acks its scroll", () => {
     const { stream, reports } = renderTile(true);
     const button = overlayButton();
