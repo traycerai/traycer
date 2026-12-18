@@ -73,7 +73,11 @@ import {
   bindSidebarDrag,
   sidebarDragBinding,
 } from "@/components/epic-canvas/dnd/sidebar-index-drag";
-import { registerSidebarIndexSource } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
+import {
+  publishSidebarIndexSource,
+  readSidebarIndexRow,
+  withdrawSidebarIndexSource,
+} from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 import { appLogger } from "@/lib/logger";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
@@ -216,12 +220,15 @@ afterEach(() => {
 });
 
 interface Sidebar {
-  /** Draws the rows as they stand now and registers them for the tab. */
+  /** Draws the rows as they stand now and publishes them for the tab, replacing what it drew. */
   draw(window: { readonly start: number; readonly end: number }): void;
   /** The same drawing, with the named rows not among the sidebar's loaded ones. */
   drawWithout(skipped: ReadonlySet<string>): void;
-  unregister(): void;
+  /** The sidebar leaves the tab. */
+  withdraw(): void;
 }
+
+const sidebarCount = { next: 0 };
 
 function sidebarOf(seam: LaneSeam): Sidebar {
   const tree = renderHook(() =>
@@ -231,14 +238,11 @@ function sidebarOf(seam: LaneSeam): Sidebar {
       writes: seam.handle.store.getState().indexWrites,
     }),
   );
-  const registered: { current: (() => void) | null } = { current: null };
-  const unregister = (): void => {
-    registered.current?.();
-    registered.current = null;
-  };
+  sidebarCount.next += 1;
+  const owner = `test-sidebar-${sidebarCount.next}`;
+  const withdraw = (): void => withdrawSidebarIndexSource(view.current, owner);
   return {
     draw: (window) => {
-      unregister();
       // Each level's rows load once the level above has answered: pump until
       // the drawn rows stop changing.
       for (
@@ -250,15 +254,16 @@ function sidebarOf(seam: LaneSeam): Sidebar {
         act(() => tree.result.current.setWindow(window));
         act(() => seam.records.settle());
       }
-      registered.current = registerSidebarIndexSource(view.current, {
+      publishSidebarIndexSource(view.current, {
+        owner,
         session: seam.records.session,
         layout: tree.result.current.layout,
       });
     },
     drawWithout: (skipped) => {
-      unregister();
       const { layout } = tree.result.current;
-      registered.current = registerSidebarIndexSource(view.current, {
+      publishSidebarIndexSource(view.current, {
+        owner,
         session: seam.records.session,
         layout: {
           ...layout,
@@ -268,7 +273,7 @@ function sidebarOf(seam: LaneSeam): Sidebar {
         },
       });
     },
-    unregister,
+    withdraw,
   };
 }
 
@@ -1687,5 +1692,26 @@ describe("a stationary drag that stops holding withdraws its hover at once", () 
 
     expect(useEpicDndStore.getState().activeSourceStale).toBe(false);
     pointer(row, "pointerUp", 300);
+  });
+});
+
+describe("the sidebar a tab publishes, owned by the sidebar that published it", () => {
+  it("is withdrawn only by its latest publisher: an older sidebar's withdraw leaves the newer one's rows", async () => {
+    const { seam, sidebar: older } = await openTask();
+    const newer = sidebarOf(seam);
+    newer.draw(WHOLE);
+    const read = () =>
+      readSidebarIndexRow({
+        session: seam.records.session,
+        tabId: view.current,
+        artifactId: "s",
+      });
+    expect(read()).not.toBeNull();
+
+    older.withdraw();
+    expect(read()).not.toBeNull();
+
+    newer.withdraw();
+    expect(read()).toBeNull();
   });
 });

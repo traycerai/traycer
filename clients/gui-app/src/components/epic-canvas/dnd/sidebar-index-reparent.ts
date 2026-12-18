@@ -9,6 +9,8 @@ export type IndexedArtifactRow = Extract<
 >;
 
 interface SidebarIndexSource {
+  /** The sidebar instance that published it; only that one withdraws it. */
+  readonly owner: string;
   readonly session: ArtifactIndexSession;
   readonly layout: ArtifactIndexTreeLayout;
 }
@@ -20,20 +22,27 @@ function notifySidebarIndexSources(): void {
   for (const listener of [...listeners]) listener();
 }
 
-export function registerSidebarIndexSource(
+/**
+ * Makes `source` what the tab's sidebar draws, replacing what it drew in one
+ * step: a redraw never passes through a moment with no sidebar, so a drag
+ * the new layout still holds is never seen as stale.
+ */
+export function publishSidebarIndexSource(
   tabId: string,
   source: SidebarIndexSource,
-): () => void {
+): void {
   sidebars.set(tabId, source);
   notifySidebarIndexSources();
-  return () => {
-    if (sidebars.get(tabId) !== source) return;
-    sidebars.delete(tabId);
-    notifySidebarIndexSources();
-  };
 }
 
-/** Calls `listener` whenever a tab's sidebar registers or leaves. */
+/** Removes the tab's sidebar, unless another `owner` has published since. */
+export function withdrawSidebarIndexSource(tabId: string, owner: string): void {
+  if (sidebars.get(tabId)?.owner !== owner) return;
+  sidebars.delete(tabId);
+  notifySidebarIndexSources();
+}
+
+/** Calls `listener` whenever a tab's sidebar is published or withdrawn. */
 export function subscribeSidebarIndexSources(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

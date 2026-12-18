@@ -40,7 +40,8 @@ import { NO_INDEX_WRITES, type IndexWrites } from "../index-write-overlay";
 import { readArtifactPin } from "../use-artifact-pin";
 import {
   readSidebarIndexDrop,
-  registerSidebarIndexSource,
+  publishSidebarIndexSource,
+  withdrawSidebarIndexSource,
 } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 import {
   mutationNodeId,
@@ -667,7 +668,8 @@ describe("the drop check over drawn rows", () => {
     sourceId: string,
     nextParent: string | null,
   ) {
-    const unregister = registerSidebarIndexSource(TAB, {
+    publishSidebarIndexSource(TAB, {
+      owner: "test-sidebar",
       session: rig.session,
       layout,
     });
@@ -680,7 +682,7 @@ describe("the drop check over drawn rows", () => {
         nextParent,
       });
     } finally {
-      unregister();
+      withdrawSidebarIndexSource(TAB, "test-sidebar");
     }
   }
 

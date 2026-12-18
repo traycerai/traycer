@@ -22,7 +22,10 @@ import {
   indexLaneWith,
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
-import { registerSidebarIndexSource } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
+import {
+  publishSidebarIndexSource,
+  withdrawSidebarIndexSource,
+} from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -98,7 +101,8 @@ describe("mentionAttachmentFromDragSource through the index lane", () => {
 
     expect(mentionAttachmentFromDragSource(rowSource("doc"), BOX)).toBeNull();
 
-    const unregister = registerSidebarIndexSource("tab-index-lane", {
+    publishSidebarIndexSource("tab-index-lane", {
+      owner: "test-sidebar",
       session,
       layout: tree.result.current.layout,
     });
@@ -111,6 +115,6 @@ describe("mentionAttachmentFromDragSource through the index lane", () => {
       label: "Drawn spec",
     });
     expect(mentionAttachmentFromDragSource(rowSource("other"), BOX)).toBeNull();
-    unregister();
+    withdrawSidebarIndexSource("tab-index-lane", "test-sidebar");
   });
 });

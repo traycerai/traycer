@@ -13,7 +13,8 @@ import {
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { useArtifactCardFacts } from "@/components/chat/segments/use-artifact-card-facts";
 import {
-  registerSidebarIndexSource,
+  publishSidebarIndexSource,
+  withdrawSidebarIndexSource,
   readSidebarIndexDrop,
 } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -250,26 +251,29 @@ describe("the readers of a lane write made through the store", () => {
         sourceId: "m1",
         nextParent,
       });
-    const register = () =>
-      registerSidebarIndexSource("tab-1", {
+    const register = (): void =>
+      publishSidebarIndexSource("tab-1", {
+        owner: "test-sidebar",
         session: rig.records.session,
         layout: tree.result.current.layout,
       });
-    const before = register();
+    const withdraw = (): void =>
+      withdrawSidebarIndexSource("tab-1", "test-sidebar");
+    register();
     expect(drop("q")).toMatchObject({ valid: true });
-    before();
+    withdraw();
 
     await write(rig, "m1", { kind: "reparent-artifact", parentId: "q" });
     tree.rerender();
     mount();
-    const after = register();
+    register();
     try {
       // The row is drawn under q: dropping it there is no move, and the root
       // is one.
       expect(drop("q")).toEqual({ valid: false, targetHasChildren: false });
       expect(drop(null)).toMatchObject({ valid: true });
     } finally {
-      after();
+      withdraw();
     }
   });
 });
