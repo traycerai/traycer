@@ -287,6 +287,7 @@ const testState = vi.hoisted(() => ({
   createRequests: [] as RecordedCreateChatRequest[],
   bodySubmit: null as (() => void) | null,
   installEditor: null as ((content: JsonContent) => void) | null,
+  editor: null as ComposerPromptEditorHandle | null,
   selectionAtSend: null as TestToolbarSelection | null,
   readToolbarSelection: null as (() => TestToolbarSelection) | null,
   resetToolbar: null as (() => void) | null,
@@ -320,7 +321,9 @@ vi.mock("@/components/home/composer/composer-body", async () => {
         props.onSubmit();
       };
       testState.installEditor = (content) => {
-        props.editorRef.current = editorHandle(content);
+        const handle = editorHandle(content);
+        testState.editor = handle;
+        props.editorRef.current = handle;
       };
       return React.createElement("div", null, props.topBanner);
     },
@@ -347,7 +350,9 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
       current = nextContent;
       return true;
     },
-    resetContent: () => undefined,
+    resetContent: (next) => {
+      current = next;
+    },
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,
@@ -931,6 +936,7 @@ afterEach(() => {
   useAuthStore.setState({ profile: null, contextMetadata: null });
   testState.bodySubmit = null;
   testState.installEditor = null;
+  testState.editor = null;
   testState.selectionAtSend = null;
   testState.preparationSettled = null;
   useNewConversationModalStore.getState().resetForTests();
@@ -1522,8 +1528,111 @@ describe("new-conversation modal: an account change during the image read", () =
     }
   });
 
-  it("ends the preparation as soon as the account changes during the image read, uploading and creating nothing and keeping the draft and its image", async () => {
+  /** Gives B a stored draft for the epic, then returns the session to A. */
+  async function storeDraftForB(
+    placed: {
+      readonly host: AccountHost;
+      readonly signIn: RealSignInBinding;
+    },
+    draft: JsonContent,
+  ): Promise<void> {
+    await act(async () => {
+      await placed.signIn.switchTo("user-b");
+      placed.host.signIn("user-b");
+    });
+    act(() => {
+      useNewConversationModalStore.getState().setContent(EPIC_ID, draft);
+    });
+    await act(async () => {
+      await placed.signIn.switchTo("user-a");
+      placed.host.signIn("user-a");
+    });
+  }
+
+  /** A's edit as the real dialog records it: every change reaches the store. */
+  function editAsA(draft: JsonContent): void {
+    act(() => {
+      useNewConversationModalStore.getState().setContent(EPIC_ID, draft);
+    });
+  }
+
+  function editorContent(): JsonContent {
+    const editor = testState.editor;
+    if (editor === null) throw new Error("the dialog has no editor");
+    return editor.getJSON();
+  }
+
+  function plainDoc(text: string): JsonContent {
+    return {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    };
+  }
+
+  /** A presses with the image read held, then B signs in and the read ends. */
+  async function pressAsAThenSwitchToB(aDoc: JsonContent, bDoc: JsonContent) {
     const placed = await placeOnRealHost();
+    await storeDraftForB(placed, bDoc);
+    editAsA(aDoc);
+    renderModal(aDoc);
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await act(async () => {
+      await placed.reading;
+    });
+    await act(async () => {
+      await placed.signIn.switchTo("user-b");
+      placed.host.signIn("user-b");
+    });
+    await placed.finishRead();
+    return placed;
+  }
+
+  it("shows B's own draft after A to B, and the next press sends nothing of A's text or image as B", async () => {
+    const aDoc = byHashImageDoc("pressed as A");
+    const bDoc = plainDoc("B draft only");
+    const placed = await pressAsAThenSwitchToB(aDoc, bDoc);
+
+    expect(editorContent()).toEqual(bDoc);
+    expect(testState.createRequests).toHaveLength(0);
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => {
+      expect(testState.createRequests).toHaveLength(1);
+    });
+    expect(placed.createdAs).toEqual(["user-b"]);
+    const content = sentInitialMessage(testState.createRequests[0]).content;
+    expect(JSON.stringify(content)).toContain("B draft only");
+    expect(JSON.stringify(content)).not.toContain("pressed as A");
+    expect(collectImageAtoms(content)).toHaveLength(0);
+    expect(placed.host.sent()).toEqual([]);
+  });
+
+  it("shows A's text and image again when A returns", async () => {
+    const aDoc = byHashImageDoc("pressed as A");
+    const placed = await pressAsAThenSwitchToB(aDoc, plainDoc("B draft only"));
+    expect(editorContent()).toEqual(plainDoc("B draft only"));
+
+    await act(async () => {
+      await placed.signIn.switchTo("user-a");
+      placed.host.signIn("user-a");
+    });
+
+    expect(editorContent()).toEqual(aDoc);
+    expect(JSON.stringify(editorContent())).toContain("pressed as A");
+    expect(collectImageAtoms(editorContent())).toHaveLength(1);
+    expect(testState.createRequests).toHaveLength(0);
+  });
+
+  it("ends the preparation as soon as the account changes during the image read, uploading and creating nothing, and keeps the draft and its image with its account", async () => {
+    const placed = await placeOnRealHost();
+    const aDoc = byHashImageDoc("kept across the switch");
+    const bDoc = plainDoc("B draft only");
+    await storeDraftForB(placed, bDoc);
+    editAsA(aDoc);
     let settled = false;
     const settledOnce = new Promise<void>((resolve) => {
       testState.preparationSettled = () => {
@@ -1531,7 +1640,7 @@ describe("new-conversation modal: an account change during the image read", () =
         resolve();
       };
     });
-    renderModal(byHashImageDoc("kept across the switch"));
+    renderModal(aDoc);
     act(() => {
       testState.bodySubmit?.();
     });
@@ -1552,17 +1661,19 @@ describe("new-conversation modal: an account change during the image read", () =
       expect(testState.createRequests).toHaveLength(0);
       expect(testState.onSubmitted).not.toHaveBeenCalled();
 
-      // The dialog kept its draft and image: the next press sends both, as B.
-      act(() => {
-        testState.bodySubmit?.();
+      // The dialog shows B's own draft while B is signed in.
+      expect(editorContent()).toEqual(bDoc);
+      expect(collectImageAtoms(editorContent())).toHaveLength(0);
+
+      // A's text and image stay with A and come back with A.
+      await act(async () => {
+        await placed.signIn.switchTo("user-a");
+        placed.host.signIn("user-a");
       });
-      await waitFor(() => {
-        expect(testState.createRequests).toHaveLength(1);
-      });
-      expect(placed.createdAs).toEqual(["user-b"]);
-      const content = sentInitialMessage(testState.createRequests[0]).content;
-      expect(JSON.stringify(content)).toContain("kept across the switch");
-      expect(collectImageAtoms(content)).toHaveLength(1);
+      expect(editorContent()).toEqual(aDoc);
+      expect(collectImageAtoms(editorContent())).toHaveLength(1);
+      expect(placed.host.sent()).toEqual([]);
+      expect(testState.createRequests).toHaveLength(0);
     } finally {
       // Its own settle ends the case, so no late one reaches the next case.
       await act(async () => {
@@ -1572,34 +1683,20 @@ describe("new-conversation modal: an account change during the image read", () =
     }
   });
 
-  it("creates nothing as B, keeps the dialog's draft, and the next press goes out as B once", async () => {
-    const placed = await placeOnRealHost();
-    renderModal(byHashImageDoc("pressed as A"));
-    act(() => {
-      testState.bodySubmit?.();
-    });
-    await act(async () => {
-      await placed.reading;
-    });
-
-    await act(async () => {
-      await placed.signIn.switchTo("user-b");
-      placed.host.signIn("user-b");
-    });
-    await placed.finishRead();
+  it("creates nothing as B, shows B's stored draft, and the next press goes out as B once", async () => {
+    const aDoc = byHashImageDoc("pressed as A");
+    const bDoc = byHashImageDoc("pressed as B");
+    const placed = await pressAsAThenSwitchToB(aDoc, bDoc);
 
     expect(testState.createRequests).toHaveLength(0);
     expect(placed.host.sent()).toEqual([]);
     expect(testState.onSubmitted).not.toHaveBeenCalled();
     expect(
-      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
-    ).toBeUndefined();
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content,
+    ).toEqual(bDoc);
+    expect(editorContent()).toEqual(bDoc);
 
-    const bDoc = byHashImageDoc("pressed as B");
-    act(() => {
-      useNewConversationModalStore.getState().setContent(EPIC_ID, bDoc);
-      testState.installEditor?.(bDoc);
-    });
     act(() => {
       testState.bodySubmit?.();
     });
@@ -1612,14 +1709,15 @@ describe("new-conversation modal: an account change during the image read", () =
     ]);
     const content = sentInitialMessage(testState.createRequests[0]).content;
     expect(JSON.stringify(content)).toContain("pressed as B");
+    expect(JSON.stringify(content)).not.toContain("pressed as A");
+    expect(collectImageAtoms(content)).toHaveLength(1);
     await act(async () => {
       await placed.signIn.switchTo("user-a");
     });
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
         ?.content,
-    ).toEqual(DIRTY_CONTENT);
-    expect(collectImageAtoms(content)).toHaveLength(1);
+    ).toEqual(aDoc);
   });
 
   it("sends nothing as B from the re-entry after typing during the read", async () => {

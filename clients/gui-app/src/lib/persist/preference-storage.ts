@@ -118,6 +118,20 @@ export function isProjectingDraftRecord(name: string): boolean {
   return projectingDraftRecord === name;
 }
 
+/**
+ * Apply `project` as a projection of draft record `name`: the record as served
+ * to this window, or the incoming account's rows after an account change.
+ */
+export function projectDraftRecord(name: string, project: () => void): void {
+  const previous = projectingDraftRecord;
+  projectingDraftRecord = name;
+  try {
+    project();
+  } finally {
+    projectingDraftRecord = previous;
+  }
+}
+
 const routedBaselines = new Map<string, RoutedBaseline>();
 
 /** A routed store's baseline, so a clear or a late open can reach it. */
@@ -3042,13 +3056,7 @@ class DesktopPreferences implements PreferenceBackend {
       this.releaseServedWaiters();
     if (record.draftProjection !== true || this.copies.get(key) !== copy)
       return;
-    const previous = projectingDraftRecord;
-    projectingDraftRecord = key;
-    try {
-      routedBaselines.get(key)?.rehydrate();
-    } finally {
-      projectingDraftRecord = previous;
-    }
+    projectDraftRecord(key, () => routedBaselines.get(key)?.rehydrate());
   }
 
   /** Show `value` for `key`, telling the stores that read it. */

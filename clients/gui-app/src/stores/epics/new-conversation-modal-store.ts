@@ -35,7 +35,10 @@ import {
   persistRouted,
   projectRoutedStore,
 } from "@/lib/persist/routed-persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  preferenceStorage,
+  projectDraftRecord,
+} from "@/lib/persist/preference-storage";
 import {
   draftsServedByMainProcess,
   hydrateWhenDraftRecordServed,
@@ -771,15 +774,21 @@ function serializedOnDesktop<T>(patch: T): T | string {
   return draftsOnDesktop ? JSON.stringify(patch) : patch;
 }
 
+// An account change projects the incoming account's rows on every runtime, so
+// an open dialog takes the same reset a served record gives it.
 registerDraftOwnerParticipant(NEW_CONVERSATION_RECORD_KEY, {
   resetMemory: () => {
-    projectRoutedStore(NEW_CONVERSATION_DRAFTS_KEY, () => {
-      retiredNewChatDraftIds.clear();
-      useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
+    projectDraftRecord(NEW_CONVERSATION_DRAFTS_KEY, () => {
+      projectRoutedStore(NEW_CONVERSATION_DRAFTS_KEY, () => {
+        retiredNewChatDraftIds.clear();
+        useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
+      });
     });
   },
   rehydrate: () => {
-    void useNewConversationModalStore.persist.rehydrate();
+    projectDraftRecord(NEW_CONVERSATION_DRAFTS_KEY, () => {
+      void useNewConversationModalStore.persist.rehydrate();
+    });
   },
 });
 
