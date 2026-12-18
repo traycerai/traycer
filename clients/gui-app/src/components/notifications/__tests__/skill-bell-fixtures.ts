@@ -50,6 +50,7 @@ export function waitingSkillRequest(
     reason: "",
     at: 1_000,
     places: [],
+    changes: { text: true, places: false },
   };
   return {
     configurationId: "env-team",

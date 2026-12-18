@@ -13,7 +13,8 @@ import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
 
 /**
  * A change waiting for this person's decision, among Needs attention's rows:
- * the skill, who asked and when, and Review, which opens its review.
+ * the skill, what the change does, who asked and when, and Review, which
+ * opens its review.
  */
 export function SkillReviewItem(props: {
   readonly request: SkillReviewRequest;
@@ -25,7 +26,7 @@ export function SkillReviewItem(props: {
       testId="skill-review-item"
       feedId={skillReviewFeedId(request)}
       title={skillName(request.skill)}
-      detail={requestLine(request.change)}
+      detail={requestLine(request.skill, request.change)}
       at={request.change.at}
       onReview={() => props.onReview(request)}
     />
