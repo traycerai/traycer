@@ -240,6 +240,7 @@ export function listRows(
 export function standsInForAppFolder(skill: ListedSkill): boolean {
   return (
     skill.inUse === null ||
+    !isListedSkillCustomized(skill) ||
     skill.inUse.places.some(
       (place) => place.kind !== "factory" && place.kind !== "bot",
     )

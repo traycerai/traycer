@@ -65,9 +65,13 @@ async function targetFor(
   read: () => Promise<EnvironmentBuiltInSkillsReadResponse | undefined>,
   /** Set for a change chosen while the built-in had no copy: a copy made since makes it stale. */
   uncopiedName: string | null,
-): Promise<Target | null> {
+  fallbackToExisting: boolean,
+): Promise<Target | "fallback" | null> {
   const files = await read();
-  if (files?.outcome !== "read") throw new Error();
+  if (files?.outcome !== "read") {
+    if (fallbackToExisting) return "fallback";
+    throw new Error();
+  }
   if (uncopiedName !== null) {
     const fresh = await readSkillStore(caller, "list", {}, skillListSchema);
     if (
@@ -161,25 +165,40 @@ export function useBuiltInFollowingAction(input: {
             );
           }
           if (change.base !== null) return null;
-          return targetFor(caller, input.reviewer, input.read, input.name).then(
-            (target) =>
-              target === null
-                ? null
-                : changeWrite(
-                    change,
-                    { skillId: target.skillId, base: target.version },
-                    environmentName,
-                  ),
+          return targetFor(
+            caller,
+            input.reviewer,
+            input.read,
+            input.name,
+            false,
+          ).then((target) =>
+            target === null || target === "fallback"
+              ? null
+              : changeWrite(
+                  change,
+                  { skillId: target.skillId, base: target.version },
+                  environmentName,
+                ),
           );
         }
-        if (skill !== null && (action.mode === "follows" || skill.waiting.length > 0))
+        if (
+          skill !== null &&
+          (action.mode === "follows" || skill.waiting.length > 0)
+        )
           return setModeWrite(skill.skillId, action.mode, "Traycer");
-        return targetFor(caller, input.reviewer, input.read, null).then(
-          (target) =>
-            target === null
-              ? null
-              : setModeWrite(target.skillId, action.mode, "Traycer"),
-        );
+        return targetFor(
+          caller,
+          input.reviewer,
+          input.read,
+          null,
+          skill !== null,
+        ).then((target) => {
+          if (target === "fallback" && skill !== null)
+            return setModeWrite(skill.skillId, action.mode, "Traycer");
+          return target === null || target === "fallback"
+            ? null
+            : setModeWrite(target.skillId, action.mode, "Traycer");
+        });
       },
       otherSkillId: provisionalId,
       onWritten: (action, answer) => {
