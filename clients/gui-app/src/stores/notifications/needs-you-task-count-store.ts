@@ -38,9 +38,9 @@ export function useNotificationsNeedsYouCount(): number {
  * approval lines, and the unread waiting rows when they arrive in Recent
  * activity (`WAITING_ROWS_IN_RECENT`), are unread activity like any other
  * Recent row: the quiet dot, in no number. Waiting rows stay decisions, so
- * switching Needs action off silences them either way. While the feed's own state is
- * unknown the bell stays unknown: a mark from the skills alone would read as
- * exact.
+ * switching Needs action off silences them either way. While the feed's own
+ * state is unknown the bell stays unknown: a mark from the skills alone would
+ * read as exact.
  */
 export function useBellState(): NotificationBellState {
   const state = useNotificationBellState();
@@ -48,7 +48,8 @@ export function useBellState(): NotificationBellState {
   const unreadRows = useBellSkillReviewRows().unread.length;
   const lines = useSkillChangeLines().length;
   const attentionRows = WAITING_ROWS_IN_RECENT || !counted ? 0 : unreadRows;
-  const quietNews = lines + (WAITING_ROWS_IN_RECENT && counted ? unreadRows : 0);
+  const quietNews =
+    lines + (WAITING_ROWS_IN_RECENT && counted ? unreadRows : 0);
   return useMemo(() => {
     if (state.kind === "unknown") return state;
     if (attentionRows > 0) {
