@@ -17,7 +17,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   useOpenTaskBots,
   useOpenTaskChatRows,
-  useOpenTaskFailed,
+  useOpenTaskFailedCount,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import {
@@ -139,15 +139,16 @@ export function TaskListChatIndicatorScope(props: {
  * (`TaskListChatIndicatorScope`), which ask each chat's own host. Until that answer is known (its chat list
  * still arriving, or a host of its chats not yet answered) a `fallback` that
  * says Failed still shows, so an unread failure does not drop out while the
- * task opens. A task with no session gets `fallback`.
+ * task opens. A task with no session gets `fallback`. `children` gets how
+ * many bots failed: an open task counts them, a flag alone draws one.
  */
 export function TaskFailedRead(props: {
   readonly taskId: string;
   readonly fallback: boolean;
-  readonly children: (failed: boolean) => ReactNode;
+  readonly children: (failed: number) => ReactNode;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.taskId);
-  if (handle === null) return props.children(props.fallback);
+  if (handle === null) return props.children(props.fallback ? 1 : 0);
   return (
     <EpicSessionContext.Provider value={handle}>
       <FailedRead taskId={props.taskId} fallback={props.fallback}>
@@ -160,11 +161,12 @@ export function TaskFailedRead(props: {
 function FailedRead(props: {
   readonly taskId: string;
   readonly fallback: boolean;
-  readonly children: (failed: boolean) => ReactNode;
+  readonly children: (failed: number) => ReactNode;
 }): ReactNode {
-  const failed = useOpenTaskFailed(props.taskId);
+  const failed = useOpenTaskFailedCount(props.taskId);
   const known = useOpenTaskFailureKnown();
-  return props.children(known ? failed : failed || props.fallback);
+  if (known || failed > 0) return props.children(failed);
+  return props.children(props.fallback ? 1 : 0);
 }
 
 /**

@@ -41,8 +41,8 @@ const NO_LIVE_AGENTS: SideTabLiveAgents = {
   coverage: "covered",
 };
 
-function drawNotFailed(draw: (failed: boolean) => ReactNode): ReactNode {
-  return draw(false);
+function drawNotFailed(draw: (failed: number) => ReactNode): ReactNode {
+  return draw(0);
 }
 
 /** Sortable drag wiring for a cloud pinned row; `null` for a local pin. */

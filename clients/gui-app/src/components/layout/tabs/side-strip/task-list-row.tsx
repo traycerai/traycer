@@ -13,7 +13,6 @@ import {
 } from "react";
 import { LayoutList, Users, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   HoverCard,
@@ -95,7 +94,7 @@ export function TaskListRow(props: {
    * Reads whether anything in the task shows an unread failure and draws
    * with it: the row's marks sit inside what it returns.
    */
-  readonly withFailed: (draw: (failed: boolean) => ReactNode) => ReactNode;
+  readonly withFailed: (draw: (failed: number) => ReactNode) => ReactNode;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /**
@@ -650,13 +649,20 @@ function hasLiveAgents(agents: SideTabLiveAgents): boolean {
 }
 
 /**
- * The words of a row's Needs you label: "Needs you", or on the selected row
- * how many conversations wait ("2 need you") where the task's chats say;
- * `null` while nothing waits on the person.
+ * What a row's Needs you ping draws: how many conversations wait, `null` in
+ * it while someone waits but the task's chats do not say how many; `null`
+ * while nothing waits on the person.
  */
-function needsYouWords(count: number | null, selected: boolean): string | null {
+function needsYouPingOf(
+  count: number | null,
+): { readonly count: number | null } | null {
   if (count !== null && count <= 0) return null;
-  if (!selected || count === null) return NEEDS_YOU_WORDS;
+  return { count };
+}
+
+/** A Needs you ping's words: "3 need you", or "Needs you" with no count. */
+function needsYouPingWords(count: number | null): string {
+  if (count === null) return NEEDS_YOU_WORDS;
   return `${String(count)} ${count === 1 ? "needs" : "need"} you`;
 }
 
@@ -675,13 +681,14 @@ function RowState(props: {
   readonly selected: boolean;
   readonly agents: SideTabLiveAgents;
   readonly needsYouCount: number | null;
-  readonly failed: boolean;
+  /** How many failed; `0` for none. */
+  readonly failed: number;
   readonly recentAt: number;
   readonly draftId: string | null;
   readonly idleLine: ReactNode;
 }): ReactNode {
-  const needsYou = needsYouWords(props.needsYouCount, props.selected);
-  if (hasLiveAgents(props.agents) || needsYou !== null || props.failed) {
+  const needsYou = needsYouPingOf(props.needsYouCount);
+  if (hasLiveAgents(props.agents) || needsYou !== null || props.failed > 0) {
     return (
       <TaskRowMarks
         onMarksMin={props.onMarksMin}
@@ -726,14 +733,12 @@ function RowState(props: {
 /**
  * A task's marks, left to right: the old task list's agent meter (a filled,
  * breathing dot per agent in a turn, a hollow one per agent in the
- * background, at most four, then "+N"), then the Needs you label, then the
- * Failed label. Any of them shows beside the others.
+ * background, at most four, then "+N"), then the amber Needs you ping, then
+ * the red Failed ping, each a count. Any of them shows beside the others.
  *
- * When space runs short the bot row's rule holds: the meter is never cut,
- * the labels fold to their glyphs (the dot, the failure icon), each keeping
- * its words for a screen reader, and the marks get no narrower than the
- * meter and the glyphs. The meter keeps its own name ("2 running, 1
- * background").
+ * The meter is never cut and the pings never fold, so the marks get no
+ * narrower than all of them. The meter keeps its own name ("2 running, 1
+ * background"), each ping its words ("3 need you", "1 failed").
  */
 function TaskRowMarks(props: {
   readonly onMarksMin: (width: number | null) => void;
@@ -744,12 +749,12 @@ function TaskRowMarks(props: {
   readonly named: boolean;
   readonly id: string;
   readonly agents: SideTabLiveAgents;
-  readonly needsYou: string | null;
-  readonly failed: boolean;
+  readonly needsYou: { readonly count: number | null } | null;
+  readonly failed: number;
 }): ReactNode {
   const { agents, needsYou, failed } = props;
   const meter = hasLiveAgents(agents);
-  const labels = needsYou !== null || failed;
+  const labels = needsYou !== null || failed > 0;
   const boxRef = useRef<HTMLSpanElement | null>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
   const leadRef = useRef<HTMLSpanElement | null>(null);
@@ -758,7 +763,7 @@ function TaskRowMarks(props: {
     String(agents.turn),
     String(agents.background),
     agents.coverage,
-    needsYou ?? "",
+    needsYou === null ? "" : String(needsYou.count),
     String(failed),
     String(props.named),
   ].join("\n");
@@ -771,7 +776,6 @@ function TaskRowMarks(props: {
     },
     contentKey,
   );
-  const glyphs = fit === "glyphs";
   const least = labels ? minWidth : null;
   const { onMarksMin } = props;
   useLayoutEffect(() => {
@@ -798,15 +802,20 @@ function TaskRowMarks(props: {
         </span>
       ) : null}
       {needsYou === null ? null : (
-        <NeedsYouLabel
-          words={needsYou}
-          ask={null}
-          glyph={glyphs}
-          testId="task-row-needs-you-label"
+        <CountPing
+          tone="needs-you"
+          count={needsYou.count}
+          words={needsYouPingWords(needsYou.count)}
+          testId="task-row-needs-you-ping"
         />
       )}
-      {failed ? (
-        <FailedMark glyph={glyphs} glyphTestId="task-row-failed-glyph" />
+      {failed > 0 ? (
+        <CountPing
+          tone="failed"
+          count={failed}
+          words={`${String(failed)} failed`}
+          testId="task-row-failed-ping"
+        />
       ) : null}
       {labels ? (
         <LabelsMeasure
@@ -863,24 +872,17 @@ function rowNameOf(
  */
 function LabelsMeasure(props: {
   readonly measureRef: RefObject<HTMLSpanElement | null>;
-  readonly needsYou: string | null;
-  readonly failed: boolean;
+  readonly needsYou: { readonly count: number | null } | null;
+  readonly failed: number;
 }): ReactNode {
   const { measureRef, needsYou, failed } = props;
-  const line = (glyph: boolean): ReactNode => (
+  // Pings never fold: each line is the same pings, so the marks always fit.
+  const line = (): ReactNode => (
     <span className="flex w-max items-center gap-1.5 whitespace-nowrap">
       {needsYou === null ? null : (
-        <span className="flex items-center gap-1">
-          <NeedsYouDot />
-          {glyph ? null : <span>{needsYou}</span>}
-        </span>
+        <PingFace tone="needs-you" count={needsYou.count} />
       )}
-      {failed ? (
-        <span className="flex">
-          {/* The Failed chip's shape, without its test id. */}
-          {glyph ? <FailedIcon /> : <Badge variant="destructive">Failed</Badge>}
-        </span>
-      ) : null}
+      {failed > 0 ? <PingFace tone="failed" count={failed} /> : null}
     </span>
   );
   return (
@@ -892,9 +894,9 @@ function LabelsMeasure(props: {
       // width) add nothing to the marks' scrollable width.
       className="pointer-events-none invisible absolute top-0 left-0 -z-10 flex w-0 flex-col overflow-hidden"
     >
-      {line(false)}
-      {line(false)}
-      {line(true)}
+      {line()}
+      {line()}
+      {line()}
     </span>
   );
 }
@@ -938,6 +940,71 @@ function PanelToggle(props: {
         </Button>
       </TooltipWrapper>
     </span>
+  );
+}
+
+/** A ping's tone: amber for what needs the person, red for what failed. */
+type PingTone = "needs-you" | "failed";
+
+const PING_TONE_CLASS: Record<PingTone, string> = {
+  "needs-you": "bg-warning text-black",
+  failed: "bg-destructive text-destructive-foreground",
+};
+
+/**
+ * A count drawn as a notification ping: a small rounded pill with the number,
+ * in the tone of what it counts. With no count it is the pill alone. Seen only:
+ * a screen reader hears its words.
+ */
+function PingFace(props: {
+  readonly tone: PingTone;
+  readonly count: number | null;
+}): ReactNode {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-overline leading-4 font-semibold tabular-nums",
+        props.count === null && "h-2 min-w-2 px-0",
+        PING_TONE_CLASS[props.tone],
+      )}
+    >
+      {props.count === null ? null : formatPingCount(props.count)}
+    </span>
+  );
+}
+
+/** Two digits at most, so the pill stays a ping: "9+" past that. */
+function formatPingCount(count: number): string {
+  return count > 9 ? "9+" : String(count);
+}
+
+/**
+ * A task row's count ping, with its words ("3 need you", "1 failed") as its
+ * tooltip and for a screen reader.
+ */
+function CountPing(props: {
+  readonly tone: PingTone;
+  readonly count: number | null;
+  readonly words: string;
+  readonly testId: string;
+}): ReactNode {
+  return (
+    <TooltipWrapper
+      label={props.words}
+      side="bottom"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span
+        data-testid={props.testId}
+        data-ping-count={props.count ?? undefined}
+        className="flex shrink-0 items-center"
+      >
+        <PingFace tone={props.tone} count={props.count} />
+        <span className="sr-only">{props.words}</span>
+      </span>
+    </TooltipWrapper>
   );
 }
 

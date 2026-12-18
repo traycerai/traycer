@@ -322,7 +322,13 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
  * leaves its threads unread.
  */
 export function useOpenTaskFailed(epicId: string): boolean {
-  return useOpenTaskBotSummaries(epicId).some((bot) => bot.state.failed);
+  return useOpenTaskFailedCount(epicId) > 0;
+}
+
+/** How many of the open task's bots show an unread failure (`useOpenTaskFailed`). */
+export function useOpenTaskFailedCount(epicId: string): number {
+  return useOpenTaskBotSummaries(epicId).filter((bot) => bot.state.failed)
+    .length;
 }
 
 /**

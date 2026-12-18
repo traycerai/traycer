@@ -522,7 +522,7 @@ function pairPreviewOf(side: MergeSide | null, title: string): ReactNode {
 function failedReadFor(
   tab: HeaderTab,
   tabFailed: boolean,
-): (draw: (failed: boolean) => ReactNode) => ReactNode {
+): (draw: (failed: number) => ReactNode) => ReactNode {
   return (draw) => (
     <RowFailedRead tab={tab} tabFailed={tabFailed} draw={draw} />
   );
@@ -532,9 +532,10 @@ function RowFailedRead(props: {
   readonly tab: HeaderTab;
   /** The task tab's own reading. */
   readonly tabFailed: boolean;
-  readonly draw: (failed: boolean) => ReactNode;
+  readonly draw: (failed: number) => ReactNode;
 }): ReactNode {
-  if (props.tab.kind !== "epic") return props.draw(props.tabFailed);
+  // A tab's own reading is a flag: it says something failed, not how much.
+  if (props.tab.kind !== "epic") return props.draw(props.tabFailed ? 1 : 0);
   return (
     <TaskFailedRead taskId={props.tab.epicId} fallback={props.tabFailed}>
       {props.draw}
