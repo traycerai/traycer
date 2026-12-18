@@ -305,11 +305,13 @@ function ChangeReview(props: {
     props.change.by.traycer && props.skill.inUse !== null;
   let headings = REVIEW_DIFF_HEADINGS;
   if (props.change.by.traycer) {
-    headings = customizedSourceUpdate
-      ? traycerChanges
-        ? { before: "Before", after: "Now" }
-        : { before: "Yours", after: "Traycer's" }
-      : { before: "Now", after: "Traycer's" };
+    if (!customizedSourceUpdate) {
+      headings = { before: "Now", after: "Traycer's" };
+    } else if (traycerChanges) {
+      headings = { before: "Before", after: "Now" };
+    } else {
+      headings = { before: "Yours", after: "Traycer's" };
+    }
   }
   return (
     <>

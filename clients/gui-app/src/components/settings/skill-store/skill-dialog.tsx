@@ -336,12 +336,9 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
     props.waiting === undefined;
   if (removal !== null && !showRemoval) setRemoval(null);
   const [confirmFollow, setConfirmFollow] = useState(false);
-  const showConfirmFollow =
-    confirmFollow &&
-    props.reviewer &&
-    props.canAct &&
-    props.customized &&
-    props.source !== null;
+  const canConfirmFollow =
+    props.reviewer && props.canAct && props.customized && props.source !== null;
+  const showConfirmFollow = confirmFollow && canConfirmFollow;
   if (confirmFollow && !showConfirmFollow) setConfirmFollow(false);
   const remove = (base: string | null): void =>
     props.onRemove(base, (written) => {
@@ -350,12 +347,13 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
     });
   const handleSelectMode = (next: SkillMode): void => {
     if (next === props.mode) return;
-    if (next === "follows" && props.customized && props.source !== null) {
+    if (next === "follows" && canConfirmFollow) {
       setConfirmFollow(true);
       return;
     }
     props.onSetMode(next, () => {});
   };
+  const followSource = showConfirmFollow ? props.source : null;
   return (
     <SkillDialogFrame
       name={props.name}
@@ -409,9 +407,9 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
               if (props.canChange && removal !== null) remove(removal.base);
             }}
           />
-          {showConfirmFollow && props.source !== null ? (
+          {followSource !== null ? (
             <FollowAgainDialog
-              source={props.source}
+              source={followSource}
               personal={props.personal}
               pending={props.modePending}
               onCancel={() => setConfirmFollow(false)}
@@ -679,11 +677,8 @@ function SkillModeSelect(props: {
           sideOffset={undefined}
           align="end"
         >
-          {/* A span keeps hover/focus active for the tooltip while the trigger is disabled. */}
-          <span
-            tabIndex={!props.reviewer ? 0 : undefined}
-            className="inline-flex"
-          >
+          {/* A span keeps hover active for the tooltip while the trigger is disabled. */}
+          <span className="inline-flex">
             <SelectTrigger
               size="sm"
               aria-label="Skill setting"

@@ -242,6 +242,28 @@ function followingHistory(
   );
 }
 
+function storedVersionForFollowing(
+  skill: ListedSkill | null,
+  response: EnvironmentBuiltInSkillsReadResponse | undefined,
+): { readonly skillId: string; readonly version: string; readonly showFailure: boolean } | null {
+  if (skill === null) return null;
+  // An uncustomized Frozen built-in pins its stored shared version rather than
+  // showing a newer app folder from the local computer.
+  if (skill.mode === "frozen" && skill.shared !== null)
+    return { skillId: skill.skillId, version: skill.shared, showFailure: false };
+  if (
+    response?.outcome === "not_found" &&
+    skill.waiting.length > 0 &&
+    skill.builtIn !== null
+  )
+    return {
+      skillId: skill.skillId,
+      version: skill.builtIn.settled,
+      showFailure: true,
+    };
+  return null;
+}
+
 function FollowingFiles(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill | null;
@@ -249,33 +271,17 @@ function FollowingFiles(props: {
   readonly failed: boolean;
   readonly retry: () => void;
 }): ReactNode {
-  // An uncustomized Frozen built-in pins its stored shared version rather than
-  // showing a newer app folder from the local computer.
-  if (
-    props.skill !== null &&
-    props.skill.mode === "frozen" &&
-    props.skill.shared !== null
-  )
-    return (
-      <FollowingMarkerFiles
-        environmentId={props.environmentId}
-        skillId={props.skill.skillId}
-        version={props.skill.shared}
-      />
-    );
-  const marker =
-    props.response?.outcome === "not_found" &&
-    (props.skill?.waiting.length ?? 0) > 0
-      ? props.skill?.builtIn
-      : null;
-  if (marker !== null && marker !== undefined && props.skill !== null)
+  const stored = storedVersionForFollowing(props.skill, props.response);
+  if (stored !== null)
     return (
       <>
-        {props.failed ? <BuiltInFilesFailure retry={props.retry} /> : null}
+        {stored.showFailure && props.failed ? (
+          <BuiltInFilesFailure retry={props.retry} />
+        ) : null}
         <FollowingMarkerFiles
           environmentId={props.environmentId}
-          skillId={props.skill.skillId}
-          version={marker.settled}
+          skillId={stored.skillId}
+          version={stored.version}
         />
       </>
     );
