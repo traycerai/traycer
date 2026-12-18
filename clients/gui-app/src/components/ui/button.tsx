@@ -268,6 +268,13 @@ const buttonVariants = cva(
         // exactly as the static chip wraps.
         "route-chip":
           "h-auto min-h-7 min-w-0 max-w-full shrink flex-wrap justify-start gap-1.5 rounded-lg px-2.5 py-1 text-left text-ui-sm font-normal whitespace-normal has-data-[icon=inline-end]:pr-2 [&_svg:not([class*='size-'])]:size-3.5",
+        // A quiet activity row of a conversation, as the Detailed view's
+        // activity rows are drawn (`chat/segments/segment-row.tsx`): a muted
+        // one-line label at the text size of its neighbours, left-aligned and
+        // no taller than its line. The bot view's lines lay one under their
+        // words, so it is their hover and their click.
+        "activity-row":
+          "h-auto min-w-0 max-w-full shrink justify-start gap-2 rounded-sm px-1 py-1 text-left text-ui-sm font-normal",
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",
