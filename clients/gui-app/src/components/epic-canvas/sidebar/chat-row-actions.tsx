@@ -25,7 +25,6 @@ import {
   APPROVAL_TONE,
   attentionTone,
   FAILURE_TONE,
-  FORK_TONE,
   INTERVIEW_TONE,
   terminalFailureTone,
 } from "@/components/notifications/notification-indicator-tones";
@@ -220,7 +219,6 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
  */
 type ChatOwnStatusKind =
   | "failure"
-  | "fork"
   | "interview"
   | "approval"
   | "working"
@@ -232,7 +230,7 @@ type ChatOwnStatusKind =
 
 /**
  * The precedence lattice, reused unchanged from the per-row notification icon
- * (`NotificationIndicatorIcon`): attention tone (failure > fork > interview >
+ * (`NotificationIndicatorIcon`): attention tone (failure > interview >
  * approval) > running turn > background > unread-done > terminal failure >
  * default.
  *
@@ -249,7 +247,6 @@ function chatOwnStatusKind(
 ): ChatOwnStatusKind {
   const tone = attentionTone(state);
   if (tone === FAILURE_TONE) return "failure";
-  if (tone === FORK_TONE) return "fork";
   if (tone === INTERVIEW_TONE) return "interview";
   if (tone === APPROVAL_TONE) return "approval";
   if (running === "turn") return "working";

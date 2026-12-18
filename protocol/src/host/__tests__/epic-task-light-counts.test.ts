@@ -12,6 +12,8 @@ import {
 import {
   organizationHistoryV10,
   organizationHistoryV11,
+  organizationHistoryV12,
+  organizationHistoryV13,
 } from "@traycer/protocol/host/organization/contracts";
 
 /**
@@ -128,6 +130,8 @@ describe("organization.history task light", () => {
   it.each([
     ["@1.0", organizationHistoryV10.responseSchema],
     ["@1.1", organizationHistoryV11.responseSchema],
+    ["@1.2", organizationHistoryV12.responseSchema],
+    ["@1.3", organizationHistoryV13.responseSchema],
   ])("%s strips the counts from each history row", (_label, schema) => {
     const parsed = schema.parse(pageOf(taskRowWithCounts()));
     const light = parsed.tasks[0]?.epic?.light;

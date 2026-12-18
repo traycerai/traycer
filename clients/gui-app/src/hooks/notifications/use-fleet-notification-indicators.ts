@@ -1,9 +1,16 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   useQueries,
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { forgetNotificationIndicators } from "@/lib/notifications/notification-indicator-cache";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   hasReadyRemoteSession,
@@ -46,6 +53,7 @@ import {
 import type { ChatIndicatorHostScope } from "@/lib/notifications/chat-indicator-scopes";
 
 const noIds: readonly string[] = [];
+const noOwners: Readonly<Record<string, string>> = {};
 const noRequests: readonly IndicatorRequest[] = [];
 type IndicatorRequest = HostRequestSpec<
   HostRpcRegistry,
@@ -57,6 +65,7 @@ interface SpecInput {
   readonly readiness: ReactiveHostReadiness;
   readonly dead: boolean;
   readonly reachable: boolean;
+  readonly asked: boolean;
   readonly requests: readonly IndicatorRequest[];
   readonly userId: string | null;
   readonly enabled: boolean;
@@ -103,9 +112,11 @@ interface OwnerSlice {
   readonly chatIds: readonly string[];
   readonly owners: Readonly<Record<string, string>>;
   readonly isCloud: boolean;
+  readonly asked: boolean;
 }
 function sameOwnerSlice(left: OwnerSlice, right: OwnerSlice): boolean {
   if (
+    left.asked !== right.asked ||
     left.isCloud !== right.isCloud ||
     left.chatIds.length !== right.chatIds.length
   ) {
@@ -151,6 +162,8 @@ interface FleetHost {
   readonly chatIds: readonly string[];
   readonly dead: boolean;
   readonly reachable: boolean;
+  /** Whether this host is asked at all. One that is not holds no answer. */
+  readonly asked: boolean;
   readonly data: HostNotificationsIndicatorStateResponse;
   readonly hasAnswer: boolean;
   readonly isPending: boolean;
@@ -167,6 +180,7 @@ function sameFleetHost(a: FleetHost, b: FleetHost): boolean {
     a.chatIds === b.chatIds &&
     a.dead === b.dead &&
     a.reachable === b.reachable &&
+    a.asked === b.asked &&
     a.data === b.data &&
     a.hasAnswer === b.hasAnswer &&
     a.isPending === b.isPending &&
@@ -192,6 +206,8 @@ function sameResults(left: Result[], right: Result[]): boolean {
 
 export function useFleetNotificationIndicators(input: {
   readonly scopes: readonly ChatIndicatorHostScope[];
+  /** The scoped hosts no request goes to. */
+  readonly unaskedHostIds: ReadonlySet<string>;
   readonly chatEpicIds: Readonly<Record<string, string>> | undefined;
   readonly freshnessMode: IndicatorFreshnessMode;
   readonly isCloud: boolean;
@@ -199,6 +215,14 @@ export function useFleetNotificationIndicators(input: {
 }) {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
+  const { unaskedHostIds } = input;
+  // An unasked host's cached answer is dropped, so a later request starts
+  // from nothing instead of folding an answer from before the pause.
+  useEffect(() => {
+    for (const hostId of unaskedHostIds) {
+      forgetNotificationIndicators(queryClient, hostId);
+    }
+  }, [queryClient, unaskedHostIds]);
   const active = input.scopes.length > 0;
   const subscribeAuth = useCallback(
     (notify: () => void) =>
@@ -412,6 +436,18 @@ export function useFleetNotificationIndicators(input: {
   const requestInputs = useMemo(
     () =>
       input.scopes.map((scope) => {
+        const asked = !input.unaskedHostIds.has(scope.hostId);
+        if (!asked) {
+          return {
+            hostId: scope.hostId,
+            input: {
+              chatIds: scope.chatIds,
+              owners: noOwners,
+              isCloud: input.isCloud,
+              asked,
+            },
+          };
+        }
         const owned: Array<readonly [string, string]> = [];
         for (const chatId of scope.chatIds) {
           if (
@@ -427,24 +463,27 @@ export function useFleetNotificationIndicators(input: {
             chatIds: scope.chatIds,
             owners: Object.fromEntries(owned),
             isCloud: input.isCloud,
+            asked,
           },
         };
       }),
-    [input.scopes, input.chatEpicIds, input.isCloud],
+    [input.scopes, input.chatEpicIds, input.isCloud, input.unaskedHostIds],
   );
   const requestsByHost = usePerHostMemo(
     requestInputs,
     (request) => ({
       chatIds: request.chatIds,
-      requests: indicatorRequests(
-        noIds,
-        request.chatIds,
-        request.owners,
-        request.isCloud ? "local" : undefined,
-      ).map((params) => ({
-        method: "host.notifications.indicatorState" as const,
-        params,
-      })),
+      requests: request.asked
+        ? indicatorRequests(
+            noIds,
+            request.chatIds,
+            request.owners,
+            request.isCloud ? "local" : undefined,
+          ).map((params) => ({
+            method: "host.notifications.indicatorState" as const,
+            params,
+          }))
+        : noRequests,
     }),
     sameOwnerSlice,
     false,
@@ -452,14 +491,16 @@ export function useFleetNotificationIndicators(input: {
   const specs = usePerHostMemo(
     input.scopes.map((scope, index) => {
       const { readiness, reachable } = hostInputs[index];
+      const asked = !input.unaskedHostIds.has(scope.hostId);
       const item: SpecInput = {
         scope: { hostId: scope.hostId, chatIds: requestsByHost[index].chatIds },
         client: clients[index],
         readiness,
         dead: deadHosts[index] === "1",
         reachable,
+        asked,
         requests:
-          readiness.hostId === null
+          readiness.hostId === null || !asked
             ? noRequests
             : requestsByHost[index].requests,
         userId,
@@ -476,6 +517,7 @@ export function useFleetNotificationIndicators(input: {
         readiness,
         dead,
         reachable,
+        asked,
         requests,
         userId,
         enabled,
@@ -519,7 +561,7 @@ export function useFleetNotificationIndicators(input: {
             : null,
         mapResponse: ({ response }) => response,
       };
-      return { scope, dead, reachable, requests, args, readiness };
+      return { scope, dead, reachable, asked, requests, args, readiness };
     },
     (a, b) =>
       a.scope.chatIds === b.scope.chatIds &&
@@ -531,6 +573,7 @@ export function useFleetNotificationIndicators(input: {
       a.readiness.canExecute === b.readiness.canExecute &&
       a.dead === b.dead &&
       a.reachable === b.reachable &&
+      a.asked === b.asked &&
       a.requests === b.requests &&
       a.userId === b.userId &&
       a.enabled === b.enabled &&
@@ -544,16 +587,19 @@ export function useFleetNotificationIndicators(input: {
       input: { spec, queryClient },
     })),
     ({ spec, queryClient: client }) =>
-      spec.requests.map((request) =>
+      spec.requests.map((request) => {
         // Every fleet requester names its own computer, never no host, so
         // the cloud verdict cannot make one of these computer-needed.
-        hostQueryOptions(
+        // Defaulting here stores the request's hash on the options. The
+        // observer would otherwise rebuild that hash on every render.
+        const options = hostQueryOptions(
           spec.args,
           request,
           { readiness: spec.readiness, servedByCloud: false },
           client,
-        ),
-      ),
+        );
+        return client.defaultQueryOptions(options);
+      }),
     (a, b) => a.spec === b.spec && a.queryClient === b.queryClient,
     false,
   );
@@ -594,6 +640,7 @@ export function useFleetNotificationIndicators(input: {
         chatIds: spec.scope.chatIds,
         dead: spec.dead,
         reachable: spec.reachable,
+        asked: spec.asked,
         data,
         hasAnswer:
           result.length > 0 &&

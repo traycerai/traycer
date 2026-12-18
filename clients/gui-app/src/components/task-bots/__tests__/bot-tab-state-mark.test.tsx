@@ -87,6 +87,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
       readonly hostId: string;
       readonly chatIds: ReadonlyArray<string>;
     }>;
+    readonly unaskedHostIds: ReadonlySet<string>;
   }) =>
     input.scopes.map((scope) => {
       const chats = failureAnswers.byHost.get(scope.hostId)?.chats ?? {};
@@ -95,6 +96,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
         chatIds: scope.chatIds,
         dead: false,
         reachable: true,
+        asked: !input.unaskedHostIds.has(scope.hostId),
         data: {
           epics: {},
           chats: Object.fromEntries(

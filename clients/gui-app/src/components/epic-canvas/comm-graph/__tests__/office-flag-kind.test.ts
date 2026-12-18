@@ -10,7 +10,6 @@ function state(
     unreadFailure: false,
     unreadNonTerminalFailure: false,
     unreadTerminalFailure: false,
-    pendingFork: false,
     pendingApproval: false,
     pendingInterview: false,
     unreadDone: false,
@@ -62,8 +61,9 @@ describe("officeFlagKind", () => {
     expect(officeFlagKind(interview)).toBe("attention");
   });
 
-  it("reads a pending approval and a paused fork the same way", () => {
-    expect(officeFlagKind(state({ pendingApproval: true }))).toBe("attention");
-    expect(officeFlagKind(state({ pendingFork: true }))).toBe("attention");
+  it("reads a pending approval as someone waiting on a person", () => {
+    const approval = state({ pendingApproval: true });
+    expect(attentionTone(approval)).not.toBeNull();
+    expect(officeFlagKind(approval)).toBe("attention");
   });
 });
