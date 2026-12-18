@@ -24,8 +24,8 @@
  * ## One frozen plan
  *
  * The server resolves the selection once, at the plan's published view.
- * Membership, tree order, titles, each entry's `parentId` and each artifact's
- * identity are fixed at one published view of the index, which every frame
+ * Membership, tree order, titles, artifact ids and each entry's `parentId`
+ * are fixed at one published view of the index, which every frame
  * after the open names by its one `authorityEpoch`. The serving computer keeps
  * a compact, bounded plan: never a body, and never a live iterator over a
  * changing index. It ends the stream without `end` when it loses authority
@@ -61,14 +61,13 @@
  *
  * ## Each body at its own read
  *
- * A body is the latest the caller may read when the app reads it, not the one
- * at the plan's view. `identityGuard` binds the task, the serving backend and
- * its history, the artifact's id and kind, and evidence of which incarnation of
- * the artifact the plan saw. The app passes it unchanged through its body open
- * (`artifact.subscribe` from `@1.7`, `artifact-subscribe.ts`), and the serving
- * computer checks it before it sends any byte of the body. A target deleted or
- * replaced since the plan is skipped, never swapped for another artifact at the
- * same id. Losing authority over the task aborts the export.
+ * The app reads the latest authorized body by the planned artifact id, on
+ * the same task and authority epoch, including when it reopens a body after
+ * `bodyMoved`. It uses an ordinary `artifact.subscribe` open from `@1.2`
+ * onward, with an explicit `identityGuard: null` at `@1.7`. This can read a
+ * replacement at the same id while keeping the plan's metadata and order.
+ * A missing body is skipped.
+ * Losing authority over the task aborts the export.
  *
  * ## Flow control: client credits
  *
@@ -118,8 +117,8 @@ import {
  */
 export const EPIC_INDEX_EXPORT_WINDOW = 2;
 /**
- * Which incarnation of an artifact a plan saw. Opaque: the app hands it back
- * unchanged, and only a serving computer reads it.
+ * The opaque guard for a specific artifact incarnation on a guarded
+ * `artifact.subscribe` open.
  */
 export const epicIndexIdentityGuardSchema = lazySchema(() =>
   z.string().min(1).max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH),
@@ -207,7 +206,6 @@ export const epicIndexExportSelectionServerFrameSchemaV10 = lazySchema(() =>
       /** The index's title as stored; the app gives an empty one its own display text. */
       title: z.string(),
       parentId: z.string().min(1).nullable(),
-      identityGuard: epicIndexIdentityGuardSchema,
     }),
     z
       .object({

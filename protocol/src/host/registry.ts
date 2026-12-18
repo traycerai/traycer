@@ -16742,7 +16742,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // position on `doc`, `docUpdate` and `docAck`. Producers gate each
       // addition on the negotiated minor. @1.6 lets the client state the
       // minimum chain position it needs on the established subscription.
-      // @1.7 carries an export's identity guard on the open and adds the
+      // @1.7 carries the identity guard on the open and adds the
       // `identityChanged` code that refuses it.
       latestMinor: 7,
       versions: {

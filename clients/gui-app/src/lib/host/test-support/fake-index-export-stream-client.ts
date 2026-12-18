@@ -1,8 +1,8 @@
 /**
- * A host stream client that serves the checked export: the plan stream
- * (`epic.index.exportSelection`) and the guarded body reads
- * (`artifact.subscribe` at `@1.7`), for suites that run the real reader or the
- * real Artifacts actions against it.
+ * A host stream client that serves the export plan
+ * (`epic.index.exportSelection`) and ordinary body reads
+ * (`artifact.subscribe`), for suites that run the real reader or Artifacts
+ * actions against it.
  *
  *   const client = createFakeIndexExportStreamClient();
  *   handleStreamClients.set(handle, client.stream);
@@ -15,7 +15,7 @@
  *   sends a frame only while it holds credit, and `end` and `unavailable`
  *   spend none. A grant past the window fails the test.
  * - `plans` and `bodies` are every stream opened so far, so a test reads what
- *   was asked (`request`, `identityGuard`) and how it ended (`closed`).
+ *   was asked (`request`) and how it ended (`closed`).
  */
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -30,8 +30,8 @@ import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
-  artifactSubscribeOpenRequestSchemaV17,
-  artifactSubscribeServerFrameSchemaV17,
+  type ArtifactSubscribeOpenRequestV10,
+  type ArtifactSubscribeOpenRequestV17,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   EPIC_INDEX_EXPORT_WINDOW,
@@ -40,7 +40,11 @@ import {
   type EpicIndexExportSelectionOpenRequestV10,
   type EpicIndexExportSelectionServerFrameV10,
 } from "@traycer/protocol/host/epic/index-export";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  hostStreamRpcRegistry,
+  type HostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+import { prepareStreamSubscribeRequest } from "@traycer/protocol/host-transport/remote/stream-codec";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import * as Y from "yjs";
 import { artifactDocumentBundle } from "@/editor-core";
@@ -52,6 +56,10 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 export const EXPORT_METHOD = "epic.index.exportSelection";
 export const BODY_METHOD = "artifact.subscribe";
+const BODY_VERSION = {
+  major: 1,
+  minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+};
 
 export type PlanFrame = EpicIndexExportSelectionServerFrameV10;
 type SkippedFrame = Extract<PlanFrame, { kind: "skipped" }>;
@@ -63,7 +71,6 @@ export function entryFrame(args: {
   readonly id: string;
   readonly parentId: string | null;
   readonly title: string;
-  readonly identityGuard: string;
   readonly authorityEpoch: string;
 }): PlanFrame {
   return epicIndexExportSelectionServerFrameSchemaV10.parse({
@@ -74,7 +81,6 @@ export function entryFrame(args: {
     artifactKind: "spec",
     title: args.title,
     parentId: args.parentId,
-    identityGuard: args.identityGuard,
   });
 }
 
@@ -145,14 +151,20 @@ export interface FakePlan {
 
 export interface FakeBodyRead {
   readonly artifactId: string;
-  readonly authorityEpoch: string;
-  readonly identityGuard: string | null;
+  readonly request:
+    | ArtifactSubscribeOpenRequestV10
+    | ArtifactSubscribeOpenRequestV17;
   readonly version: SchemaVersion;
   readonly closed: boolean;
   /** How many reads of this artifact opened before this one. */
   readonly attempt: number;
   readonly emitPong: () => void;
   readonly emitDoc: (markdown: string) => void;
+  readonly emitDocFor: (
+    artifactId: string,
+    authorityEpoch: string,
+    markdown: string,
+  ) => void;
   readonly emitUnavailable: (code: string, terminal: boolean) => void;
   readonly closeWith: (reason: StreamCloseReason) => void;
 }
@@ -172,6 +184,7 @@ export interface FakeIndexExportStreamClient {
     method: string,
     version: SchemaVersion | null,
   ) => void;
+  readonly setBodyNegotiatedVersion: (version: SchemaVersion) => void;
 }
 
 interface Handlers {
@@ -187,12 +200,13 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
     [EXPORT_METHOD, "supported"],
   ]);
   const versions = new Map<string, SchemaVersion | null>([
-    [BODY_METHOD, { major: 1, minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR }],
+    [BODY_METHOD, BODY_VERSION],
   ]);
   const supportListeners = new Set<() => void>();
   const closedListeners = new Set<() => void>();
   let closed = false;
   let closedReason: string | null = null;
+  let bodyNegotiatedVersion: SchemaVersion | null = null;
   let bodyServer: ((read: FakeBodyRead) => void) | null = null;
   let planScript: ReadonlyArray<PlanFrame> | null = null;
 
@@ -274,38 +288,65 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
   }
 
   function openBody(version: SchemaVersion, raw: unknown): IStreamSession {
-    const request = artifactSubscribeOpenRequestSchemaV17.parse(raw);
+    const contract = Object.values(
+      hostStreamRpcRegistry[BODY_METHOD][1].versions,
+    ).find(
+      (entry) =>
+        entry.contract.schemaVersion.major === version.major &&
+        entry.contract.schemaVersion.minor === version.minor,
+    )?.contract;
+    if (contract === undefined)
+      throw new Error(
+        "The fake export client has no body contract for that version.",
+      );
+    const { onWirePayload } = prepareStreamSubscribeRequest(
+      hostStreamRpcRegistry,
+      BODY_METHOD,
+      BODY_VERSION,
+      version,
+      raw,
+    );
+    const request = contract.openRequestSchema.parse(onWirePayload);
+    const frameSchema = contract.serverFrameSchema;
     const handlers: Handlers = { frame: null, status: null };
+    const attempt = bodies.filter(
+      (body) => body.artifactId === request.artifactId,
+    ).length;
+    const emitDocFor: FakeBodyRead["emitDocFor"] = (
+      artifactId,
+      authorityEpoch,
+      markdown,
+    ) => {
+      const envelope = frameSchema.parse({
+        kind: "doc",
+        authorityEpoch,
+        artifactId,
+        docGuid: `doc-${artifactId}-${attempt}`,
+        stateVectorBase64: "AA==",
+        hasBinaryPayload: true,
+      });
+      handlers.frame?.(envelope, bodySeed(artifactId, markdown));
+    };
     const record: BodyRecord = {
       artifactId: request.artifactId,
-      authorityEpoch: request.authorityEpoch,
-      identityGuard: request.identityGuard,
+      request,
       version,
       closed: false,
-      attempt: bodies.filter((body) => body.artifactId === request.artifactId)
-        .length,
+      attempt,
       emitPong: () => {
         handlers.frame?.(
-          artifactSubscribeServerFrameSchemaV17.parse({
+          frameSchema.parse({
             kind: "pong",
             hasBinaryPayload: false,
           }),
           null,
         );
       },
-      emitDoc: (markdown) => {
-        const envelope = artifactSubscribeServerFrameSchemaV17.parse({
-          kind: "doc",
-          authorityEpoch: request.authorityEpoch,
-          artifactId: request.artifactId,
-          docGuid: `doc-${request.artifactId}`,
-          stateVectorBase64: "AA==",
-          hasBinaryPayload: true,
-        });
-        handlers.frame?.(envelope, bodySeed(request.artifactId, markdown));
-      },
+      emitDoc: (markdown) =>
+        emitDocFor(request.artifactId, request.authorityEpoch, markdown),
+      emitDocFor,
       emitUnavailable: (code, terminal) => {
-        const envelope = artifactSubscribeServerFrameSchemaV17.parse({
+        const envelope = frameSchema.parse({
           kind: "unavailable",
           authorityEpoch: request.authorityEpoch,
           artifactId: request.artifactId,
@@ -349,11 +390,11 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
     subscribe: (method, params) => {
       opened.push(method);
       if (method === EXPORT_METHOD) return openPlan(params);
-      throw new Error(`The fake export client does not serve ${method}.`);
-    },
-    subscribeAtVersion: (method, version, params) => {
-      opened.push(method);
-      if (method === BODY_METHOD) return openBody(version, params);
+      if (method === BODY_METHOD) {
+        const version = versions.get(BODY_METHOD);
+        if (version?.major === 1)
+          return openBody(bodyNegotiatedVersion ?? version, params);
+      }
       throw new Error(`The fake export client does not serve ${method}.`);
     },
     subscribeWithParamsProvider: () => {
@@ -403,6 +444,9 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
     setSchemaVersion: (method, version) => {
       versions.set(method, version);
       for (const listener of [...supportListeners]) listener();
+    },
+    setBodyNegotiatedVersion: (version) => {
+      bodyNegotiatedVersion = version;
     },
   };
 }

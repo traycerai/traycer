@@ -4,7 +4,6 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
-import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   epicIndexExportSelectionOpenRequestSchemaV10,
   type EpicIndexExportSelectionOpenRequestV10,
@@ -24,6 +23,7 @@ import {
 import {
   INDEX_EXPORT_METHOD,
   readIndexedArtifactExport,
+  supportsCurrentExportBody,
 } from "@/lib/artifacts/index-artifact-export";
 import {
   hasSeparateDownloadRoute,
@@ -71,15 +71,6 @@ interface ExportAuthority {
   readonly viewerIsCurrent: () => boolean;
   readonly isCurrent: () => boolean;
   readonly watch: (abort: AbortController) => () => void;
-}
-
-function canReadGuardedBodies(
-  version: { readonly major: number; readonly minor: number } | null,
-): boolean {
-  return (
-    version?.major === 1 &&
-    version.minor >= ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR
-  );
 }
 
 function captureAuthority(
@@ -148,8 +139,7 @@ export function useIndexArtifactExportAvailable(
   const confirmation = useEpicIndexConfirmation(session);
   return (
     support === "supported" &&
-    stream?.subscribeAtVersion !== undefined &&
-    canReadGuardedBodies(version) &&
+    supportsCurrentExportBody(version) &&
     confirmation !== null
   );
 }
@@ -271,8 +261,7 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
     const stream = authority.stream;
     if (
       stream.getMethodSupport(INDEX_EXPORT_METHOD) !== "supported" ||
-      stream.subscribeAtVersion === undefined ||
-      !canReadGuardedBodies(stream.getMethodSchemaVersion(BODY_METHOD))
+      !supportsCurrentExportBody(stream.getMethodSchemaVersion(BODY_METHOD))
     )
       return;
     running.current = true;

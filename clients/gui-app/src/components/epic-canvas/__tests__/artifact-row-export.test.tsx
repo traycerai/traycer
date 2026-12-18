@@ -181,7 +181,6 @@ function entry(id: string, parentId: string | null) {
     id,
     parentId,
     title: `Spec ${id}`,
-    identityGuard: `guard-${id}`,
     authorityEpoch: PLAN_EPOCH,
   });
 }
@@ -264,8 +263,13 @@ describe("ArtifactRowExport on the index lane", () => {
         includeNested: false,
       },
     });
-    expect(stream.bodies.map((body) => body.identityGuard)).toEqual([
-      "guard-a-1",
+    expect(stream.bodies.map((body) => body.request)).toEqual([
+      {
+        epicId: EPIC_ID,
+        artifactId: "a-1",
+        authorityEpoch: PLAN_EPOCH,
+        identityGuard: null,
+      },
     ]);
     expect(legacy.inputs).toEqual([]);
   });
@@ -303,7 +307,9 @@ describe("ArtifactRowExport on the index lane", () => {
       entry("a-1", null),
       endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
-    stream.serveBodies((body) => body.emitUnavailable("identityChanged", true));
+    stream.serveBodies((body) =>
+      body.emitUnavailable("artifactNotFound", true),
+    );
     await confirmedSession();
     render(<Row artifactId="a-1" />, { wrapper: Wrapper });
 

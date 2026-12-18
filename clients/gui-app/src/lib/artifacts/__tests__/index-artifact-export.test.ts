@@ -1,6 +1,6 @@
 /**
- * The checked export's reader: one frozen plan from the serving computer, one
- * guarded body read per entry, and an answer only when the plan ran to its end
+ * The index export reader: one frozen plan from the serving computer, current
+ * bodies by planned id, and an answer only when the plan ran to its end
  * under the authority it opened with. Run against a fake stream client that
  * sends the plan under the contract's credit window and checks every frame
  * against the protocol's schemas.
@@ -47,7 +47,6 @@ function entry(id: string, parentId: string | null): PlanFrame {
     id,
     parentId,
     title: `Title ${id}`,
-    identityGuard: `guard-${id}`,
     authorityEpoch: PLAN_EPOCH,
   });
 }
@@ -69,6 +68,15 @@ function bodyOf(id: string): string {
   return `Body of ${id}`;
 }
 
+function bodyRequest(artifactId: string) {
+  return {
+    epicId: EPIC_ID,
+    artifactId,
+    authorityEpoch: PLAN_EPOCH,
+    identityGuard: null,
+  };
+}
+
 function start(frames: ReadonlyArray<PlanFrame>): void {
   client = createFakeIndexExportStreamClient();
   abort = new AbortController();
@@ -77,7 +85,7 @@ function start(frames: ReadonlyArray<PlanFrame>): void {
 }
 
 describe("readIndexedArtifactExport", () => {
-  it("reads every entry of one plan with the guard the plan named, and counts what it wrote", async () => {
+  it("reads every entry with the planned id and task epoch and counts what it wrote", async () => {
     start([
       entry("a-1", null),
       entry("a-2", "a-1"),
@@ -102,16 +110,11 @@ describe("readIndexedArtifactExport", () => {
     ]);
     expect(client.plans).toHaveLength(1);
     expect(client.plans[0].request).toEqual(SELECTION);
-    expect(
-      client.bodies.map((body) => [body.artifactId, body.identityGuard]),
-    ).toEqual([
-      ["a-1", "guard-a-1"],
-      ["a-2", "guard-a-2"],
-      ["a-3", "guard-a-3"],
+    expect(client.bodies.map((body) => body.request)).toEqual([
+      bodyRequest("a-1"),
+      bodyRequest("a-2"),
+      bodyRequest("a-3"),
     ]);
-    expect(
-      client.bodies.every((body) => body.authorityEpoch === PLAN_EPOCH),
-    ).toBe(true);
     expect(client.bodies.every((body) => body.version.minor === 7)).toBe(true);
     // The window is two: one credit, for the first entry, releases the third
     // frame and the terminal end, and the reader closes the plan at end, so no
@@ -152,11 +155,11 @@ describe("readIndexedArtifactExport", () => {
     ]);
   });
 
-  it("reopens a moved body as a new stream with the same guard, on the same plan", async () => {
+  it("reopens a moved body as a new stream with the same ordinary request", async () => {
     start([entry("a-1", null), entry("a-2", null), end(2, 0)]);
     client.serveBodies((body) => {
       if (body.artifactId === "a-1" && body.attempt === 0) {
-        body.emitUnavailable("bodyMoved", false);
+        body.emitUnavailable("bodyMoved", true);
         return;
       }
       body.emitDoc(bodyOf(body.artifactId));
@@ -168,26 +171,36 @@ describe("readIndexedArtifactExport", () => {
       bodyOf("a-1"),
       bodyOf("a-2"),
     ]);
-    expect(
-      client.bodies.map((body) => [
-        body.artifactId,
-        body.identityGuard,
-        body.closed,
-      ]),
-    ).toEqual([
-      ["a-1", "guard-a-1", true],
-      ["a-1", "guard-a-1", true],
-      ["a-2", "guard-a-2", true],
+    expect(client.bodies.map((body) => [body.request, body.closed])).toEqual([
+      [bodyRequest("a-1"), true],
+      [bodyRequest("a-1"), true],
+      [bodyRequest("a-2"), true],
     ]);
     expect(client.plans).toHaveLength(1);
     expect(result.skipped).toBe(0);
+  });
+
+  it("skips a moved body if a reopen could only read the old room", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) => {
+      client.setSchemaVersion("artifact.subscribe", { major: 1, minor: 1 });
+      body.emitUnavailable("bodyMoved", true);
+    });
+
+    const result = await read(SELECTION);
+
+    expect(client.bodies).toHaveLength(1);
+    expect(result.artifacts.map((artifact) => artifact.markdown)).toEqual([
+      null,
+    ]);
+    expect([result.planned, result.read, result.skipped]).toEqual([1, 0, 1]);
   });
 
   it("gives a body that moves twice up as skipped rather than opening a third stream", async () => {
     start([entry("a-1", null), entry("a-2", null), end(2, 0)]);
     client.serveBodies((body) => {
       if (body.artifactId === "a-1") {
-        body.emitUnavailable("bodyMoved", false);
+        body.emitUnavailable("bodyMoved", true);
         return;
       }
       body.emitDoc(bodyOf(body.artifactId));
@@ -207,7 +220,7 @@ describe("readIndexedArtifactExport", () => {
     expect([result.planned, result.read, result.skipped]).toEqual([2, 1, 1]);
   });
 
-  it("counts a plan skip and a body the guard refuses as skipped, and keeps the refused body as an unread row", async () => {
+  it("counts a plan skip and a missing body as skipped, and keeps the missing body as an unread row", async () => {
     start([
       entry("a-1", null),
       skippedFrame({
@@ -221,7 +234,7 @@ describe("readIndexedArtifactExport", () => {
     ]);
     client.serveBodies((body) => {
       if (body.artifactId === "a-2") {
-        body.emitUnavailable("identityChanged", true);
+        body.emitUnavailable("artifactNotFound", true);
         return;
       }
       body.emitDoc(bodyOf(body.artifactId));
@@ -241,7 +254,7 @@ describe("readIndexedArtifactExport", () => {
     expect(client.plans[0].grants).toEqual([1]);
   });
 
-  it("treats a body closed by its caller or an offer-seeded body as skipped", async () => {
+  it("treats a body closed by its caller as skipped", async () => {
     start([entry("a-1", null), entry("a-2", null), end(2, 0)]);
     client.serveBodies((body) => {
       if (body.artifactId === "a-1") {
@@ -288,7 +301,6 @@ describe("readIndexedArtifactExport", () => {
         id: "a-2",
         parentId: null,
         title: "Title a-2",
-        identityGuard: "guard-a-2",
         authorityEpoch: "epoch-2",
       }),
       end(2, 0),
@@ -299,7 +311,30 @@ describe("readIndexedArtifactExport", () => {
     expect(client.plans[0].closed).toBe(true);
   });
 
-  it("is interrupted when a body is served under another authority", async () => {
+  it("skips a body addressed to a different artifact", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) =>
+      body.emitDocFor("a-2", PLAN_EPOCH, "Body of a-2"),
+    );
+
+    const result = await read(SELECTION);
+
+    expect(result.artifacts.map((artifact) => artifact.markdown)).toEqual([
+      null,
+    ]);
+    expect([result.planned, result.read, result.skipped]).toEqual([1, 0, 1]);
+  });
+
+  it("is interrupted when a body frame names a different authority epoch", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) =>
+      body.emitDocFor("a-1", "epoch-2", bodyOf("a-1")),
+    );
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+  });
+
+  it("is interrupted when an ordinary body open is refused for stale authority", async () => {
     start([entry("a-1", null), end(1, 0)]);
     client.serveBodies((body) =>
       body.emitUnavailable("staleAuthorityEpoch", true),

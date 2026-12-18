@@ -18,7 +18,6 @@ const entryFrame = {
   artifactKind: "spec",
   title: "T",
   parentId: null,
-  identityGuard: "guard",
 } as const;
 
 describe("epic.index.exportSelection", () => {
@@ -115,7 +114,7 @@ describe("epic.index.exportSelection", () => {
   });
 
   it("states an entry of a markdown kind, with its epoch", () => {
-    expect(serverFrame.safeParse(entryFrame).success).toBe(true);
+    expect(serverFrame.parse(entryFrame)).toEqual(entryFrame);
     const { authorityEpoch: _epoch, ...withoutEpoch } = entryFrame;
     expect(serverFrame.safeParse(withoutEpoch).success).toBe(false);
   });
@@ -124,14 +123,6 @@ describe("epic.index.exportSelection", () => {
     expect(
       serverFrame.safeParse({ ...entryFrame, artifactKind: "html" }).success,
     ).toBe(false);
-  });
-
-  it("bounds an entry's identity guard to 1 to 512 characters", () => {
-    const guarded = (identityGuard: string) =>
-      serverFrame.safeParse({ ...entryFrame, identityGuard }).success;
-    expect(guarded("g".repeat(512))).toBe(true);
-    expect(guarded("")).toBe(false);
-    expect(guarded("g".repeat(513))).toBe(false);
   });
 
   it("gives a skipped artifact a title exactly when it is not missing", () => {

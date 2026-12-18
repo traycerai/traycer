@@ -3,17 +3,18 @@ import type {
   IStreamSession,
   StreamCloseReason,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
-import {
-  ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
-  artifactSubscribeServerFrameSchemaV17,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import { ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   EPIC_INDEX_EXPORT_WINDOW,
   epicIndexExportSelectionServerFrameSchemaV10,
   type EpicIndexExportSelectionOpenRequestV10,
   type EpicIndexExportSelectionServerFrameV10,
 } from "@traycer/protocol/host/epic/index-export";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  hostStreamRpcRegistry,
+  type HostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import * as Y from "yjs";
 import { displayTitle } from "@/lib/display-title";
@@ -28,6 +29,19 @@ const BODY_MOVED = Symbol("bodyMoved");
 type ExportFrame = EpicIndexExportSelectionServerFrameV10;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
 type ExportStreamClient = IStreamClient<HostStreamRpcRegistry>;
+type BodyVersions = HostStreamRpcRegistry[typeof BODY_METHOD][1]["versions"];
+const BODY_VERSIONS: Readonly<
+  Partial<Record<number, BodyVersions[keyof BodyVersions]>>
+> = hostStreamRpcRegistry[BODY_METHOD][1].versions;
+
+export function supportsCurrentExportBody(
+  version: SchemaVersion | null,
+): boolean {
+  // Below @1.2 a body can still be served from the room it moved out of.
+  return (
+    version?.major === 1 && version.minor >= ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR
+  );
+}
 
 export interface IndexedArtifactExport {
   readonly artifacts: readonly ArtifactExportSource[];
@@ -144,7 +158,12 @@ function openPlan(
   };
 }
 
-function markdownFromSeed(entry: ExportEntry, bytes: Uint8Array): string {
+function markdownFromSeed(
+  entry: ExportEntry,
+  bytes: Uint8Array | null,
+  seededFromOffer: true | undefined,
+): string | null {
+  if (bytes === null || seededFromOffer === true) return null;
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, bytes);
@@ -156,7 +175,7 @@ function markdownFromSeed(entry: ExportEntry, bytes: Uint8Array): string {
   }
 }
 
-async function readGuardedBody(
+async function readBody(
   client: ExportStreamClient,
   epicId: string,
   entry: ExportEntry,
@@ -166,18 +185,13 @@ async function readGuardedBody(
     epicId,
     artifactId: entry.artifactId,
     authorityEpoch: entry.authorityEpoch,
-    identityGuard: entry.identityGuard,
+    identityGuard: null,
   };
-  const open = (): Promise<GuardedBody> => {
+  const open = (): Promise<BodyRead> => {
     signal.throwIfAborted();
-    const session = client.subscribeAtVersion?.(
-      BODY_METHOD,
-      { major: 1, minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR },
-      request,
-    );
-    return session === undefined
-      ? Promise.resolve(null)
-      : waitForGuardedBody(session, entry, signal);
+    if (!supportsCurrentExportBody(client.getMethodSchemaVersion(BODY_METHOD)))
+      return Promise.resolve(null);
+    return waitForBody(client.subscribe(BODY_METHOD, request), entry, signal);
   };
   const first = await open();
   if (first !== BODY_MOVED) return first;
@@ -187,14 +201,14 @@ async function readGuardedBody(
   return reopened === BODY_MOVED ? null : reopened;
 }
 
-type GuardedBody = string | null | typeof BODY_MOVED;
+type BodyRead = string | null | typeof BODY_MOVED;
 
-function waitForGuardedBody(
+function waitForBody(
   session: IStreamSession,
   entry: ExportEntry,
   signal: AbortSignal,
-): Promise<GuardedBody> {
-  const result = Promise.withResolvers<GuardedBody>();
+): Promise<BodyRead> {
+  const result = Promise.withResolvers<BodyRead>();
   const onAbort = (): void => result.reject(interrupted());
   signal.addEventListener("abort", onAbort, { once: true });
   session.onStatusChange((status, reason) => {
@@ -205,15 +219,20 @@ function waitForGuardedBody(
   session.onServerFrame((envelope, bytes) => {
     if (signal.aborted) return;
     const version = session.getNegotiatedSchemaVersion();
-    if (
-      version?.major !== 1 ||
-      version.minor < ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR
-    ) {
+    if (version === null) {
       result.resolve(null);
       return;
     }
-    const parsed = artifactSubscribeServerFrameSchemaV17.safeParse(envelope);
-    if (!parsed.success) {
+    if (!supportsCurrentExportBody(version)) {
+      // A downgrade after admission can carry a stale-authority refusal.
+      result.reject(interrupted());
+      return;
+    }
+    const parsed =
+      BODY_VERSIONS[version.minor]?.contract.serverFrameSchema.safeParse(
+        envelope,
+      );
+    if (parsed?.success !== true) {
       result.resolve(null);
       return;
     }
@@ -233,12 +252,8 @@ function waitForGuardedBody(
       return;
     }
     if (frame.kind !== "doc") return;
-    if (bytes === null || frame.seededFromOffer === true) {
-      result.resolve(null);
-      return;
-    }
     try {
-      result.resolve(markdownFromSeed(entry, bytes));
+      result.resolve(markdownFromSeed(entry, bytes, frame.seededFromOffer));
     } catch {
       result.resolve(null);
     }
@@ -281,7 +296,7 @@ async function consumeEntry({
     throw interrupted();
   }
   progress.plannedIds.add(frame.artifactId);
-  const markdown = await readGuardedBody(client, epicId, frame, signal);
+  const markdown = await readBody(client, epicId, frame, signal);
   signal.throwIfAborted();
   if (markdown === null) progress.bodySkips += 1;
   progress.artifacts.push({

@@ -1,6 +1,6 @@
 /**
  * The worker proxy parses `artifact.subscribe` opens with the newest line, so
- * the identity guard an export read sends is kept, and a relay that dropped
+ * the identity guard a guarded read sends is kept, and a relay that dropped
  * the key is refused rather than served unguarded.
  */
 import { describe, expect, it } from "vitest";

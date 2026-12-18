@@ -91,7 +91,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
     // `@1.5` for the optional chain position, `@1.6` for a client position request
-    // and `@1.7` for the export identity guard.
+    // and `@1.7` for the artifact identity guard.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 7],
       ["epic.status.subscribe", 4],
