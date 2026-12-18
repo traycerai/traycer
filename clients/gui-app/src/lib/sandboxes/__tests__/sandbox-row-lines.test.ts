@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   SandboxCost,
   SandboxOperation,
@@ -13,6 +13,7 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   formatSandboxDate,
+  formatSandboxTime,
   SANDBOX_DEFAULT_IDLE_MINUTES,
   SANDBOX_ROW_FILTER_NONE,
   sandboxClockLine,
@@ -1703,5 +1704,22 @@ describe("team pod names", () => {
         null,
       ),
     ).toBe(false);
+  });
+});
+
+describe("sandbox times across a time-zone change", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("shows a time in the zone the computer is in now, not the one it was in at the first format", () => {
+    const at = Date.UTC(2026, 5, 15, 12, 0);
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    expect(formatSandboxTime(at)).toBe("17:30");
+    expect(formatSandboxDate(at, true)).toBe("Jun 15 at 17:30");
+
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    expect(formatSandboxTime(at)).toBe("05:00");
+    expect(formatSandboxDate(at, true)).toBe("Jun 15 at 05:00");
   });
 });

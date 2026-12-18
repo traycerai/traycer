@@ -40,8 +40,15 @@ interface ResumeObservationFence {
   readonly resume: ObservedResume | null;
 }
 
-/** Only a Resume this client saw start waits for its first host answer. */
-export function useSandboxRowSessionReport(summary: SandboxSummary): {
+/**
+ * Only a Resume this client saw start waits for its first host answer.
+ * `reading` false sends nothing and keeps the last answer, reported as of its
+ * time; a read refreshes it once `reading` is true again.
+ */
+export function useSandboxRowSessionReport(
+  summary: SandboxSummary,
+  reading: boolean,
+): {
   readonly report: SandboxSessionReport;
   readonly failed: boolean;
   readonly resumePending: boolean;
@@ -61,7 +68,7 @@ export function useSandboxRowSessionReport(summary: SandboxSummary): {
     sandboxCapacityWait(summary) === null;
   const observation = useSessionObservation(
     summary.hostId,
-    awake,
+    awake && reading,
     resume?.identity,
   );
   if (resume !== null && !resume.hasReported && observation.hasReported) {

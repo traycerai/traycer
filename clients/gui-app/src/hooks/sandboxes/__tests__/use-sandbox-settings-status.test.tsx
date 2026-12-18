@@ -163,6 +163,7 @@ function mount(
           lastTransitionAt: transitionAt,
           ...(guestConfigured === undefined ? {} : { guestConfigured }),
         }),
+        true,
       ),
     { wrapper: Wrapper, initialProps },
   );

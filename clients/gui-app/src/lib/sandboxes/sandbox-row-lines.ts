@@ -587,29 +587,49 @@ export function formatSandboxUtcDay(at: number): string {
   });
 }
 
+interface SandboxDateFormats {
+  /** The local zone they were built in, as its offsets on two fixed days. */
+  readonly zone: string;
+  readonly day: Intl.DateTimeFormat;
+  readonly weekday: Intl.DateTimeFormat;
+  readonly time: Intl.DateTimeFormat;
+}
+
+let dateFormats: SandboxDateFormats | null = null;
+
+/**
+ * The formats `toLocaleDateString` and `toLocaleTimeString` build on every
+ * call, built once: a list of sandboxes formats every row's times on each
+ * render, and building a format is most of that. Rebuilt when the local zone
+ * moves, so a zone change still reaches the next time shown.
+ */
+function sandboxDateFormats(): SandboxDateFormats {
+  const zone = `${new Date(2026, 0, 1).getTimezoneOffset()}/${new Date(2026, 6, 1).getTimezoneOffset()}`;
+  if (dateFormats?.zone === zone) return dateFormats;
+  dateFormats = {
+    zone,
+    day: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }),
+    weekday: new Intl.DateTimeFormat(undefined, { weekday: "short" }),
+    time: new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }),
+  };
+  return dateFormats;
+}
+
 /** `Oct 31`, `Oct 31 at 23:40` with a time. */
 export function formatSandboxDate(at: number, withTime: boolean): string {
-  const date = new Date(at);
-  const day = date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
+  const formats = sandboxDateFormats();
+  const day = formats.day.format(at);
   if (!withTime) return day;
-  const time = date.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-  return `${day} at ${time}`;
+  return `${day} at ${formats.time.format(at)}`;
 }
 
 /** `23:40`. */
 export function formatSandboxTime(at: number): string {
-  return new Date(at).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return sandboxDateFormats().time.format(at);
 }
 
 /**
@@ -637,7 +657,7 @@ export function formatSandboxSince(at: number, now: number): string {
   if (now - at < MS_PER_DAY) return formatSandboxTime(at);
   const day =
     now - at < 6 * MS_PER_DAY
-      ? new Date(at).toLocaleDateString(undefined, { weekday: "short" })
+      ? sandboxDateFormats().weekday.format(at)
       : formatSandboxDate(at, false);
   return `${day} ${formatSandboxTime(at)}`;
 }
