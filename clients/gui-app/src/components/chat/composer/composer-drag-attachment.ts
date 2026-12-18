@@ -105,7 +105,7 @@ function artifactMention(
 
 /**
  * A chat of the task, as the @-menu of the target's box names it. `null`
- * where that menu does not offer it: the box's own chat, and its own bot.
+ * where that menu does not offer it: the box's own chat.
  */
 function chatMention(
   epicId: string,
@@ -156,8 +156,8 @@ function draggedChatState(source: SidebarNodeDragData): OpenEpicState | null {
 
 /**
  * The one line a box shows while a dragged task panel row is over it that the
- * box's @-menu does not offer (`chatMentionableInBox`: the box's own chat, or
- * its own bot), naming the chat as that menu names it; `null` for every other
+ * box's @-menu does not offer (`chatMentionableInBox`: the box's own chat),
+ * naming the chat as that menu names it; `null` for every other
  * drop, and for a chat that is gone or no longer the one dragged.
  */
 export function chatMentionRefusal(
@@ -169,7 +169,7 @@ export function chatMentionRefusal(
   }
   const state = draggedChatState(source);
   if (state === null) return null;
-  if (chatMentionableInBox(state, source.nodeId, box.chatId)) return null;
+  if (chatMentionableInBox(source.nodeId, box.chatId)) return null;
   const entry = taskChatMentionEntry({
     state,
     epicId: source.epicId,
