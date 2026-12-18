@@ -288,3 +288,69 @@ describe("the pin showing a landed write's target while a later write is unanswe
     expect(drawnOnLevelRow(rig, "A")).toBe("A");
   });
 });
+
+describe("the pin lagging the chain", () => {
+  it("echoes the earliest landed write the pin moved to when it lags two commits: ABCD committed with the pin at AB draws ABCD, and a peer setting the pin back drops the chain", () => {
+    const rig = echoedA();
+    stampRename(rig, "AB", "c2");
+    commit(rig, "AB", "c2");
+    stampRename(rig, "ABC", "c3");
+    commit(rig, "ABC", "c3");
+    stampRename(rig, "ABCD", "c4");
+    pinShows(rig, "AB", 1);
+
+    commit(rig, "ABCD", "c4");
+
+    expect(rig.overlay.writes().overlay.size).toBe(4);
+    expect(drawnOnPin(rig)).toBe("ABCD");
+    expect(drawnOnLevelRow(rig, "AB")).toBe("ABCD");
+
+    pinShows(rig, "A", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(drawnOnPin(rig)).toBe("A");
+  });
+
+  it("does not advance the echo while the pin has not moved: a title repeated by a later write is not an echo of it", () => {
+    const rig = echoedA();
+    stampRename(rig, "AB", "c2");
+    commit(rig, "AB", "c2");
+    // A2 renames back to "A", committed while the pin still shows the original "A".
+    stampRename(rig, "A", "c3");
+    commit(rig, "A", "c3");
+    stampRename(rig, "X", "c4");
+
+    pinShows(rig, "AB", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(4);
+    expect(drawnOnPin(rig)).toBe("X");
+
+    commit(rig, "X", "c4");
+    expect(drawnOnPin(rig)).toBe("X");
+
+    pinShows(rig, "A", 1);
+    expect(rig.overlay.writes().overlay.size).toBe(4);
+    expect(drawnOnPin(rig)).toBe("X");
+
+    pinShows(rig, "X", 1);
+    expect(drawnOnPin(rig)).toBe("X");
+    expect(drawnOnLevelRow(rig, "A")).toBe("X");
+  });
+});
+
+describe("publication", () => {
+  it("publishes nothing when an index change touches no chain, with an anchored write held", () => {
+    const rig = committedAB();
+    expect(rig.overlay.writes().confirmed.get("c2")).toEqual(["A"]);
+    const before = rig.overlay.writes();
+    const publishes = rig.published.length;
+
+    rig.lane.upsert([entryOf("other", { title: "x" })]);
+    rig.pin("other");
+    rig.lane.upsert([entryOf("other", { title: "y" })]);
+    rig.settle();
+
+    expect(rig.published).toHaveLength(publishes);
+    expect(rig.overlay.writes()).toBe(before);
+  });
+});
