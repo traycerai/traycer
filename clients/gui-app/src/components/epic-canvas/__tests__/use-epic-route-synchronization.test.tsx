@@ -829,7 +829,7 @@ function holdMigrationResult(result: Partial<ChatMigrationResult>): void {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [],
         setAsideChatIds: [],
         counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -2201,21 +2201,6 @@ describe("useEpicRouteSynchronization", () => {
       });
     });
 
-    it("opens a bot with no kind made while the task's chats are being updated", async () => {
-      await landWith({
-        chats: [{ ...kindlessBotChat("bot-made-now"), updatedAt: 3 }],
-        result: {
-          kindlessAreUpdating: true,
-          exemptChatIds: [{ ownerUserId: "user-1", chatId: "bot-made-now" }],
-        },
-        cloudListed: false,
-        later: null,
-        check: (botsPane) => {
-          expect(botsPane).toEqual(["bot-made-now"]);
-        },
-      });
-    });
-
     it("passes over a cloud-listed chat named set aside before its record arrives", async () => {
       await withRealCanvas("Updated task", async ({ tabId, mount }) => {
         testState.useRealResolver = true;
@@ -2457,25 +2442,6 @@ describe("useEpicRouteSynchronization", () => {
             ...openedTileIds(),
           ]).toEqual(["bot-remembered"]);
         });
-      });
-    });
-
-    it("keeps a landing made while the chat was open after a reason arrives", async () => {
-      await landWith({
-        chats: [{ ...kindlessBotChat("bot-1"), updatedAt: 1 }],
-        result: {
-          exemptChatIds: [{ ownerUserId: "user-1", chatId: "bot-1" }],
-        },
-        cloudListed: false,
-        later: {
-          uncheckedChatIds: [
-            { ownerUserId: "user-1", chatId: "bot-1", reason: "no-evidence" },
-          ],
-        },
-        check: (botsPane) => {
-          expect(botsPane).toEqual(["bot-1"]);
-          expect(openedTileIds()).toEqual([]);
-        },
       });
     });
   });

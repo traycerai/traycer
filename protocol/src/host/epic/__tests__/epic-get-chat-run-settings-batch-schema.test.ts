@@ -3,36 +3,24 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS,
   getChatRunSettingsBatchRequestSchema,
-  getChatRunSettingsBatchResponseSchema,
-  getChatRunSettingsBatchResponseSchemaV10,
+  getChatRunSettingsBatchResponseSchemaV22,
 } from "@traycer/protocol/host/epic/chat-records";
 
 describe("epic.getChatRunSettingsBatch", () => {
-  const v10 =
-    hostRpcRegistry["epic.getChatRunSettingsBatch"][1].versions[0].contract;
+  const line = hostRpcRegistry["epic.getChatRunSettingsBatch"][2];
+  const v22 = line.versions[2].contract;
 
-  it("registers @1.0 as an optional unsupported-degrade method", () => {
-    expect(v10.method).toBe("epic.getChatRunSettingsBatch");
-    expect(v10.schemaVersion).toEqual({ major: 1, minor: 0 });
-    expect(hostRpcRegistry["epic.getChatRunSettingsBatch"][1].latestMinor).toBe(
-      0,
-    );
-    // `commandcode` opened major 2 over the frozen 1.0, which is why 1.0 binds
-    // the frozen response; 2.1 adds Ultracode above the retained 2.0 line and
-    // 2.2 adds the portable profile binding.
-    expect(hostRpcRegistry["epic.getChatRunSettingsBatch"][2].latestMinor).toBe(
-      2,
-    );
-    expect(
-      hostRpcRegistry["epic.getChatRunSettingsBatch"][2].versions[0].contract
-        .responseSchema,
-    ).toBe(getChatRunSettingsBatchResponseSchema);
+  it("registers @2.2 only as an optional unsupported-degrade method", () => {
+    expect(v22.method).toBe("epic.getChatRunSettingsBatch");
+    expect(v22.schemaVersion).toEqual({ major: 2, minor: 2 });
+    expect(line.latestMinor).toBe(2);
+    expect(Object.keys(line.versions)).toEqual(["2"]);
+    expect(line.versions[2].upgradeFromPreviousVersion).toBeNull();
     expect(hostRpcRegistry["epic.getChatRunSettingsBatch"].degrade).toEqual({
       kind: "unsupported",
     });
-    expect(v10.requestSchema).toBe(getChatRunSettingsBatchRequestSchema);
-    expect(v10.responseSchema).toBe(getChatRunSettingsBatchResponseSchemaV10);
-    expect(v10.responseSchema).not.toBe(getChatRunSettingsBatchResponseSchema);
+    expect(v22.requestSchema).toBe(getChatRunSettingsBatchRequestSchema);
+    expect(v22.responseSchema).toBe(getChatRunSettingsBatchResponseSchemaV22);
   });
 
   it("round-trips a request at the id cap", () => {
@@ -71,7 +59,7 @@ describe("epic.getChatRunSettingsBatch", () => {
   });
 
   it("round-trips entries with a live settings tuple and a null", () => {
-    const parsed = getChatRunSettingsBatchResponseSchema.parse({
+    const parsed = getChatRunSettingsBatchResponseSchemaV22.parse({
       entries: [
         {
           chatId: "chat-owned",

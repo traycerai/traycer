@@ -7,11 +7,14 @@ import {
   prepareComposerImageBytesOrRefuse,
 } from "@/lib/composer/composer-image-preparation";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
-import { startImageWrite } from "@/lib/composer/landing-image-store";
+import { sha256Hex, startImageWrite } from "@/lib/composer/landing-image-store";
+import { bytesToBase64 } from "@/lib/composer/image-base64";
 import {
   captureDraftOwnerLifetime,
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
+import { changeChatDraft } from "@/stores/task-bots/chat-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 type AttachBrowserAnnotationResult =
@@ -38,7 +41,9 @@ export async function attachBrowserAnnotation(input: {
 }): Promise<AttachBrowserAnnotationResult> {
   const lifetime = captureDraftOwnerLifetime();
   if (lifetime === null) return { status: "store-failed" };
-  const write = startImageWrite();
+  const userId = useAuthStore.getState().profile?.userId;
+  const local = input.address.chatId.startsWith("chat-draft:");
+  const write = local ? null : startImageWrite();
   try {
     const session = createComposerImagePreparationSession();
     const prepared = await prepareComposerImageBytesOrRefuse(
@@ -53,7 +58,11 @@ export async function attachBrowserAnnotation(input: {
     if (prepared.kind === "refused" || !draftOwnerLifetimeCurrent(lifetime)) {
       return { status: "store-failed" };
     }
-    const imageHash = await write.put(prepared.image.bytes).catch(() => null);
+    const { bytes, fileName, mimeType } = prepared.image;
+    const imageHash =
+      write === null
+        ? await sha256Hex(bytes)
+        : await write.put(bytes).catch(() => null);
     if (imageHash === null) return { status: "store-failed" };
     if (!draftOwnerLifetimeCurrent(lifetime)) {
       scheduleLandingImageReconcile();
@@ -73,11 +82,47 @@ export async function attachBrowserAnnotation(input: {
       imageFileName: prepared.image.fileName,
       imageHash,
     };
+    if (local) {
+      if (!userId || userId !== useAuthStore.getState().profile?.userId)
+        return { status: "store-failed" };
+      const crop = {
+        id: record.annotationId,
+        fileName,
+        mimeType,
+        hash: imageHash,
+        size: bytes.byteLength,
+        b64content: bytesToBase64(bytes),
+      };
+      const draft = await changeChatDraft(
+        { userId, id: input.address.chatId },
+        (current) => {
+          if (
+            current.epicId !== input.address.epicId ||
+            current.submission !== null ||
+            current.browserAnnotations.some(
+              (item) => item.annotationId === record.annotationId,
+            )
+          )
+            return current;
+          return {
+            ...current,
+            revision: current.revision + 1,
+            browserAnnotations: [...current.browserAnnotations, record],
+            crops: [...current.crops, crop],
+          };
+        },
+      );
+      return draft?.browserAnnotations.some(
+        (item) => item.annotationId === record.annotationId,
+      )
+        ? { status: "attached" }
+        : { status: "store-failed" };
+    }
     useComposerDraftStore
       .getState()
       .addBrowserAnnotation(input.address, record);
     return { status: "attached" };
   } finally {
-    write.end();
+    write?.end();
   }
 }

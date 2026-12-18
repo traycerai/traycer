@@ -29,6 +29,7 @@ import {
   TEST_HOST_ID,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   createLegacyChatSessionHarness,
@@ -118,6 +119,31 @@ afterEach(() => {
   resetTileSurfaceGeometryCoordinatorForTesting();
 });
 
+const TEMPORARY_SNAPSHOT_ACCESS: Record<
+  "pool" | "updating" | "unchecked" | "access-unconfirmed",
+  {
+    readonly accessVerdict: ChatAccessVerdict;
+    readonly reason: ChatReadOnlyReason | null;
+  }
+> = {
+  pool: {
+    accessVerdict: { kind: "refused", code: "read-only-pool" },
+    reason: null,
+  },
+  updating: {
+    accessVerdict: { kind: "refused", code: "updating" },
+    reason: "updating",
+  },
+  unchecked: {
+    accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+    reason: "unchecked",
+  },
+  "access-unconfirmed": {
+    accessVerdict: { kind: "unavailable", reason: "task-role-unconfirmed" },
+    reason: "access-unconfirmed",
+  },
+};
+
 it.each([
   "writable",
   "published copy",
@@ -125,7 +151,7 @@ it.each([
   "pool",
   "updating",
   "unchecked",
-  "unknown",
+  "access-unconfirmed",
 ] as const)(
   "settles only a definitive snapshot from the owned host (%s)",
   async (firstSnapshot) => {
@@ -173,22 +199,37 @@ it.each([
       }),
     );
     const chat = createLegacyChatSessionHarness(IDENTITY);
-    const isCopy = firstSnapshot === "published copy";
-    const temporaryReason =
+    const temporarySpec =
+      firstSnapshot === "pool" ||
       firstSnapshot === "updating" ||
       firstSnapshot === "unchecked" ||
-      firstSnapshot === "unknown"
-        ? firstSnapshot
+      firstSnapshot === "access-unconfirmed"
+        ? TEMPORARY_SNAPSHOT_ACCESS[firstSnapshot]
         : null;
+    const temporaryChat =
+      temporarySpec === null ? null : createLegacyChatSessionHarness(IDENTITY);
+    if (temporaryChat !== null && temporarySpec !== null) {
+      act(() =>
+        emitLegacySnapshot(temporaryChat.callbacks(), IDENTITY, {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+          accessVerdict: temporarySpec.accessVerdict,
+        }),
+      );
+    }
+    const isCopy = firstSnapshot === "published copy";
+    const temporaryReason = temporarySpec?.reason ?? null;
     const local = { ...chat.handle, servingHostId: TEST_HOST_ID };
-    const firstHandle = {
-      ...local,
-      servingHostId:
-        firstSnapshot === "serving host mismatch"
-          ? "provisional-cloud"
-          : TEST_HOST_ID,
-      ...(firstSnapshot === "pool" ? { readOnlyPool: true as const } : {}),
-    };
+    const firstHandle =
+      temporaryChat !== null
+        ? { ...temporaryChat.handle, servingHostId: TEST_HOST_ID }
+        : {
+            ...local,
+            servingHostId:
+              firstSnapshot === "serving host mismatch"
+                ? "provisional-cloud"
+                : TEST_HOST_ID,
+          };
     const tree = (
       handle: ChatSessionStoreHandle,
       reason: ChatReadOnlyReason | null,
@@ -235,6 +276,7 @@ it.each([
         String(isCopy),
       );
     } finally {
+      temporaryChat?.handle.dispose();
       chat.handle.dispose();
     }
   },

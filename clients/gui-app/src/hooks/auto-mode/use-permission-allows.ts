@@ -71,7 +71,9 @@ interface RemovalContext {
 /**
  * Both removals stay pending until the list has been re-read, so the removed
  * row leaves the table while its button still shows the spinner. `hostId` is
- * captured in `onMutate` so the re-read is the host that was asked.
+ * captured in `onMutate` so the re-read is the host that was asked. A failed
+ * removal re-reads the list too, without holding the button: a host that got
+ * no answer from the account stops the rule itself and no longer lists it.
  */
 function useRemovalOptions(client: HostClient<HostRpcRegistry>): {
   readonly onMutate: () => RemovalContext;
@@ -80,20 +82,24 @@ function useRemovalOptions(client: HostClient<HostRpcRegistry>): {
     variables: unknown,
     ctx: RemovalContext,
   ) => Promise<void>;
-  readonly onError: (error: HostRpcError) => void;
+  readonly onError: (
+    error: HostRpcError,
+    variables: unknown,
+    ctx: RemovalContext | undefined,
+  ) => void;
 } {
   const queryClient = useQueryClient();
+  const reread = (hostId: string | null): Promise<void> =>
+    queryClient.invalidateQueries({
+      queryKey: hostQueryKeys.methodScope(hostId, "permissionAllows.list"),
+    });
   return {
     onMutate: () => ({ hostId: client.getActiveHostId() ?? null }),
-    onSuccess: (_data, _variables, ctx) =>
-      queryClient.invalidateQueries({
-        queryKey: hostQueryKeys.methodScope(
-          ctx.hostId,
-          "permissionAllows.list",
-        ),
-      }),
-    onError: (error) =>
-      toastFromHostError(error, "Couldn't remove the allowed action."),
+    onSuccess: (_data, _variables, ctx) => reread(ctx.hostId),
+    onError: (error, _variables, ctx) => {
+      toastFromHostError(error, "Couldn't remove the allowed action.");
+      if (ctx !== undefined) void reread(ctx.hostId);
+    },
   };
 }
 

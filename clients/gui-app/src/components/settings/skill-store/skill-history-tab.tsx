@@ -19,6 +19,7 @@ import {
   HISTORY_DIFF_HEADINGS,
   HISTORY_EVENTS,
   READ_SKILL_FAILED,
+  UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
 } from "./skill-dialog-words";
 import type {
@@ -29,6 +30,7 @@ import type {
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
+import { unavailableAria } from "./unavailable-aria";
 
 const OPEN_IN_CHAT = "Open in chat";
 
@@ -42,6 +44,12 @@ export function SkillHistoryTab(props: {
   readonly canRestore: boolean;
   readonly openedAt: string | null;
   readonly onClose: () => void;
+  /**
+   * What turns a dialog showing Traycer's own to the owner's copy once a
+   * restore here makes it a change of its own; null where the dialog shows
+   * the copy already.
+   */
+  readonly onRestoredChange: ((version: string) => void) | null;
 }): ReactNode {
   const { skill } = props;
   const changeable = changeableSkill(skill);
@@ -59,8 +67,10 @@ export function SkillHistoryTab(props: {
           : {
               skill: changeable,
               available: props.canRestore,
+              waiting: skill.waiting.length > 0,
               onRestored: (restored) => {
                 if (skill.builtIn?.settled === restored) props.onClose();
+                else props.onRestoredChange?.(restored);
               },
             }
       }
@@ -70,11 +80,13 @@ export function SkillHistoryTab(props: {
 
 /**
  * What "Restore this version" writes to: the skill as it can change, whether
- * the person may restore now, and what follows a restore.
+ * the person may restore now, whether a change waits on the skill, which
+ * draws it off and says so, and what follows a restore.
  */
 type RestoreTarget = {
   readonly skill: ChangeableSkill;
   readonly available: boolean;
+  readonly waiting: boolean;
   readonly onRestored: (version: string) => void;
 };
 
@@ -179,6 +191,7 @@ export function SkillHistory(props: {
             environmentId={props.environmentId}
             skillId={props.skillId}
             owner={props.owner}
+            builtInCopy={props.markerVersion !== null}
             entry={chosen}
             restore={chosen.version === currentVersion ? null : props.restore}
           />
@@ -219,15 +232,20 @@ function HistoryEntryButton(props: {
           <span className="truncate">{props.entry.who}</span>
           <span className="shrink-0"> · {age}</span>
         </span>
-        {props.current ? (
-          <Badge variant="success" size="xs">
-            Current
-          </Badge>
-        ) : null}
-        {props.created ? (
-          <Badge variant="muted" size="xs">
-            Created
-          </Badge>
+        {/* The marks wrap as one, so Created never sits alone under Current. */}
+        {props.current || props.created ? (
+          <span className="flex shrink-0 items-center gap-1.5">
+            {props.current ? (
+              <Badge variant="success" size="xs">
+                Current
+              </Badge>
+            ) : null}
+            {props.created ? (
+              <Badge variant="muted" size="xs">
+                Created
+              </Badge>
+            ) : null}
+          </span>
         ) : null}
       </span>
       {props.derivedFrom === null ? null : (
@@ -280,6 +298,7 @@ function ChosenEntry(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
+  readonly builtInCopy: boolean;
   readonly entry: HistoryEntry;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -295,6 +314,7 @@ function ChosenEntry(props: {
       environmentId={props.environmentId}
       skillId={props.skillId}
       owner={props.owner}
+      builtInCopy={props.builtInCopy}
       beforeVersion={entry.beforeVersion}
       version={entry.version}
       action={
@@ -304,6 +324,7 @@ function ChosenEntry(props: {
             skill={props.restore.skill}
             version={entry.version}
             available={props.restore.available}
+            waiting={props.restore.waiting}
             onRestored={props.restore.onRestored}
           />
         )
@@ -317,6 +338,7 @@ function EntryComparison(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
+  readonly builtInCopy: boolean;
   readonly beforeVersion: string | null;
   readonly version: string;
   readonly action: ReactNode;
@@ -327,6 +349,7 @@ function EntryComparison(props: {
     beforeVersion: props.beforeVersion,
     afterVersion: props.version,
     keepPlaces: false,
+    builtInCopy: props.builtInCopy,
   });
   return (
     <SkillVersionComparison
@@ -347,31 +370,46 @@ function EntryComparison(props: {
   );
 }
 
-/** History stays on the version restored from; the new one lands on top. */
+/**
+ * History stays on the version restored from; the new one lands on top.
+ * While a change waits it is drawn off and says why (`unavailableAria`), and
+ * restores nothing.
+ */
 function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
   readonly available: boolean;
+  readonly waiting: boolean;
   readonly onRestored: (version: string) => void;
 }): ReactNode {
   const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
     props.onRestored(request.version),
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={writing || !props.available}
-      onClick={() => {
-        if (props.available)
-          restore.mutate({ base: props.skill.base, version: props.version });
-      }}
+    <TooltipWrapper
+      label={reason}
+      side="top"
+      sideOffset={undefined}
+      align="end"
     >
-      {restore.isPending ? <MutedAgentSpinner /> : null}
-      Restore this version
-    </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!props.waiting && (writing || !props.available)}
+        {...unavailableAria(reason)}
+        className="aria-disabled:opacity-50"
+        onClick={() => {
+          if (props.available && !props.waiting)
+            restore.mutate({ base: props.skill.base, version: props.version });
+        }}
+      >
+        {restore.isPending ? <MutedAgentSpinner /> : null}
+        Restore this version
+      </Button>
+    </TooltipWrapper>
   );
 }

@@ -2,9 +2,11 @@ import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
-import { TeamContentNeedsHost } from "@/components/settings/environment/team-content-needs-host";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
+import type { ResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,6 +31,7 @@ import {
   authorName,
   authorWhere,
   reachesWholeEnvironment,
+  requestWords,
 } from "@/lib/skill-store/skill-store-words";
 import { skillsPickName, type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
@@ -62,7 +65,6 @@ export function SkillListTab(props: {
   readonly onRetry: () => void;
   readonly search: string;
   readonly onSearch: (search: string) => void;
-  readonly onPickHost: () => void;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
@@ -102,7 +104,6 @@ export function SkillListTab(props: {
               pick={props.pick}
               list={listing.list.groups}
               shipped={listing.shipped}
-              onPickHost={props.onPickHost}
               onPick={props.onPick}
               onOpen={props.onOpen}
             />
@@ -117,7 +118,6 @@ export function SkillListTab(props: {
               <ShippedState
                 shipped={listing.shipped}
                 environmentName={props.pick.environment.name}
-                onPickHost={props.onPickHost}
               />
             </>
           )}
@@ -159,7 +159,6 @@ function PickGroups(props: {
   readonly pick: SkillsPick;
   readonly list: PickList;
   readonly shipped: ShippedRead;
-  readonly onPickHost: () => void;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
@@ -219,7 +218,6 @@ function PickGroups(props: {
                   <ShippedState
                     shipped={props.shipped}
                     environmentName={pick.environment.name}
-                    onPickHost={props.onPickHost}
                   />
                 ) : null
               }
@@ -271,6 +269,13 @@ function SubGroupRows(props: {
             size="inline-xs"
             onClick={() => props.onPick(picks)}
           >
+            {picks.kind === "bot" ? (
+              <BotMascot
+                chatId={picks.chatId}
+                appearance={picks.appearance}
+                size={14}
+              />
+            ) : null}
             {group.heading}
             <ChevronRight data-icon="inline-end" aria-hidden />
           </Button>
@@ -286,19 +291,20 @@ function SubGroupRows(props: {
 function ShippedState(props: {
   readonly shipped: ShippedRead;
   readonly environmentName: string;
-  readonly onPickHost: () => void;
 }): ReactNode {
   const { shipped } = props;
   if (shipped.kind === "listed") return null;
   return (
     <div className="border-t border-border/60 px-3 py-2.5">
       {shipped.kind === "reading" ? <MutedAgentSpinner /> : null}
+      {/* The rest of the page is read from the cloud and needs no computer;
+          only Traycer's built-ins come from one. So this says when they
+          show, and sends nobody off to start a computer for them. */}
       {shipped.kind === "needs-host" ? (
-        <TeamContentNeedsHost
-          content="skills"
-          teamName={props.environmentName}
-          onPickHost={props.onPickHost}
-        />
+        <p role="status" className="text-ui-sm text-muted-foreground">
+          Built-in skills show when a computer in {props.environmentName} is
+          online.
+        </p>
       ) : null}
       {shipped.kind === "failed" ? (
         <TeamReadFailed
@@ -348,7 +354,11 @@ function Rows(props: {
  * A row opens its skill wherever it is pressed; it holds no other control.
  * Wide, the name's column is as wide on every row, so the descriptions start
  * together. Under 28rem the name keeps the row's width beside who changed it,
- * and the description and the chips each take a line of their own.
+ * and the description and the chips each take a line of their own. There the
+ * name's column is sized to the name first and who changed it takes the rest:
+ * a grid fills a content-sized column before a `1fr` one, so the other way
+ * round a long author squeezed the name to nothing. Who changed it keeps
+ * 4.5rem, as on the wide row, for its mark and age.
  */
 function SkillListEntry(props: {
   readonly row: ListRow;
@@ -364,7 +374,7 @@ function SkillListEntry(props: {
       onClick={props.onOpen}
       className={cn(
         justAdded && "skill-row-added",
-        "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,20%)] @min-[28rem]/skills:py-0",
+        "grid w-full grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,min(24%,12rem))] @min-[28rem]/skills:py-0",
       )}
     >
       <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
@@ -509,7 +519,11 @@ export function ChangedBy(props: {
     <TooltipWrapper label={said} side="top" sideOffset={undefined} align="end">
       <span className="flex min-w-0 items-center text-ui-xs whitespace-nowrap text-muted-foreground">
         <span aria-hidden className="flex min-w-0 items-center">
-          <AuthorName author={props.by} />
+          <AuthorName
+            author={props.by}
+            words={authorName(props.by)}
+            chatMark={props.event === "Last changed"}
+          />
           <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
         </span>
         <span className="sr-only">{said}</span>
@@ -518,16 +532,52 @@ export function ChangedBy(props: {
   );
 }
 
-/** An author's name, with the bot mark when an agent, a bot or its worker, made it. */
-function AuthorName(props: { readonly author: Author }): ReactNode {
+/**
+ * Words led by an author's name, with the bot mark before them when an agent,
+ * a bot or its worker, made it; a long one is cut at its end. `chatMark`: a
+ * skill's last change draws instead the mark the app gives that agent's chat
+ * where it names a task's chats (`authorChatMark`), keeping the bot mark for
+ * an agent that has none.
+ */
+function AuthorName(props: {
+  readonly author: Author;
+  readonly words: string;
+  readonly chatMark: boolean;
+}): ReactNode {
+  const agentMark = authorIsAgent(props.author) ? (
+    <Bot className="size-3 shrink-0" aria-hidden />
+  ) : null;
   return (
     <span className="flex min-w-0 items-center gap-0.5">
-      {authorIsAgent(props.author) ? (
-        <Bot className="size-3 shrink-0" aria-hidden />
-      ) : null}
-      <span className="min-w-0 truncate">{authorName(props.author)}</span>
+      {props.chatMark ? (
+        <ResolvedTaskChatMarkIcon
+          mark={authorChatMark(props.author)}
+          className="size-3"
+          fallback={agentMark}
+          mascotSize={12}
+        />
+      ) : (
+        agentMark
+      )}
+      <span className="min-w-0 truncate">{props.words}</span>
     </span>
   );
+}
+
+/**
+ * The mark the app gives the chat of the agent that made it: its bot's sprite
+ * in the bot's saved look, a thread's mark, or a worker's mark. Null for a
+ * person and Traycer, an agent whose computer did not say what it is, and a
+ * bot this person cannot open, whose look they are not told, or whose chat a
+ * server from before it was sent leaves out.
+ */
+function authorChatMark(author: Author): ResolvedTaskChatMark | null {
+  const { agent, bot } = author;
+  if (agent?.kind === "worker") return { kind: "agent" };
+  if (agent?.kind === "agent") return null;
+  if (agent !== null && agent.botChatId !== null) return { kind: "thread" };
+  if (bot === null || bot.chatId === null || bot.name === null) return null;
+  return { kind: "bot", chatId: bot.chatId, appearance: bot.appearance };
 }
 
 /**
@@ -545,7 +595,7 @@ function NeedsApproval(props: {
   return (
     <section
       aria-label="Needs approval"
-      className="flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
+      className="@container/approval flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
     >
       <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
         Needs approval
@@ -587,9 +637,12 @@ function WaitingLineRow(props: {
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
   const name = skillName(props.skill);
+  const words = requestWords(props.skill, props.change);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-      <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+      {/* Below the list rows' breakpoint, Review or View goes under this, so
+          the line has the row's whole width. */}
+      <span className="flex min-w-0 max-w-full grow basis-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 @min-[28rem]/approval:basis-0">
         <Button
           type="button"
           variant="plain-link"
@@ -601,14 +654,22 @@ function WaitingLineRow(props: {
         >
           <span className="truncate">{name}</span>
         </Button>
-        {props.skill.shared === null ? (
-          <span className="text-ui-xs text-muted-foreground">new</span>
-        ) : null}
-        {/* Not truncated: a long name takes the line and this drops under it,
-            instead of shrinking to nothing beside a name that will not shrink. */}
-        <span className="flex max-w-full items-center text-muted-foreground wrap-anywhere">
-          <AuthorName author={props.change.by} />
-          &nbsp;· {age}
+        {/* A long skill name takes the line and this drops under it. Who
+            asked and the place are one string cut at its end, so the place
+            gives way before the name, and what the change does and when
+            always show. */}
+        <span className="flex max-w-full min-w-0 items-center overflow-hidden whitespace-nowrap text-muted-foreground">
+          <span className="shrink-0">{words.action}&nbsp;·&nbsp;</span>
+          {/* Never cut to nothing: the bot mark or an ellipsis stays between
+              the two separators. */}
+          <span className="flex min-w-4 overflow-hidden">
+            <AuthorName
+              author={props.change.by}
+              words={words.from}
+              chatMark={false}
+            />
+          </span>
+          <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
         </span>
       </span>
       {props.skill.reviewer ? (

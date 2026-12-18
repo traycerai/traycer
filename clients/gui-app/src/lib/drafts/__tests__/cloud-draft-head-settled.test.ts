@@ -1354,7 +1354,7 @@ describe("noteCloudDraftHeadHost", () => {
     expect(sources.count()).toBe(afterMount + 1);
   });
 
-  it("does not mark the host while the window serves another account, so the account's return still registers it", async () => {
+  it("does not mark the host while the window serves another account; on the account's return the head is read again and registers it", async () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     mountSession(HOST_ID);
     mountSession(SECOND_HOST_ID);

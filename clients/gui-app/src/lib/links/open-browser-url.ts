@@ -55,7 +55,7 @@ interface MatchedTab {
  * A loopback URL ({@link isLoopbackUrl}) skips that choice and opens on the
  * host of the tile the link is in - the computer the chat, terminal or
  * artifact runs on - because `localhost` there names that computer and no
- * other. It opens the way "New browser on" that computer does
+ * other. Either way the tab opens the way "New browser" on that host does
  * ({@link openBrowserTabFromSessions}): a real tab when that host draws its
  * tabs on this desktop, streamed otherwise.
  *
@@ -146,7 +146,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
         return;
       }
 
-      openTabOnce(sessions, hostId, input, loopback)
+      openTabOnce(sessions, hostId, input)
         .then(open)
         .catch((cause: unknown) => {
           failed(
@@ -178,12 +178,9 @@ function openTabOnce(
   sessions: BrowserSessionsState,
   hostId: string,
   input: OpenBrowserUrlInput,
-  loopback: boolean,
 ): Promise<{ readonly sessionId: string; readonly tabId: string }> {
   const send = (): Promise<BrowserOpenedTab> =>
-    loopback
-      ? openBrowserTabFromSessions(sessions, null, input.url)
-      : sessions.openTab(null, input.url);
+    openBrowserTabFromSessions(sessions, null, input.url);
   const pageKey = samePageKey(input.url);
   // Middle-click means "another one" (B4), so it never joins and never
   // registers - the next plain click must not be answered with its tab.

@@ -294,34 +294,32 @@ describe("taskBotMentionEntries threads", () => {
     );
   });
 
-  it("leaves out a thread nobody has written in", () => {
-    const unwritten = chat("thread-u", "", {
+  it("lists an untitled thread as New thread, anchored or not", () => {
+    const fresh = chat("thread-u", "", {
       chatKind: "thread",
       threadOf: "bot-a",
     });
-    expect(threadIds([ALPHA, unwritten, ALPHA_THREAD], null)).toEqual([
-      "thread-a",
-    ]);
-  });
-
-  it("lists an untitled thread that branched from a message under the new thread fallback", () => {
     const anchored = chat("thread-n", "", {
       chatKind: "thread",
       threadOf: "bot-a",
       anchorMessageId: "message-1",
     });
-    const entries = entriesFor([ALPHA, anchored], null).threads;
-    expect(entries.map((entry) => entry.chatId)).toEqual(["thread-n"]);
-    expect(entries[0].label).toBe("New thread");
-  });
-
-  it("treats an empty anchor message id as no anchor", () => {
     const blank = chat("thread-e", "", {
       chatKind: "thread",
       threadOf: "bot-a",
       anchorMessageId: "",
     });
-    expect(threadIds([ALPHA, blank], null)).toEqual([]);
+    const entries = entriesFor([ALPHA, fresh, anchored, blank], null).threads;
+    expect(entries.map((entry) => entry.chatId).toSorted()).toEqual([
+      "thread-e",
+      "thread-n",
+      "thread-u",
+    ]);
+    expect(entries.map((entry) => entry.label)).toEqual([
+      "New thread",
+      "New thread",
+      "New thread",
+    ]);
   });
 
   it("leaves out an archived thread", () => {
@@ -369,6 +367,7 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
     const unwritten = chat("thread-u", "", {
       chatKind: "thread",
       threadOf: "bot-a",
+      archivedAt: 5,
     });
     const archivedUntitledBot = chat("bot-y", "", {
       chatKind: "bot",

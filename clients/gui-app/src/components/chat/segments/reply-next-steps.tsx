@@ -19,6 +19,8 @@ export function ReplyNextSteps(props: {
   readonly blockId: string;
   readonly steps: readonly string[];
   readonly actionHandler: NextStepActionHandler | null;
+  /** The rows' corner, as `NextStepsActionGroup` takes it. */
+  readonly rowCorner: string | null;
 }) {
   const options = useMemo<readonly TraycerNextStepOption[]>(
     () => props.steps.map((prompt, index) => ({ id: String(index), prompt })),
@@ -54,6 +56,7 @@ export function ReplyNextSteps(props: {
       lockedOptionIds={usedOptionIds}
       actionHandler={props.actionHandler}
       onLockOption={markUsed}
+      rowCorner={props.rowCorner}
     />
   );
 }

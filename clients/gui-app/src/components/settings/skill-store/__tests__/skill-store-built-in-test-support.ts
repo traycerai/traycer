@@ -4,7 +4,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, vi } from "vitest";
 import {
   requireViewingHostClient,
-  requireTeamHostClient,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
@@ -73,6 +72,8 @@ type BuiltInCatalogState = {
   readonly skills: readonly BuiltInCatalogEntry[];
 };
 type BuiltInMountOptions = {
+  /** The environment the page is for; a team's when left out. */
+  readonly environment?: "team" | "personal";
   readonly hosts?: readonly (typeof VIEWING_HOST)[];
   readonly release?: string;
   readonly catalog?: BuiltInCatalogState;
@@ -101,12 +102,8 @@ export function builtInFiles(name: string): BuiltInFile[] {
 }
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) => {
-    if (hostId === null) return null;
-    return hostId === NEW_HOST.hostId
-      ? requireTeamHostClient()
-      : requireViewingHostClient();
-  },
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
@@ -245,7 +242,8 @@ export function mountBuiltInPageWithOptions(
 ): TeamPageHarness {
   shell.reviewer = reviewer;
   let mountedHarness: TeamPageHarness | null = null;
-  const mounted = mountSkillsPageWithHandlers(shell, "team", role, {
+  const environment = options.environment ?? "team";
+  const mounted = mountSkillsPageWithHandlers(shell, environment, role, {
     "environment.host.list": () => ({
       hosts: [...(options.hosts ?? [VIEWING_HOST])],
     }),
@@ -365,6 +363,17 @@ export async function confirmRemoval(
     name: `Remove ${name}?`,
   });
   await user.click(within(question).getByRole("button", { name: "Remove" }));
+}
+
+/** Answers the one question every Reset asks, with its button. */
+export async function confirmReset(
+  user: UserEvent,
+  name: string,
+): Promise<void> {
+  const question = await screen.findByRole("dialog", {
+    name: `Reset ${name}?`,
+  });
+  await user.click(within(question).getByRole("button", { name: "Reset" }));
 }
 
 export async function openPendingBuiltIn(

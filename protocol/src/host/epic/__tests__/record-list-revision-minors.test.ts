@@ -2,15 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsUpgradeV111ToV112,
+  epicListChatRecordsUpgradeV112ToV113,
   epicListChatRecordsUpgradeV17ToV18,
   epicListChatRecordsV111,
   epicListChatRecordsV112,
+  epicListChatRecordsV113,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
 } from "@traycer/protocol/host/epic/contracts";
 import {
   chatRecordSummaryV110Schema,
   chatRecordSummaryV111Schema,
+  chatRecordSummaryV113Schema,
   chatRecordSummaryV17Schema,
   externalThreadOriginSchema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
@@ -20,6 +23,7 @@ import {
   chatRecordSummaryV112Schema,
   listChatRecordsResponseV111Schema,
   listChatRecordsResponseV112Schema,
+  listChatRecordsResponseV113Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -163,7 +167,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(13);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -223,7 +227,7 @@ describe("epic.listChatRecords@1.12 external thread metadata", () => {
       major: 1,
       minor: 12,
     });
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(13);
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
     expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
     expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(
@@ -336,7 +340,7 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(11);
+    expect(line.latestMinor).toBe(12);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
   });
@@ -386,6 +390,58 @@ describe("epic.listChatRecords@1.11 description", () => {
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
     expect(line.versions[11]?.upgradeFromPreviousVersion).toBe(
       epicListChatRecordsUpgradeV110ToV111,
+    );
+  });
+});
+
+describe("epic.listChatRecords@1.13 transfer watermark", () => {
+  const rowV112 = { ...row, publicId: null } as const;
+
+  it("requires ownerEpoch as a non-negative integer, unstated or null, and @1.12 strips it for an older client", () => {
+    for (const ownerEpoch of [0, 4, "unstated", null] as const) {
+      const watermarked = { ...rowV112, ownerEpoch };
+      expect(chatRecordSummaryV113Schema.parse(watermarked)).toEqual(
+        watermarked,
+      );
+      expect(chatRecordSummaryV112Schema.parse(watermarked)).toEqual(rowV112);
+    }
+    expect(chatRecordSummaryV113Schema.safeParse(rowV112).success).toBe(false);
+    for (const bad of [-1, 1.5, "unknown"]) {
+      expect(
+        chatRecordSummaryV113Schema.safeParse({ ...rowV112, ownerEpoch: bad })
+          .success,
+      ).toBe(false);
+    }
+  });
+
+  it("upgrades a @1.12 host snapshot with ownerEpoch null on each row and leaves unchanged answers as they are", () => {
+    const olderSnapshot = listChatRecordsResponseV112Schema.parse({
+      kind: "snapshot",
+      listStamp: stamp,
+      chats: [rowV112],
+      publicationRedirectRevision: null,
+    });
+    const upgraded =
+      epicListChatRecordsUpgradeV112ToV113.upgradeResponse(olderSnapshot);
+    expect(listChatRecordsResponseV113Schema.parse(upgraded)).toEqual({
+      ...olderSnapshot,
+      chats: [{ ...rowV112, ownerEpoch: null }],
+    });
+
+    const unchanged = listChatRecordsResponseV112Schema.parse({
+      kind: "unchanged",
+      listStamp: stamp,
+      touched: [],
+      publicationRedirectRevision: null,
+    });
+    expect(
+      epicListChatRecordsUpgradeV112ToV113.upgradeResponse(unchanged),
+    ).toEqual(unchanged);
+
+    const line = hostRpcRegistry["epic.listChatRecords"][1];
+    expect(line.versions[13]?.contract).toBe(epicListChatRecordsV113);
+    expect(line.versions[13]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV112ToV113,
     );
   });
 });

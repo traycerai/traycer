@@ -51,10 +51,8 @@ export type FetchArtifactAttachmentFound = z.infer<
  * permitted", "no such artifact", and missing bytes deliberately share this
  * result so callers cannot use the method to enumerate attachments outside an
  * artifact they may read. Transient failures remain RPC errors so clients retry
- * rather than cache a permanent unavailable result.
- *
- * While the host is still fetching the bytes, a `1.1` caller is answered
- * {@link fetchArtifactAttachmentDownloadingSchema} and a `1.0` caller this.
+ * rather than cache a permanent unavailable result. Bytes the host is still
+ * fetching are {@link fetchArtifactAttachmentDownloadingSchema} instead.
  */
 export const fetchArtifactAttachmentMissingSchema = lazySchema(() =>
   z.object({
@@ -67,7 +65,7 @@ export type FetchArtifactAttachmentMissing = z.infer<
 >;
 
 /**
- * `1.1`: the artifact may read these bytes and the host is fetching them now.
+ * The artifact may read these bytes and the host is fetching them now.
  * Asking again later can return `found`. Only an artifact the caller may read
  * gets this answer, so it reveals nothing `missing` hides.
  */
@@ -88,21 +86,7 @@ export type FetchArtifactAttachmentDownloading = z.infer<
   typeof fetchArtifactAttachmentDownloadingSchema
 >;
 
-/** Frozen: the `1.0` response. */
-export const fetchArtifactAttachmentResponseSchemaV10 = lazySchema(() =>
-  z.discriminatedUnion("ok", [
-    fetchArtifactAttachmentFoundSchema,
-    fetchArtifactAttachmentMissingSchema,
-  ]),
-);
-export type FetchArtifactAttachmentResponseV10 = z.infer<
-  typeof fetchArtifactAttachmentResponseSchemaV10
->;
-
-/**
- * `1.1`, the head: `ok` stays the outer discriminant, and `reason` tells the
- * two `ok: false` answers apart.
- */
+/** `ok` is the outer discriminant, and `reason` tells the two `ok: false` answers apart. */
 export const fetchArtifactAttachmentResponseSchema = lazySchema(() =>
   z.discriminatedUnion("ok", [
     fetchArtifactAttachmentFoundSchema,
@@ -115,17 +99,3 @@ export const fetchArtifactAttachmentResponseSchema = lazySchema(() =>
 export type FetchArtifactAttachmentResponse = z.infer<
   typeof fetchArtifactAttachmentResponseSchema
 >;
-
-/**
- * Serve a head answer to a caller that negotiated `1.0`, whose schema rejects
- * `downloading` outright. Host dispatch runs this before the caller's parse;
- * the registry's `responseGrowthProjectionGated` on `1.1` is the claim that it
- * does. `downloading` reads as `missing`, which is what a `1.0` caller was
- * answered for bytes the host did not hold yet.
- */
-export function projectEpicFetchArtifactAttachmentResponseToV10(
-  response: FetchArtifactAttachmentResponse,
-): FetchArtifactAttachmentResponseV10 {
-  if (response.ok) return response;
-  return { ok: false, reason: "missing" };
-}

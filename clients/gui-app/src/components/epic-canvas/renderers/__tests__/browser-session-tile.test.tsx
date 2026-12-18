@@ -356,6 +356,7 @@ vi.mock("@/components/browser-tile/browser-peek-tile", async () => {
       readonly node: { readonly sessionId: string; readonly tabId: string };
       readonly completeMeans: BrowserPeekCompleteMeaning;
       readonly visible: boolean;
+      readonly notice: ReactNode;
     }) => {
       const visible = props.visible;
       useEffect(() => {
@@ -363,16 +364,19 @@ vi.mock("@/components/browser-tile/browser-peek-tile", async () => {
         harness.frameOrder.push("screencastSubscribe");
       }, [visible]);
       return (
-        <button
-          type="button"
-          aria-label="Browser screencast controls"
-          data-testid="headless-browser-tab"
-          data-session={props.node.sessionId}
-          data-tab={props.node.tabId}
-          data-complete-means={props.completeMeans}
-        >
-          {props.completeMeans === "native-handoff" ? "Going native" : null}
-        </button>
+        <>
+          <button
+            type="button"
+            aria-label="Browser screencast controls"
+            data-testid="headless-browser-tab"
+            data-session={props.node.sessionId}
+            data-tab={props.node.tabId}
+            data-complete-means={props.completeMeans}
+          >
+            {props.completeMeans === "native-handoff" ? "Going native" : null}
+          </button>
+          {props.notice}
+        </>
       );
     },
   };
@@ -1593,7 +1597,9 @@ describe("BrowserSessionTile open-link routing", () => {
     // to exercise the viewer path must not leak into this suite depending on
     // run order.
     harness.canMaterializeElectron = true;
+    harness.remoteDesktopAcceptance = null;
     harness.openTab.mockClear();
+    harness.openTabOnWindow.mockClear();
     harness.closeTab.mockClear();
     canvasState.tabsById = { "view-1": { epicId: "epic-1" } };
     canvasState.openTile.mockClear();
@@ -1625,6 +1631,48 @@ describe("BrowserSessionTile open-link routing", () => {
       placement: { kind: "tab", paneId: "pane-1", index: null },
       dedupe: true,
       node: { type: "browser-session", sessionId: "session-1", tabId: "tab-2" },
+    });
+  });
+
+  it("opens an in-page popup on the accepted remote desktop window and places the tab it returned", async () => {
+    harness.remoteDesktopAcceptance = {
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    };
+    harness.openTabOnWindow.mockResolvedValueOnce({
+      ok: true,
+      placement: "placed",
+      sessionId: "session-1",
+      tabId: "tab-window",
+      handoffToken: null,
+    });
+    renderTile();
+
+    act(() => {
+      surfaceCapture.onOpenLinkInNewTile?.(
+        "https://popup.example/",
+        "foreground",
+        "automatic",
+      );
+    });
+
+    await waitFor(() => {
+      expect(canvasState.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(harness.openTabOnWindow).toHaveBeenCalledWith(
+      "sess-1",
+      null,
+      "https://popup.example/",
+      "win-1",
+    );
+    expect(harness.openTab).not.toHaveBeenCalled();
+    expect(canvasState.openTile.mock.calls[0]?.[0]).toMatchObject({
+      node: {
+        type: "browser-session",
+        sessionId: "session-1",
+        tabId: "tab-window",
+      },
     });
   });
 

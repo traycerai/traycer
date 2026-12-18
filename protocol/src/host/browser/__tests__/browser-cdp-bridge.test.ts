@@ -511,6 +511,7 @@ describe("browser.sessions@2.3 CDP additions", () => {
           deleteBefore: 0,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "private field edit",
           composing: false,
         },

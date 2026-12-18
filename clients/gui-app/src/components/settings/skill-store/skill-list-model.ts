@@ -177,9 +177,14 @@ export function listRows(
   );
   const shippedById = new Map(shipped?.map((skill) => [skill.id, skill]));
   const rows: ListRow[] = [];
-  const copied = new Set<string>();
+  const copied = new Set(
+    skills.flatMap((skill) =>
+      skill.builtIn !== null && standsInForAppFolder(skill)
+        ? [builtInIdOf(skill.builtIn)]
+        : [],
+    ),
+  );
   for (const skill of skills) {
-    if (skill.builtIn !== null) copied.add(builtInIdOf(skill.builtIn));
     if (skill.inUse !== null) {
       rows.push(rowInUse(skill, skill.inUse, skills));
       continue;
@@ -208,6 +213,22 @@ export function listRows(
         notInUse: shippedNotInUse(app.name, skills),
       });
   return rows;
+}
+
+/**
+ * Whether the owner's copy of a built-in stands in for the app's own folder
+ * for every agent here, so Traycer's own row would only repeat it: a copy that
+ * follows the app is listed as the built-in, and a changed copy that reaches
+ * beyond tasks and bots is the one they all get. A changed copy on some tasks
+ * or bots overrides the built-in for those alone; the rest keep Traycer's own.
+ */
+export function standsInForAppFolder(skill: ListedSkill): boolean {
+  return (
+    skill.inUse === null ||
+    skill.inUse.places.some(
+      (place) => place.kind !== "factory" && place.kind !== "bot",
+    )
+  );
 }
 
 /** An owner's following copy with these places is given as the app's own folder (`followsAsShipped`). */
@@ -612,6 +633,9 @@ function insideGroupOf(pick: SkillsPick, place: TaskOrBotPlace): Placed {
             taskId: place.taskId,
             chatId: place.chatId,
             name: place.name,
+            appearance: place.appearance,
+            // Only a task's own list knows the name of the task its bots are in.
+            taskName: pick.kind === "task" ? pick.name : null,
             environment: pick.environment,
           },
     rank: 1,
@@ -731,7 +755,24 @@ export function waitingLinesFor(
           : [];
       }),
     )
-    .sort((a, b) => a.change.at - b.change.at);
+    .sort(waitingOrder);
+}
+
+/**
+ * Needs approval's order: the longest waiting first, and changes made at the
+ * same moment by skill and version, so each change has one place a review
+ * steps from, also once it has left the list.
+ */
+export function waitingOrder(
+  a: Pick<WaitingLine, "skill" | "change">,
+  b: Pick<WaitingLine, "skill" | "change">,
+): number {
+  if (a.change.at !== b.change.at) return a.change.at - b.change.at;
+  if (a.skill.skillId !== b.skill.skillId)
+    return a.skill.skillId < b.skill.skillId ? -1 : 1;
+  if (a.change.version !== b.change.version)
+    return a.change.version < b.change.version ? -1 : 1;
+  return 0;
 }
 
 /** The sidebar's count: changes waiting on the skills this person reviews. */

@@ -70,6 +70,8 @@ export interface PendingChatCreation {
    * the create stated none, as a fork that sends no settings does.
    */
   readonly harnessId?: string | undefined;
+  /** Whether the chat was created from a fork or clone (`forkSource` set). */
+  readonly fromFork?: boolean | undefined;
 }
 
 /**

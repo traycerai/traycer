@@ -80,7 +80,7 @@ function warm(): void {
       userId: ME,
       createdAt: 8,
     }),
-    // Threads lists no thread with neither a title nor an anchor message.
+    // Threads lists a thread with an empty title as New thread.
     chatProjection("thread-blank", {
       chatKind: "thread",
       threadOf: "bot-1",
@@ -146,15 +146,15 @@ function warm(): void {
   ]);
   handleOf().store.setState({
     chatRecordStarters: {
-      [chatRecordKey(ME, "thread-1")]: ME,
-      [chatRecordKey(OTHER, "thread-not-started")]: OTHER,
-      [chatRecordKey(ME, "thread-started-by-other")]: OTHER,
-      [chatRecordKey(ME, "thread-blank")]: ME,
-      [chatRecordKey(ME, "thread-anchored")]: ME,
-      [chatRecordKey(ME, "thread-of-moving")]: ME,
-      [chatRecordKey(ME, "thread-self")]: ME,
-      [chatRecordKey(ME, "thread-loop-a")]: ME,
-      [chatRecordKey(ME, "thread-loop-b")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-1")]: ME,
+      [chatRecordKey(OTHER, "host-a", "thread-not-started")]: OTHER,
+      [chatRecordKey(ME, "host-a", "thread-started-by-other")]: OTHER,
+      [chatRecordKey(ME, "host-a", "thread-blank")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-anchored")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-of-moving")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-self")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-loop-a")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-loop-b")]: ME,
     },
   });
 }
@@ -173,7 +173,7 @@ function setAside(chatId: string): void {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [],
         setAsideChatIds: [{ ownerUserId: ME, chatId }],
         counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
@@ -273,7 +273,7 @@ describe("taskPanelChatList", () => {
 });
 
 describe("revealableTaskChat", () => {
-  it("accepts bots and titled or anchored threads without a threadsShown flag, rejecting workers, blank threads, and set-aside threads", () => {
+  it("accepts bots and threads, empty-titled ones too, without a threadsShown flag, rejecting workers and set-aside threads", () => {
     const handle = handleOf();
     const state = handle.store.getState();
 
@@ -301,7 +301,7 @@ describe("revealableTaskChat", () => {
         handle.hostId,
         () => false,
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       revealableTaskChat(state, rowOf("agent-1"), handle.hostId, () => false),
     ).toBe(false);
@@ -453,13 +453,13 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     });
   });
 
-  it("makes no request for a thread nobody has written in or branched from a message", () => {
+  it("reveals a thread with an empty title and no anchor in Bots", () => {
     revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-blank"));
 
-    expect(activePanel()).toBe("artifacts");
+    expect(activePanel()).toBe("bots");
     expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-    ).toBeUndefined();
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("thread-blank");
   });
 
   it("makes no request for a thread whose bot the host is still moving", () => {
@@ -614,15 +614,15 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
     ).toBe("thread-started-by-other");
   });
 
-  it("makes no request for a thread nobody has written in", () => {
+  it("reveals a thread with an empty title in Bots", () => {
     useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
 
     revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-blank"));
 
-    expect(activePanel()).toBe("artifacts");
+    expect(activePanel()).toBe("bots");
     expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-    ).toBeUndefined();
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("thread-blank");
   });
 
   it("makes no request for a thread whose bot the host is still moving", () => {

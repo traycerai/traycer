@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { readClipboardText } from "@/lib/native-clipboard";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 import type {
@@ -131,12 +132,13 @@ export function TerminalTouchMenu(props: TerminalTouchMenuProps) {
   const paste = useCallback((): void => {
     const term = termRef.current;
     if (term === null) return;
-    // `navigator.clipboard` is absent in insecure contexts, where reading
-    // `.readText` throws synchronously; a rejected read is the permission
-    // refusal. Both are the same failure to the person.
+    // The page read's `navigator.clipboard` is absent in insecure contexts,
+    // where reading `.readText` throws synchronously; a rejected read is the
+    // permission refusal, or the native read's failure. All are the same
+    // failure to the person.
     let read: Promise<string>;
     try {
-      read = navigator.clipboard.readText();
+      read = readClipboardText();
     } catch {
       reportPasteFailure();
       return;

@@ -22,6 +22,8 @@ import {
   mountSkillsPage,
   mountSkillsPageWithHandlers,
   taskRow,
+  tooltipOf,
+  UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -425,7 +427,7 @@ describe("Applies to in an opened skill", () => {
     },
   );
 
-  it("disables Applies to while a visible change waits", async () => {
+  it("draws Applies to off, saying why, while a visible change waits, and opens no panel when it is pressed", async () => {
     const shell = shellWithSkill(
       teamSkill({
         skillId: "notes",
@@ -443,7 +445,14 @@ describe("Applies to in an opened skill", () => {
     const dialog = await screen.findByRole("dialog", { name: "notes" });
     const trigger = appliesToButton(dialog, "All of Acme");
 
-    expect(trigger.hasAttribute("disabled")).toBe(true);
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
+    expect(trigger.hasAttribute("disabled")).toBe(false);
+    expect(trigger.getAttribute("aria-description")).toBe(
+      UNAVAILABLE_WHILE_WAITING,
+    );
+    expect(await tooltipOf(trigger)).toBe(UNAVAILABLE_WHILE_WAITING);
+    await user.click(trigger);
+    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
   });
 });
 
@@ -570,5 +579,106 @@ describe("Applies to on a built-in that follows Traycer", () => {
         reason: "Applies to: Only Release bot",
       },
     ]);
+  });
+});
+
+describe("Applies to on a built-in's copy, for the agents a narrowing leaves out", () => {
+  const BUILT_IN_COPY = {
+    name: "traycer-plan",
+    settled: "app-v1",
+    places: [WHOLE_ENVIRONMENT],
+  };
+
+  /** Narrows the built-in `traycer-plan` from all of Acme by ticking Release bot, up to the panel's Apply. */
+  async function tickReleaseBot(
+    user: UserEvent,
+  ): Promise<{ readonly panel: HTMLElement; readonly apply: HTMLElement }> {
+    await user.click(await findListRow("traycer-plan"));
+    const dialog = await screen.findByRole("dialog", { name: "traycer-plan" });
+    const trigger = appliesToButton(dialog, "All of Acme");
+    await waitFor(() => {
+      expect(trigger.hasAttribute("disabled")).toBe(false);
+    });
+    await user.click(trigger);
+    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    await user.click(
+      await within(panel).findByRole("checkbox", { name: "Release bot" }),
+    );
+    return {
+      panel,
+      apply: within(panel).getByRole("button", { name: "Apply" }),
+    };
+  }
+
+  it("names no loss and asks no question when the owner changed the built-in, since the agents left out keep Traycer's own", async () => {
+    const shell = shellWithSkill(
+      teamSkill({
+        skillId: "copy-1",
+        shared: "copy-v2",
+        builtIn: BUILT_IN_COPY,
+        inUse: {
+          version: "copy-v2",
+          name: "traycer-plan",
+          description: null,
+          places: [WHOLE_ENVIRONMENT],
+          changedAt: minutesAgo(10),
+        },
+        waiting: [],
+      }),
+    );
+    mountBuiltInPage(shell, "traycer-plan");
+    const user = setupUser();
+
+    const { panel, apply } = await tickReleaseBot(user);
+    expect(within(panel).queryByText(/Removed from/)).toBeNull();
+    await user.click(apply);
+
+    expect(
+      screen.queryByRole("dialog", { name: "Narrow traycer-plan?" }),
+    ).toBeNull();
+    expect(await findNotice("Applied")).toBeTruthy();
+    expect(shell.writes()).toEqual([
+      {
+        kind: "place",
+        skillId: "copy-1",
+        base: "copy-v2",
+        appliesTo: {
+          kind: "only",
+          places: [
+            { kind: "bot", taskId: "task-release", chatId: "chat-release" },
+          ],
+        },
+        reason: "Applies to: Only Release bot",
+      },
+    ]);
+  });
+
+  it("still says who loses an unchanged built-in, in the panel and in the question", async () => {
+    const shell = new SkillStoreShell();
+    shell.places = teamPlaces();
+    shell.skills = [
+      teamSkill({
+        skillId: "copy-1",
+        shared: "copy-v1",
+        builtIn: BUILT_IN_COPY,
+        inUse: null,
+        waiting: [],
+      }),
+    ];
+    mountBuiltInPage(shell, "traycer-plan");
+    const user = setupUser();
+
+    const { panel, apply } = await tickReleaseBot(user);
+    expect(
+      within(panel).getByText("Removed from every other agent in Acme."),
+    ).toBeTruthy();
+    await user.click(apply);
+
+    const confirm = await screen.findByRole("dialog", {
+      name: "Narrow traycer-plan?",
+    });
+    expect(
+      within(confirm).getByText("Removed from every other agent in Acme."),
+    ).toBeTruthy();
   });
 });

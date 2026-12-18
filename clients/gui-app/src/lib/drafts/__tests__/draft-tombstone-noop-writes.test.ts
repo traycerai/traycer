@@ -18,10 +18,11 @@ import {
 import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
-  LANDING_DRAFT_PERSIST_KEY,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+  browserLandingDraftKey,
+  installBrowserDraftOwner,
+} from "@/stores/home/__tests__/browser-draft-storage.fixture";
 
 vi.mock("idb-keyval", async (importOriginal) => {
   const actual = await importOriginal<typeof import("idb-keyval")>();
@@ -52,6 +53,7 @@ beforeEach(async () => {
     status: "signed-in",
     contextMetadata: { userId: ACCOUNT_ID, username: ACCOUNT_ID },
   });
+  installBrowserDraftOwner(ACCOUNT_ID);
   useTabRecoveryHistory.setState({ entries: [], ready: true });
 });
 
@@ -113,7 +115,7 @@ describe("drafts listing tombstones for ids no store holds", () => {
     await flushTabRecoveryHistory();
 
     expect(writesTo(setItem, COMPOSER_KEY)).toBe(0);
-    expect(writesTo(setItem, LANDING_DRAFT_PERSIST_KEY)).toBe(0);
+    expect(writesTo(setItem, browserLandingDraftKey())).toBe(0);
     expect(idbSet).not.toHaveBeenCalled();
   });
 });

@@ -1507,7 +1507,7 @@ describe("createElectronTabs", () => {
     expect(unaimed()).toBeNull();
   });
 
-  it("allows touch to continue across a changed view but refuses a changed document", async () => {
+  it("keeps both fingers through a view change and refuses a changed document", async () => {
     const recorder = createTabRecorder();
     const inputs: BrowserViewElectronTabCdpDispatch[] = [];
     const h = setupWithNativeCapture(
@@ -1541,35 +1541,51 @@ describe("createElectronTabs", () => {
     });
     h.setSettled(7);
     h.setNewestView(2);
-    h.electronTabs.handleFrame({
-      kind: "cdpRequest",
-      hasBinaryPayload: false,
-      requestId: "touch-move",
-      tabId: "tab-1",
-      registrationId: "registration-1",
-      target: { kind: "root" },
-      command: {
-        kind: "cdpDispatchTouchEvent",
-        type: "touchMove",
-        touchPoints: [{ x: 12, y: 24, id: 1 }],
-        modifiers: null,
-        timestamp: null,
-        frameDocument: {
-          captureGeneration: 4,
-          navigationGeneration: 7,
-          viewGeneration: 2,
+    const bothFingers = [
+      { x: 12, y: 24, id: 1 },
+      { x: 300, y: 40, id: 2 },
+    ];
+    for (const type of ["touchStart", "touchMove"] as const) {
+      h.electronTabs.handleFrame({
+        kind: "cdpRequest",
+        hasBinaryPayload: false,
+        requestId: `two-finger-${type}`,
+        tabId: "tab-1",
+        registrationId: "registration-1",
+        target: { kind: "root" },
+        command: {
+          kind: "cdpDispatchTouchEvent",
+          type,
+          touchPoints: bothFingers,
+          modifiers: null,
+          timestamp: null,
+          frameDocument: {
+            captureGeneration: 4,
+            navigationGeneration: 7,
+            viewGeneration: 2,
+          },
         },
-      },
-    });
-    await vi.waitFor(() => expect(inputs).toHaveLength(1));
-    const touchRefusal = inputs[0]?.refusal;
-    if (touchRefusal === undefined)
-      throw new Error("touch dispatch was not recorded");
+      });
+    }
+    await vi.waitFor(() => expect(inputs).toHaveLength(2));
 
+    expect(
+      inputs.map((input) =>
+        input.command.kind === "cdpDispatchTouchEvent"
+          ? [input.command.type, input.command.touchPoints]
+          : null,
+      ),
+    ).toEqual([
+      ["touchStart", bothFingers],
+      ["touchMove", bothFingers],
+    ]);
     h.setNewestView(3);
-    expect(touchRefusal()).toBeNull();
+    expect(inputs.map((input) => input.refusal())).toEqual([null, null]);
     h.setSettled(8);
-    expect(touchRefusal()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    expect(inputs.map((input) => input.refusal())).toEqual([
+      NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+    ]);
   });
 
   it("refuses an aimed pointer event on a desktop that cannot capture", async () => {

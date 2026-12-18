@@ -156,12 +156,18 @@ describe("a pending chat row across an in-place session swap", () => {
     beginPendingChatCreation(EPIC_ID, pending(CHAT_RETRACTED));
     outgoing.store
       .getState()
-      .applyChatRecords([chatListRow(CHAT_SERVED, "Served", 1)], null);
+      .applyChatRecords(
+        [{ ...chatListRow(CHAT_SERVED, "Served", 1), originHostId: OLD_HOST }],
+        null,
+      );
     outgoing.store.getState().applyChatRecordDelta({
       kind: "remove",
       epicId: EPIC_ID,
+      ownerUserId: USER_ID,
+      originHostId: OLD_HOST,
       chatId: CHAT_RETRACTED,
       reason: "deleted",
+      ownerEpoch: 0,
     });
 
     const successor = openLoadedEpicSessionAtHost(EPIC_ID, NEW_HOST);
@@ -187,8 +193,11 @@ describe("a pending chat row across an in-place session swap", () => {
     outgoing.store.getState().applyChatRecordDelta({
       kind: "remove",
       epicId: EPIC_ID,
+      ownerUserId: USER_ID,
+      originHostId: OLD_HOST,
       chatId: CHAT_RETRACTED,
       reason: "deleted",
+      ownerEpoch: 0,
     });
     expect(mountedChatIds(outgoing)).toEqual([CHAT_BEFORE, CHAT_RETRACTED]);
 
@@ -212,8 +221,11 @@ describe("a pending chat row across an in-place session swap", () => {
     outgoing.store.getState().applyChatRecordDelta({
       kind: "remove",
       epicId: EPIC_ID,
+      ownerUserId: USER_ID,
+      originHostId: OLD_HOST,
       chatId: CHAT_RETRACTED,
       reason: "deleted",
+      ownerEpoch: 0,
     });
     await outgoing.flush();
     await swapped;
@@ -332,9 +344,15 @@ describe("a pending chat row across an in-place session swap", () => {
     expect(marked()).toBe(false);
 
     act(() => {
-      successor.store
-        .getState()
-        .applyChatRecords([chatListRow(CHAT_BEFORE, "Served", 1)], null);
+      successor.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(CHAT_BEFORE, "Served", 1),
+            originHostId: OLD_HOST,
+          },
+        ],
+        null,
+      );
     });
     expect(successor.store.getState().chats.byId[CHAT_BEFORE].title).toBe(
       "Served",
@@ -406,8 +424,11 @@ describe("a pending chat row across an in-place session swap", () => {
           successor.store.getState().applyChatRecordDelta({
             kind: "remove",
             epicId: EPIC_ID,
+            ownerUserId: USER_ID,
+            originHostId: CHAT_ORIGINAL_HOST,
             chatId: CHAT_A,
             reason: "deleted",
+            ownerEpoch: 0,
           });
         },
       },
@@ -449,7 +470,9 @@ describe("a pending chat row across an in-place session swap", () => {
       replaceMountedEpicSession(outgoing, first);
       await first.flush();
       expect(mountedChatIds(first)).toEqual([CHAT_A, CHAT_B]);
-      expect(first.store.getState().chats.byId[CHAT_A].hostId).toBeNull();
+      expect(first.store.getState().chats.byId[CHAT_A].hostId).toBe(
+        CHAT_ORIGINAL_HOST,
+      );
 
       const second = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
       second.store.getState().applyConfirmedChatMutation({

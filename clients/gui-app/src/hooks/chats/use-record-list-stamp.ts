@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
-import type { RecordListStamp } from "@traycer/protocol/host/epic/record-list-revision";
+import type {
+  RecordListRevision,
+  RecordListStamp,
+} from "@traycer/protocol/host/epic/record-list-revision";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
 
 /**
@@ -309,20 +312,9 @@ export function useProjectedRecordCounter(
 export function useRecordListStreamStamp(
   epicId: string,
   stamp: RecordListStampHold,
-  /**
-   * This plane's own list read, re-issued on a gap. The query's `refetch`
-   * rather than an invalidation, because the invalidation this hook could
-   * reach is method-scoped - it would re-read every other open epic's list
-   * too, on every gap - while `refetch` names exactly this observer's key
-   * without reconstructing it.
-   *
-   * Typed at what `refetch` actually returns so it can be passed straight in,
-   * with no wrapper closure to churn the ref below on every render. The result
-   * is deliberately dropped: the answer lands through the query's own cache
-   * and the applying effect, exactly as a poll's does, and a rejection is
-   * already the query's `error`.
-   */
-  refetch: () => Promise<unknown>,
+  // All tabs see the same revision object or incomplete-apply counter.
+  // Pass it through so they can share the snapshot that repairs this gap.
+  refetch: (gap: RecordListRevision | number) => void,
   /**
    * This plane's projected `deltaIncompleteSeq`, or `null` with no session.
    *
@@ -392,7 +384,7 @@ export function useRecordListStreamStamp(
     // that read, and the fork's reparent, rename, archive and delete stay
     // closed until a reload. The re-dispatch reads the dropped stamp, so it
     // asks for a snapshot, fenced after the delta it repairs.
-    void refetchRef.current();
+    refetchRef.current(deltaIncompleteSeq);
   }, [deltaIncompleteSeq, stamp]);
   useEffect(
     () =>
@@ -414,7 +406,7 @@ export function useRecordListStreamStamp(
         // Dropped. A `null` counter is the decline: the next `read` finds
         // nothing held for a dispatch and asks for a snapshot.
         stamp.hold(null, null, null);
-        void refetchRef.current();
+        refetchRef.current(listRevision);
       }),
     [epicId, stamp],
   );

@@ -1352,20 +1352,27 @@ for (const phone of PHONES) {
       }
     });
 
-    test("the existing-thread row opens its thread", async ({ page }) => {
+    test("a threaded message still offers Create thread in the focus menu and opens a thread draft", async ({
+      page,
+    }) => {
       await openTouch(page, "");
       const subject = await subjectOf(page, "Threaded:");
       await openOverlay(page, subject);
       expect(
         await page.evaluate(() =>
-          window.__courierBubbleLineRoom?.hasThreadTab(),
+          window.__courierBubbleLineRoom?.hasThreadDraftTab(),
         ),
       ).toBe(false);
-      await menuOf(page).getByRole("menuitem", { name: "Open thread" }).tap();
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Open thread" }),
+      ).toHaveCount(0);
+      await menuOf(page).getByRole("menuitem", { name: "Create thread" }).tap();
       await expectNoOverlay(page);
       await expect
         .poll(() =>
-          page.evaluate(() => window.__courierBubbleLineRoom?.hasThreadTab()),
+          page.evaluate(() =>
+            window.__courierBubbleLineRoom?.hasThreadDraftTab(),
+          ),
         )
         .toBe(true);
     });

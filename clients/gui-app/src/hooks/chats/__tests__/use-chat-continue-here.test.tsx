@@ -31,10 +31,8 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
-import type {
-  CloudChatSummary,
-  ListCloudChatsResponse,
-} from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -42,6 +40,8 @@ import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
 /**
  * The continue press, end to end through the real mutation. The target is a
@@ -224,6 +224,7 @@ beforeEach(() => {
     },
   ];
   resetNegotiatedManifests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
@@ -233,6 +234,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
   useSelectionAuthorityStore.getState().reset();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   resetNegotiatedManifests();
 });
 
@@ -711,12 +713,14 @@ describe("useChatContinueHere list refresh", () => {
   }
 
   it("ends with the target as the chat's owner when the first list read, still pending, answers with the source host after the move", async () => {
-    let releaseFirstRead: (answer: ListCloudChatsResponse) => void = () => {};
-    const firstRead = new Promise<ListCloudChatsResponse>((resolve) => {
+    let releaseFirstRead: (
+      answer: ListCloudChatsResponseV13,
+    ) => void = () => {};
+    const firstRead = new Promise<ListCloudChatsResponseV13>((resolve) => {
       releaseFirstRead = resolve;
     });
     let reads = 0;
-    const observer = new QueryObserver<ListCloudChatsResponse>(queryClient, {
+    const observer = new QueryObserver<ListCloudChatsResponseV13>(queryClient, {
       queryKey: cloudChatsKey("epic-1"),
       queryFn: () => {
         reads += 1;
@@ -813,7 +817,29 @@ describe("useChatContinueHere errors", () => {
     await press(clientFailing(rpcError("TASK_UPDATING")));
 
     expect(harness.toast).toHaveBeenCalledWith(
-      "This task's chats are still being updated. Try again after Traycer restarts on its computer.",
+      "This task's chats are still being updated. Try again shortly.",
+    );
+    expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    expect(harness.fallback).not.toHaveBeenCalled();
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
+  it("says in one sentence the agent can't continue here yet, hides the KIND_UNSTATED prefix, and opens nothing, when the chat states no kind", async () => {
+    await press(
+      clientFailing(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message:
+            "KIND_UNSTATED: this chat can't be moved to another computer. Nothing was changed.",
+          requestId: "req-1",
+          method: "chat.continueHere",
+          fatalDetails: null,
+        }),
+      ),
+    );
+
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This agent can't continue here yet.",
     );
     expect(harness.toastFromHostError).not.toHaveBeenCalled();
     expect(harness.fallback).not.toHaveBeenCalled();
@@ -919,6 +945,19 @@ describe("useChatContinueHere names the chat by its kind", () => {
     );
   }
 
+  function kindUnstatedRefusal(): HostClient<HostRpcRegistry> {
+    return clientFailing(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message:
+          "KIND_UNSTATED: this chat can't be moved to another computer. Nothing was changed.",
+        requestId: "req-1",
+        method: "chat.continueHere",
+        fatalDetails: null,
+      }),
+    );
+  }
+
   function otherFailure(): HostClient<HostRpcRegistry> {
     return clientFailing(
       new HostRpcError({
@@ -943,6 +982,11 @@ describe("useChatContinueHere names the chat by its kind", () => {
       const task = taskHolding(overrides);
 
       await pressIn(task, storeRefusal());
+      expect(harness.toast).toHaveBeenLastCalledWith(
+        `This ${noun} can't continue here yet.`,
+      );
+
+      await pressIn(task, kindUnstatedRefusal());
       expect(harness.toast).toHaveBeenLastCalledWith(
         `This ${noun} can't continue here yet.`,
       );
@@ -989,5 +1033,197 @@ describe("useChatContinueHere names the chat by its kind", () => {
       expect.anything(),
       "Couldn't continue this agent here.",
     );
+  });
+});
+
+describe("in-place tab replacement", () => {
+  function openEpicWithChat(id: string, hostId: string, tabId: string): string {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(tabId, {
+      id,
+      instanceId: `${id}-${hostId}`,
+      type: "chat",
+      name: id,
+      hostId,
+    });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected canvas");
+    const match = Object.values(canvas.tilesByInstanceId).find(
+      (tile) =>
+        tile?.type === "chat" && tile.id === id && tile.hostId === hostId,
+    );
+    if (match === undefined) throw new Error(`expected tile ${id}@${hostId}`);
+    return match.instanceId;
+  }
+
+  it("replaces an active moved chat tab at its pane index with a fresh instance without recording a closed tile", async () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const beforeId = openEpicWithChat("chat-before", SOURCE_HOST_ID, tabId);
+    const sourceId = openEpicWithChat("chat-1", SOURCE_HOST_ID, tabId);
+    const afterId = openEpicWithChat("chat-after", SOURCE_HOST_ID, tabId);
+    // Re-opening dedupes and makes chat-1 the active middle tab.
+    useEpicCanvasStore.getState().openTileInTab(tabId, {
+      id: "chat-1",
+      instanceId: "focus-chat-1",
+      type: "chat",
+      name: "Agent",
+      hostId: SOURCE_HOST_ID,
+    });
+
+    await pressContinue({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: TARGET_HOST_ID,
+    });
+
+    expect(harness.openTile).not.toHaveBeenCalled();
+    const state = useEpicCanvasStore.getState();
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected canvas");
+    const [pane] = collectPanes(canvas.root);
+    expect(pane.tabInstanceIds).toHaveLength(3);
+    const [first, middle, last] = pane.tabInstanceIds;
+    expect(first).toBe(beforeId);
+    expect(last).toBe(afterId);
+    expect(middle).not.toBe(sourceId);
+    expect(pane.activeTabId).toBe(middle);
+    expect(canvas.tilesByInstanceId[sourceId]).toBeUndefined();
+    expect(canvas.tilesByInstanceId[middle]).toMatchObject({
+      id: "chat-1",
+      type: "chat",
+      hostId: TARGET_HOST_ID,
+      name: "Agent",
+    });
+    expect(state.closedTilePayloadsByTabId[tabId]).toBeUndefined();
+  });
+
+  it("replaces an inactive tab on live move without stealing focus from the active tab", async () => {
+    const owner = { kind: "user", id: VIEWER_ID } as const;
+    harness.directory = [
+      { ...remoteEntry(SOURCE_HOST_ID, null), owner },
+      { ...localEntry, hostId: PERSONAL_HOST_ID, label: "This Mac", owner },
+    ];
+    recordNegotiatedHostMethods(SOURCE_HOST_ID, ["chat.give"]);
+    recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["chat.continueHere"]);
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const sourceId = openEpicWithChat("chat-1", SOURCE_HOST_ID, tabId);
+    const otherId = openEpicWithChat("chat-other", SOURCE_HOST_ID, tabId);
+
+    harness.client.mockReturnValue(
+      clientAnswering({
+        kind: "ready",
+        operationId: OPERATION_ID,
+        ownerHostId: PERSONAL_HOST_ID,
+      }),
+    );
+    const { result } = renderHook(
+      () =>
+        useLiveChatContinueHere({
+          epicId: "epic-1",
+          chatId: "chat-1",
+          sourceHostId: SOURCE_HOST_ID,
+          targetHostId: PERSONAL_HOST_ID,
+          name: "Agent",
+          onClose: vi.fn(),
+        }),
+      { wrapper },
+    );
+    act(() => result.current.continueHere());
+    await waitFor(() => expect(result.current.continuing).toBe(false));
+
+    expect(harness.openTile).not.toHaveBeenCalled();
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected canvas");
+    const [pane] = collectPanes(canvas.root);
+    expect(pane.tabInstanceIds).toHaveLength(2);
+    expect(pane.tabInstanceIds[0]).not.toBe(sourceId);
+    expect(pane.tabInstanceIds[1]).toBe(otherId);
+    expect(pane.activeTabId).toBe(otherId);
+    expect(canvas.tilesByInstanceId[pane.tabInstanceIds[0]]).toMatchObject({
+      id: "chat-1",
+      hostId: PERSONAL_HOST_ID,
+    });
+  });
+
+  it("closes the old tab and keeps the existing destination tab when already open", async () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const sourceId = openEpicWithChat("chat-1", SOURCE_HOST_ID, tabId);
+    const initialCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const [initialPane] = collectPanes(initialCanvas?.root ?? null);
+    useEpicCanvasStore
+      .getState()
+      .splitPaneWithNode(tabId, initialPane.id, "right", {
+        id: "chat-1",
+        instanceId: "dest-chat-1",
+        type: "chat",
+        name: "Agent",
+        hostId: TARGET_HOST_ID,
+      });
+    const beforeCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (beforeCanvas === undefined) throw new Error("expected canvas");
+    const destTile = Object.values(beforeCanvas.tilesByInstanceId).find(
+      (tile) => tile?.hostId === TARGET_HOST_ID,
+    );
+    if (destTile === undefined) throw new Error("expected destination tile");
+
+    await pressContinue({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: TARGET_HOST_ID,
+    });
+
+    expect(harness.openTile).not.toHaveBeenCalled();
+    const afterCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (afterCanvas === undefined) throw new Error("expected canvas");
+    const panes = collectPanes(afterCanvas.root);
+    expect(panes).toHaveLength(1);
+    expect(panes[0].tabInstanceIds).toEqual([destTile.instanceId]);
+    expect(afterCanvas.tilesByInstanceId[sourceId]).toBeUndefined();
+  });
+
+  it("leaves a terminal tile with the same id untouched and falls back to openTile", async () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    useEpicCanvasStore.getState().openTileInTab(tabId, {
+      id: "chat-1",
+      instanceId: "term-1",
+      type: "terminal",
+      name: "Agent",
+      hostId: SOURCE_HOST_ID,
+      titleSource: "manual",
+      cwd: "/tmp",
+    });
+
+    await pressContinue({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: TARGET_HOST_ID,
+    });
+
+    expect(harness.openTile).toHaveBeenCalledTimes(1);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected canvas");
+    const [pane] = collectPanes(canvas.root);
+    expect(canvas.tilesByInstanceId[pane.tabInstanceIds[0]]).toMatchObject({
+      id: "chat-1",
+      type: "terminal",
+      hostId: SOURCE_HOST_ID,
+    });
+  });
+
+  it("keeps the existing instance when the answer reports the chat is still on sourceHostId", async () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const sourceId = openEpicWithChat("chat-1", SOURCE_HOST_ID, tabId);
+
+    await pressContinue({
+      kind: "refused",
+      reason: "already-moved",
+      ownerHostId: SOURCE_HOST_ID,
+    });
+
+    expect(harness.openTile).toHaveBeenCalledTimes(1);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected canvas");
+    const [pane] = collectPanes(canvas.root);
+    expect(pane.tabInstanceIds).toEqual([sourceId]);
   });
 });

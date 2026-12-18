@@ -657,9 +657,8 @@ export class HostClient<
    * expressible at all now.
    *
    * Delivery is coalesced per host both in the current microtask and across a
-   * short time window. Independent consumer wirings have independent recovery
-   * cooldowns, so their reports can otherwise arrive as a staggered burst.
-   * Coalesced reports sweep as the widest kind among them: a reconnect wins.
+   * short time window. Streams can reconnect at different times after the
+   * same outage. A reconnect takes precedence over a stall in the batch.
    */
   notifyHostAvailabilityRecovered(
     hostId: string,

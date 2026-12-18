@@ -25,7 +25,10 @@ import {
 } from "@/components/chat/chat-queue-utils";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  effectiveChatAccessVerdict,
+  type ChatSessionState,
+} from "@/stores/chats/chat-session-store";
 import { appendOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import type {
   OpeningRows,
@@ -50,6 +53,36 @@ export interface ChatTileOpening {
   readonly awaitingDispatch: boolean;
   readonly rows: OpeningRows;
   readonly settings: ChatRunSettings;
+}
+
+/**
+ * Whether a live chat session should still show the opening handoff's
+ * first-turn state. A writable chat can arrive before the task projects its
+ * first bot, so until dispatch an empty snapshot cannot take over; once the
+ * host records delivery, pauses the queue, drops act rights, or fatally
+ * closes, the session's own state governs.
+ */
+export function sessionDrawsOpening(
+  session: Pick<
+    ChatSessionState,
+    | "fatalClose"
+    | "snapshotLoaded"
+    | "queue"
+    | "messageDelivery"
+    | "accessVerdict"
+    | "accessVerdictEpoch"
+    | "connectionEpoch"
+  >,
+  awaitingDispatch: boolean,
+): boolean {
+  return (
+    session.fatalClose === null &&
+    (!session.snapshotLoaded ||
+      (awaitingDispatch &&
+        session.queue.status !== "paused" &&
+        session.messageDelivery === null &&
+        effectiveChatAccessVerdict(session).kind === "allowed"))
+  );
 }
 
 type OpeningFields = Pick<

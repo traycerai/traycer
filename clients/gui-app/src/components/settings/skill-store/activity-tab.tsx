@@ -164,9 +164,9 @@ function useActivityLook(
     newAfter === undefined || read.data === undefined || read.data === null
       ? null
       : { answer: read.data, newAfter };
-  const { mutate: markSeen } = useSkillSeenMutation();
+  const { mutate: markSeen } = useSkillSeenMutation("activity");
   // The press has its own move, so only it shows as pending.
-  const markAll = useSkillSeenMutation();
+  const markAll = useSkillSeenMutation("activity");
   const readAt = shown?.answer.readAt ?? null;
   useEffect(() => {
     if (readAt !== null) markSeen({ environmentId, upTo: readAt });

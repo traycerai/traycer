@@ -110,9 +110,13 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
   [
     "useHistorySearchStore",
     useHistorySearchStore,
-    "traycer-gui-app:history-search",
+    "traycer-gui-app:history-search:anon",
   ],
-  ["useLandingDraftStore", useLandingDraftStore, "traycer-gui-app:draft"],
+  [
+    "useLandingDraftStore",
+    useLandingDraftStore,
+    "traycer-gui-app:draft:account:anon",
+  ],
   [
     "useHostUpdateBannerStore",
     useHostUpdateBannerStore,

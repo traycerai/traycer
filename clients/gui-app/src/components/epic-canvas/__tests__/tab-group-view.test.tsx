@@ -307,7 +307,15 @@ interface TestState {
    * chats answer `null` - no removal delta seen - which is every pre-existing
    * fixture in this file.
    */
-  readonly chatRetractionByChatId: Map<string, "deleted" | "revoked">;
+  readonly chatRetractionByChatId: Map<
+    string,
+    Readonly<
+      Record<
+        string,
+        "deleted" | "revoked" | Readonly<Record<string, "deleted" | "revoked">>
+      >
+    >
+  >;
   /** Directory rows the `useHostDirectoryEntry` mock answers; unlisted hosts
    * answer `null`, as a suite with no host runtime has always seen. */
   readonly directoryEntries: Map<string, HostDirectoryEntry>;
@@ -558,10 +566,21 @@ vi.mock("@/lib/epic-selectors", () => ({
           hostId: CHAT.hostId,
         };
   },
-  useEpicChatRetraction: (chatId: string | null) =>
-    chatId === null
-      ? null
-      : (testState.chatRetractionByChatId.get(chatId) ?? null),
+  useEpicChatRetraction: (
+    chatId: string | null,
+    hostId: string,
+    ownerUserId: string | null,
+  ) => {
+    if (chatId === null) return null;
+    const entry = testState.chatRetractionByChatId.get(chatId)?.[hostId];
+    if (entry === undefined) return null;
+    if (typeof entry === "string") return entry;
+    if (ownerUserId !== null) {
+      return Object.hasOwn(entry, ownerUserId) ? entry[ownerUserId] : null;
+    }
+    const reasons = Object.values(entry);
+    return reasons.length === 1 ? reasons[0] : null;
+  },
   useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
     display: node.name,
     saveable: node.name,
@@ -4000,7 +4019,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
       ).not.toBeNull();
     });
 
-    testState.chatRetractionByChatId.set(CHAT.id, "deleted");
+    testState.chatRetractionByChatId.set(CHAT.id, { [CHAT.hostId]: "deleted" });
     rerender(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
@@ -4042,7 +4061,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
       ).not.toBeNull();
     });
 
-    testState.chatRetractionByChatId.set(CHAT.id, "revoked");
+    testState.chatRetractionByChatId.set(CHAT.id, { [CHAT.hostId]: "revoked" });
     rerender(groupView([CHAT], CHAT.instanceId, true));
 
     const banner = await waitFor(() => {
@@ -4080,7 +4099,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = "host-B";
     testState.unreachableHostIds.add(CHAT.hostId);
-    testState.chatRetractionByChatId.set(CHAT.id, "revoked");
+    testState.chatRetractionByChatId.set(CHAT.id, { [CHAT.hostId]: "revoked" });
     seedCanvas([CHAT], CHAT.instanceId);
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
@@ -4100,9 +4119,58 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.sessionHostId = CHAT.hostId;
     testState.cloudKnownChatIds.add(CHAT.id);
     // A retraction for a DIFFERENT chat must not reach this tab.
-    testState.chatRetractionByChatId.set("chat-other", "deleted");
+    testState.chatRetractionByChatId.set("chat-other", {
+      [CHAT.hostId]: "deleted",
+    });
     seedCanvas([CHAT], CHAT.instanceId);
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+    ).toBeNull();
+  });
+
+  it("changes nothing when the same chat ID is retracted on another host", async () => {
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.cloudKnownChatIds.add(CHAT.id);
+    testState.chatRetractionByChatId.set(CHAT.id, { "host-B": "deleted" });
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+    ).toBeNull();
+  });
+
+  it("changes nothing when another owner's same-ID chat is retracted on the same host", async () => {
+    const taggedTab = { ...CHAT, ownerUserId: "user-b" };
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.cloudKnownChatIds.add(CHAT.id);
+    testState.chatRetractionByChatId.set(CHAT.id, {
+      [CHAT.hostId]: { "user-a": "revoked" },
+    });
+    seedCanvas([taggedTab], taggedTab.instanceId);
+    const { container } = render(
+      groupView([taggedTab], taggedTab.instanceId, true),
+    );
 
     await waitFor(() => {
       expect(
@@ -4466,7 +4534,13 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
-  it("offers no Reveal in Sidebar for a thread nobody has written in or branched from a message", () => {
+  it.each([
+    ["a thread with an empty title", {}],
+    [
+      "an untitled thread that branched from a message",
+      { anchorMessageId: "message-1" },
+    ],
+  ])("offers Reveal in Sidebar for %s", (_name, extra) => {
     renderTabMenu(
       [
         BOT,
@@ -4474,29 +4548,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
           chatKind: "thread",
           threadOf: BOT.id,
           title: "",
-          userId: "user-1",
-        }),
-      ],
-      CHAT,
-    );
-
-    expect(revealItem()).toBeNull();
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toBeUndefined();
-  });
-
-  it("offers Reveal in Sidebar for an untitled thread that branched from a message", () => {
-    renderTabMenu(
-      [
-        BOT,
-        chatProjection(CHAT.id, {
-          chatKind: "thread",
-          threadOf: BOT.id,
-          title: "",
-          anchorMessageId: "message-1",
           hostId: CHAT.hostId,
           userId: "user-1",
+          ...extra,
         }),
       ],
       CHAT,
@@ -4545,7 +4599,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [{ ownerUserId: "user-1", chatId: CHAT.id }],
             counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },

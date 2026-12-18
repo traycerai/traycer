@@ -226,9 +226,8 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
 export const STRIP_AGENT_GROUP_CLASS =
   "flex flex-col ms-2 border-s border-foreground/15 dark:border-border/70";
 /**
- * A task list section's factories, or its tasks: flush with the list's own
- * rows under the section's header, a step apart as the list spaces its
- * children.
+ * A task list section's rows: flush with the list's own rows under the
+ * section's header, a step apart as the list spaces its children.
  */
 export const TASK_LIST_SECTION_ROWS_CLASS = "flex flex-col gap-0.5";
 /**

@@ -560,7 +560,7 @@ if (SURFACE !== null) {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [
           {
             ownerUserId: OWNER_ID,

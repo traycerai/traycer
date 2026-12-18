@@ -893,10 +893,11 @@ function LabelsMeasure(props: {
 }
 
 /**
- * Shows or hides what is in the selected task, beside its tab element: dim
- * while the panel is shut, lit on its own fill while it is open. In the phone's
- * drawer it is 30px, so it stays inside the row's 34px line, at the row's own
- * edge.
+ * Shows or hides what is in the selected task, beside its tab element, where
+ * the task draws no column of its own (a narrow window and the phone's
+ * drawer): dim while the panel is shut, lit on its own fill while it is open.
+ * In the phone's drawer it is 30px, so it stays inside the row's 34px line, at
+ * the row's own edge.
  */
 function PanelToggle(props: {
   readonly expanded: boolean;

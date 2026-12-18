@@ -72,17 +72,61 @@ describe("a thread chip's newest-message preview", () => {
 
     render(
       <EpicSessionContext value={handle}>
-        <CourierThreadChip
-          scope={SCOPE}
-          anchorId={ANCHOR_ID}
-          anchorText="anchor"
-          align="start"
-        />
+        <CourierThreadChip scope={SCOPE} anchorId={ANCHOR_ID} align="start" />
       </EpicSessionContext>,
     );
 
     expect(screen.getByTestId("courier-thread-chip").textContent).toContain(
       "ask @release_helper please",
     );
+  });
+
+  it("draws one chip per live thread of the viewer at the message, an empty title as New thread", () => {
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Bot",
+        hostId: HOST_ID,
+        chatKind: "bot",
+      }),
+      chatProjection("thread-a", {
+        title: "Caching",
+        hostId: HOST_ID,
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        anchorMessageId: ANCHOR_ID,
+        ownedByViewer: true,
+      }),
+      chatProjection("thread-b", {
+        title: "",
+        hostId: HOST_ID,
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        anchorMessageId: ANCHOR_ID,
+        ownedByViewer: true,
+      }),
+      chatProjection("thread-archived", {
+        title: "Gone",
+        hostId: HOST_ID,
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        anchorMessageId: ANCHOR_ID,
+        ownedByViewer: true,
+        archivedAt: 5,
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST_ID);
+
+    render(
+      <EpicSessionContext value={handle}>
+        <CourierThreadChip scope={SCOPE} anchorId={ANCHOR_ID} align="start" />
+      </EpicSessionContext>,
+    );
+
+    expect(screen.getByText("Caching")).toBeTruthy();
+    expect(screen.getByText("New thread")).toBeTruthy();
+    expect(screen.getAllByTestId("courier-thread-chip")).toHaveLength(2);
+    expect(screen.queryByText("Gone")).toBeNull();
   });
 });

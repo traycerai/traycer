@@ -83,6 +83,7 @@ const ignore = (): void => undefined;
 
 function BrowserTile(): ReactNode {
   useScreencastSession({
+    captureArea: null,
     client: stream.binding?.client ?? null,
     scope: SCOPE,
     hostId: HOST_ID,
@@ -214,11 +215,13 @@ interface MountedReader {
 async function mount(
   Reader: () => ReactNode,
   readers: number,
+  authUserId: string | undefined,
 ): Promise<MountedReader> {
   const client = new FakeStreamClient(false);
   client.methodSupport = "supported";
   if (Reader === DraftMirror) {
-    const userId = hostClient.getRequestContextUserId();
+    const requestUserId = hostClient.getRequestContextUserId();
+    const userId = authUserId ?? requestUserId;
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId, username: userId },
@@ -252,7 +255,9 @@ async function mount(
   const view = render(
     tree(Array.from({ length: readers }, (_, index) => index)),
   );
-  await vi.waitFor(() => expect(client.sessions).not.toHaveLength(0));
+  if (Reader !== DraftMirror || authUserId === undefined) {
+    await vi.waitFor(() => expect(client.sessions).not.toHaveLength(0));
+  }
   const refuse = (): void =>
     client.sessions[0].emitIncompatible(
       client.subscribes[0].method,
@@ -300,7 +305,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
   it.each(READERS)(
     "opens the stream again for $name once the host that refused it reports another version",
     async ({ Reader, readers }) => {
-      const reader = await mount(Reader, readers);
+      const reader = await mount(Reader, readers, undefined);
       expect(reader.sessions).toHaveLength(1);
       const listings = hostClient.requestAsVersion.mock.calls.length;
       reader.refuse();
@@ -319,7 +324,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
   );
 
   it("retries a draft mirror when its close and the host version commit together", async () => {
-    const reader = await mount(DraftMirror, 2);
+    const reader = await mount(DraftMirror, 2, undefined);
     act(() => reader.sessions[0].emitStatus("open"));
 
     reader.refuseAndReport("2.0.0");
@@ -328,10 +333,17 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
     expect(reader.sessions[1].closed).toBe(false);
   });
 
+  it("does not open a draft mirror for a different signed-in account", async () => {
+    const reader = await mount(DraftMirror, 1, "other-synthetic-owner");
+
+    expect(reader.sessions).toEqual([]);
+    expect(hostClient.requestAsVersion).not.toHaveBeenCalled();
+  });
+
   it.each(["application completion", "terminal close"])(
     "retries picture in picture after a version change followed by %s",
     async (stop) => {
-      const reader = await mount(PictureInPicture, 1);
+      const reader = await mount(PictureInPicture, 1, undefined);
       const session = reader.sessions[0];
       act(() => session.emitStatus("open"));
       reader.hostReports("2.0.0");
@@ -352,7 +364,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
   );
 
   it("retries a draft mirror shared by two readers when it stops after a version change", async () => {
-    const reader = await mount(DraftMirror, 2);
+    const reader = await mount(DraftMirror, 2, undefined);
     const session = reader.sessions[0];
     act(() => session.emitStatus("open"));
     reader.hostReports("2.0.0");
@@ -367,7 +379,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
   it.each([0, 1])(
     "replaces the shared draft mirror after a late join and keeps it when reader %i leaves",
     async (leavingReader) => {
-      const reader = await mount(DraftMirror, 1);
+      const reader = await mount(DraftMirror, 1, undefined);
       const original = reader.sessions[0];
       act(() => original.emitStatus("open"));
       reader.hostReports("2.0.0");
@@ -398,7 +410,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
       snapshotSeq: 0,
       scopeId: "initial-scope",
     });
-    const reader = await mount(DraftMirror, 1);
+    const reader = await mount(DraftMirror, 1, undefined);
     const original = reader.sessions[0];
     act(() => original.emitStatus("open"));
     const oldListing = Promise.withResolvers<DraftsListResponse>();
@@ -436,7 +448,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
   it.each(READERS)(
     "leaves a live stream of $name alone when the host reports another version",
     async ({ Reader, readers }) => {
-      const reader = await mount(Reader, readers);
+      const reader = await mount(Reader, readers, undefined);
       act(() => reader.sessions[0].emitStatus("open"));
       const listings = hostClient.requestAsVersion.mock.calls.length;
 
@@ -451,7 +463,7 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
   );
 
   it("keeps the resource monitor's open stream when it negotiated an epic-only version", async () => {
-    const reader = await mount(ResourceMonitor, 1);
+    const reader = await mount(ResourceMonitor, 1, undefined);
     const session = reader.sessions[0];
     session.negotiatedSchemaVersion = { major: 1, minor: 0 };
     act(() => session.emitStatus("open"));

@@ -11,6 +11,7 @@ const testState = vi.hoisted(() => ({
   pinsComplete: true,
   activityCoverage: "fleet" as ActivityFleetCoverage,
   listPeerId: null as string | null,
+  pinnedPeerId: null as string | null,
   userId: "user-1",
   retryActivity: vi.fn<() => void>(),
   openItem: vi.fn<(item: HistoryItem) => void>(),
@@ -93,6 +94,7 @@ vi.mock("@/hooks/home/use-current-tasks", () => ({
     activityCoverage: testState.activityCoverage,
     retryActivity: testState.retryActivity,
     listPeerId: testState.listPeerId,
+    pinnedPeerId: testState.pinnedPeerId,
     userId: testState.userId,
   }),
 }));
@@ -441,6 +443,7 @@ describe("<CurrentTasksSection />", () => {
     testState.pinsComplete = true;
     testState.activityCoverage = "fleet";
     testState.listPeerId = null;
+    testState.pinnedPeerId = null;
     testState.userId = "user-1";
     testState.retryActivity.mockReset();
     testState.openItem.mockReset();
@@ -524,6 +527,54 @@ describe("<CurrentTasksSection />", () => {
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "computer",
       hostId: mockLocalHostEntry.hostId,
+    });
+  });
+
+  it("unpins a Pinned row answered by the pool when the computer answers epic.listTasks", () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: mockLocalHostEntry.hostId,
+          kind: "local",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      localHostId: mockLocalHostEntry.hostId,
+      readyComputers: [mockLocalHostEntry.hostId],
+      pool: "ready",
+    });
+    vi.spyOn(hostRouting, "readProcessHostRpcTierPlan").mockReturnValue(
+      hostRouting.createHostRpcTierPlan(
+        poolHostDirectoryEntry("wss://pool.example.invalid/rpc"),
+      ),
+    );
+    // Computer negotiated epic.listTasks, NOT epic.listPinned -> pool serves epic.listPinned.
+    recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+      "epic.listTasks": { major: 1, minor: 11 },
+      "epic.setPinned": { major: 1, minor: 1 },
+    });
+    testState.listPeerId = mockLocalHostEntry.hostId;
+    testState.pinnedPeerId = POOL_HOST_ID;
+    setGroups({
+      pinned: [
+        task("from-pool-pinned", {
+          isPinned: true,
+          isLocalHome: false,
+          home: "cloud",
+          listedByPeerId: POOL_HOST_ID,
+        }),
+      ],
+    });
+    renderSection();
+
+    fireEvent.click(screen.getByTestId("epics-list-row-pin"));
+
+    expect(testState.setPinnedMutate).toHaveBeenCalledWith({
+      epicId: "epic-from-pool-pinned",
+      pinned: false,
+      isLocalHome: false,
+      hostId: POOL_HOST_ID,
     });
   });
 

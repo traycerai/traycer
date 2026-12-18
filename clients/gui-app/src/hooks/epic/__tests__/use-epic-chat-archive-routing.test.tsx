@@ -36,7 +36,10 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryV18,
+  ChatRecordWatermark,
+} from "@traycer/protocol/host/epic/chat-records";
 import type {
   DeleteChatRequest,
   SetChatArchivedRequest,
@@ -241,6 +244,10 @@ interface MutationCall {
   readonly params: unknown;
 }
 
+type TestChatRecord = ChatRecordSummaryV18 & {
+  readonly ownerEpoch: ChatRecordWatermark;
+};
+
 interface RoutingFixture {
   readonly spine: HostClient<HostRpcRegistry>;
   readonly localClient: HostClient<HostRpcRegistry>;
@@ -249,11 +256,11 @@ interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
-  readonly localRecords: ChatRecordSummaryV18[];
-  readonly remoteRecords: ChatRecordSummaryV18[];
+  readonly localRecords: TestChatRecord[];
+  readonly remoteRecords: TestChatRecord[];
   /** The records OTHER holds; it enacts a write on these and only these. */
-  readonly otherRecords: ChatRecordSummaryV18[];
-  readonly viewerForeign: ChatRecordSummaryV18[];
+  readonly otherRecords: TestChatRecord[];
+  readonly viewerForeign: TestChatRecord[];
   readonly archiveCalls: MutationCall[];
   readonly deleteCalls: MutationCall[];
   readonly listCallsByHost: Record<string, number>;
@@ -268,9 +275,7 @@ interface RoutingFixture {
   readonly dispose: () => void;
 }
 
-function record(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+function record(overrides: Partial<TestChatRecord>): TestChatRecord {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -290,6 +295,7 @@ function record(
     evicted: false,
     publicId: null,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -331,7 +337,7 @@ function withHostId(
   };
 }
 
-function staleViewerReplica(): ChatRecordSummaryV18 {
+function staleViewerReplica(): TestChatRecord {
   return record({
     chatId: REMOTE_CHAT_ID,
     originHostId: REMOTE.hostId,
@@ -342,7 +348,7 @@ function staleViewerReplica(): ChatRecordSummaryV18 {
 
 function deliverStaleList(
   handle: OpenedStoreForTest,
-  rows: readonly ChatRecordSummaryV18[],
+  rows: readonly TestChatRecord[],
 ): void {
   const issuedAtSeq = handle.store.getState().peekChatIngestSeq();
   handle.store.getState().applyChatRecords(rows, issuedAtSeq);
@@ -360,21 +366,28 @@ function deliverStaleViewerList(handle: OpenedStoreForTest): void {
   ]);
 }
 
-function deliverStaleTargetHostList(handle: OpenedStoreForTest): void {
-  deliverStaleList(handle, [
-    record({
-      chatId: REMOTE_CHAT_ID,
-      originHostId: REMOTE.hostId,
-      title: "Access X Saved Bookmarks",
-      origin: "own",
-    }),
-    record({
-      chatId: STALE_LIST_SENTINEL_ID,
-      originHostId: REMOTE.hostId,
-      title: "Stale list sentinel",
-      origin: "own",
-    }),
-  ]);
+/** A list answer issued at `issuedAtSeq`, before the rows ingested since. */
+function deliverTargetHostListIssuedAt(
+  handle: OpenedStoreForTest,
+  issuedAtSeq: number,
+): void {
+  handle.store.getState().applyChatRecords(
+    [
+      record({
+        chatId: REMOTE_CHAT_ID,
+        originHostId: REMOTE.hostId,
+        title: "Access X Saved Bookmarks",
+        origin: "own",
+      }),
+      record({
+        chatId: STALE_LIST_SENTINEL_ID,
+        originHostId: REMOTE.hostId,
+        title: "Stale list sentinel",
+        origin: "own",
+      }),
+    ],
+    issuedAtSeq,
+  );
 }
 
 async function waitForStaleListApplied(
@@ -395,7 +408,7 @@ function lastCallHost(messenger: MockHostMessenger<HostRpcRegistry>): string {
 }
 
 function bumpArchived(
-  rows: ChatRecordSummaryV18[],
+  rows: TestChatRecord[],
   chatId: string,
   archived: boolean,
 ): void {
@@ -416,10 +429,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV18[] = [];
-  const remoteRecords: ChatRecordSummaryV18[] = [];
-  const otherRecords: ChatRecordSummaryV18[] = [];
-  const viewerForeign: ChatRecordSummaryV18[] = [];
+  const localRecords: TestChatRecord[] = [];
+  const remoteRecords: TestChatRecord[] = [];
+  const otherRecords: TestChatRecord[] = [];
+  const viewerForeign: TestChatRecord[] = [];
   const archiveCalls: MutationCall[] = [];
   const deleteCalls: MutationCall[] = [];
   const listCallsByHost: Record<string, number> = {};
@@ -1809,6 +1822,8 @@ describe("replaceMounted during a delayed ACK", () => {
     });
 
     const incoming = fixture.replaceMountedOnto(OTHER.hostId);
+    // The target host's list was issued before the other host's row arrived.
+    const issuedAtSeq = incoming.store.getState().peekChatIngestSeq();
     incoming.store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: EPIC_ID,
@@ -1830,7 +1845,7 @@ describe("replaceMounted during a delayed ACK", () => {
       await pending;
     });
 
-    deliverStaleTargetHostList(incoming);
+    deliverTargetHostListIssuedAt(incoming, issuedAtSeq);
     await waitForStaleListApplied(incoming);
     expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
       OTHER.hostId,

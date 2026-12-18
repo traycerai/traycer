@@ -157,6 +157,8 @@ const ACCESS: ChatLowerAccessState = {
   canAct: true,
   readOnlyNotice: null,
   messageInput: true,
+  accessPending: false,
+  onRetryAccess: undefined,
 };
 // Unused by this suite - it covers composer re-render identity, not Stop.
 const STOP_CONFIRMATION_TARGET_STUB = () => ({

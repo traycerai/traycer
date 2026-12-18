@@ -381,7 +381,7 @@ describe("the agents list across an in-place session swap", () => {
     });
   });
 
-  it("publishes a changed stand-in list on its own, when a second carry brings the same rows from another host", async () => {
+  it("updates both the stand-in list and the carried row's host when a second carry brings the same row from another host", async () => {
     const first = await mountedWithChats(COMPUTER, ["chat-1"]);
     const second = openLoadedEpicSessionAtHost(EPIC_ID, POOL);
     act(() => {
@@ -403,10 +403,13 @@ describe("the agents list across an in-place session swap", () => {
         third.store.getState().recordStandIns.provisionalChatSourceHosts,
       ).toEqual({ "chat-1": LISTED_HOST });
     });
-    const carriedOnce = third.store.getState();
+    expect(third.store.getState().chats.byId["chat-1"].hostId).toBe(
+      LISTED_HOST,
+    );
 
     // The second session's answer serves the same chat from its own host, and
-    // the swap then carries it again: the same row to see, another host behind it.
+    // the swap then carries it again: both the stand-in source and the carried
+    // row move to the new host.
     act(() => {
       second.store
         .getState()
@@ -427,8 +430,6 @@ describe("the agents list across an in-place session swap", () => {
         third.store.getState().recordStandIns.provisionalChatSourceHosts,
       ).toEqual({ "chat-1": POOL });
     });
-    // Only the stand-in list moved: the rows shown are the same slices.
-    expect(third.store.getState().chats).toBe(carriedOnce.chats);
-    expect(third.store.getState().chatRecords).toBe(carriedOnce.chatRecords);
+    expect(third.store.getState().chats.byId["chat-1"].hostId).toBe(POOL);
   });
 });

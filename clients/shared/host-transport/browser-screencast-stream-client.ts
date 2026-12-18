@@ -1,6 +1,8 @@
 import {
   browserScreencastServerFrameSchema,
   browserScreencastServerFrameV25Schema,
+  browserScreencastServerFrameV26Schema,
+  BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
   browserScreencastServerFrameV22Schema,
   projectBrowserScreencastClientFrameToV21,
@@ -141,6 +143,16 @@ export class BrowserScreencastStreamClient {
     return version !== null && version.major === 2 && version.minor >= 3;
   }
 
+  private servesFieldHints(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_FIELD_HINTS_MINOR))
+    );
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -151,11 +163,13 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const schema = this.supportsNativeTouch()
+    const schema = this.servesFieldHints()
       ? browserScreencastServerFrameSchema
-      : this.servesComposition()
-        ? browserScreencastServerFrameV25Schema
-        : browserScreencastServerFrameV22Schema;
+      : this.supportsNativeTouch()
+        ? browserScreencastServerFrameV26Schema
+        : this.servesComposition()
+          ? browserScreencastServerFrameV25Schema
+          : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text
@@ -170,7 +184,12 @@ export class BrowserScreencastStreamClient {
       );
       return;
     }
-    this.callbacks.onServerFrame(parsed.data, binaryPayload);
+    const frame = parsed.data;
+    // Before 2.7 a tap's answer carries no field's hints.
+    this.callbacks.onServerFrame(
+      frame.kind === "textFocus" ? { field: null, ...frame } : frame,
+      binaryPayload,
+    );
   }
 }
 

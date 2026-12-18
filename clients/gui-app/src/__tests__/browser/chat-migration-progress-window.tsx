@@ -94,7 +94,7 @@ function deliver(
     outcome,
     reason: null,
     kindlessAreUpdating: outcome === "updating",
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [],
     setAsideChatIds: [],
     hasBinaryPayload: false,

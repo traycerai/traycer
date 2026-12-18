@@ -34,6 +34,7 @@ import {
 } from "@/lib/skill-store/skill-applies-to";
 import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
 import {
+  isNewSkill,
   skillName,
   type ListedSkill,
   type SkillInUse,
@@ -325,10 +326,14 @@ export interface ChangeableSkill {
   readonly base: string;
 }
 
-/** The skill as Remove and Restore this version take it, or null where neither is offered. */
+/**
+ * The skill as Remove, Reset, Applies to and Restore this version take it, or
+ * null where there is no version for them to build on. A change waiting on
+ * the skill also stops them; the caller asks that of the skill, and says so.
+ */
 export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
   const base = skill.reviewer ? skill.shared : (skill.inUse?.version ?? null);
-  if (base === null || skill.waiting.length > 0) return null;
+  if (base === null) return null;
   return {
     skillId: skill.skillId,
     name: skillName(skill),
@@ -444,9 +449,17 @@ export function useSkillReset(
   );
 }
 
-/** The reviewer's choice on a waiting change. */
+/**
+ * The reviewer's choice on a waiting change. Accepting a new skill also sets
+ * its lock, as its review's "Once accepted" says; null keeps the lock of any
+ * other skill.
+ */
 export type SkillSettlement =
-  | { readonly choice: "accept"; readonly change: WaitingChange }
+  | {
+      readonly choice: "accept";
+      readonly change: WaitingChange;
+      readonly frozen: boolean | null;
+    }
   | { readonly choice: "decline" };
 
 /**
@@ -479,10 +492,11 @@ export function useSkillSettle(
             replaced,
             result: settledResult(skill, settlement),
             reason: accept ? "Accepted" : "Declined",
+            frozen: accept ? settlement.frozen : null,
           },
           notice: (answer: SkillWritten) => {
             if (answer.outcome !== "live") return null;
-            return accept ? "Accepted" : "Declined";
+            return settledNotice(skill, settlement);
           },
         };
       },
@@ -490,6 +504,18 @@ export function useSkillSettle(
       onWritten: null,
     },
   );
+}
+
+/** A new skill's settling says what agents now have; any other change's, only the choice. */
+function settledNotice(
+  skill: ListedSkill,
+  settlement: SkillSettlement,
+): string {
+  if (!isNewSkill(skill))
+    return settlement.choice === "accept" ? "Accepted" : "Declined";
+  return settlement.choice === "accept"
+    ? `Accepted. Agents can use ${settlement.change.name} now.`
+    : `Declined. ${skillName(skill)} is not added.`;
 }
 
 function settledResult(

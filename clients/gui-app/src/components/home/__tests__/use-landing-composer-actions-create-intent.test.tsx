@@ -1,0 +1,685 @@
+import {
+  defaultToolbar,
+  editorHandleForPrompt,
+  jsonContentForPrompt,
+  landingMocks,
+  queryClientWrapper,
+  setupLandingComposerActions,
+  SUBMITTED_PROMPT,
+  TEST_HOST_ID,
+  useTestPlacementTarget,
+} from "./use-landing-composer-actions.fixture";
+
+import {
+  useLandingComposerActions,
+  type LandingComposerActions,
+} from "@/components/home/hooks/use-landing-composer-actions";
+import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  selectHasActiveInitialChatHandoffForEpic,
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  taskReservationsSnapshot,
+  usePendingTaskFailure,
+} from "@/stores/home/pending-task";
+import { tabItemId } from "@/stores/tabs/layout";
+import { useTabsStore } from "@/stores/tabs/store";
+import { QueryClient } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import {
+  createEpicRequestSchemaV15,
+  isEpicCreateIntentChatCommitted,
+  type EpicCreateIntentStep,
+  type TaskLight,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import { toast } from "sonner";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+
+interface SentCreateIds {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly messageId: string;
+  readonly clientActionId: string;
+}
+
+function taskFixture(epicId: string) {
+  return {
+    epic: {
+      light: {
+        id: epicId,
+        title: "Task",
+        initialUserPrompt: SUBMITTED_PROMPT,
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "todo",
+        createdAt: 1000,
+        updatedAt: 1000,
+        createdBy: "user-landing",
+        version: "2.0.0",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+  };
+}
+
+function openDraftTab(draftId: string, prompt: string): void {
+  useLandingDraftStore.getState().createDraftWithId(draftId, null);
+  useLandingDraftStore
+    .getState()
+    .setDraftContent(draftId, jsonContentForPrompt(prompt), null);
+  const draftRef = { kind: "draft" as const, id: draftId };
+  useTabsStore.setState({
+    items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+    activeItemId: tabItemId(draftRef),
+    systemTabs: { history: null, settings: null },
+    stripOrder: [draftRef],
+  });
+}
+
+function handoffOf(epicId: string) {
+  return selectInitialChatHandoff(useInitialChatHandoffStore.getState(), {
+    hostId: TEST_HOST_ID,
+    userId: useAuthStore.getState().profile?.userId ?? null,
+    epicId,
+  });
+}
+
+function epicCreateCalls() {
+  return landingMocks.request.mock.calls.filter(
+    (call) => call[0] === "epic.create",
+  );
+}
+
+function sentIdsAt(index: number): SentCreateIds {
+  const call = epicCreateCalls().at(index);
+  if (call === undefined) {
+    throw new Error(`expected epic.create call at index ${String(index)}`);
+  }
+  const parsed = createEpicRequestSchemaV15.parse(call[1]);
+  const chat = parsed.chat ?? null;
+  const initialMessage = chat?.initialMessage ?? null;
+  if (chat === null || initialMessage === null) {
+    throw new Error("expected chat and initialMessage on epic.create payload");
+  }
+  return {
+    epicId: parsed.epic.id,
+    chatId: chat.chatId,
+    messageId: initialMessage.messageId,
+    clientActionId: initialMessage.clientActionId,
+  };
+}
+
+function createIntentAnswer(
+  payload: unknown,
+  revision: number,
+  buildStep: (epicId: string) => EpicCreateIntentStep,
+) {
+  const parsed = createEpicRequestSchemaV15.parse(payload);
+  const chat = parsed.chat ?? null;
+  const initialMessage = chat?.initialMessage ?? null;
+  if (chat === null || initialMessage === null) {
+    throw new Error("expected chat and initialMessage on epic.create payload");
+  }
+  const step = buildStep(parsed.epic.id);
+  let task: TaskLight | undefined = undefined;
+  if ("task" in step) {
+    task = step.task;
+  } else if (isEpicCreateIntentChatCommitted(step)) {
+    task = taskFixture(parsed.epic.id);
+  }
+  return {
+    roomInfo: null,
+    ...(task === undefined ? {} : { task, initialTurnStarted: false }),
+    intent: {
+      intentId: "intent-1",
+      epicId: parsed.epic.id,
+      chatId: chat.chatId,
+      messageId: initialMessage.messageId,
+      revision,
+      step,
+    },
+  };
+}
+
+function setupActionsHarness(draftId: string) {
+  const track = vi.spyOn(Analytics.getInstance(), "track");
+  onTestFinished(() => track.mockRestore());
+
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  onTestFinished(() => queryClient.clear());
+
+  const runtime = draftRuntimeRegistry.attach(draftId);
+  if (runtime === null) {
+    throw new Error("expected attached draft runtime");
+  }
+  onTestFinished(() => draftRuntimeRegistry.detachRuntime(runtime));
+
+  const hook = renderHook(
+    () => ({
+      actions: useLandingComposerActions(useTestPlacementTarget()),
+      failure: usePendingTaskFailure(runtime.pendingTask),
+    }),
+    { wrapper: queryClientWrapper(queryClient) },
+  );
+
+  return { ...hook, runtime, track };
+}
+
+function pressTask(
+  actions: LandingComposerActions,
+  draftId: string,
+  prompt: string,
+): void {
+  const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+  if (runtime === null) throw new Error("expected draft runtime");
+  act(() => {
+    expect(
+      actions.beginTask({
+        runtime,
+        content: jsonContentForPrompt(prompt),
+        hostId: TEST_HOST_ID,
+        toolbar: defaultToolbar(),
+        slashCatalog: null,
+      }),
+    ).toBe(true);
+  });
+  if (!taskReservationsSnapshot().has(draftId)) {
+    throw new Error("expected a task reservation");
+  }
+}
+
+function submitDraft(
+  actions: LandingComposerActions,
+  draftId: string,
+  prompt: string,
+): void {
+  act(() => {
+    expect(
+      actions.submit({
+        draftId,
+        editor: editorHandleForPrompt(prompt),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      }),
+    ).toBeNull();
+  });
+}
+
+describe("useLandingComposerActions durable create intent", () => {
+  setupLandingComposerActions();
+
+  it.each<{
+    readonly label: string;
+    readonly buildStep: (epicId: string) => EpicCreateIntentStep;
+    readonly expectedMessage: string;
+  }>([
+    {
+      label: "creating-task",
+      buildStep: () => ({
+        kind: "creating-task",
+        backend: "records",
+        retry: {
+          reason: "service-unavailable",
+          message: "Records is temporarily unavailable.",
+        },
+      }),
+      expectedMessage: "Records is temporarily unavailable.",
+    },
+    {
+      label: "committing-chat",
+      buildStep: (epicId) => ({
+        kind: "committing-chat",
+        backend: "records",
+        task: taskFixture(epicId),
+        retry: null,
+      }),
+      expectedMessage:
+        "Couldn’t finish creating the task yet. Retry to continue.",
+    },
+    {
+      label: "awaiting-sign-in (pre-chat)",
+      buildStep: () => ({
+        kind: "awaiting-sign-in",
+        chatKind: null,
+      }),
+      expectedMessage:
+        "Sign back in with the original account to finish creating this task.",
+    },
+  ])(
+    "keeps the handoff pending, skips fail/create analytics, surfaces Retry, and reuses exact IDs on Retry when intent.step is $label",
+    async ({ buildStep, expectedMessage }) => {
+      const draftId = "draft-pending-intent";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const { result, runtime, track } = setupActionsHarness(draftId);
+
+      const observedHandoffStatuses: string[] = [];
+      const stopHandoffWatch = useInitialChatHandoffStore.subscribe((state) => {
+        for (const handoff of Object.values(state.handoffs)) {
+          observedHandoffStatuses.push(handoff.status);
+        }
+      });
+      onTestFinished(stopHandoffWatch);
+
+      let createAttempt = 0;
+      landingMocks.request.mockImplementation((method, payload) => {
+        if (method !== "epic.create") return Promise.resolve({});
+        createAttempt += 1;
+        if (createAttempt === 1) {
+          return Promise.resolve(createIntentAnswer(payload, 1, buildStep));
+        }
+        return Promise.resolve(
+          createIntentAnswer(payload, 2, (epicId) => ({
+            kind: "chat-committed",
+            chatKind: "bot",
+            task: taskFixture(epicId),
+            permissionState: "verified",
+            retry: null,
+          })),
+        );
+      });
+
+      const unregisterRetry = runtime.pendingTask.registerRetry(() => {
+        pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+        submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+      });
+      onTestFinished(unregisterRetry);
+
+      pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+      submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+
+      await waitFor(() => {
+        expect(result.current.failure).toEqual({
+          message: expectedMessage,
+          retryLabel: "Retry",
+        });
+      });
+      await waitFor(() => {
+        expect(result.current.actions.isPending).toBe(false);
+      });
+
+      const firstIds = sentIdsAt(0);
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(runtime.store.getState().isSubmitting).toBe(false);
+      expect(runtime.pendingTask.view.getState()?.failed).toBe(true);
+      expect(handoffOf(firstIds.epicId)).toMatchObject({
+        status: "pending",
+        failureReason: null,
+      });
+      expect(observedHandoffStatuses).not.toContain("failed");
+
+      const firstEvents = track.mock.calls.map(([event]) => event);
+      expect(firstEvents).toContain(AnalyticsEvent.TaskCreationStarted);
+      expect(firstEvents).not.toContain(AnalyticsEvent.TaskCreationFailed);
+      expect(firstEvents).not.toContain(AnalyticsEvent.TaskCreated);
+
+      expect(landingMocks.navigate).not.toHaveBeenCalled();
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toContain(draftId);
+      expect(toast.error).toHaveBeenCalledWith(expectedMessage);
+
+      act(() => {
+        runtime.pendingTask.retry();
+      });
+
+      await waitFor(() => {
+        expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+      });
+      await waitFor(() => {
+        expect(result.current.actions.isPending).toBe(false);
+      });
+
+      expect(epicCreateCalls()).toHaveLength(2);
+      expect(sentIdsAt(1)).toEqual(firstIds);
+      const openTabOrder = useEpicCanvasStore.getState().openTabOrder;
+      expect(openTabOrder).toHaveLength(1);
+      const landedTabId = openTabOrder[0];
+      expect(useEpicCanvasStore.getState().tabsById[landedTabId]?.epicId).toBe(
+        firstIds.epicId,
+      );
+      expect(useTabsStore.getState().stripOrder).toEqual([
+        { kind: "epic", id: landedTabId },
+      ]);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).not.toContain(draftId);
+      expect(handoffOf(firstIds.epicId)?.status).toBe("sending");
+      expect(runtime.pendingTask.view.getState()).toBeNull();
+      expect(result.current.failure).toBeNull();
+
+      const allEvents = track.mock.calls.map(([event]) => event);
+      expect(allEvents).not.toContain(AnalyticsEvent.TaskCreationFailed);
+      expect(track).toHaveBeenCalledWith(AnalyticsEvent.TaskCreated, {
+        mode: "chat",
+      });
+    },
+  );
+
+  it("abandoned (epoch-replaced) without reservation never reports created, tracks abandoned:epoch-replaced, marks handoff failed, and mints fresh IDs on resend", async () => {
+    const draftId = "draft-abandoned-direct";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result, runtime, track } = setupActionsHarness(draftId);
+
+    let createAttempt = 0;
+    landingMocks.request.mockImplementation((method, payload) => {
+      if (method !== "epic.create") return Promise.resolve({});
+      createAttempt += 1;
+      if (createAttempt === 1) {
+        return Promise.resolve(
+          createIntentAnswer(payload, 1, () => ({
+            kind: "abandoned",
+            reason: "epoch-replaced",
+            message:
+              "The Records store epoch was replaced before the task committed.",
+            draftRecovery: null,
+          })),
+        );
+      }
+      return Promise.resolve(
+        createIntentAnswer(payload, 2, (epicId) => ({
+          kind: "chat-committed",
+          chatKind: "bot",
+          task: taskFixture(epicId),
+          permissionState: "verified",
+          retry: null,
+        })),
+      );
+    });
+
+    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+
+    await waitFor(() => {
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(result.current.actions.isPending).toBe(false);
+      expect(runtime.store.getState().isSubmitting).toBe(false);
+    });
+
+    const firstIds = sentIdsAt(0);
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+    expect(useTabsStore.getState().stripOrder).toEqual([
+      { kind: "draft", id: draftId },
+    ]);
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toContain(draftId);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "The Records store epoch was replaced before the task committed.",
+    );
+
+    const events = track.mock.calls.map(([event]) => event);
+    expect(events).not.toContain(AnalyticsEvent.TaskCreated);
+    expect(track).toHaveBeenCalledWith(AnalyticsEvent.TaskCreationFailed, {
+      source: "direct_ui",
+      mode: "chat",
+      blocker: "abandoned:epoch-replaced",
+    });
+
+    const handoff = handoffOf(firstIds.epicId);
+    expect(handoff?.status).toBe("failed");
+    expect(handoff?.failureReason).toBe("Couldn't create the task.");
+    expect(
+      selectHasActiveInitialChatHandoffForEpic(
+        useInitialChatHandoffStore.getState(),
+        firstIds.epicId,
+        "user-landing",
+      ),
+    ).toBe(false);
+
+    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+
+    await waitFor(() => {
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+    });
+
+    const secondIds = sentIdsAt(1);
+    expect(secondIds.epicId).not.toBe(firstIds.epicId);
+    expect(secondIds.chatId).not.toBe(firstIds.chatId);
+    expect(secondIds.messageId).not.toBe(firstIds.messageId);
+    expect(secondIds.clientActionId).not.toBe(firstIds.clientActionId);
+  });
+
+  it("abandoned (epoch-replaced) after beginTask marks the handoff failed and frees issued IDs without polling existence on a follow-up send", async () => {
+    const draftId = "draft-abandoned-reserved";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result, runtime, track } = setupActionsHarness(draftId);
+
+    const observedFailedStates: Array<{
+      readonly epicId: string;
+      readonly status: string;
+      readonly failureReason: string | null;
+    }> = [];
+    const stopHandoffWatch = useInitialChatHandoffStore.subscribe((state) => {
+      for (const handoff of Object.values(state.handoffs)) {
+        if (handoff.status === "failed") {
+          observedFailedStates.push({
+            epicId: handoff.epicId,
+            status: handoff.status,
+            failureReason: handoff.failureReason,
+          });
+        }
+      }
+    });
+    onTestFinished(stopHandoffWatch);
+
+    let createAttempt = 0;
+    landingMocks.request.mockImplementation((method, payload) => {
+      if (method !== "epic.create") return Promise.resolve({});
+      createAttempt += 1;
+      if (createAttempt === 1) {
+        return Promise.resolve(
+          createIntentAnswer(payload, 1, () => ({
+            kind: "abandoned",
+            reason: "epoch-replaced",
+            message:
+              "The Records store epoch was replaced before the task committed.",
+            draftRecovery: null,
+          })),
+        );
+      }
+      return Promise.resolve(
+        createIntentAnswer(payload, 2, (epicId) => ({
+          kind: "chat-committed",
+          chatKind: "bot",
+          task: taskFixture(epicId),
+          permissionState: "verified",
+          retry: null,
+        })),
+      );
+    });
+
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+
+    await waitFor(() => {
+      expect(result.current.failure).toEqual({
+        message:
+          "The Records store epoch was replaced before the task committed.",
+        retryLabel: "Retry",
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.actions.isPending).toBe(false);
+      expect(runtime.store.getState().isSubmitting).toBe(false);
+    });
+
+    const firstIds = sentIdsAt(0);
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toContain(draftId);
+    expect(track.mock.calls.map(([event]) => event)).not.toContain(
+      AnalyticsEvent.TaskCreated,
+    );
+    expect(track).toHaveBeenCalledWith(AnalyticsEvent.TaskCreationFailed, {
+      source: "direct_ui",
+      mode: "chat",
+      blocker: "abandoned:epoch-replaced",
+    });
+    expect(observedFailedStates).toContainEqual({
+      epicId: firstIds.epicId,
+      status: "failed",
+      failureReason: "Couldn't create the task.",
+    });
+    expect(handoffOf(firstIds.epicId)).toBeNull();
+    expect(
+      selectHasActiveInitialChatHandoffForEpic(
+        useInitialChatHandoffStore.getState(),
+        firstIds.epicId,
+        "user-landing",
+      ),
+    ).toBe(false);
+
+    const nextPrompt = "Send again after epoch replacement";
+    act(() => {
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, jsonContentForPrompt(nextPrompt), null);
+      runtime.setSnapshot(jsonContentForPrompt(nextPrompt), null);
+    });
+    pressTask(result.current.actions, draftId, nextPrompt);
+    submitDraft(result.current.actions, draftId, nextPrompt);
+
+    await waitFor(() => {
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+    });
+
+    const secondIds = sentIdsAt(1);
+    expect(secondIds.epicId).not.toBe(firstIds.epicId);
+    expect(secondIds.chatId).not.toBe(firstIds.chatId);
+    expect(secondIds.messageId).not.toBe(firstIds.messageId);
+    expect(secondIds.clientActionId).not.toBe(firstIds.clientActionId);
+    expect(
+      landingMocks.request.mock.calls.filter(
+        ([method]) => method === "epic.getTaskContexts",
+      ),
+    ).toEqual([]);
+  });
+
+  it("lands the task tab, marks handoff sending, and tracks TaskCreated when awaiting-sign-in arrives after chat commit (chatKind: bot)", async () => {
+    const draftId = "draft-awaiting-sign-in-post-chat";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result, runtime, track } = setupActionsHarness(draftId);
+
+    landingMocks.request.mockImplementation((method, payload) => {
+      if (method !== "epic.create") return Promise.resolve({});
+      return Promise.resolve(
+        createIntentAnswer(payload, 1, () => ({
+          kind: "awaiting-sign-in",
+          chatKind: "bot",
+        })),
+      );
+    });
+
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+
+    await waitFor(() => {
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(result.current.actions.isPending).toBe(false);
+    });
+
+    const ids = sentIdsAt(0);
+    const openTabOrder = useEpicCanvasStore.getState().openTabOrder;
+    expect(openTabOrder).toHaveLength(1);
+    const landedTabId = openTabOrder[0];
+    expect(useEpicCanvasStore.getState().tabsById[landedTabId]?.epicId).toBe(
+      ids.epicId,
+    );
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).not.toContain(draftId);
+    expect(handoffOf(ids.epicId)?.status).toBe("sending");
+    expect(runtime.pendingTask.view.getState()).toBeNull();
+    expect(result.current.failure).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+
+    const allEvents = track.mock.calls.map(([event]) => event);
+    expect(allEvents).not.toContain(AnalyticsEvent.TaskCreationFailed);
+    expect(track).toHaveBeenCalledWith(AnalyticsEvent.TaskCreated, {
+      mode: "chat",
+    });
+  });
+
+  it("abandoned (create-failed) tracks abandoned:create-failed, marks handoff failed, and mints fresh IDs on resend", async () => {
+    const draftId = "draft-abandoned-create-failed";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result, runtime, track } = setupActionsHarness(draftId);
+
+    let createAttempt = 0;
+    landingMocks.request.mockImplementation((method, payload) => {
+      if (method !== "epic.create") return Promise.resolve({});
+      createAttempt += 1;
+      if (createAttempt === 1) {
+        return Promise.resolve(
+          createIntentAnswer(payload, 1, () => ({
+            kind: "abandoned",
+            reason: "create-failed",
+            message: "Couldn't save the conversation locally.",
+            draftRecovery: null,
+          })),
+        );
+      }
+      return Promise.resolve(
+        createIntentAnswer(payload, 2, (epicId) => ({
+          kind: "chat-committed",
+          chatKind: "bot",
+          task: taskFixture(epicId),
+          permissionState: "verified",
+          retry: null,
+        })),
+      );
+    });
+
+    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+
+    await waitFor(() => {
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(result.current.actions.isPending).toBe(false);
+      expect(runtime.store.getState().isSubmitting).toBe(false);
+    });
+
+    const firstIds = sentIdsAt(0);
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't save the conversation locally.",
+    );
+    expect(track).toHaveBeenCalledWith(AnalyticsEvent.TaskCreationFailed, {
+      source: "direct_ui",
+      mode: "chat",
+      blocker: "abandoned:create-failed",
+    });
+    expect(handoffOf(firstIds.epicId)?.status).toBe("failed");
+
+    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
+
+    await waitFor(() => {
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+    });
+
+    const secondIds = sentIdsAt(1);
+    expect(secondIds.epicId).not.toBe(firstIds.epicId);
+    expect(secondIds.chatId).not.toBe(firstIds.chatId);
+    expect(secondIds.messageId).not.toBe(firstIds.messageId);
+  });
+});

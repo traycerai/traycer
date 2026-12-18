@@ -13,7 +13,6 @@ import {
   MoreHorizontal,
   Reply,
 } from "lucide-react";
-import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
 import {
@@ -24,6 +23,7 @@ import {
 import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
+import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import {
   CourierActionLineContext,
   useCourierActionLine,
@@ -40,10 +40,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   createBotThread,
-  viewersThreadAt,
   type BotThreadAnchor,
 } from "@/lib/bots-in-tasks/start-thread";
 import { cn } from "@/lib/utils";
@@ -580,6 +578,60 @@ export interface CourierBubbleMoreEntry {
   readonly onCopy: () => void;
 }
 
+function CourierReplyActionButton(props: {
+  readonly scope: CourierChatScope;
+  readonly author: string;
+  readonly text: string;
+  readonly quoted: CourierQuotedMessage;
+}): ReactNode {
+  const { scope, author, text, quoted } = props;
+  return (
+    <BubbleActionButton
+      label="Reply"
+      onClick={() => {
+        setCourierReply(
+          { hostId: scope.hostId, chatId: scope.chatId },
+          { author, text, quoted },
+        );
+        focusIntroComposer(scope.chatId);
+      }}
+    >
+      <Reply className="size-3.5" aria-hidden />
+      {/* Named in the folded capsule, where Reply is two keys wide. */}
+      <span
+        aria-hidden
+        className="hidden text-[0.75rem] font-normal in-data-[placement=fold]:inline"
+      >
+        Reply
+      </span>
+    </BubbleActionButton>
+  );
+}
+
+/**
+ * The actions on a question card in a bot's conversation: reply with a quote
+ * targeting the question's block, and copy the question text.
+ */
+export function CourierQuestionBubbleActions(props: {
+  readonly scope: CourierChatScope;
+  readonly blockId: string;
+  readonly text: string;
+}): ReactNode {
+  const copyText = useCopyTextEntry(props.text);
+  return (
+    <>
+      <CourierReplyActionButton
+        scope={props.scope}
+        author={props.scope.botName}
+        text={props.text}
+        quoted={{ kind: "block", blockId: props.blockId }}
+      />
+      <CourierActionDivider />
+      <CourierBubbleMore entries={[copyText]} />
+    </>
+  );
+}
+
 /**
  * The actions on a bubble, the bot's or the person's, in this order: reply
  * with a quote that names `author` and carries `quoted`, so the reply's quote
@@ -606,47 +658,24 @@ export function CourierBubbleActions(props: {
   const { scope, anchor } = props;
   // A touch screen's dock keeps Edit last, after Copy text.
   const touch = useCourierActionLine().size === "icon-sm-touch";
-  const hasThread = useEpicStore(
-    (s) =>
-      viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
-  );
   return (
     <>
-      <BubbleActionButton
-        label="Reply"
-        onClick={() => {
-          setCourierReply(
-            { hostId: scope.hostId, chatId: scope.chatId },
-            { author: props.author, text: anchor.text, quoted: props.quoted },
-          );
-          focusIntroComposer(scope.chatId);
-        }}
-      >
-        <Reply className="size-3.5" aria-hidden />
-        {/* Named in the folded capsule, where Reply is two keys wide. */}
-        <span
-          aria-hidden
-          className="hidden text-[0.75rem] font-normal in-data-[placement=fold]:inline"
-        >
-          Reply
-        </span>
-      </BubbleActionButton>
+      <CourierReplyActionButton
+        scope={scope}
+        author={props.author}
+        text={anchor.text}
+        quoted={props.quoted}
+      />
       {props.react}
       {touch ? null : props.edit}
       {scope.canCreateThread ? (
         <BubbleActionButton
-          label={hasThread ? "Open thread" : "Create thread"}
+          label="Create thread"
           onClick={() => {
             createBotThread(scope.taskId, scope.botChatId, anchor, null);
           }}
         >
-          {/* Touch shows no tooltip, so the icon alone tells opening the
-              thread (its own mark) from starting one. */}
-          {hasThread ? (
-            <ThreadGlyph className="size-3.5" aria-hidden />
-          ) : (
-            <MessageSquarePlus className="size-3.5" aria-hidden />
-          )}
+          <MessageSquarePlus className="size-3.5" aria-hidden />
         </BubbleActionButton>
       ) : null}
       <CourierActionDivider />

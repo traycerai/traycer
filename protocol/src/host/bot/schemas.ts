@@ -32,3 +32,99 @@ export const chatKindSchema = lazySchema(() =>
   z.enum(["bot", "agent", "thread"]),
 );
 export type ChatKind = z.infer<typeof chatKindSchema>;
+
+/**
+ * Every committed-kind chat's durable history fact, recorded by its own host:
+ *
+ * - `new`: a chat created fresh, or an empty fork or clone: it never folds.
+ *   Pre-T6 persisted `{ version: 1, state: "never" }` entries decode to `new`.
+ * - `unfolded`: a converted or imported chat, or a nonempty fork of an unfolded
+ *   source (or of a folded source cut before the fold), with nothing sent by a
+ *   person since; the whole conversation is the old one.
+ * - `folded`: the person's first new message was accepted on an unfolded bot.
+ *   `messageId` names its row, and `at` is the host's row clock at that accept:
+ *   every row created before it belongs to the old conversation, a turn still
+ *   running then included. While no row named `messageId` exists (still queued,
+ *   or rewound away), `at` alone is the cut.
+ * - `unavailable`: the host inspected local and restored records once and found
+ *   no durable evidence to distinguish a fresh create from a converted chat
+ *   (`reason: "no-evidence"`). Persisted and published once so reopening never
+ *   retries backfill.
+ *
+ * It returns to `unfolded` only when the folding message is withdrawn before it
+ * ran. The host stores the same value, so `version` moves with any change of
+ * meaning; a value a reader cannot parse reads as absent.
+ */
+const domainChatOldHistorySchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.object({ version: z.literal(1), state: z.literal("new") }),
+    z.object({ version: z.literal(1), state: z.literal("unfolded") }),
+    z.object({
+      version: z.literal(1),
+      state: z.literal("folded"),
+      messageId: z.string().min(1),
+      at: z.number().int().nonnegative(),
+    }),
+    z.object({
+      version: z.literal(1),
+      state: z.literal("unavailable"),
+      reason: z.literal("no-evidence"),
+    }),
+  ]),
+);
+
+const persistedChatOldHistorySchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    ...domainChatOldHistorySchema.options,
+    z.object({ version: z.literal(1), state: z.literal("never") }),
+  ]),
+);
+
+function decodeChatOldHistory(
+  persisted: z.infer<typeof persistedChatOldHistorySchema>,
+): z.infer<typeof domainChatOldHistorySchema> {
+  return persisted.state === "never" ? { version: 1, state: "new" } : persisted;
+}
+
+function encodeChatOldHistory(
+  domain: z.infer<typeof domainChatOldHistorySchema>,
+): z.infer<typeof domainChatOldHistorySchema> {
+  return domain;
+}
+
+export const chatOldHistorySchema = lazySchema(() =>
+  z.codec(persistedChatOldHistorySchema, domainChatOldHistorySchema, {
+    decode: decodeChatOldHistory,
+    encode: encodeChatOldHistory,
+  }),
+);
+export type ChatOldHistory = z.infer<typeof chatOldHistorySchema>;
+
+/**
+ * A chat's live history fact on `chat.subscribe@1.64`: the durable settled arms
+ * ({@link chatOldHistorySchema}) plus `pending` while backfill has not yet
+ * produced a durable verdict (including after a transient restore or store
+ * read failure). `pending` is never persisted.
+ */
+export const chatHistoryFactSchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    ...domainChatOldHistorySchema.options,
+    z.object({ version: z.literal(1), state: z.literal("pending") }),
+  ]),
+);
+export type ChatHistoryFact = z.infer<typeof chatHistoryFactSchema>;
+
+/**
+ * Revisioned live history fact on `chat.subscribe@1.64` snapshots and
+ * `chatHistoryChanged` frames. `revision` is monotonic per authority instance
+ * so a subscriber can ignore an older frame within the same connection epoch.
+ */
+export const chatRevisionedHistoryFactSchema = lazySchema(() =>
+  z.object({
+    value: chatHistoryFactSchema,
+    revision: z.number().int().nonnegative(),
+  }),
+);
+export type ChatRevisionedHistoryFact = z.infer<
+  typeof chatRevisionedHistoryFactSchema
+>;

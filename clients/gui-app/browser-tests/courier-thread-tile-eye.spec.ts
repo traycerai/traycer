@@ -14,7 +14,7 @@ const EDITOR = '[contenteditable="true"]';
 
 async function openTile(page: Page, thread: boolean): Promise<void> {
   await page.goto(
-    `${fixture("courier-old-chat-eye")}?history=none&theme=dark${thread ? "&thread=1" : ""}`,
+    `${fixture("courier-old-chat-eye")}?history=new&theme=dark${thread ? "&thread=1" : ""}`,
   );
   await expect(page.getByTestId("chat-tile")).toBeVisible();
   await expect(page.locator(EYE)).toBeVisible();

@@ -21,25 +21,42 @@ import {
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import {
-  mockLocalHostEntry,
-  mockRemoteHostEntry,
-} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { RELEASE_BOT } from "./skill-list-world";
 import {
   SkillStoreShell,
   ENVIRONMENT_ID,
+  answered,
   byBot,
   deletedSkill,
   findListRow,
   historyVersion,
   listedSkill,
+  lockOf,
   minutesAgo,
+  noticeIsShown,
   SIGNED_IN_USER,
   waitingChange,
   whenQueryState,
+  type ListedSkill,
+  type Place,
 } from "./skill-store-test-support";
+
+/** What the built-in group says, in place of built-ins, while no computer can be read from. */
+const BUILT_INS_SHOW_WHEN_ONLINE =
+  "Built-in skills show when a computer in Acme is online.";
+
+const CHANGED = "This changed while you were looking.";
+
+/** The page reads built-ins from a computer it picks itself, and names none. */
+function expectNoHostChoice(): void {
+  expect(screen.queryByText(/as reported by/)).toBeNull();
+  expect(
+    screen.queryByRole("combobox", { name: "Use another host" }),
+  ).toBeNull();
+}
 
 describe("built-ins on the Skills tab", () => {
   it("lists the shipped skills and joins a changed copy whose built-in is no longer shipped, while hiding one removed by its owner", async () => {
@@ -271,6 +288,210 @@ describe("built-ins on the Skills tab", () => {
     expect(within(review).queryByText("Follows Traycer")).toBeNull();
   });
 
+  describe("accepting its waiting change with no computer to read Traycer's text from", () => {
+    /**
+     * The built-in's change is first on Needs approval and an ordinary skill's
+     * follows it. The built-in's name is pressed while Deleted is being read
+     * again and the page still holds the answer before it, which opens its
+     * review provisionally; Accept is pressed with the write held.
+     */
+    async function acceptWhileDeletedIsRead(): Promise<{
+      readonly shell: SkillStoreShell;
+      readonly harness: TeamPageHarness;
+      readonly releaseDeleted: () => void;
+      readonly releaseWrite: () => void;
+    }> {
+      const builtIn = listedSkill({
+        skillId: "copy-new",
+        builtIn: { name: "traycer-new", settled: "marker-v1" },
+        shared: "marker-v1",
+        frozen: true,
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "change-v1",
+            name: "traycer-new",
+            by: byBot("Scribe"),
+            at: minutesAgo(60),
+          }),
+        ],
+      });
+      const ordinary = ordinarySkill([
+        waitingChange({
+          version: "ordinary-w",
+          name: "ordinary-skill",
+          by: byBot("Scribe"),
+          at: minutesAgo(30),
+        }),
+      ]);
+      const shell = shellWith(builtIn, ordinary);
+      shell.addVersion(
+        "marker-v1",
+        { "SKILL.md": "Recorded marker.\n" },
+        { name: "traycer-new" },
+      );
+      shell.addVersion(
+        "ordinary-v1",
+        { "SKILL.md": "Ordinary.\n" },
+        { name: "ordinary-skill" },
+      );
+      shell.onWrite = () => {
+        shell.skills = [
+          { ...builtIn, waiting: [], shared: "change-v1" },
+          ordinary,
+        ];
+        return answered({
+          outcome: "live",
+          skillId: "copy-new",
+          version: "change-v1",
+        });
+      };
+      const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+        hosts: [],
+      });
+      const user = userEvent.setup();
+      await screen.findByRole("region", { name: "Needs approval" });
+      const deletedKey = skillStoreQueryKeys.deleted(
+        SIGNED_IN_USER,
+        ENVIRONMENT_ID,
+      );
+      const releaseDeleted = shell.hold("deleted");
+      const rereading = whenQueryState(harness, deletedKey, () => {
+        const state = harness.queryClient.getQueryState(deletedKey);
+        return state?.fetchStatus === "fetching" && Array.isArray(state.data);
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await rereading;
+      const strip = screen.getByRole("region", { name: "Needs approval" });
+      await user.click(
+        within(strip).getByRole("button", { name: "traycer-new" }),
+      );
+      const review = await screen.findByRole("dialog", { name: "traycer-new" });
+      const accept = await waitFor(() => {
+        const found = within(review).getByRole("button", { name: "Accept" });
+        if (found.hasAttribute("disabled")) throw new Error("Accept is off");
+        return found;
+      });
+      const releaseWrite = shell.hold("write");
+
+      await user.click(accept);
+
+      await waitFor(() => {
+        expect(shell.writes()).toHaveLength(1);
+      });
+      return { shell, harness, releaseDeleted, releaseWrite };
+    }
+
+    it("moves on to the next change once Deleted is read, though the page changed what it called the review meanwhile", async () => {
+      const { harness, releaseDeleted, releaseWrite } =
+        await acceptWhileDeletedIsRead();
+      const deletedKey = skillStoreQueryKeys.deleted(
+        SIGNED_IN_USER,
+        ENVIRONMENT_ID,
+      );
+
+      releaseDeleted();
+      await whenQueryState(
+        harness,
+        deletedKey,
+        () =>
+          harness.queryClient.getQueryState(deletedKey)?.fetchStatus === "idle",
+      );
+      expect(screen.getByRole("dialog", { name: "traycer-new" })).toBeTruthy();
+      releaseWrite();
+
+      expect(
+        await screen.findByRole("dialog", { name: "ordinary-skill" }),
+      ).toBeTruthy();
+    });
+
+    /** The write has taken the change out of the list; Deleted is still being read. */
+    async function afterTheWriteTookItsChange(): Promise<HTMLElement> {
+      await waitFor(() => {
+        const strip = screen.getByRole("region", {
+          name: "Needs approval",
+          hidden: true,
+        });
+        expect(
+          within(strip).queryByRole("button", {
+            name: "traycer-new",
+            hidden: true,
+          }),
+        ).toBeNull();
+      });
+      return screen.getByRole("dialog", { name: "traycer-new" });
+    }
+
+    it("holds the review through the write's re-read, then moves on to the next change once Deleted answers", async () => {
+      const { shell, harness, releaseDeleted, releaseWrite } =
+        await acceptWhileDeletedIsRead();
+
+      releaseWrite();
+
+      const held = await afterTheWriteTookItsChange();
+      for (const choice of ["Accept", "Decline"]) {
+        expect(
+          within(held)
+            .getByRole("button", { name: choice })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+      }
+      releaseDeleted();
+      expect(
+        await screen.findByRole("dialog", { name: "ordinary-skill" }),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(
+        screen.getByRole("dialog", { name: "ordinary-skill" }),
+      ).toBeTruthy();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+      expect(shell.writes()).toHaveLength(1);
+    });
+
+    it("closes the review cleanly when Deleted is refused as the decision lands, and says nothing when it recovers", async () => {
+      const { shell, harness, releaseDeleted, releaseWrite } =
+        await acceptWhileDeletedIsRead();
+      releaseWrite();
+      await afterTheWriteTookItsChange();
+      shell.failing.set("deleted", {
+        kind: "answered",
+        status: 403,
+        text: JSON.stringify({ code: "environment_action_forbidden" }),
+      });
+
+      releaseDeleted();
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(
+        await screen.findByText("Couldn't read Acme's skills."),
+      ).toBeTruthy();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+
+      shell.failing.delete("deleted");
+      await act(async () => {
+        await harness.queryClient.invalidateQueries({
+          queryKey: skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+      expect(shell.writes()).toHaveLength(1);
+    });
+  });
+
   it("keeps a customized built-in's detail open after its viewing host disappears", async () => {
     const hosts = [VIEWING_HOST];
     const shell = shellWith(changedSkill(undefined));
@@ -300,9 +521,7 @@ describe("built-ins on the Skills tab", () => {
       });
     });
 
-    expect(
-      await screen.findByText("Skills need a host running Acme."),
-    ).toBeTruthy();
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
     const stillOpen = await screen.findByRole("dialog", {
       name: "traycer-changed",
     });
@@ -474,42 +693,44 @@ describe("built-ins on the Skills tab", () => {
     ).toBe("true");
   });
 
-  it("shows the host-needed state when built-in skills are not served", async () => {
+  it("says when built-in skills show when no computer serves them", async () => {
     mountBuiltInPageWithOptions(shellWith(), true, "admin", {
       listNotServed: true,
     });
 
-    expect(
-      await screen.findByText("Skills need a host running Acme."),
-    ).toBeTruthy();
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
   });
 
-  it("automatically recovers on another host after an unsupported built-in method", async () => {
-    const shell = shellWith();
-    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+  it("names no computer and offers no host choice while built-ins are listed from a computer, with another one reachable", async () => {
+    mountBuiltInPageWithOptions(shellWith(), true, "admin", {
       hosts: [OLD_HOST, NEW_HOST],
-      unsupportedRequester: "viewing",
     });
-    const user = userEvent.setup();
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
 
-    await user.click(
-      screen.getByRole("combobox", { name: "Use another host" }),
-    );
-    await user.click(
-      await screen.findByRole("option", { name: /^New computer\b/ }),
-    );
     expect(
       await screen.findByRole("button", { name: /^traycer-new/ }),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    await waitFor(() => {
-      const requestHostIds = harness.messenger.calls
-        .filter((call) => call.method === "environment.builtInSkills.list")
-        .map((call) => call.authority.endpoint.hostId);
-      expect(requestHostIds).toContain(mockRemoteHostEntry.hostId);
-      expect(requestHostIds).toContain(mockLocalHostEntry.hostId);
+    expectNoHostChoice();
+  });
+
+  it("says when built-ins show without offering to pick a computer, though another host is reachable", async () => {
+    mountBuiltInPageWithOptions(shellWith(), true, "admin", {
+      hosts: [OLD_HOST, NEW_HOST],
+      listNotServed: true,
     });
+
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pick one." })).toBeNull();
+    expectNoHostChoice();
+  });
+
+  it("shows Retry and no host choice when the chosen computer does not support built-in skills, though another host is reachable", async () => {
+    mountBuiltInPageWithOptions(shellWith(), true, "admin", {
+      hosts: [OLD_HOST, NEW_HOST],
+      unsupportedRequester: "viewing",
+    });
+
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expectNoHostChoice();
   });
 
   it("shows Retry beside cached Built-in rows after a catalog refresh fails, then replaces the catalog on retry", async () => {
@@ -1129,5 +1350,195 @@ describe("an opened built-in", () => {
     expect(
       within(review).getByRole("button", { name: "Take Traycer's" }),
     ).toBeTruthy();
+  });
+});
+
+describe("an opened built-in beside a team's changed copy", () => {
+  /** The team's changed copy of traycer-changed, in use on `places`. */
+  function changedCopyOn(places: readonly Place[]): ListedSkill {
+    return changedSkill({
+      inUse: {
+        version: "copy-v2",
+        name: "traycer-changed",
+        description: "Changed copy description.",
+        places,
+        changedAt: minutesAgo(20),
+      },
+    });
+  }
+
+  /** Both rows named traycer-changed: the copy's, under its bot, and Traycer's own. */
+  async function copyAndOwnRows(): Promise<{
+    readonly copyRow: HTMLElement;
+    readonly ownRow: HTMLElement;
+  }> {
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("button", { name: /^traycer-changed/ }),
+      ).toHaveLength(2),
+    );
+    const rows = screen.getAllByRole("button", { name: /^traycer-changed/ });
+    const copyRow = rows.find((row) =>
+      row.textContent.includes("Only Release bot"),
+    );
+    const ownRow = rows.find((row) => row !== copyRow);
+    if (copyRow === undefined || ownRow === undefined)
+      throw new Error("expected the copy's row and Traycer's own");
+    return { copyRow, ownRow };
+  }
+
+  it("opens Traycer's own from its row with the shipped text, and offers no Freeze, Remove or Applies to there", async () => {
+    mountBuiltInPage(shellWith(changedCopyOn([RELEASE_BOT])), true, "admin");
+    const user = userEvent.setup();
+    await user.click((await copyAndOwnRows()).ownRow);
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+
+    expect(within(dialog).getByText("Built-in")).toBeTruthy();
+    expect(within(dialog).queryByText("Customized")).toBeNull();
+    await user.click(
+      await within(dialog).findByRole("button", { name: "guide.txt" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Detailed built-in guide for traycer-changed.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("Changed copy.")).toBeNull();
+    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(true);
+    // Read before the menu opens: its modal layer hides the dialog from role
+    // queries, and a missing button would then read as a disabled one.
+    expect(
+      within(dialog)
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+    expect(
+      (await screen.findByRole("menuitem", { name: "Remove" })).getAttribute(
+        "aria-disabled",
+      ),
+    ).toBe("true");
+  });
+
+  it("opens the copy as a skill from its row under its bot, with the team's text and its controls", async () => {
+    mountBuiltInPage(shellWith(changedCopyOn([RELEASE_BOT])), true, "admin");
+    const user = userEvent.setup();
+    await user.click((await copyAndOwnRows()).copyRow);
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+
+    expect(await within(dialog).findByText("Changed copy.")).toBeTruthy();
+    expect(within(dialog).getByText("Customized")).toBeTruthy();
+    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(false);
+    expect(
+      within(dialog).getByRole("button", { name: /^Applies to/ }),
+    ).toBeTruthy();
+  });
+
+  it("opens Traycer's own from a derived skill's mark, not the copy that covers one bot", async () => {
+    const shell = shellWith(changedCopyOn([RELEASE_BOT]), ordinarySkill([]));
+    shell.derivations.set("ordinary-skill", {
+      kind: "built_in",
+      name: "traycer-changed",
+      release: RELEASE,
+    });
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("ordinary-skill"));
+    const derived = await screen.findByRole("dialog", {
+      name: "ordinary-skill",
+    });
+
+    await user.click(
+      await within(derived).findByRole("button", {
+        name: "Derived from traycer-changed",
+      }),
+    );
+
+    const source = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+    expect(within(source).getByText("Built-in")).toBeTruthy();
+    expect(within(source).queryByText("Customized")).toBeNull();
+    expect(lockOf(source).frozen.hasAttribute("disabled")).toBe(true);
+  });
+
+  /**
+   * traycer-new is open as the app's own and active: read, Frozen and Applies
+   * to enabled. Then the list gains a changed copy of it on `places`.
+   */
+  async function openActiveOwnThenGainCopyOn(
+    places: readonly Place[],
+  ): Promise<void> {
+    const shell = shellWith();
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const own = await openShippedSkill(user, "traycer-new");
+    await waitFor(() =>
+      expect(lockOf(own).frozen.hasAttribute("disabled")).toBe(false),
+    );
+    expect(
+      within(own)
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(within(own).queryByText("Customized")).toBeNull();
+
+    shell.skills = [
+      changedSkill({
+        skillId: "copy-new",
+        builtIn: { name: "traycer-new", settled: "settled-v1" },
+        inUse: {
+          version: "copy-v2",
+          name: "traycer-new",
+          description: "Changed copy description.",
+          places,
+          changedAt: minutesAgo(20),
+        },
+      }),
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+  }
+
+  const openTraycerNew = () =>
+    within(screen.getByRole("dialog", { name: "traycer-new" }));
+
+  it("moves an open built-in to a changed copy that covers the whole environment, with Applies to still on", async () => {
+    await openActiveOwnThenGainCopyOn([{ kind: "environment" }]);
+
+    await waitFor(() =>
+      expect(openTraycerNew().getByText("Customized")).toBeTruthy(),
+    );
+    expect(
+      openTraycerNew()
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("turns an open built-in read-only, staying on Traycer's own, when the changed copy covers only one bot", async () => {
+    await openActiveOwnThenGainCopyOn([RELEASE_BOT]);
+
+    await waitFor(() =>
+      expect(
+        lockOf(
+          screen.getByRole("dialog", { name: "traycer-new" }),
+        ).frozen.hasAttribute("disabled"),
+      ).toBe(true),
+    );
+    expect(
+      openTraycerNew()
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(openTraycerNew().queryByText("Customized")).toBeNull();
+    expect(openTraycerNew().getByText("Built-in")).toBeTruthy();
   });
 });

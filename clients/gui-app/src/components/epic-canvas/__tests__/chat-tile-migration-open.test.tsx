@@ -1,9 +1,8 @@
 import "./chat-tile-queue-edit-stubs";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, screen } from "@testing-library/react";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import {
@@ -22,47 +21,7 @@ import {
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
-import { NAMED, NAMED_UNCHECKED } from "./chat-tile-migration-reason-harness";
-
-// The account's chat list, answered with the ids this suite names. A chat the
-// list knows opens its transcript before the task lists a row for it.
-const cloudChatListTestState = vi.hoisted(() => ({
-  knownChatIds: new Set<string>(),
-}));
-
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
-  ...(await importActual<
-    typeof import("@/hooks/chats/use-cloud-chat-queries")
-  >()),
-  useCloudChatList: () => ({
-    data: {
-      chats: [...cloudChatListTestState.knownChatIds].map(
-        (chatId): CloudChatSummary => ({
-          identity: { taskId: EPIC_ID, chatId, ownerUserId: "owner-1" },
-          ownerHostId: CHAT_ARTIFACT.hostId,
-          createdAt: 1,
-          visibility: "task",
-          title: null,
-          isTitleEditedByUser: false,
-          parentChatId: null,
-          isArchived: false,
-          runSettingsSummary: null,
-          metadataUpdatedAt: 1,
-          headSha256: null,
-          publishedAt: null,
-          throughRecordSeq: null,
-          isOwnedByViewer: true,
-        }),
-      ),
-    },
-    isError: false,
-    isPending: false,
-    isFetching: false,
-    isEnabled: true,
-    fetchStatus: "idle",
-    refetch: () => Promise.resolve(undefined),
-  }),
-}));
+import { NAMED } from "./chat-tile-migration-reason-harness";
 
 // What a tile reads when the chat's reason is known before it mounts (a saved
 // or restored tab, or an explicit open): a set-aside chat reads nothing, and
@@ -81,7 +40,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -89,20 +48,49 @@ const DONE: ChatMigrationResult = {
 
 const streams = { opened: 0 };
 
+const streamVerdict = {
+  value: null as {
+    readonly code: "updating" | "unchecked-no-evidence";
+  } | null,
+};
+
 beforeEach(() => {
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   streams.opened = 0;
+  streamVerdict.value = null;
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     streams.opened += 1;
     setTimeout(() => {
       callbacks.onConnectionStatus("open", null, null, null);
       emitChatSnapshot(callbacks, "owner", []);
+      if (streamVerdict.value !== null) {
+        callbacks.onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          chatRole:
+            streamVerdict.value.code === "updating"
+              ? { kind: "historical", historical: { state: "updating" } }
+              : {
+                  kind: "historical",
+                  historical: { state: "unchecked", reason: "no-evidence" },
+                },
+          accessVerdict: { kind: "refused", code: streamVerdict.value.code },
+          publication: {
+            kind: "owed",
+            reason: "unlabelled",
+            disposition: "retryable",
+          },
+        });
+      }
     }, 0);
     const client: ChatStreamClientHandle = {
       sendAction: () => undefined,
       sameTurnSteeringProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -113,7 +101,6 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  cloudChatListTestState.knownChatIds.clear();
   cleanUpQueueEditTileTest();
 });
 
@@ -124,7 +111,7 @@ function liveHandle() {
 }
 
 /** The tile's chat, with no kind, living on the host the status lane is bound to. */
-function kindlessRecord(): ChatRecordSummaryV17 {
+function kindlessRecord(): CompatibleChatRecordSummary {
   const laneHostId = getEpicSessionHandleHostId(liveHandle());
   if (laneHostId === null) throw new Error("expected the session's host");
   return {
@@ -146,6 +133,7 @@ function kindlessRecord(): ChatRecordSummaryV17 {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
 }
 
@@ -159,11 +147,10 @@ function migrationSlice(result: Partial<ChatMigrationResult>) {
 }
 
 /**
- * The task's session is open. The task's record list stays held: no row for
- * the chat has landed. `tileHoldsNoChatSession` also asserts the tile has not
- * opened a chat session, which a chat the account's list knows does at once.
+ * The task's session is open and the tile holds no chat session yet. The
+ * task's record list stays held: no row for the chat has landed.
  */
-async function renderToSession(tileHoldsNoChatSession: boolean): Promise<void> {
+async function renderToSession(): Promise<void> {
   holdChatRecordList();
   renderChatTile();
   // Microtasks only: the session's first snapshot waits on the tile's clock.
@@ -173,7 +160,6 @@ async function renderToSession(tileHoldsNoChatSession: boolean): Promise<void> {
       await Promise.resolve();
     });
   }
-  if (!tileHoldsNoChatSession) return;
   expect(document.querySelector('[data-has-handle="false"]')).not.toBeNull();
   expect(streams.opened).toBe(0);
 }
@@ -187,7 +173,7 @@ async function mountTileKnowing(
 ): Promise<void> {
   // A chat this window did not make: its host's answer decides.
   forgetChatCreatedHere(CHAT_ARTIFACT.id);
-  await renderToSession(true);
+  await renderToSession();
   const store = liveHandle().store;
   expect(store.getState().snapshotLoaded).toBe(false);
   // Written as the task's first snapshot lands, before the tile renders on it,
@@ -217,12 +203,13 @@ describe("a tile mounted on a chat whose reason is already known", () => {
   });
 
   it.each([
-    ["being updated", { kindlessAreUpdating: true }, UPDATING_NOTICE],
-    ["not checked", { uncheckedChatIds: NAMED_UNCHECKED }, UNCHECKED_NOTICE],
+    ["being updated", "updating", UPDATING_NOTICE],
+    ["not checked", "unchecked-no-evidence", UNCHECKED_NOTICE],
   ] as const)(
     "opens the transcript of a chat %s, with its notice in place of the message box",
-    async (_name, result, notice) => {
-      await mountTileKnowing(result);
+    async (_name, code, notice) => {
+      streamVerdict.value = { code };
+      await mountTileKnowing({});
 
       await transcriptShown();
 
@@ -231,49 +218,4 @@ describe("a tile mounted on a chat whose reason is already known", () => {
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     },
   );
-
-  it("opens a chat made while the task's chats are held, before its record lands and once it has", async () => {
-    // Made in another window: the lane's exemption opens it here.
-    forgetChatCreatedHere(CHAT_ARTIFACT.id);
-    // Known to the account's chat list, with no row in the task's record list,
-    // which stays held.
-    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
-    await renderToSession(false);
-    await advanceLegendListTime(1_000);
-    await waitFor(() => {
-      expect(liveHandle().store.getState().snapshotLoaded).toBe(true);
-    });
-    expect(liveHandle().store.getState().chats.byId[CHAT_ARTIFACT.id]).toBe(
-      undefined,
-    );
-    // The transcript opens first, on the chat session the account's list
-    // gives it, before the lane says anything about the chat.
-    await transcriptShown();
-    expect(liveHandle().store.getState().chats.byId[CHAT_ARTIFACT.id]).toBe(
-      undefined,
-    );
-    // The lane's exemption, as the host announces it once the chat is made.
-    act(() => {
-      liveHandle().store.setState({
-        chatMigration: migrationSlice({
-          kindlessAreUpdating: true,
-          exemptChatIds: NAMED,
-        }),
-      });
-    });
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
-    });
-    expect(liveHandle().store.getState().chats.byId[CHAT_ARTIFACT.id]).toBe(
-      undefined,
-    );
-    act(() => {
-      liveHandle().store.getState().applyChatRecords([kindlessRecord()], null);
-    });
-
-    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
-    expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
-    expect(streams.opened).toBe(1);
-  });
 });

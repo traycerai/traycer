@@ -948,12 +948,17 @@ server id and tool toggles; declarations and Add are absent. Provider Details
 uses the persisted kind and key. Personal rows offer it only when applied-item
 metadata proves the address.
 
-The profile picker lists environment profiles first, with the names of the
+The profile picker and the selected profile's config, actions and embedded rate
+limits share one **Profiles** card (matching the host panel), scoped only to
+the chosen profile. The provider header holds the viewing-host selector
+(`as reported by <host> · Use another host`) rather than a separate Rate limits
+box, and **Profiles & Limits** omits the next-run executable line (which lives
+on **CLI & Args**). The picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
 when it has no enabled profile covering it. The action starts browser or
 terminal sign-in for that computer. On Personal, **Add a profile** and
-**Sign in again** let the person choose a computer for a managed profile.
+**Sign in again** run on the computer the page is reading.
 A previously read offline
 computer still shows its last report. The app keeps validated reports in
 window memory while Settings observes them and for up to 30 minutes after the
@@ -3195,7 +3200,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
   `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
   `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
-  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
+  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.31`
   paths stored under `antigravityCli` without affecting `agy_acp_server`), and
   retry targets only `antigravity-cli`; on older hosts or team computers that
   button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the

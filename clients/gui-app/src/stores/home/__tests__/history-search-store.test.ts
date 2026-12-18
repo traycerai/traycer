@@ -4,17 +4,23 @@ import {
   type HistorySearchState,
 } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { historySearchKey } from "@/lib/persist";
+import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
-// Hand-transcribed from `HISTORY_SEARCH_PERSIST_KEY` in
-// `history-search-store.ts` (`persistKey(STORE_KEYS.historySearch)`), not
-// derived from the builder - a divergence must fail HERE rather than pass a
-// circular comparison against itself (see `src/lib/persist/__tests__/keys.test.ts`).
-const HISTORY_SEARCH_PERSIST_KEY = "traycer-gui-app:history-search";
+// The anonymous scope is the store's initial browser bucket; the account
+// lifecycle retargets it after identity admission.
+const HISTORY_SEARCH_PERSIST_KEY = "traycer-gui-app:history-search:anon";
 
 describe("useHistorySearchStore persisted-state rehydration", () => {
   beforeEach(() => {
     window.localStorage.clear();
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
   });
 
   it("fills in chatHosts/chatHostMode missing from a pre-#1303 persisted payload while preserving the fields it did carry", async () => {
@@ -118,5 +124,45 @@ describe("useHistorySearchStore persisted-state rehydration", () => {
     expect(search).toMatchObject({ query: "bug", labelNames: ["bug"] });
     expect(search).not.toHaveProperty("groupIds");
     expect(search).not.toHaveProperty("includeUngrouped");
+  });
+
+  it("keeps each account's history search in its own bucket across a switch", async () => {
+    const first = "history-test-owner-a";
+    const second = "history-test-owner-b";
+    const serialized = (query: string): string =>
+      JSON.stringify({
+        state: { search: { ...DEFAULT_HISTORY_SEARCH, query } },
+        version: useHistorySearchStore.persist.getOptions().version,
+      });
+    window.localStorage.setItem(historySearchKey(first), serialized("first"));
+    window.localStorage.setItem(historySearchKey(second), serialized("second"));
+    const select = (userId: string): void => {
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: { userId, userName: userId, email: "" },
+        contextMetadata: { userId, username: userId },
+      });
+    };
+    select(first);
+    const stop = startAccountPreferenceEdge({ onLaterEdge: () => undefined });
+    try {
+      await useHistorySearchStore.persist.rehydrate();
+      expect(useHistorySearchStore.getState().search.query).toBe("first");
+
+      select(second);
+      await useHistorySearchStore.persist.rehydrate();
+      expect(useHistorySearchStore.getState().search.query).toBe("second");
+      expect(window.localStorage.getItem(historySearchKey(first))).toContain(
+        '"query":"first"',
+      );
+    } finally {
+      stop();
+      useAuthStore.setState({
+        status: "signed-out",
+        profile: null,
+        contextMetadata: null,
+      });
+      window.localStorage.clear();
+    }
   });
 });

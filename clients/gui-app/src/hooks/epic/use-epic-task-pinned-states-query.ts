@@ -217,7 +217,7 @@ function poolTaskPinFromPage(
   version: NegotiatedMethodVersion,
   data: ListTasksResponse | undefined,
 ): TaskPinnedState | null {
-  if (!version || version.minor < 1) return null;
+  if (!version) return null;
   const row = data?.tasks.find((task) => task.epic?.light?.id === epicId);
   return typeof row?.pinned === "boolean"
     ? {

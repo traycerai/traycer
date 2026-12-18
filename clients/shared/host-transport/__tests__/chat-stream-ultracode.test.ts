@@ -116,6 +116,8 @@ function noopCallbacks(): ChatStreamCallbacks {
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
     onPersonWriteChanged: () => undefined,
+    onAccessPublicationChanged: () => undefined,
+    onChatHistoryChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: () => undefined,
     onConnectionStatus: () => undefined,

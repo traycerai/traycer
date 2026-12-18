@@ -53,6 +53,7 @@ export const TILE_KIND_SIMULATOR = "simulator";
 export const TILE_KIND_BLANK = "blank";
 
 export type TileKindId =
+  | "chat-draft"
   | typeof TILE_KIND_CHAT
   | typeof TILE_KIND_SPEC
   | typeof TILE_KIND_TICKET
@@ -77,6 +78,7 @@ export type TileKindId =
   | typeof TILE_KIND_BLANK;
 
 export const isTileKind = makeLiteralGuard<TileKindId>({
+  "chat-draft": true,
   [TILE_KIND_CHAT]: true,
   [TILE_KIND_SPEC]: true,
   [TILE_KIND_TICKET]: true,

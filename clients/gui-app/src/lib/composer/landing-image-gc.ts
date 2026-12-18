@@ -182,6 +182,8 @@ export async function reconcile(): Promise<void> {
   // Throws where a root source cannot be read, as the read after the reclaims
   // below does: nothing is deleted or released on a partial set.
   const liveRoots = landingLiveImageRootHashes();
+  // Other accounts and unclaimed browser drafts share this image partition.
+  if (stored.length > 0) addStoredImageHashes(liveRoots);
   const sessionKeys = sessionHashKeys();
   const protectedFromDelete = new Set([...sessionKeys, ...writeHeldHashKeys()]);
   const orphans = stored.filter(
@@ -210,9 +212,11 @@ export async function reconcile(): Promise<void> {
   let reclaimed = 0;
   let kept = 0;
   for (const hash of orphans) {
-    const outcome = await reclaimImageBytes(hash, () =>
-      landingLiveImageRootHashes().has(hash),
-    );
+    const outcome = await reclaimImageBytes(hash, () => {
+      const current = landingLiveImageRootHashes();
+      addStoredImageHashes(current);
+      return current.has(hash);
+    });
     if (outcome === "reclaimed") reclaimed += 1;
     if (outcome === "kept") kept += 1;
   }

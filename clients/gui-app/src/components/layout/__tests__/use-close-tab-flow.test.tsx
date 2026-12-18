@@ -16,9 +16,12 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   applyLandingHostDocument,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import {
+  browserLandingDraftKey,
+  installBrowserDraftOwner,
+} from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { bindLandingAdoptionHost } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   landingDocument,
@@ -445,6 +448,7 @@ describe("useCloseTabFlow", () => {
   it.each([OWNER_HOST_ID, "placement-host"])(
     "keeps a pending draft closed from Close Other Tabs through reload and placement on %s",
     async (placement) => {
+      installBrowserDraftOwner(crypto.randomUUID());
       const kept = useEpicCanvasStore
         .getState()
         .openEpicTab("kept-epic", "Kept");
@@ -488,13 +492,13 @@ describe("useCloseTabFlow", () => {
         useLandingDraftStore.getState().omittedDrafts.get(ref.id)?.closed,
       ).toBe("requested");
 
-      const saved = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+      const saved = window.localStorage.getItem(browserLandingDraftKey());
       if (saved === null) throw new Error("the pending close was not saved");
       useLandingDraftStore.setState(
         useLandingDraftStore.getInitialState(),
         true,
       );
-      window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+      window.localStorage.setItem(browserLandingDraftKey(), saved);
       await useLandingDraftStore.persist.rehydrate();
       expect(
         useLandingDraftStore.getState().omittedDrafts.get(ref.id)?.closed,
@@ -646,6 +650,61 @@ describe("useCloseTabFlow", () => {
     });
 
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([first, third]);
+  });
+
+  it("keeps a Settings split with an empty side when closing tabs below a task", () => {
+    const taskId = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
+    const taskRef = { kind: "epic" as const, id: taskId };
+    useTabsStore.setState({
+      version: 2,
+      items: [{ kind: "tab", id: tabItemId(taskRef), ref: taskRef }],
+      activeItemId: tabItemId(taskRef),
+      stripOrder: [taskRef],
+      systemTabs: { history: null, settings: null },
+    });
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath: "/settings/general",
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+          openedAsTab: true,
+        },
+      },
+    }));
+    const settingsRef = { kind: "settings" as const, id: "settings" };
+    useTabsStore.getState().createEmptySplit({
+      ref: settingsRef,
+      splitId: "split-settings-empty",
+      populatedSide: "left",
+      focusedSide: "left",
+      leftRatio: 0.5,
+    });
+
+    const { result } = renderHook(() => useCloseTabsAfter());
+    act(() => {
+      result.current(epicHeaderTab("epic-a", taskId, "Alpha"));
+    });
+
+    expect(useTabsStore.getState().items).toContainEqual(
+      expect.objectContaining({
+        id: "split-settings-empty",
+        kind: "split",
+        left: { kind: "tab", ref: settingsRef },
+        right: { kind: "empty" },
+      }),
+    );
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+    });
   });
 
   it("records closing the other tabs as one recovery entry", () => {

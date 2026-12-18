@@ -14,6 +14,7 @@ import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-a
 import { setMobileApp } from "@/lib/mobile-app";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { holdDrawing } from "./diff-drawing-gate";
 import {
   SkillStoreShell,
   ENVIRONMENT_ID,
@@ -29,6 +30,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  type Place,
   type WaitingChange,
 } from "./skill-store-test-support";
 
@@ -100,6 +102,8 @@ afterEach(() => {
 beforeEach(() => {
   __resetTabNavigationControllerForTesting();
   routerNavigation.navigate.mockClear();
+  // Drafts persist per account; the next sign-in would reload the last case's.
+  window.localStorage.clear();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   personalHost.hosts = [];
   setMobileApp(false);
@@ -142,6 +146,13 @@ function shellWith(...skills: ListedSkill[]): SkillStoreShell {
     { name: "traycer-review" },
   );
   for (const skill of skills) {
+    // A review that steps on to this skill reads its shared copy too.
+    if (skill.shared !== null && !shell.versions.has(skill.shared))
+      shell.addVersion(
+        skill.shared,
+        { "SKILL.md": `${skill.skillId} wording\n` },
+        { name: skill.skillId },
+      );
     for (const change of skill.waiting) {
       shell.addVersion(
         change.version,
@@ -315,6 +326,7 @@ describe("Traycer's update review", () => {
             replaced: ["traycer-v1"],
             result: { version: resultVersion },
             reason,
+            frozen: null,
           },
         ]);
       });
@@ -404,8 +416,15 @@ describe("Traycer's update review", () => {
       replaced: ["agent-v1"],
       result: { version: "app-v0" },
       reason: "Declined",
+      frozen: null,
     });
 
+    // The review moves on only once the list is read again, which is held
+    // here, so it still shows the declined change. Closing it shows the page
+    // as the decision left it.
+    await user.click(
+      within(builtInReview).getByRole("button", { name: "Close" }),
+    );
     await waitFor(() => {
       const strip = screen.getByRole("region", { name: "Needs approval" });
       expect(
@@ -493,6 +512,82 @@ describe("Traycer's update review", () => {
     });
   });
 
+  it("opens the next Traycer update against yours, whichever comparison the last one was on, and cannot take it until it is drawn", async () => {
+    const reviewUpdate = { ...traycerUpdate("traycer-v1"), at: minutesAgo(60) };
+    const planUpdate = {
+      ...traycerUpdate("plan-v1"),
+      name: "traycer-plan",
+      at: minutesAgo(30),
+    };
+    const shell = shellWith(
+      builtinSkill([reviewUpdate], {}),
+      builtinSkill([planUpdate], {
+        skillId: "traycer-plan",
+        builtIn: { name: "traycer-plan", settled: "plan-v0" },
+        shared: "plan-ours-v1",
+        inUse: {
+          version: "plan-ours-v1",
+          name: "traycer-plan",
+          description: "our plan wording",
+          places: [{ kind: "environment" }],
+          changedAt: minutesAgo(10),
+        },
+      }),
+    );
+    shell.addVersion(
+      "plan-ours-v1",
+      { "SKILL.md": "our plan wording\n" },
+      { name: "traycer-plan" },
+    );
+    shell.addVersion(
+      "plan-v0",
+      { "SKILL.md": "the settled plan wording\n" },
+      { name: "traycer-plan" },
+    );
+    mountReviewPage(shell);
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+    await user.click(
+      within(review).getByRole("button", { name: "Traycer's changes" }),
+    );
+    await waitFor(() => {
+      expect(diffLines().removed).toEqual(["the settled wording"]);
+    });
+    const draw = holdDrawing();
+
+    await user.click(
+      within(review).getByRole("button", { name: "Next change" }),
+    );
+
+    const next = await screen.findByRole("dialog", { name: "traycer-plan" });
+    expect(
+      within(next)
+        .getByRole("button", { name: "Against yours" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our plan wording"],
+        added: ["plan-v1 wording"],
+      });
+    });
+    expect(
+      within(next)
+        .getByRole("button", { name: "Take Traycer's" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    draw();
+
+    await waitFor(() => {
+      expect(
+        within(next)
+          .getByRole("button", { name: "Take Traycer's" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+  });
+
   it.each([
     { button: "Decline", resultVersion: "ours-v1", reason: "Declined" },
     { button: "Accept", resultVersion: "agent-v1", reason: "Accepted" },
@@ -562,9 +657,16 @@ describe("Traycer's update review", () => {
             replaced: ["agent-v1", "traycer-v1"],
             result: { version: resultVersion },
             reason,
+            frozen: null,
           },
         ]);
       });
+      // The decision settled both of the skill's changes, so the review passes
+      // over the Traycer update and moves on to the sibling's change.
+      const movedOn = await screen.findByRole("dialog", {
+        name: "another-skill",
+      });
+      await user.click(within(movedOn).getByRole("button", { name: "Close" }));
       await waitFor(() => {
         const strip = screen.getByRole("region", { name: "Needs approval" });
         expect(
@@ -911,5 +1013,43 @@ describe("Traycer's update review", () => {
     });
     expect(merge.hasAttribute("disabled")).toBe(true);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+});
+
+describe("the move line on a built-in's own copy", () => {
+  const bot: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+
+  /** The review of an agent's change to the built-in's own copy: it moves to the bot, and its text is `text`. */
+  async function reviewOfChangeFor(text: string): Promise<HTMLElement> {
+    const change = waitingChange({
+      version: "w1",
+      name: "traycer-review",
+      by: byBot("Scribe"),
+    });
+    const shell = shellWith(builtinSkill([change], {}));
+    shell.addVersion(
+      "w1",
+      { "SKILL.md": text },
+      { name: "traycer-review", places: [bot] },
+    );
+    mountReviewPage(shell);
+    return openReview(userEvent.setup(), "traycer-review");
+  }
+
+  it("says no move for a change that changes the text with the places, since every other agent keeps Traycer's own", async () => {
+    const review = await reviewOfChangeFor("changed wording\n");
+
+    await waitFor(() => expect(diffLines().added).toEqual(["changed wording"]));
+    expect(within(review).queryByText(/Moves it from/)).toBeNull();
+  });
+
+  it("still says it moves where the skill applies for a change of places alone", async () => {
+    const review = await reviewOfChangeFor("our current wording\n");
+
+    expect(
+      await within(review).findByText(
+        "Moves it from All of Acme to Only Scribe.",
+      ),
+    ).toBeTruthy();
   });
 });

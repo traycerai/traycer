@@ -74,7 +74,19 @@ export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
 export const READ_SKILL_FAILED = "Couldn't read this skill.";
 
+/** The tooltip on each control of an opened skill that a waiting change turns off: Applies to, Remove, Reset to Traycer's and Restore this version. */
+export const UNAVAILABLE_WHILE_WAITING =
+  "Unavailable while a change waits for approval.";
+
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
+
+export function resetTitle(name: string): string {
+  return `Reset ${name}?`;
+}
+
+/** Reset replaces the environment's text, so it asks once, as Remove does. */
+export const RESET_DESCRIPTION =
+  "Agents use Traycer's own again. The earlier version stays in History.";
 
 export function removeTitle(name: string): string {
   return `Remove ${name}?`;
@@ -123,8 +135,16 @@ export function waitingLine(who: string, removes: boolean): string {
     : `${who} wants to change this.`;
 }
 
-export function changeFrom(who: string): string {
-  return `Change from ${who}`;
+export function changeFrom(who: string, newSkill: boolean): string {
+  return newSkill ? `New skill from ${who}` : `Change from ${who}`;
+}
+
+/** The review of a new skill: where it would apply, and the lock it keeps once accepted. */
+export const APPLIES_TO = "Applies to";
+export const ONCE_ACCEPTED = "Once accepted";
+
+export function whyLine(reason: string): string {
+  return `Why: ${reason}`;
 }
 
 /** What a version does besides its files, against the one before it. */
@@ -134,11 +154,9 @@ export function renamesTo(name: string): string {
   return `Renames it to ${name}.`;
 }
 
-export function movesBetween(
-  from: readonly string[],
-  to: readonly string[],
-): string {
-  return `Moves it from ${from.join(", ")} to ${to.join(", ")}.`;
+/** A move of where the skill applies, in the words its chip uses: "Moves it from All of acme to Everywhere." */
+export function movesBetween(from: string, to: string): string {
+  return `Moves it from ${from} to ${to}.`;
 }
 
 /** Where a waiting change was made: a team's computers or a person's own. */

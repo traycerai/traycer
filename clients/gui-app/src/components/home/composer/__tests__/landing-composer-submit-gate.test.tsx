@@ -355,9 +355,11 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     // Every draft in this suite is this window's own: none is another
     // host's replica, so an edit never forks it.
     landingRowIsForeign: () => false,
-    // No desktop projection bridge is installed: the draft mirror's sign-in
-    // watcher reads this when a case signs the window in.
+    // No desktop projection bridge is installed.
     landingDraftsUseDesktopProjection: () => false,
+    // The draft mirror's sign-in watcher calls this when a case signs the
+    // window in; off desktop the real one restores nothing.
+    restoreLandingMirrorsAfterAccountChange: () => undefined,
     // Every draft in this suite is an ordinary one: none was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
     // Off desktop no draft holds an account-scoped run selection.

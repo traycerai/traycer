@@ -65,6 +65,8 @@ interface NotificationFeedWindowProps {
   readonly preserveRowExit: boolean;
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
+  /** Draws a row that is not a notification, by the feed id its section gave it. */
+  readonly drawOther: (feedId: string) => ReactNode;
 }
 
 function observeNotificationFeedRect(
@@ -297,6 +299,38 @@ function NotificationFeedRowSlot(props: {
   );
 }
 
+/**
+ * A row that is not a notification, measured and numbered as one is, with the
+ * same divider. Its section draws what is inside, edge to edge as a
+ * notification row is.
+ */
+function NotificationFeedOtherSlot(props: {
+  readonly index: number;
+  readonly measure: (element: HTMLLIElement | null) => void;
+  readonly posInSet: number;
+  readonly setSize: number;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { measure } = props;
+  const bind = useCallback(
+    (element: HTMLLIElement | null) => {
+      measure(element);
+    },
+    [measure],
+  );
+  return (
+    <li
+      ref={bind}
+      data-index={props.index}
+      aria-posinset={props.posInSet}
+      aria-setsize={props.setSize}
+      className="border-b border-border/60 last:border-b-0"
+    >
+      {props.children}
+    </li>
+  );
+}
+
 function NotificationFeedSeparator(props: {
   readonly item: Extract<NotificationFeedItem, { kind: "separator" }>;
   readonly index: number;
@@ -332,7 +366,14 @@ function NotificationFeedSeparator(props: {
 export function NotificationFeedWindow(
   props: NotificationFeedWindowProps,
 ): ReactNode {
-  const { items, bindings, preserveRowExit, onActivate, onAcknowledge } = props;
+  const {
+    items,
+    bindings,
+    preserveRowExit,
+    onActivate,
+    onAcknowledge,
+    drawOther,
+  } = props;
   const { scrollElement, pendingFocusRef, registerScroller } = bindings;
   const listRef = useRef<HTMLUListElement>(null);
   const mountedKeysRef = useRef<ReadonlySet<string>>(NO_MOUNTED_KEYS);
@@ -399,12 +440,16 @@ export function NotificationFeedWindow(
     const list = listRef.current;
     if (list === null) return;
     const departing = new Set<string>();
+    // A row that is not a notification marks its own departure.
+    const others = new Set<string>();
     for (const item of presented) {
       if (item.kind === "row" && item.departing) departing.add(item.feedId);
+      if (item.kind === "other") others.add(item.feedId);
     }
     const rows = list.querySelectorAll<HTMLElement>("[data-notification-id]");
     for (const row of rows) {
       const feedId = row.dataset.notificationId;
+      if (feedId !== undefined && others.has(feedId)) continue;
       if (feedId !== undefined && departing.has(feedId)) {
         row.setAttribute("data-notification-departing", "");
       } else {
@@ -457,6 +502,19 @@ export function NotificationFeedWindow(
                 index={virtual.index}
                 measure={virtualizer.measureElement}
               />
+            );
+          }
+          if (item.kind === "other") {
+            return (
+              <NotificationFeedOtherSlot
+                key={item.key}
+                index={virtual.index}
+                measure={virtualizer.measureElement}
+                posInSet={placement.positionByFeedId.get(item.feedId) ?? 0}
+                setSize={placement.setSize}
+              >
+                {drawOther(item.feedId)}
+              </NotificationFeedOtherSlot>
             );
           }
           return (

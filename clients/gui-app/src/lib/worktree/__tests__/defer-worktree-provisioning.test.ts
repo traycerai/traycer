@@ -124,7 +124,7 @@ describe("shouldDeferWorktreeProvisioning", () => {
 
   it("is false when the negotiated read is false (method absent)", () => {
     recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     expect(shouldDeferWorktreeProvisioning(facts({}))).toBe(false);
   });

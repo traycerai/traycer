@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
   deletedSkillsSchema,
   skillListSchema,
@@ -8,6 +9,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPick } from "@/lib/skill-store/skills-pick";
 import {
+  listedRows,
   listRows,
   pickList,
   waitingLinesFor,
@@ -43,6 +45,7 @@ import {
   deletedSkill,
   listedSkill,
   minutesAgo,
+  waitingChange,
   type ListedSkill,
   type Place,
 } from "./skill-store-test-support";
@@ -65,6 +68,22 @@ function listFor(pick: SkillsPick, skills: readonly ListedSkill[]): PickList {
     listRows(pick.environment, answered(skills), SHIPPED, []),
     false,
   );
+}
+
+/** The owner's changed copy of Traycer's one shipped built-in, in use on `places`. */
+function changedCopyOn(places: readonly Place[]): ListedSkill {
+  return listedSkill({
+    skillId: "copy-review",
+    owner: TEAM_OWNER,
+    builtIn: { name: "traycer-review", settled: "s1" },
+    inUse: {
+      version: "copy-review-v1",
+      name: "traycer-review",
+      description: "The team's text.",
+      places,
+      changedAt: minutesAgo(10),
+    },
+  });
 }
 
 interface NamedGroup {
@@ -199,6 +218,8 @@ describe("what a pick's list holds", () => {
     taskId: RELEASE_TASK_ID,
     chatId: "chat-ops",
     name: "Ops bot",
+    appearance: null,
+    taskName: null,
     environment: TEAM_ENVIRONMENT,
   };
 
@@ -277,6 +298,18 @@ describe("what a pick's list holds", () => {
     expect(tasksOwn?.notInUse).toBeNull();
     expect(fromOutside?.notInUse).toEqual({ usedInstead: tasksOwn?.skill });
   });
+
+  it("marks Traycer's own row not in use on the bot a changed copy covers, and on no other pick", () => {
+    const skills = [changedCopyOn([RELEASE_BOT])];
+    const stockOn = (pick: SkillsPick) =>
+      listedRows(listFor(pick, skills)).find((row) => row.skill === null);
+
+    expect(stockOn(RELEASE_BOT_PICK)?.notInUse?.usedInstead?.skillId).toBe(
+      "copy-review",
+    );
+    expect(stockOn(OPS_BOT_PICK)?.notInUse).toBeNull();
+    expect(stockOn(TEAM_PICK)?.notInUse).toBeNull();
+  });
 });
 
 describe("what pressing a sub-heading picks", () => {
@@ -302,6 +335,39 @@ describe("what pressing a sub-heading picks", () => {
       "Task · A task": null,
       "Bot · A bot": null,
       "Bot · Old bot": null,
+    });
+  });
+
+  it("carries a bot's saved look into the pick its sub-heading makes, and none where the server sent none", () => {
+    const savedLook: ChatAppearance = {
+      mark: { kind: "mascot", shape: "cat" },
+      color: "#e5484d",
+    };
+    const list = listFor(TEAM_PICK, [
+      skillOn(TEAM_OWNER, "styled-skill", [
+        { ...RELEASE_BOT, appearance: savedLook },
+      ]),
+      skillOn(TEAM_OWNER, "plain-skill", [
+        {
+          kind: "bot",
+          taskId: RELEASE_TASK_ID,
+          chatId: "chat-docs",
+          name: "Docs bot",
+        },
+      ]),
+    ]);
+
+    expect(picksBy(list.inside)).toEqual({
+      "Bot · Docs bot": {
+        kind: "bot",
+        taskId: RELEASE_TASK_ID,
+        chatId: "chat-docs",
+        name: "Docs bot",
+        appearance: null,
+        taskName: null,
+        environment: TEAM_ENVIRONMENT,
+      },
+      "Bot · Release bot": { ...RELEASE_BOT_PICK, appearance: savedLook },
     });
   });
 
@@ -539,6 +605,31 @@ describe("where Traycer's built-ins are listed", () => {
     const stock = rows.find((row) => row.skill === null);
     expect(stock?.notInUse).toEqual({ usedInstead: null });
   });
+
+  it("keeps Traycer's own row beside a changed copy that covers only some bots", () => {
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([changedCopyOn([RELEASE_BOT])]),
+      SHIPPED,
+      [],
+    );
+
+    expect(rows.map((row) => [row.key, row.notInUse])).toEqual([
+      ["copy-review", null],
+      ["built-in:traycer-review", null],
+    ]);
+  });
+
+  it("lists no row of Traycer's own beside a changed copy that covers the whole environment", () => {
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([changedCopyOn([WHOLE_ENVIRONMENT])]),
+      SHIPPED,
+      [],
+    );
+
+    expect(rows.map((row) => row.key)).toEqual(["copy-review"]);
+  });
 });
 
 describe("what Needs approval holds for a pick", () => {
@@ -581,6 +672,30 @@ describe("what Needs approval holds for a pick", () => {
       "style-guide:w-style:skill",
       "new-for-release-bot:new-for-release-bot-w:change",
     ]);
+  });
+
+  it("lists changes made at the same moment by skill and then version, whatever order the store sent them in", () => {
+    const sameMoment = minutesAgo(30);
+    const waitingAt = (
+      skill: ListedSkill,
+      ...versions: readonly string[]
+    ): ListedSkill => ({
+      ...skill,
+      waiting: versions.map((version) =>
+        waitingChange({ version, at: sameMoment }),
+      ),
+    });
+
+    expect(
+      linesFor(TEAM_PICK, [
+        waitingAt(skillOn(TEAM_OWNER, "beta", [WHOLE_ENVIRONMENT]), "b-w1"),
+        waitingAt(
+          skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
+          "a-w2",
+          "a-w1",
+        ),
+      ]),
+    ).toEqual(["alpha:a-w1:skill", "alpha:a-w2:skill", "beta:b-w1:skill"]);
   });
 
   it("lists a waiting restore of a removed skill, which has no row, only where it would apply", () => {

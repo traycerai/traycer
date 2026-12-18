@@ -12,7 +12,7 @@ import {
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
@@ -159,7 +159,7 @@ describe("useTraycerReferenceOpenHandler", () => {
       name: "Moving chat",
       hostId: "host-1",
     });
-    const pendingRow: ChatRecordSummaryV17 = {
+    const pendingRow: CompatibleChatRecordSummary = {
       chatId,
       ownerUserId: "user-1",
       originHostId: "host-1",
@@ -177,6 +177,7 @@ describe("useTraycerReferenceOpenHandler", () => {
       docResident: false,
       evicted: false,
       pendingMove: true,
+      ownerEpoch: 0,
     };
     const session = newEmptyEpicSessionForUser(
       "epic-1",

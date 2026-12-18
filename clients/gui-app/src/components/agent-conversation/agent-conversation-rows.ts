@@ -50,10 +50,9 @@ export function agentConversation(
   const authors = new Map<string, string>();
   const rowByMessageId = new Map<string, string>();
   for (const event of events) {
-    if (event.kind !== "a2a_message") continue;
-    const { senderAgentId, receiverAgentId } = event;
-    if (senderAgentId === null || receiverAgentId === null) continue;
-    if (!isBetween(sides, senderAgentId, receiverAgentId)) continue;
+    if (!isConversationMessage(sides, event)) continue;
+    const { senderAgentId } = event;
+    if (senderAgentId === null) continue;
     let row = rowByEvent.get(event);
     if (row === undefined) {
       row = conversationRow(
@@ -75,12 +74,18 @@ export function agentConversation(
     : next;
 }
 
-/** Whether a message went from one side to the other. */
-function isBetween(
+/**
+ * Whether an event is a message from one side to the other: the one
+ * membership rule the tab's rows, its paged read and its live rows share.
+ */
+export function isConversationMessage(
   sides: AgentConversationSides,
-  sender: string,
-  receiver: string,
+  event: Pick<CommGraphEvent, "kind" | "senderAgentId" | "receiverAgentId">,
 ): boolean {
+  const { senderAgentId: sender, receiverAgentId: receiver } = event;
+  if (event.kind !== "a2a_message" || sender === null || receiver === null) {
+    return false;
+  }
   return (
     (sides.a.has(sender) && sides.b.has(receiver)) ||
     (sides.b.has(sender) && sides.a.has(receiver))

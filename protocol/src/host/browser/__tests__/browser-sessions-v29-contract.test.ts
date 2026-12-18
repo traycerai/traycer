@@ -52,6 +52,7 @@ const fieldSample = {
   composingStart: null,
   composingEnd: null,
   rect: null,
+  caret: null,
 } as const;
 
 describe("browser.sessions@2.9 native browser contract", () => {
@@ -268,6 +269,7 @@ describe("browser.sessions@2.9 native browser contract", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
         text: "x",
         composing: false,
       },

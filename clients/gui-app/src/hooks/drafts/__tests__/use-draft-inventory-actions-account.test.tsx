@@ -180,6 +180,7 @@ beforeEach(() => {
   installFreshIndexedDb();
   useNewConversationModalStore.getState().resetForTests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  // Receipts are kept per account; a reset while signed out reaches only its own.
   window.localStorage.clear();
   resetLandingDraftRetirementsForTests();
 });

@@ -320,12 +320,15 @@ const BOT_ID = "task-drag-bot";
 const OTHER_BOT_ID = "task-drag-other-bot";
 const OTHER_BOT_NAME = "Build runner";
 
+const NEW_HISTORY = { version: 1, state: "new" } as const;
+
 const CHATS = [
   chatProjection(BOT_ID, {
     title: "Release helper",
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    oldHistory: NEW_HISTORY,
     createdAt: NOW - 120_000,
     updatedAt: NOW - 60_000,
   }),
@@ -334,6 +337,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    oldHistory: NEW_HISTORY,
     createdAt: NOW - 110_000,
     updatedAt: NOW - 55_000,
   }),
@@ -343,6 +347,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "agent",
+    oldHistory: NEW_HISTORY,
     parentId: OTHER_BOT_ID,
     createdAt: NOW - 105_000,
     updatedAt: NOW - 52_000,
@@ -352,6 +357,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "thread",
+    oldHistory: NEW_HISTORY,
     threadOf: BOT_ID,
     createdAt: NOW - 100_000,
     updatedAt: NOW - 50_000,
@@ -449,7 +455,7 @@ function setThreadSetAside(setAside: boolean): void {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [
               { ownerUserId: OWNER_ID, chatId: "task-drag-thread" },
@@ -872,6 +878,9 @@ function makeChatSession(chatId: string, title: string): ChatSession {
         snapshot: {
           chat: chatRecord(chatId, title),
           access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
           queue: { status: "idle", items: [] },
           runStatus: "idle",
           turnInProgress: false,

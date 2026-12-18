@@ -193,15 +193,16 @@ interpreted event lacks the key, so publication preserves the provenance. Both
 head and shard move together; no reader floor changes. Older stream subscribers
 receive the frozen event without the key through the negotiated-minor projection.
 
-### Logged change: the cloud chat list states each chat's kind
+### Logged change: cloud chat metadata states kind and history
 
-`epic.listCloudChats` 1.3 adds optional `chatKind` and `threadOf` to a listed
-row, copied from the cloud row the owning host wrote them to. No record changes:
-the host reads both from the server's row and stores nothing. A host below 1.3
-sends neither key, and a caller reads their absence as "not stated", never as a
-kind. The 1.2 row is unchanged. 1.3 is unreleased; if `main` reaches its own
-1.3 first, this line is renumbered above main's at the merge
-(`LIST_CLOUD_CHATS_KIND_MINOR`).
+`epic.listCloudChats` 1.3 and `epic.resolveCloudChatHead` 1.3 add optional
+`chatKind`, `threadOf` and `oldHistory` to a cloud chat summary, copied from the
+cloud row the owning host wrote them to. No record changes: the host reads them
+from the server's row and stores nothing. A caller reads their absence as "not
+stated", never as a kind or history value. `epic.listCloudChats` starts at 1.3:
+every peer that passes the compatibility epoch speaks it. On
+`epic.resolveCloudChatHead`, a 1.2 peer sends none of these keys and the 1.2
+summary is unchanged.
 
 ## Frozen epic-schema guard
 

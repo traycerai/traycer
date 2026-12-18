@@ -71,6 +71,7 @@ function goToNextPage(): void {
   reportPage(PAGE, true);
   reportPage(`${PAGE}/next`, true);
   reportPage(`${PAGE}/next`, false);
+  paintPage(9);
 }
 
 function openDialog(): void {
@@ -138,6 +139,7 @@ describe("input made before its grant, with a navigation between", () => {
         return reachedHost().slice(before);
       };
       actOnPaintedPage(ACTIONS[name], CURRENT_SCREENCAST_LINE, () => {});
+      paintPage(9);
       const nextWithout = typeNext();
       expect(nextWithout.length).toBeGreaterThan(0);
 
@@ -211,15 +213,14 @@ describe("input made before its grant, with a navigation between", () => {
   );
 
   it.each([...AIMED_ACTIONS, ...TYPED_ACTIONS])(
-    "sends a host serving @2.1 nothing of %s but a tap",
+    "drops %s aimed at the previous page on a host serving @2.1",
     (name) => {
       actOnPaintedPage(ACTIONS[name], V154_SCREENCAST_LINE, () => {});
-      const without = inputReachedHost();
-      expect(without.length).toBeGreaterThan(0);
+      expect(inputReachedHost().length).toBeGreaterThan(0);
 
       actOnPaintedPage(ACTIONS[name], V154_SCREENCAST_LINE, goToNextPage);
 
-      expect(inputReachedHost()).toEqual(name === "a tap" ? without : []);
+      expect(inputReachedHost()).toEqual([]);
     },
   );
 });

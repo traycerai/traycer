@@ -176,6 +176,7 @@ function noopChatStreamClientFactory(bridgeSupported: boolean) {
   return () => ({
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => bridgeSupported,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -234,6 +235,10 @@ function markSnapshotLoadedAndActable(
     connectionStatus: "open",
     snapshotLoaded: true,
     access: { role: "owner", ownerUserId: USER_ID, canAct: true },
+    chatRole: { kind: "bot" },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
+    accessVerdictEpoch: handle.store.getState().connectionEpoch,
     chat,
     draftBlobBridgeSupported: bridgeSupported,
   });

@@ -784,7 +784,17 @@ export interface SimulatorTileRef {
   readonly instanceKey: string | null;
 }
 
+/** Only a device-local address travels with the canvas. */
+export interface ChatDraftTileRef {
+  readonly type: "chat-draft";
+  readonly id: string;
+  readonly instanceId: string;
+  readonly hostId: string;
+  readonly name: string;
+}
+
 export type EpicCanvasTileRef =
+  | ChatDraftTileRef
   | EpicNodeRef
   | BrowserSessionTileRef
   | GitDiffTileRef
