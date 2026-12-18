@@ -64,9 +64,10 @@ const THIS_COMPUTER_SUFFIX = " (this computer)";
  * - every row of the configuration's host list, except, for Personal
  *   (`personal`), one with a Local row: its own settings are not in Personal
  *   yet, so it does not run Personal. That is known from the computer's own
- *   status (`localHostIds`), from the list (`hasLocalRow`, what the host last
- *   reported), or from a computer that has never reported to Personal: a
- *   computer reports only once its settings have moved. A Team's computer
+ *   status (`localHostIds`), or from the list (`hasLocalRow`). True keeps
+ *   the Local row and false does not. Only null falls back to a Personal
+ *   computer that has never reported: a computer reports only once its
+ *   settings have moved, and an older list does not say. A Team's computer
  *   that has not reported yet is still applying it;
  * - plus every computer this window reads that runs Personal by its own
  *   status (`runningByStatus`) and the list does not name, which is what
@@ -133,10 +134,10 @@ export function hostsRunningConfiguration(input: {
 }
 
 export function keepsPersonalLocalRow(row: EnvironmentHostRecordV12): boolean {
-  return (
-    row.hasLocalRow === true ||
-    (row.kind === "personal" && row.lastReportedAt === null)
-  );
+  // An explicit answer wins. Null is a list that does not say, and only
+  // then is a Personal computer that never reported still on its Local row.
+  if (row.hasLocalRow !== null) return row.hasLocalRow;
+  return row.kind === "personal" && row.lastReportedAt === null;
 }
 
 function collidingHostNames(

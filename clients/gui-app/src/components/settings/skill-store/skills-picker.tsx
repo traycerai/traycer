@@ -54,7 +54,6 @@ const NEXT_PAGE_MARGIN_PX = 36;
 
 const KIND_FILTERS: readonly SettingsSegmentedOption<SkillPlacesKind>[] = [
   { value: "all", label: "All" },
-  { value: "environments", label: "Environments" },
   { value: "tasks", label: "Tasks" },
   { value: "bots", label: "Bots" },
 ];
@@ -62,8 +61,7 @@ const KIND_FILTERS: readonly SettingsSegmentedOption<SkillPlacesKind>[] = [
 /**
  * A kind with nothing in it, before anything is typed: "Clear search and
  * filters" could only undo the kind just chosen, so the list says there are
- * none yet instead of "No matches". Environments always holds the person's
- * own, so it is never empty.
+ * none yet instead of "No matches".
  */
 const NOTHING_OF_KIND_YET: Readonly<Partial<Record<SkillPlacesKind, string>>> =
   {
@@ -73,9 +71,7 @@ const NOTHING_OF_KIND_YET: Readonly<Partial<Record<SkillPlacesKind, string>>> =
 
 /**
  * What the Skills page shows skills for within the active environment, and the
- * picker that changes it. All, Tasks and Bots search inside that environment.
- * Environments lists every environment: scoping that kind to the active one
- * would leave only that row.
+ * picker that changes it. All, Tasks, and Bots search inside that environment.
  */
 export function SkillsPicker(props: {
   readonly pick: SkillsPick;
@@ -174,9 +170,7 @@ function SkillsPickerPanel({
   const places = useSkillPlacesQuery({
     query,
     kind,
-    // Environments is every environment. The other kinds stay in this one.
-    environmentId:
-      kind === "environments" ? null : pick.environment.environmentId,
+    environmentId: pick.environment.environmentId,
     taskId: null,
   });
   return (

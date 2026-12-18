@@ -108,7 +108,7 @@ describe("the picker's button", () => {
 });
 
 describe("opening the picker", () => {
-  it("shows its heading, the search field, the four filters and the list", async () => {
+  it("shows its heading, the search field, All, Tasks and Bots, and the list", async () => {
     mountOnAcme(new SkillStoreShell());
     const user = typingUser();
 
@@ -123,10 +123,12 @@ describe("opening the picker", () => {
     ).getAllByRole("button");
     expect(filters.map((button) => button.textContent)).toEqual([
       "All",
-      "Environments",
       "Tasks",
       "Bots",
     ]);
+    expect(
+      within(panel).queryByRole("button", { name: "Environments" }),
+    ).toBeNull();
     expect(filter(panel, "All").getAttribute("aria-pressed")).toBe("true");
     expect(await within(panel).findByText("Roadmap")).toBeTruthy();
     expect(within(panel).queryByText(/browse all/i)).toBeNull();
@@ -148,28 +150,6 @@ describe("opening the picker", () => {
     for (const other of ["Roadmap", "Scribe"]) {
       expect(pickerRow(panel, other).hasAttribute("aria-current")).toBe(false);
     }
-  });
-
-  it("lists every environment on Environments, and asks for them with no environment id", async () => {
-    const shell = new SkillStoreShell();
-    mountOnAcme(shell);
-    const user = typingUser();
-    const panel = await openPicker(user, "Acme");
-    await within(panel).findByText("Roadmap");
-
-    await user.click(filter(panel, "Environments"));
-
-    await waitFor(() => {
-      expect(pickerRowNames(panel)).toEqual(["Personal", "Acme"]);
-    });
-    expect(lastSearch(shell)).toMatchObject({
-      query: "",
-      kind: "environments",
-      environmentId: null,
-      taskId: null,
-    });
-    expect(within(panel).queryByText("Roadmap")).toBeNull();
-    expect(within(panel).queryByText("Journal")).toBeNull();
   });
 
   it("ticks the bot, and not its environment, when a bot is the pick", async () => {

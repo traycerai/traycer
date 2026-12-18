@@ -99,7 +99,11 @@ describe("hostsRunningConfiguration", () => {
   it("leaves out a computer that never reported, but not a sandbox that never did", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [
-        row("computer", { kind: "personal", lastReportedAt: null }),
+        row("computer", {
+          kind: "personal",
+          lastReportedAt: null,
+          hasLocalRow: null,
+        }),
         row("sandbox", { kind: "sandbox", lastReportedAt: null }),
       ],
       localHostIds: NO_LOCAL,
@@ -109,6 +113,28 @@ describe("hostsRunningConfiguration", () => {
       firsthand: [],
     });
     expect(hosts.map((host) => host.hostId)).toEqual(["sandbox"]);
+  });
+
+  it("trusts an explicit Local-row answer for a Personal computer that never reported", () => {
+    const listed = (hasLocalRow: boolean | null): string[] =>
+      hostsRunningConfiguration({
+        rows: [
+          row("moved", {
+            kind: "personal",
+            lastReportedAt: null,
+            hasLocalRow,
+          }),
+        ],
+        localHostIds: NO_LOCAL,
+        unreadHostIds: NO_LOCAL,
+        personal: true,
+        runningByStatus: [],
+        firsthand: [],
+      }).hosts.map((host) => host.hostId);
+
+    expect(listed(false)).toEqual(["moved"]);
+    expect(listed(null)).toEqual([]);
+    expect(listed(true)).toEqual([]);
   });
 
   it("counts a Local-row host and a computer that never reported when the configuration is not Personal", () => {
