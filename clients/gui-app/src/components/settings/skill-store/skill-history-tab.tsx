@@ -68,7 +68,7 @@ export function SkillHistoryTab(props: {
       skillId={skill.skillId}
       owner={skill.owner}
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
-      markerVersion={skill.builtIn?.settled ?? skill.source?.settled ?? null}
+      markerVersion={skill.builtIn?.settled ?? null}
       builtInCopy={skill.builtIn !== null}
       openedAt={props.openedAt}
       restore={
