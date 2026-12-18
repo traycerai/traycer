@@ -123,9 +123,11 @@ export function SkillChangeReviewDialog(props: {
         if (!open) props.onClose();
       }}
     >
-      {/* As tall as the change, up to most of the window; never so short
-          that it jumps while the change is read and drawn. It opens on
-          itself: its first control can be a Previous that leads nowhere. */}
+      {/* One height, most of the window, whatever the change: a step to a
+          longer or shorter change, or its text arriving, moves neither the
+          stepper nor the footer's buttons under the cursor. The text area
+          between them scrolls. It opens on itself: its first control can be
+          a Previous that leads nowhere. */}
       <DialogContent
         ref={content}
         onOpenAutoFocus={(event) => {
@@ -135,9 +137,12 @@ export function SkillChangeReviewDialog(props: {
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
-        className="flex max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] min-h-[min(40dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
+        className="flex h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
       >
-        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
+        {/* Top-aligned, so a byline or place chip that wraps to a second
+            line grows the header downward and leaves the stepper and Close
+            where they were. */}
+        <div className="flex min-w-0 shrink-0 flex-wrap items-start gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
           <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
             <DialogTitle className="max-w-full min-w-0 truncate">
               {skillName(props.skill)}
@@ -224,8 +229,17 @@ function ReviewStepper(props: {
       <StepButton label="Previous change" to={previous} onStep={props.onStep}>
         <ChevronLeft />
       </StepButton>
-      <span>
-        {position} of {count}
+      {/* As wide as its widest position, held by an invisible copy of it
+          stacked in the same cell, so a step from 9 to 10 leaves Previous
+          where it was. The copy is CSS content, not text a reader or a test
+          finds. */}
+      <span
+        data-widest={`${count} of ${count}`}
+        className="grid text-center after:invisible after:col-start-1 after:row-start-1 after:content-[attr(data-widest)]"
+      >
+        <span className="col-start-1 row-start-1">
+          {position} of {count}
+        </span>
       </span>
       <StepButton label="Next change" to={next} onStep={props.onStep}>
         <ChevronRight />
