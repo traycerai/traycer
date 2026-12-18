@@ -78,7 +78,7 @@ import {
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
   hostNotificationsSubscribeServerFrameSchemaV111,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
@@ -2863,11 +2863,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV112 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV113 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV112);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV113);
   });
 });

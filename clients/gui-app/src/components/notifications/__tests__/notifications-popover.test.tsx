@@ -63,7 +63,7 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV113,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -672,7 +672,7 @@ const STALE_ORIGIN_LAST_SEEN = "2026-07-03T11:59:50.000Z";
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPending(
   entryId: string,
-): HostNotificationsCloudFeedRowV112 {
+): HostNotificationsCloudFeedRowV113 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",

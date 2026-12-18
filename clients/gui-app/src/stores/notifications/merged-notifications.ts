@@ -122,14 +122,14 @@ import {
   type HostNotificationChatSender,
   type HostOperationCommonPayload,
   type HostNotificationChatStoppedPayload,
-  type HostNotificationCloudEntryV212,
+  type HostNotificationCloudEntryV213,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
   type HostNotificationPresentation,
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV112,
+  type HostNotificationsCloudFeedRowV113,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -853,7 +853,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV112 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV113 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -3061,7 +3061,7 @@ export function rowFromHostEntry(
  * preview; strip only the preview so agent names and status prefixes stay verbatim.
  */
 function formatHostNotificationRowPresentation(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV213,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -3205,7 +3205,7 @@ export const rowFromGlobalEntry = weakMapMemoize(function rowFromGlobalEntry(
 });
 
 export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV112,
+  row: HostNotificationsCloudFeedRowV113,
 ): MergedNotificationRow {
   const { known, sender, chatSender, common } = validatedFeedPayload(row.entry);
   const fallback = formatHostNotificationRowPresentation(
@@ -3425,7 +3425,8 @@ function agentSurfaceOfKnown(
 /**
  * Payload kinds whose row is complete on itself: a rotation, the team rows
  * and the environment rows name secrets, hosts and people, never a chat to
- * open. A bot's rows name a conversation nothing in the app opens.
+ * open. A bot's rows name a conversation nothing in the app opens. A task
+ * move's rows say how the move went; the row's task opens the task.
  */
 const ROW_COMPLETE_PAYLOAD_KINDS = [
   "secret_rotated",
@@ -3445,6 +3446,8 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "sandbox_notice",
   "bot_thread_verdict",
   "bot_conversation",
+  "task_move_requested",
+  "task_move_ended",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 /** Never shown: readers drop these rows. */

@@ -28,6 +28,10 @@ import {
   type HostNotificationKind,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  taskMoveEndReasonSchema,
+  taskMoveIdSchema,
+} from "@traycer/protocol/host/epic/task-move-cloud";
 import { worktreeBindingOwnerKindSchema } from "@traycer/protocol/host/worktree-schemas";
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
@@ -1469,6 +1473,42 @@ export type HostNotificationA2aReviewPendingPayload = z.infer<
   typeof hostNotificationA2aReviewPendingPayloadSchema
 >;
 
+/**
+ * A team asks the person to take one of its tasks (the entry's `epicId`).
+ * The person answers the move `moveId` within 7 days. Strict: no name or
+ * account id rides.
+ */
+export const hostNotificationTaskMoveRequestedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("task_move_requested"),
+      moveId: taskMoveIdSchema,
+    })
+    .strict(),
+);
+export type HostNotificationTaskMoveRequestedPayload = z.infer<
+  typeof hostNotificationTaskMoveRequestedPayloadSchema
+>;
+
+/**
+ * The move `moveId` of the entry's task ended for `endReason`. `to` says
+ * whether it was going to a person's own tasks or a team's. Strict: no name or
+ * account id rides.
+ */
+export const hostNotificationTaskMoveEndedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("task_move_ended"),
+      moveId: taskMoveIdSchema,
+      to: z.enum(["personal", "team"]),
+      endReason: taskMoveEndReasonSchema,
+    })
+    .strict(),
+);
+export type HostNotificationTaskMoveEndedPayload = z.infer<
+  typeof hostNotificationTaskMoveEndedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1513,6 +1553,8 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationCollabThreadDeletedPayloadSchema,
     hostNotificationA2aReviewDecidedPayloadSchema,
     hostNotificationA2aReviewPendingPayloadSchema,
+    hostNotificationTaskMoveRequestedPayloadSchema,
+    hostNotificationTaskMoveEndedPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1642,5 +1684,9 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "a2a_review_decided";
     case "a2a.review.pending":
       return payloadKind === "a2a_review_pending";
+    case "task.move.requested":
+      return payloadKind === "task_move_requested";
+    case "task.move.ended":
+      return payloadKind === "task_move_ended";
   }
 }

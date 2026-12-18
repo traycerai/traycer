@@ -3,7 +3,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
   hostNotificationsCloudFeedRowSchemaV112,
   hostNotificationsCloudFeedSummarySchema,
-  type HostNotificationsCloudFeedRowV112,
+  type HostNotificationsCloudFeedRowV113,
   type HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -19,7 +19,7 @@ const SERVICE = "host.notifications.cloudFeed.subscribe";
 
 /** The account notification feed as the list and the badge paint it. */
 export interface NotificationFeedReplicaPage {
-  readonly rows: readonly HostNotificationsCloudFeedRowV112[];
+  readonly rows: readonly HostNotificationsCloudFeedRowV113[];
   readonly summary: HostNotificationsCloudFeedSummary;
   /**
    * The `cloudFeed.subscribe` version the serving tier negotiated when this
