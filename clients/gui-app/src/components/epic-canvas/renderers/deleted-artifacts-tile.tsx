@@ -37,6 +37,7 @@ import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -54,7 +55,7 @@ import { cn } from "@/lib/utils";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import type { DeletedArtifactsTileRef } from "@/stores/epics/canvas/types";
 import type { DeletedArtifactsSlice } from "@/stores/epics/open-epic/types";
-import { useIndexDeletionsChanged } from "@/stores/epics/artifact-index/use-index-deletions-changed";
+import { useIndexDeletionsGeneration } from "@/stores/epics/artifact-index/use-index-deletions-generation";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 const DELETED_AT_FORMATTER = new Intl.DateTimeFormat(undefined, {
@@ -310,18 +311,20 @@ function DeletedArtifactsTileContent(props: {
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     null,
   );
-  const deleted = useHostQuery({
-    client,
-    method: "epic.deletedArtifacts.list",
-    params: { epicId: props.node.epicId, cursor: null, limit: 50 },
-    cacheKeyIdentity: [support.listMinor],
-    options: { enabled: true },
-  });
+  const { deleted, generation } = useDeletedFirstPage(
+    props.node.epicId,
+    support.listMinor,
+    hostId,
+  );
   const { refetch: refetchDeleted } = deleted;
   const refreshDeleted = useCallback(() => {
     void refetchDeleted();
   }, [refetchDeleted]);
-  const listPages = useDeletedListPages(props.node.epicId, refreshDeleted);
+  const listPages = useDeletedListPages(
+    props.node.epicId,
+    generation,
+    refreshDeleted,
+  );
   const revive = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: epicMutationKeys.reviveDeletedArtifact(),
@@ -372,8 +375,10 @@ function DeletedArtifactsTileContent(props: {
         firstPage={deleted.data}
         firstPageFailed={deleted.isError}
         firstPageFetching={deleted.isFetching}
+        firstPageCurrent={!deleted.isPlaceholderData}
         canRestore={canRestore}
         onRefresh={refreshDeleted}
+        generation={generation}
         cursors={listPages.cursors}
         onLoadMore={listPages.loadMore}
         onListAgain={listPages.listAgain}
@@ -395,7 +400,7 @@ function DeletedArtifactsTileContent(props: {
           entries={entries}
           namesKinds={support.namesKinds}
           selectedArtifactId={selected?.artifactId ?? null}
-          loading={deleted.isLoading}
+          loading={deleted.isPending}
           fetching={deleted.isFetching}
           failed={deleted.isError}
           canRestore={canRestore}
@@ -491,15 +496,45 @@ function sameDeletions(
 }
 
 /**
- * The Deleted list's later pages, and listing it again from its first page.
- * Listing again first discards every page of the task's list still in
- * flight: a first read pending with nothing cached would otherwise be
- * reused, and its answer, read before the change, shown. Held where the
- * first page is read, so a change the index lane cues while that read is in
- * flight lists it again too.
+ * The Deleted list's first page. On the index lane it is read under the
+ * generation of deletions the lane has stated, once the lane has stated
+ * one, so a change to the deleted set reads it again, while the tile is
+ * open or before it opens again; the previous answer shows until the new
+ * one arrives. `generation` names it, `undefined` off the lane.
+ */
+function useDeletedFirstPage(
+  epicId: string,
+  listMinor: number | null,
+  hostId: string | null,
+) {
+  const client = useTabHostClient();
+  const generation = useIndexDeletionsGeneration();
+  const deleted = useHostQuery({
+    client,
+    method: "epic.deletedArtifacts.list",
+    params: { epicId, cursor: null, limit: 50 },
+    cacheKeyIdentity:
+      generation === null ? [listMinor] : [listMinor, generation.key],
+    options: {
+      enabled: generation?.stated ?? true,
+      placeholderData: keepPreviousDataForSameHost(hostId),
+    },
+  });
+  return { deleted, generation: generation?.key };
+}
+
+const NO_CURSORS: readonly string[] = [];
+
+/**
+ * The Deleted list's later pages, under the generation (`undefined` off the
+ * lane) their first page is read in: a new generation starts from its first
+ * page alone. Listing again, for a change the projection says, discards
+ * every page of the task's list still in flight, drops the later pages and
+ * reads the first page again.
  */
 function useDeletedListPages(
   epicId: string,
+  generation: string | undefined,
   refetchFirst: () => void,
 ): {
   readonly cursors: readonly string[];
@@ -509,22 +544,18 @@ function useDeletedListPages(
   const client = useTabHostClient();
   const queryClient = useQueryClient();
   const { hostId } = useReactiveHostReadiness(client);
-  const [cursors, setCursors] = useState<readonly string[]>([]);
+  const [listed, setListed] = useState<{
+    readonly generation: string | undefined;
+    readonly cursors: readonly string[];
+  }>({ generation, cursors: NO_CURSORS });
+  const cursors =
+    listed.generation === generation ? listed.cursors : NO_CURSORS;
   const listAgain = useCallback((): void => {
     const method = "epic.deletedArtifacts.list";
     const matchesPage = (query: {
       readonly queryKey: readonly unknown[];
-    }): boolean => {
-      if (!hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method))
-        return false;
-      const params = query.queryKey[query.queryKey.indexOf(method) + 1];
-      return (
-        typeof params === "object" &&
-        params !== null &&
-        "epicId" in params &&
-        params.epicId === epicId
-      );
-    };
+    }): boolean =>
+      hostQueryKeys.matchesTaskMethodOnAnyHost(query.queryKey, method, epicId);
     const queryKey = hostQueryKeys.methodScope(hostId, method);
     void queryClient.cancelQueries({ queryKey, predicate: matchesPage });
     void queryClient.invalidateQueries({
@@ -532,15 +563,22 @@ function useDeletedListPages(
       predicate: matchesPage,
       refetchType: "none",
     });
-    setCursors([]);
+    setListed({ generation, cursors: NO_CURSORS });
     refetchFirst();
-  }, [refetchFirst, epicId, queryClient, hostId]);
-  useIndexDeletionsChanged(listAgain);
-  const loadMore = useCallback((cursor: string): void => {
-    setCursors((prior) =>
-      prior.includes(cursor) ? prior : [...prior, cursor],
-    );
-  }, []);
+  }, [refetchFirst, epicId, queryClient, hostId, generation]);
+  const loadMore = useCallback(
+    (cursor: string): void => {
+      setListed((prior) => {
+        const kept =
+          prior.generation === generation ? prior.cursors : NO_CURSORS;
+        return {
+          generation,
+          cursors: kept.includes(cursor) ? kept : [...kept, cursor],
+        };
+      });
+    },
+    [generation],
+  );
   return { cursors, loadMore, listAgain };
 }
 
@@ -550,8 +588,11 @@ function RecordsDeletedArtifactsTile(props: {
   readonly firstPage: RecordsDeletedPage;
   readonly firstPageFailed: boolean;
   readonly firstPageFetching: boolean;
+  /** Not an earlier generation's page shown while its own is read. */
+  readonly firstPageCurrent: boolean;
   readonly canRestore: boolean;
   readonly onRefresh: () => void;
+  readonly generation: string | undefined;
   readonly cursors: readonly string[];
   readonly onLoadMore: (cursor: string) => void;
   readonly onListAgain: () => void;
@@ -560,7 +601,9 @@ function RecordsDeletedArtifactsTile(props: {
   const { hostId: queryHostId } = useReactiveHostReadiness(client);
   const { onRefresh, onListAgain, epicId } = props;
   const session = useArtifactIndexSession();
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const deletedArtifacts = useEpicStore((state) =>
+    session === null ? state.deletedArtifacts : null,
+  );
   const snapshotLoaded = useEpicStore((state) => state.snapshotLoaded);
   const previousDeletedArtifacts = useRef<DeletedArtifactsSlice | null>(
     snapshotLoaded ? deletedArtifacts : null,
@@ -573,19 +616,19 @@ function RecordsDeletedArtifactsTile(props: {
       method: "epic.deletedArtifacts.list" as const,
       params: { epicId: props.epicId, cursor, limit: 50 },
     })),
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: props.generation,
     options: null,
   });
   // Off the lane, the projection's deleted set says the list changed; on
-  // it, the lane's deletions cue does, where the first page is read.
+  // it nothing is read here: the generation of deletions keys the pages.
   useEffect(() => {
     if (!snapshotLoaded) return;
     const previous = previousDeletedArtifacts.current;
     previousDeletedArtifacts.current = deletedArtifacts;
-    if (session !== null) return;
+    if (deletedArtifacts === null) return;
     if (previous !== null && sameDeletions(previous, deletedArtifacts)) return;
     onListAgain();
-  }, [deletedArtifacts, snapshotLoaded, session, onListAgain]);
+  }, [deletedArtifacts, snapshotLoaded, onListAgain]);
   const restoreMutationKey = [
     ...epicMutationKeys.reviveDeletedArtifact(),
     queryHostId,
@@ -623,6 +666,12 @@ function RecordsDeletedArtifactsTile(props: {
     entries.at(0) ??
     null;
   const loadingNext = pages.some((page) => page.isFetching);
+  // A later page continues the first page it was read after: none starts
+  // from a first page being read again, or one that failed to be.
+  const firstPageSettled =
+    props.firstPageCurrent &&
+    !props.firstPageFetching &&
+    !props.firstPageFailed;
   const failedPage = pages.find((page) => page.isError);
   return (
     <section
@@ -748,7 +797,7 @@ function RecordsDeletedArtifactsTile(props: {
             <Button
               variant="outline"
               size="sm"
-              disabled={loadingNext}
+              disabled={loadingNext || !firstPageSettled}
               onClick={() => props.onLoadMore(nextCursor)}
             >
               {loadingNext ? (

@@ -25,6 +25,24 @@ export const hostQueryKeys = {
   matchesMethodOnAnyHost: (queryKey: readonly unknown[], method: string) =>
     queryKey[0] === "host" &&
     (queryKey[1] === method || queryKey[2] === method),
+  /**
+   * Whether `queryKey` reads `method` for the task `epicId`, on any host:
+   * the params after the method name the task.
+   */
+  matchesTaskMethodOnAnyHost: (
+    queryKey: readonly unknown[],
+    method: string,
+    epicId: string,
+  ): boolean => {
+    if (!hostQueryKeys.matchesMethodOnAnyHost(queryKey, method)) return false;
+    const params = queryKey[queryKey.indexOf(method) + 1];
+    return (
+      typeof params === "object" &&
+      params !== null &&
+      "epicId" in params &&
+      params.epicId === epicId
+    );
+  },
   method: <
     Registry extends VersionedRpcRegistry,
     Method extends keyof Registry & string,

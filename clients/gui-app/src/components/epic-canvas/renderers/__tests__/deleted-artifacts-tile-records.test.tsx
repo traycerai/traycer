@@ -8,6 +8,7 @@ import {
   waitFor,
   waitForElementToBeRemoved,
   within,
+  type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -317,9 +318,14 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-async function renderTile(deleted: readonly Entry[]): Promise<void> {
+async function renderTile(deleted: readonly Entry[]): Promise<RenderResult> {
   task = await openTask(deleted);
-  render(
+  return mountTile();
+}
+
+/** The open task's tile, drawn again from what the query cache holds. */
+function mountTile(): RenderResult {
+  return render(
     <ArtifactIndexSessionContext value={indexSession}>
       <EpicSessionContext value={task.handle}>
         <QueryClientProvider client={queryClient}>
@@ -357,6 +363,22 @@ const restoreIn = (element: HTMLElement): HTMLElement =>
 
 const loadMore = (): HTMLElement | null =>
   screen.queryByRole("button", { name: "Load more" });
+
+const loadMoreButton = (): HTMLElement => {
+  const button = loadMore();
+  if (button === null) throw new Error("no Load more button");
+  return button;
+};
+
+/** The task's work runs out: every delivery and read it has made has landed. */
+const idle = async (): Promise<void> => {
+  await act(async () => {
+    await task.handle.flush();
+  });
+  await act(async () => {
+    await task.handle.flush();
+  });
+};
 
 describe("the Deleted tile on records", () => {
   it("shows progress while retrying a failed refresh of a preview", async () => {
@@ -979,16 +1001,85 @@ describe("the Deleted tile on records", () => {
   });
 });
 
-describe("the Deleted tile on a task whose deletions the index lane reports", () => {
-  const idle = async (): Promise<void> => {
-    await act(async () => {
-      await task.handle.flush();
-    });
-    await act(async () => {
-      await task.handle.flush();
-    });
-  };
+describe("the Deleted tile on records, off the index lane", () => {
+  it("shows only the read made after a projection change that came before a later page answered: the first read's answer is never shown", async () => {
+    const [newest, gone, stale, fresh] = [
+      entry("Newest", 1, "spec"),
+      entry("Gone", 2, "spec"),
+      entry("Stale", 3, "spec"),
+      entry("Fresh", 4, "spec"),
+    ];
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    state.pages.set("after-newest", { entries: [stale], nextCursor: null });
+    await renderTile([gone]);
+    await find("Newest");
+    const release = Promise.withResolvers<void>();
+    state.holdPage = release.promise;
+    fireEvent.click(loadMoreButton());
+    await waitFor(() =>
+      expect(state.listCursors).toEqual([null, "after-newest"]),
+    );
 
+    state.holdPage = null;
+    state.pages.set("after-newest", { entries: [fresh], nextCursor: null });
+    await task.restored(gone);
+    await waitFor(() =>
+      expect(state.listCursors).toEqual([null, "after-newest", null]),
+    );
+    await waitFor(() =>
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(loadMoreButton());
+    await find("Fresh");
+
+    release.resolve();
+    await idle();
+    expect(listedTitles()).toEqual(["Newest", "Fresh"]);
+    expect(state.listCursors).toEqual([
+      null,
+      "after-newest",
+      null,
+      "after-newest",
+    ]);
+  });
+
+  it("refuses Load more while a projection change reads the first page again, then sends the cursor the new page names", async () => {
+    const [newest, older, oldest] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+      entry("Oldest", 3, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest, older], nextCursor: "after-1" });
+    await renderTile([newest, older]);
+    await find("Older");
+
+    state.pages.set(null, { entries: [newest], nextCursor: "after-2" });
+    state.pages.set("after-2", { entries: [oldest], nextCursor: null });
+    state.listCursors = [];
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    await task.restored(older);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    expect(loadMoreButton().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(loadMoreButton());
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    state.holdFirstPage = null;
+    release.resolve();
+    await waitFor(() =>
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
+    );
+    expect(listedTitles()).toEqual(["Newest"]);
+    fireEvent.click(loadMoreButton());
+    await find("Oldest");
+    expect(state.listCursors).toEqual([null, "after-2"]);
+  });
+});
+
+describe("the Deleted tile on a task whose deletions the index lane reports", () => {
   async function openOnLane() {
     const open = await connectedIndexSession("epic-a");
     indexSession = open.session;
@@ -1088,5 +1179,138 @@ describe("the Deleted tile on a task whose deletions the index lane reports", ()
 
     expect(state.listCursors).toEqual([null]);
     expect(listedTitles()).toEqual(["Plan"]);
+  });
+
+  it("lists nothing when the projection's deleted set changes while the task is read through the lane", async () => {
+    await openOnLane();
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    await renderTile([]);
+    await find("Plan");
+    expect(state.listCursors).toEqual([null]);
+
+    await task.deleted(entry("Gone", 2, "spec"));
+    await idle();
+
+    expect(state.listCursors).toEqual([null]);
+    expect(listedTitles()).toEqual(["Plan"]);
+  });
+
+  describe("reopened after a cue the lane stated while it was closed", () => {
+    it("reads a new first page and shows its entries", async () => {
+      const { lane } = await openOnLane();
+      state.pages.set(null, {
+        entries: [entry("Plan", 1, "spec")],
+        nextCursor: null,
+      });
+      const view = await renderTile([]);
+      await find("Plan");
+      view.unmount();
+
+      state.pages.set(null, {
+        entries: [entry("Fresh", 2, "spec")],
+        nextCursor: null,
+      });
+      state.listCursors = [];
+      act(() => lane.touchDeletions());
+      mountTile();
+
+      await find("Fresh");
+      expect(listedTitles()).toEqual(["Fresh"]);
+      expect(state.listCursors).toEqual([null]);
+    });
+
+    it("reads nothing and shows the cached entries when the cue has not moved", async () => {
+      await openOnLane();
+      state.pages.set(null, {
+        entries: [entry("Plan", 1, "spec")],
+        nextCursor: null,
+      });
+      const view = await renderTile([]);
+      await find("Plan");
+      view.unmount();
+      state.listCursors = [];
+
+      mountTile();
+
+      await find("Plan");
+      await idle();
+      expect(state.listCursors).toEqual([]);
+    });
+  });
+
+  describe("Load more over a first page being read again", () => {
+    const [newest, older, fresh] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+      entry("Fresh", 3, "spec"),
+    ];
+
+    async function openWithNextPage() {
+      const { lane } = await openOnLane();
+      state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+      state.pages.set("after-newest", { entries: [older], nextCursor: null });
+      await renderTile([]);
+      await find("Newest");
+      state.listCursors = [];
+      return lane;
+    }
+
+    it("keeps the old entries, refuses Load more until the new first page answers, and then sends that page's cursor", async () => {
+      const lane = await openWithNextPage();
+      state.pages.set(null, { entries: [fresh], nextCursor: "after-fresh" });
+      state.pages.set("after-fresh", { entries: [older], nextCursor: null });
+      const release = Promise.withResolvers<void>();
+      state.holdFirstPage = release.promise;
+      act(() => lane.touchDeletions());
+      await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+      expect(listedTitles()).toEqual(["Newest"]);
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(true);
+      fireEvent.click(loadMoreButton());
+      await idle();
+      expect(state.listCursors).toEqual([null]);
+
+      state.holdFirstPage = null;
+      release.resolve();
+      await find("Fresh");
+      await waitFor(() =>
+        expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
+      );
+      fireEvent.click(loadMoreButton());
+      await find("Older");
+      expect(state.listCursors).toEqual([null, "after-fresh"]);
+    });
+
+    it("offers no Load more and sends no read with the old cursor when the new first page fails", async () => {
+      const lane = await openWithNextPage();
+      state.failingCursors.add(null);
+      act(() => lane.touchDeletions());
+
+      await screen.findByRole("button", { name: "Retry" });
+      expect(loadMore()).toBeNull();
+      expect(state.listCursors).not.toContain("after-newest");
+    });
+
+    it("drops a later page of an earlier generation, and lists only the new first page until Load more", async () => {
+      const lane = await openWithNextPage();
+      fireEvent.click(loadMoreButton());
+      await find("Older");
+      expect(listedTitles()).toEqual(["Newest", "Older"]);
+      expect(state.listCursors).toEqual(["after-newest"]);
+
+      state.pages.set(null, { entries: [fresh], nextCursor: "after-newest" });
+      state.listCursors = [];
+      act(() => lane.touchDeletions());
+      await find("Fresh");
+      await idle();
+
+      expect(listedTitles()).toEqual(["Fresh"]);
+      expect(state.listCursors).toEqual([null]);
+      fireEvent.click(loadMoreButton());
+      await find("Older");
+      expect(listedTitles()).toEqual(["Fresh", "Older"]);
+      expect(state.listCursors).toEqual([null, "after-newest"]);
+    });
   });
 });
