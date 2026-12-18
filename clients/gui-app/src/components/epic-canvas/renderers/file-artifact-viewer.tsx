@@ -36,6 +36,10 @@ import {
 } from "@/lib/files/read-artifact-blob";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
+import {
+  guardedObjectQuery,
+  type ArtifactObjectGuard,
+} from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
 
 function isTooLargeForPreview(
@@ -105,10 +109,11 @@ export function FileArtifactViewer(props: {
   readonly object: EpicIndexLocalObjectRef;
   readonly readSpan: ArtifactReadSpan;
   /**
-   * The authority `readSpan` reads under, `null` for the tile's own host:
-   * bytes read under another are not served from cache.
+   * What the file's reads and its own address requests are held to, `null`
+   * for the tile's own host. Bytes read under another scope are not served
+   * from cache.
    */
-  readonly readScope: string | null;
+  readonly guard: ArtifactObjectGuard | null;
   /** Shown first among the file's actions, in whichever toolbar it has. */
   readonly toolbarControls: ReactNode;
 }) {
@@ -151,7 +156,7 @@ export function FileArtifactViewer(props: {
         epicId: props.epicId,
         content,
         want: "blob",
-        readScope: props.readScope,
+        readScope: props.guard?.scope ?? null,
       },
       viewerUserId,
     ],
@@ -182,6 +187,7 @@ export function FileArtifactViewer(props: {
     name,
     fileSave,
     viewerUserId,
+    guard: props.guard,
   });
   const save = async (route: "download" | "share"): Promise<void> => {
     if (
@@ -256,7 +262,7 @@ export function FileArtifactViewer(props: {
             object={object}
             kind={mediaKind}
             readSpan={props.readSpan}
-            readScope={props.readScope}
+            guard={props.guard}
           />
         </>
       )}
@@ -335,7 +341,10 @@ function useCloudDownload(input: {
   readonly name: string;
   readonly fileSave: IFileSaveHost | null;
   readonly viewerUserId: string;
+  readonly guard: ArtifactObjectGuard | null;
 }): (() => Promise<boolean>) | null {
+  const { guard } = input;
+  const { sha256 } = input.object;
   const client = useHostClientForHostId(input.hostId);
   const localHostId = useReactiveLocalHostId();
   const url = useHostQuery({
@@ -343,10 +352,11 @@ function useCloudDownload(input: {
     method: "epic.readArtifactObject",
     params: {
       epicId: input.epicId,
-      sha256: input.object.sha256,
+      sha256,
       want: { kind: "url" },
     },
-    cacheKeyIdentity: [input.viewerUserId],
+    cacheKeyIdentity: [input.viewerUserId, guard?.scope ?? null],
+    ...guardedObjectQuery(guard, sha256),
     // Read only when Download is pressed: a signed URL is short-lived.
     options: { enabled: false, staleTime: 0 },
   });
@@ -363,6 +373,8 @@ function useCloudDownload(input: {
     // falls through to the byte read; a failed refetch keeps an earlier
     // press's URL in `data`, which must not be reused.
     if (minted.isError || minted.data?.kind !== "url") return false;
+    // An address got for an answer since replaced is not handed on.
+    if (guard?.holds(sha256) === false) return false;
     await downloadUrl({
       url: minted.data.url,
       name: input.name,

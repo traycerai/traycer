@@ -24,6 +24,7 @@ import {
   epicReadArtifactObjectRequestSchema,
   type EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
+import type { EpicListFileArtifactVersionsResponse } from "@traycer/protocol/host/epic/file-artifact-versions";
 import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -84,7 +85,15 @@ const EMPTY_VERSION_PAGE: EpicListHtmlArtifactVersionsResponse = {
 
 const NO_ARTIFACTS: ArtifactsSlice = { byId: {}, allIds: [] };
 
+const NO_FILE_VERSIONS: EpicListFileArtifactVersionsResponse = {
+  versions: [],
+  nextCursor: null,
+  currentVersionNumber: null,
+};
+
 const mocks = vi.hoisted(() => ({
+  // The file's version history on the tile's host: which version is current.
+  fileVersionsPage: null as EpicListFileArtifactVersionsResponse | null,
   // The tile's own reader: a different requester from the task session's.
   tabHostReads: [] as unknown[],
   sandboxProps: [] as Array<{ readonly source: SandboxSource }>,
@@ -111,13 +120,16 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  const versionPageOf = (method: string): unknown => {
+    if (method === "epic.listHtmlArtifactVersions") return EMPTY_VERSION_PAGE;
+    if (method === "epic.listFileArtifactVersions")
+      return mocks.fileVersionsPage ?? NO_FILE_VERSIONS;
+    return undefined;
+  };
   return {
     ...actual,
     useHostQuery: (args: { readonly method: string }) => ({
-      data:
-        args.method === "epic.listHtmlArtifactVersions"
-          ? EMPTY_VERSION_PAGE
-          : undefined,
+      data: versionPageOf(args.method),
       isPending: false,
       isError: false,
       isFetching: false,
@@ -533,6 +545,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
   beforeEach(() => {
     window.localStorage.clear();
     mocks.tabHostReads = [];
+    mocks.fileVersionsPage = null;
     mocks.sandboxProps = [];
     sessionReads.length = 0;
     payloads.clear();
@@ -1040,6 +1053,118 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       expect(sessionReads.filter((r) => r.sha256 === FILE_SHA)).toHaveLength(2),
     );
     expect(await screen.findByText(/hello file/)).toBeTruthy();
+  });
+
+  it("keeps naming a shown file by the row its object was answered with, after a move that answers it unavailable", async () => {
+    rig.lane.upsert([notesEntry(textObject())]);
+    mountTile(FILE_NODE);
+    await screen.findByText(/hello file/);
+
+    act(() => {
+      rig.lane.upsert([
+        placed({ ...NOTES_FILE, relativePath: "docs/notes.md" }, null),
+      ]);
+    });
+
+    expect(pinnedContent("doc")?.coverage).toBe("unavailable");
+    expect(screen.getByText(/hello file/)).toBeTruthy();
+    expect(screen.getAllByText("notes.txt").length).toBeGreaterThan(0);
+    expect(screen.queryByText("notes.md")).toBeNull();
+  });
+
+  it.each([
+    ["a tree path over 1,024 characters", 6, 200],
+    ["a folder within 1,024 characters whose entry page is not", 4, 254],
+  ])(
+    "shows no frame for a page the sandbox cannot mount: %s",
+    async (_name, segments, width) => {
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {
+          relativePath: Array.from({ length: segments }, (_, index) =>
+            String(index).repeat(width),
+          ).join("/"),
+        }),
+      ]);
+      mountTile(NODE);
+
+      expect(
+        await screen.findByText("Its content can't be shown here yet."),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+    },
+  );
+
+  it("reads a tab's stored capture through the tile's host once the live head is kept rather than answered", async () => {
+    rig.lane.upsert([
+      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
+    ]);
+    mountTile({
+      ...NODE,
+      htmlVersion: {
+        manifest: {
+          files: {
+            "index.html": {
+              sha256: PAGE_SHA,
+              byteLength: PAGE_BYTES.length,
+              mediaType: "text/html",
+            },
+          },
+          capturedAt: 1,
+        },
+        entryPath: "index.html",
+      },
+    });
+    await screen.findByTestId("sandbox-frame");
+    const answered = latestSource();
+    expect(deliveredBytes(await read(answered, PAGE_SHA))).toEqual(
+      FIRST_PAGE_BYTES,
+    );
+    expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA]);
+    expect(mocks.tabHostReads).toEqual([]);
+
+    act(() => {
+      rig.lane.upsert([pageEntry(null, {})]);
+    });
+
+    expect(pinnedContent("page")?.coverage).toBe("unavailable");
+    const kept = latestSource();
+    expect(await read(kept, PAGE_SHA)).toEqual({ unavailable: "missing" });
+    expect(mocks.tabHostReads).toHaveLength(1);
+    expect(sessionReads).toHaveLength(1);
+    const outside = await serverOf(kept).serve(requestOf("report/outside.bin"));
+    expect(outside.kind).toBe("unavailable");
+    expect(rig.questions.requests("resolvePaths")).toEqual([]);
+  });
+
+  it("reads a tab's stored file capture through the tile's host once the live object is kept rather than answered", async () => {
+    const stored = {
+      id: "version-1",
+      versionNumber: 1,
+      object: {
+        sha256: FILE_SHA,
+        byteLength: FILE_BYTES.length,
+        mediaType: "text/plain",
+      },
+      capturedAt: 1,
+    };
+    mocks.fileVersionsPage = {
+      versions: [stored],
+      nextCursor: null,
+      currentVersionNumber: 1,
+    };
+    rig.lane.upsert([notesEntry(textObject())]);
+    mountTile({ ...FILE_NODE, fileVersion: stored });
+    await screen.findByText(/hello file/);
+    expect(sessionReads.map((r) => r.sha256)).toEqual([FILE_SHA]);
+    expect(mocks.tabHostReads).toEqual([]);
+
+    act(() => {
+      rig.lane.upsert([notesEntry(null)]);
+    });
+
+    expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+    expect(mocks.tabHostReads.length).toBeGreaterThan(0);
+    expect(sessionReads).toHaveLength(1);
   });
 
   describe("own bytes at delivery", () => {

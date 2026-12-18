@@ -41,6 +41,7 @@ import {
   useReactiveHostReadiness,
 } from "@/hooks/host/use-reactive-host-readiness";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import type { ArtifactObjectGuard } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import {
   fenceArtifactReadSpan,
   type ArtifactReadSpan,
@@ -54,13 +55,12 @@ import {
   type ArtifactPinView,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 
-/** Reads a pinned artifact's objects from the serving computer. */
-export interface IndexContentReader {
-  /**
-   * Names the requester and authority the reads are made under. Key what
-   * keeps read bytes by it.
-   */
-  readonly scope: string;
+/**
+ * Reads a pinned artifact's objects from the serving computer. As a guard,
+ * it holds a viewer's own requests for them to the same checks its reads
+ * have.
+ */
+export interface IndexContentReader extends ArtifactObjectGuard {
   /** The serving computer the reads go to. */
   readonly hostId: string;
   readonly readSpan: ArtifactReadSpan;
@@ -71,6 +71,12 @@ export interface IndexShownContent {
   /** Where the content sits: the row of the answer that carried it. */
   readonly row: EpicIndexPinnedRow;
   readonly content: IndexPinContentWithRefs;
+  /**
+   * Whether `content` is the pin's answer, or the last one while it waits,
+   * rather than content kept through an answer without references: only an
+   * answered one stands for what the artifact serves now.
+   */
+  readonly answered: boolean;
   readonly reader: IndexContentReader;
 }
 
@@ -219,22 +225,20 @@ function createIndexContentReader(input: {
       pinNames(session, artifactId, sha256)
     );
   };
+  // A new request is sent only on the pin's own answer naming the object.
+  const maySend = (sha256: string): boolean => {
+    const view = readArtifactPin(session, artifactId, "content");
+    return (
+      authorityHolds(sha256) &&
+      view.state === "live" &&
+      contentNames(view.content, sha256)
+    );
+  };
   const readSpan = createHostObjectReader({
     epicId: session.epicId,
     request: async (method, params, signal) => {
       const { sha256 } = params;
       const holds = (): boolean => authorityHolds(sha256);
-      // A new read is sent only on the pin's own answer naming the object,
-      // to a host ready to take it.
-      const maySend = (): boolean => {
-        const view = readArtifactPin(session, artifactId, "content");
-        return (
-          holds() &&
-          view.state === "live" &&
-          contentNames(view.content, sha256) &&
-          readHostReadiness(client).canExecute
-        );
-      };
       if (
         !holds() ||
         !(await liveAnswerNames(session, artifactId, sha256, signal))
@@ -243,7 +247,10 @@ function createIndexContentReader(input: {
       try {
         const response = await client.requestWithOptions(method, params, {
           signal,
-          dispatchSignal: guardHostDispatch(AbortSignal.any([signal]), maySend),
+          dispatchSignal: guardHostDispatch(
+            AbortSignal.any([signal]),
+            () => maySend(sha256) && readHostReadiness(client).canExecute,
+          ),
           responseTimeoutMs: null,
           requiredHostMethodVersion: null,
           idempotencyKey: null,
@@ -266,6 +273,8 @@ function createIndexContentReader(input: {
       ]),
       hostId: binding.hostId,
       readSpan: fenceArtifactReadSpan(readSpan, authorityHolds),
+      maySend,
+      holds: authorityHolds,
     },
     setHandedOut: (next) => {
       handedOut = next;
@@ -330,13 +339,19 @@ export function useIndexArtifactContent(
     if (view === null) return null;
     if (view.state === "deleted" || view.state === "unknownId")
       return { state: "closed" };
-    const row = answerOf(view)?.row ?? pair?.row ?? null;
+    const answer = answerOf(view);
+    const row = answer?.row ?? pair?.row ?? null;
     if (row === null) return { state: "waiting" };
     if (pair !== null && reader !== null)
       return {
         state: "shown",
         row,
-        shown: { row: pair.row, content: pair.content, reader },
+        shown: {
+          row: pair.row,
+          content: pair.content,
+          answered: answer?.content === pair.content,
+          reader,
+        },
       };
     return view.state === "pending"
       ? { state: "waiting" }

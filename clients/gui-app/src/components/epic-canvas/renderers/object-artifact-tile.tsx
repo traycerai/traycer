@@ -26,6 +26,7 @@ import {
 import {
   useIndexArtifactContent,
   type IndexArtifactContent,
+  type IndexContentReader,
   type IndexShownContent,
 } from "@/hooks/epic/use-index-artifact-content";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
@@ -65,6 +66,7 @@ import type {
   ArtifactManifest,
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
+import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
@@ -184,7 +186,7 @@ function ProjectedObjectArtifactTile(props: {
           name={artifactFileName(artifact)}
           object={fileVersion.object}
           readSpan={readSpan}
-          readScope={null}
+          guard={null}
           toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
         />
       </PresentationCommentContext>
@@ -378,11 +380,28 @@ function useServedHead(
       manifest === null ||
       treePath === null ||
       entryPath === null ||
-      readSpan === null
+      readSpan === null ||
+      !sandboxCanMount(treePath, entryPath)
         ? null
         : { manifest, treePath, entryPath, readSpan },
     [manifest, treePath, entryPath, readSpan],
   );
+}
+
+/**
+ * Whether the sandbox can mount a page at `treePath` and open `entryPath`
+ * there: the index names longer paths than the sandbox serves.
+ */
+function sandboxCanMount(treePath: string, entryPath: string): boolean {
+  return (
+    (treePath === "" || isArtifactPath(treePath)) &&
+    isArtifactPath(treePath === "" ? entryPath : `${treePath}/${entryPath}`)
+  );
+}
+
+/** Whether `content` shows the pin's answer rather than content kept from an earlier one. */
+function showsAnswer(content: IndexArtifactContent | null): boolean {
+  return content?.state === "shown" && content.shown.answered;
 }
 
 /**
@@ -401,15 +420,18 @@ function IndexedHtmlTile(props: {
   const head = shownHeadOf(content);
   const served = useServedHead(content, head);
   const capturedAt = head?.capturedAt ?? null;
+  // Only an answered head is what the artifact serves now: a kept one is
+  // drawn, but a tab's chosen capture is never taken for it.
+  const answered = showsAnswer(content);
   const live = useMemo(
     () =>
-      served === null || capturedAt === null
+      !answered || served === null || capturedAt === null
         ? null
         : {
             manifest: { files: served.manifest.files, capturedAt },
             entryPath: served.entryPath,
           },
-    [served, capturedAt],
+    [answered, served, capturedAt],
   );
   const version = useEpicHtmlArtifactVersion({
     epicId,
@@ -429,7 +451,9 @@ function IndexedHtmlTile(props: {
     row === null ? null : (indexArtifactSourcePaths(row)?.treePath ?? null);
   const captured = useMemo(
     (): ServedHead | null =>
-      selected === null || capturedTreePath === null
+      selected === null ||
+      capturedTreePath === null ||
+      !sandboxCanMount(capturedTreePath, selected.entryPath)
         ? null
         : {
             manifest: selected.manifest,
@@ -484,7 +508,7 @@ function IndexedFileTile(props: {
     epicId,
     node,
     file: true,
-    live: shownObjectOf(shown),
+    live: showsAnswer(content) ? shownObjectOf(shown) : null,
   });
   const commentScope = usePresentationCommentScope(
     epicId,
@@ -504,13 +528,15 @@ function IndexedFileTile(props: {
   return (
     <PresentationCommentContext value={commentScope}>
       <FileArtifactViewer
-        key={`${node.id}:${viewed.readScope ?? ""}:${viewed.object.sha256}`}
+        key={`${node.id}:${viewed.guard?.scope ?? ""}:${viewed.object.sha256}`}
         epicId={epicId}
         hostId={viewed.hostId}
-        name={indexArtifactOwnSegment(row.artifact)}
+        // A shown object is named by the row it was answered with: its
+        // bytes are never given a later name.
+        name={indexArtifactOwnSegment((viewed.row ?? row).artifact)}
         object={viewed.object}
         readSpan={viewed.readSpan}
-        readScope={viewed.readScope}
+        guard={viewed.guard}
         toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
       />
     </PresentationCommentContext>
@@ -527,7 +553,9 @@ function shownObjectOf(
 
 /**
  * The object a file tile shows and how it is read: a captured version
- * through the tile's host, else the shown object through its pin's reader.
+ * through the tile's host, named by the current row (`row` null); else the
+ * shown object through its pin's reader, named by the row it was answered
+ * with.
  */
 function viewedFile(
   fileVersion: FileArtifactVersionState,
@@ -535,22 +563,24 @@ function viewedFile(
   tabHost: { readonly hostId: string; readonly readSpan: ArtifactReadSpan },
 ): {
   readonly object: EpicIndexLocalObjectRef;
+  readonly row: EpicIndexPinnedRow | null;
   readonly hostId: string;
   readonly readSpan: ArtifactReadSpan;
-  readonly readScope: string | null;
+  readonly guard: IndexContentReader | null;
 } | null {
   if (fileVersion.selectedVersion !== null)
     return fileVersion.object === null
       ? null
-      : { object: fileVersion.object, ...tabHost, readScope: null };
+      : { object: fileVersion.object, row: null, ...tabHost, guard: null };
   const object = shownObjectOf(shown);
   if (shown === null || object === null) return null;
   const { reader } = shown;
   return {
     object,
+    row: shown.row,
     hostId: reader.hostId,
     readSpan: reader.readSpan,
-    readScope: reader.scope,
+    guard: reader,
   };
 }
 

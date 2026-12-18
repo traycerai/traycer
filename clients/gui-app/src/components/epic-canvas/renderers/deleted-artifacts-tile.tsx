@@ -1450,7 +1450,7 @@ function DeletedObjectView(props: {
           // The bytes a deleted file can be read from are the cloud's.
           object={{ ...content.object, status: "published" }}
           readSpan={props.readSpan}
-          readScope={null}
+          guard={null}
           // A deleted artifact has no version history to pick from.
           toolbarControls={null}
         />

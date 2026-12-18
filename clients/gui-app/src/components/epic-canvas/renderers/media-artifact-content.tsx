@@ -20,6 +20,10 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
+  guardedObjectQuery,
+  type ArtifactObjectGuard,
+} from "@/lib/sandbox/artifact-serving/artifact-object-guard";
+import {
   ArtifactServer,
   type ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving/artifact-server";
@@ -44,10 +48,11 @@ export function MediaArtifactContent(props: {
   readonly kind: MediaKind;
   readonly readSpan: ArtifactReadSpan;
   /**
-   * The authority `readSpan` reads under, `null` for the tile's own host:
-   * a stream address minted under another is not reused.
+   * What `readSpan` and the media's own address requests are held to, `null`
+   * for the tile's own host. An address got under another scope is not
+   * reused.
    */
-  readonly readScope: string | null;
+  readonly guard: ArtifactObjectGuard | null;
 }) {
   const runnerHost = useRunnerHostOrNull();
   const bridge = runnerHost?.sandboxArtifacts ?? null;
@@ -87,6 +92,7 @@ function useMediaSource(
     readonly epicId: string;
     readonly hostId: string;
     readonly object: MediaObject;
+    readonly guard: ArtifactObjectGuard | null;
   },
   hasBridge: boolean,
 ): MediaSource | null {
@@ -111,6 +117,7 @@ function useMediaSource(
       want: { kind: "range", offset: 0, length: 1 },
     },
     cacheKeyIdentity: [probeViewing],
+    ...guardedObjectQuery(props.guard, props.object.sha256),
     options: { enabled: source === null && isLocalHost, staleTime: 0 },
   });
   useEffect(() => {
@@ -208,8 +215,10 @@ function CloudMediaContent(props: {
   readonly hostId: string;
   readonly object: MediaObject;
   readonly kind: MediaKind;
-  readonly readScope: string | null;
+  readonly guard: ArtifactObjectGuard | null;
 }) {
+  const { guard } = props;
+  const { sha256, status } = props.object;
   const client = useHostClientForHostId(props.hostId);
   const viewerUserId = useCloudChatViewerId();
   const query = useHostQuery({
@@ -217,12 +226,16 @@ function CloudMediaContent(props: {
     method: "epic.readArtifactObject",
     params: {
       epicId: props.epicId,
-      sha256: props.object.sha256,
+      sha256,
       want: { kind: "url" },
     },
-    cacheKeyIdentity: [viewerUserId, props.readScope],
+    cacheKeyIdentity: [viewerUserId, guard?.scope ?? null],
+    ...guardedObjectQuery(guard, sha256),
     options: {
-      enabled: props.object.status === "published",
+      // Under a guard, an address is asked for only on an answer naming the
+      // object: while the answer is awaited, this waits too.
+      enabled:
+        status === "published" && (guard === null || guard.maySend(sha256)),
       staleTime: 0,
     },
   });
@@ -249,8 +262,11 @@ function CloudMediaContent(props: {
     <MediaStatus
       loading={
         (query.isPending &&
-          props.object.status !== "local-only" &&
-          props.object.status !== "failed") ||
+          status !== "local-only" &&
+          status !== "failed" &&
+          // An object whose upload state its computer cannot know may never
+          // be published here.
+          status !== "unknown") ||
         query.data?.kind === "downloading"
       }
     />

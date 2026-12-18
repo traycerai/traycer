@@ -30,6 +30,7 @@ import type {
   SandboxArtifactRequest,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   ArtifactServer,
@@ -37,6 +38,7 @@ import {
   type ArtifactReadSpanResult,
 } from "@/lib/sandbox/artifact-serving/artifact-server";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
+import type { ArtifactObjectGuard } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
 import {
   documentAssetKindOf,
@@ -138,6 +140,8 @@ vi.mock("@/hooks/host/use-host-query", async () => {
       readonly client: unknown;
       readonly params: { readonly want: { readonly kind: string } };
       readonly cacheKeyIdentity: ReadonlyArray<unknown> | undefined;
+      readonly preflight?: () => void;
+      readonly dispatchIsCurrent?: (dispatchSignal: AbortSignal) => boolean;
       readonly options: {
         readonly enabled: boolean | undefined;
         readonly staleTime: number | undefined;
@@ -155,6 +159,10 @@ vi.mock("@/hooks/host/use-host-query", async () => {
           ...(input.cacheKeyIdentity ?? []),
         ],
         queryFn: () => {
+          // The real hook refuses a guarded request before it is sent.
+          input.preflight?.();
+          if (input.dispatchIsCurrent?.(new AbortController().signal) === false)
+            throw new Error("The request is no longer current");
           if (isProbe) {
             mocks.probeRequests.push(input.params);
             return mocks.probeAnswer === null
@@ -285,7 +293,7 @@ function viewer(
       name={name}
       object={object}
       readSpan={readSpan}
-      readScope={null}
+      guard={null}
       toolbarControls={null}
     />
   );
@@ -1671,5 +1679,215 @@ describe("<FileArtifactViewer /> media in a browser", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+function switchableGuard(initial: { maySend: boolean; holds: boolean }) {
+  const state = { ...initial };
+  const guard: ArtifactObjectGuard = {
+    scope: "guard-scope",
+    maySend: () => state.maySend,
+    holds: () => state.holds,
+  };
+  return { guard, state };
+}
+
+function renderGuarded(
+  name: string,
+  object: EpicIndexLocalObjectRef,
+  readSpan: ArtifactReadSpan,
+  guard: ArtifactObjectGuard | null,
+) {
+  const queryClient = new QueryClient();
+  // A new element each time: React skips rendering an element it already has.
+  const tree = () => (
+    <QueryClientProvider client={queryClient}>
+      <FileArtifactViewer
+        epicId="epic-1"
+        hostId="host-1"
+        name={name}
+        object={object}
+        readSpan={readSpan}
+        guard={guard}
+        toolbarControls={null}
+      />
+    </QueryClientProvider>
+  );
+  const view = render(tree());
+  return { ...view, refresh: (): void => view.rerender(tree()) };
+}
+
+function nativeDownloadShell() {
+  mocks.localHostId = "host-2";
+  const downloadUrl =
+    vi.fn<(request: UrlDownloadRequest) => Promise<SavedFileLocation | null>>();
+  mocks.fileSave = {
+    saveFile: () => Promise.resolve(null),
+    openSavedFile: null,
+    downloadFile: null,
+    saveRoute: "download",
+    downloadUrl,
+  };
+  return downloadUrl;
+}
+
+describe("<FileArtifactViewer /> under an object guard", () => {
+  const SIGNED = "https://cdn.example.test/guarded.mp4?sig=abc";
+  const DOWNLOAD_BYTES = Uint8Array.from([6, 7, 8]);
+
+  it("sends no address request for a Download while the guard refuses new requests, and saves the bytes instead", async () => {
+    const downloadUrl = nativeDownloadShell();
+    const { guard } = switchableGuard({ maySend: false, holds: true });
+    const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+
+    renderGuarded(
+      "data.bin",
+      objectOf(DOWNLOAD_BYTES, "a".repeat(64), "application/octet-stream"),
+      readSpan,
+      guard,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+    await waitFor(() =>
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.urlRequests).toEqual([]);
+    expect(downloadUrl).not.toHaveBeenCalled();
+  });
+
+  it("hands on no address that was minted for an answer the guard no longer holds", async () => {
+    const downloadUrl = nativeDownloadShell();
+    const guarded = switchableGuard({ maySend: true, holds: true });
+    const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    mocks.urlAnswer = () => minting.promise;
+    const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+    renderGuarded(
+      "data.bin",
+      objectOf(DOWNLOAD_BYTES, "a".repeat(64), "application/octet-stream"),
+      readSpan,
+      guarded.guard,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+    guarded.state.holds = false;
+    minting.resolve({
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    await waitFor(() =>
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+    );
+    expect(downloadUrl).not.toHaveBeenCalled();
+  });
+
+  it("asks for no stream address in a browser while the guard refuses new requests, and asks once it allows", async () => {
+    mocks.urlResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const guarded = switchableGuard({ maySend: false, holds: true });
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+    expect(await screen.findByText("Loading media…")).toBeTruthy();
+    expect(mocks.urlRequests).toEqual([]);
+    expect(view.container.querySelector("video")).toBeNull();
+
+    guarded.state.maySend = true;
+    view.refresh();
+
+    await waitFor(() =>
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.urlRequests).toHaveLength(1);
+  });
+
+  it("plays the stream address in a browser and renews none once the guard refuses new requests", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      mocks.urlResponse = {
+        kind: "url",
+        url: SIGNED,
+        expiresAt: Date.now() + 10_000,
+      };
+      const guarded = switchableGuard({ maySend: true, holds: true });
+      const { readSpan } = recordedMediaSpans();
+      const { container } = renderGuarded(
+        "clip.mp4",
+        mediaObject("published", "video/mp4"),
+        readSpan,
+        guarded.guard,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      );
+      expect(mocks.urlRequests).toHaveLength(1);
+
+      guarded.state.maySend = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_500);
+      });
+
+      expect(mocks.urlRequests).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends no one-byte probe for the local host's media while the guard refuses new requests", async () => {
+    const bridge = mediaBridge(false);
+    mocks.runnerHost = nativeHostWith(bridge);
+    mocks.hostQuery = {
+      data: { kind: "url", url: SIGNED, expiresAt: Date.now() + 60_000 },
+      isPending: false,
+      refetch: vi.fn<(...args: unknown[]) => unknown>(),
+    };
+    const { guard } = switchableGuard({ maySend: false, holds: true });
+    const { readSpan } = recordedMediaSpans();
+
+    const { container } = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guard,
+    );
+
+    await waitFor(() =>
+      expect(container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.probeRequests).toEqual([]);
+  });
+
+  it("says a media object whose upload state is unknown can't be played in a browser, rather than loading for ever", async () => {
+    const { readSpan } = recordedMediaSpans();
+
+    renderGuarded(
+      "clip.mp4",
+      { ...mediaObject("published", "video/mp4"), status: "unknown" },
+      readSpan,
+      null,
+    );
+
+    expect(
+      await screen.findByText(
+        "This file can't be played here. Save it to open it.",
+      ),
+    ).toBeTruthy();
+    expect(mocks.urlRequests).toEqual([]);
   });
 });
