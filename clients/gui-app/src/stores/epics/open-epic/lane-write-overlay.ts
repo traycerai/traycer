@@ -25,12 +25,14 @@
  * - the pin echoing it keeps it, so a level row the lane has not read again
  *   still draws the acknowledged value, until the pin moves off it to
  *   anything but that value or the target of a write stamped since. The pin
- *   moving to a landed write's target while a later write is unanswered
- *   echoes the chain up to that write, and the writes after it anchor on
- *   that value, so the pin still showing it once they land unanswered is
- *   stale, not a peer's. Only the pin moving advances the echo: an answer
- *   still at it proves nothing past it. An intermediate value first shown
- *   once every write has landed stays a peer's;
+ *   moving to a landed write's target while a later write is unanswered, or
+ *   to the last write's once every write has landed, echoes the chain up to
+ *   the earliest write past the echo with that target, and the writes after
+ *   it anchor on that value, so the pin still showing it once they land
+ *   unanswered is stale, not a peer's. Only the pin moving advances the
+ *   echo: off it, or before the first echo off the chain's baseline. An
+ *   intermediate value first shown once every write has landed stays a
+ *   peer's;
  * - all answered, it is dropped at once 30 s after its last-stamped write
  *   lands, never while a write in it is unanswered.
  * A write made from a row at a peer's value for the chain's earlier writes on
@@ -155,8 +157,19 @@ interface PinEcho {
   readonly value: PendingMetadataValue;
   /** The artifact the pin answered as it did. */
   readonly identity: LaneArtifactIdentity;
-  /** The chain's writes up to the echoed one; any other came after it. */
+  /**
+   * The chain's writes up to the echoed one; any other, a later write with
+   * the same target among them, is still to come.
+   */
   readonly settled: ReadonlySet<string>;
+}
+
+/** One judgement of a chain: its writes, and what its pin answers. */
+interface PinSighting {
+  readonly key: string;
+  readonly chain: readonly (readonly [string, LaneWrite])[];
+  readonly value: PendingMetadataValue;
+  readonly identity: LaneArtifactIdentity;
 }
 
 /** Anchors `write` on `value`, the pin's echo of the chain before it. */
@@ -167,25 +180,32 @@ function anchorOnEcho(write: LaneWrite, value: PendingMetadataValue): void {
 }
 
 /**
- * The landed write whose target the pin has moved to while a write after it
- * is still unanswered: the earliest such past `echo`, every write before it
- * landed. Its index, else `-1`. The pin advancing along the chain's own
- * writes while a later one is in flight, however many it skipped. An answer
- * still at the echo is no evidence the pin moved on, and once every write
- * has landed an intermediate value is a peer's (`resolvePendingChain`).
+ * The value the chain's first drawn write was made on, what the pin showed
+ * before the chain's first echo; `undefined` while no write is drawn.
  */
-function echoedPrefix(
+function chainBaseline(
+  chain: readonly (readonly [string, LaneWrite])[],
+): PendingMetadataValue | undefined {
+  for (const [, write] of chain) {
+    if (write.mutation !== null) return write.mutation.baseline;
+  }
+  return undefined;
+}
+
+/**
+ * The earliest write before `end` past `echo` whose target is `value`, every
+ * write before `end` landed: its index, else `-1`. The pin moving to that
+ * target echoes the chain up to it, however many writes the pin skipped; it
+ * proves nothing of a later write repeating the target.
+ */
+function earliestPastEcho(
   chain: readonly (readonly [string, LaneWrite])[],
   value: PendingMetadataValue,
   echo: PinEcho | undefined,
+  end: number,
 ): number {
-  if (echo !== undefined && echo.value === value) return -1;
-  const unanswered = chain.findIndex(
-    ([, write]) => write.mutation?.landed !== true,
-  );
-  if (unanswered <= 0) return -1;
   return chain
-    .slice(0, unanswered)
+    .slice(0, end)
     .findIndex(
       ([commandId, write]) =>
         echo?.settled.has(commandId) !== true &&
@@ -595,14 +615,27 @@ export function createLaneWriteOverlay(
     const pinned = records.pinnedRow(artifactId);
     if (pinned === null) return false;
     const replaced = dropReplaced(key, pinned);
-    const chain = chainOf(key);
     const kind = mutationKindOf(first.intent);
-    const value = fieldOf(kind, pinned.artifact);
-    const identity = identityOf(pinned.artifact);
-    if (followEcho(key, chain, value, identity)) {
+    const sighting: PinSighting = {
+      key,
+      chain: chainOf(key),
+      value: fieldOf(kind, pinned.artifact),
+      identity: identityOf(pinned.artifact),
+    };
+    const move = pinMove(sighting);
+    if (move === "off") {
       dropChain(key);
       return true;
     }
+    const { chain, value } = sighting;
+    const unanswered = chain.findIndex(
+      ([, write]) => write.mutation?.landed !== true,
+    );
+    // The pin advancing along the chain's own landed writes while a later
+    // one is in flight. Once every write has landed, only the last one's
+    // target is an echo: an intermediate value is a peer's.
+    if (move === "moved" && unanswered > 0) advanceEcho(sighting, unanswered);
+    anchorPastEcho(key, chain);
     const drawn = chain.flatMap(([, write]) =>
       write.mutation === null
         ? []
@@ -614,54 +647,65 @@ export function createLaneWriteOverlay(
       dropChain(key);
       return true;
     }
-    // An answer still at the established echo proves nothing past it, even
-    // where a later write's target repeats that value.
-    if (verdict === "echo" && echoed.get(key)?.value !== value) {
-      echoed.set(key, {
-        value,
-        identity,
-        settled: new Set(chain.map(([commandId]) => commandId)),
-      });
+    if (verdict === "echo" && move === "moved") {
+      advanceEcho(sighting, chain.length);
+      anchorPastEcho(key, chain);
     }
     return replaced;
   }
 
   /**
-   * Follows the chain's echo to what the pin shows now. `true` where the pin
-   * moved off it, a peer's value (`movedOffEcho`). An echo of another
-   * artifact under the id is forgotten. The pin moving to a landed write's
-   * target while a later write is unanswered (`echoedPrefix`) is the new
-   * echo. Each write after the echo anchors on it, so the pin still showing
-   * it once they land is stale, not a peer's.
+   * Where the pin stands against the chain's echo, an echo of another
+   * artifact under the id forgotten first: `"off"` where it moved off it to
+   * a peer's value (`movedOffEcho`), `"moved"` where it shows another value
+   * than the echo, or before the first echo than the chain's baseline, and
+   * `"still"` otherwise. Only a move is evidence of a new echo.
    */
-  function followEcho(
+  function pinMove(sighting: PinSighting): "off" | "moved" | "still" {
+    const { key, chain, value, identity } = sighting;
+    const forgotten = echoed.get(key);
+    if (
+      forgotten !== undefined &&
+      !sameLaneIdentity(forgotten.identity, identity)
+    ) {
+      echoed.delete(key);
+    }
+    const echo = echoed.get(key);
+    if (echo !== undefined && movedOffEcho(echo, chain, value)) return "off";
+    const before = echo === undefined ? chainBaseline(chain) : echo.value;
+    return before === undefined || before === value ? "still" : "moved";
+  }
+
+  /**
+   * Echoes the chain up to the earliest write before `end` past its echo
+   * whose target the pin shows, where there is one.
+   */
+  function advanceEcho(sighting: PinSighting, end: number): void {
+    const { key, chain, value, identity } = sighting;
+    const index = earliestPastEcho(chain, value, echoed.get(key), end);
+    if (index < 0) return;
+    echoed.set(key, {
+      value,
+      identity,
+      settled: new Set(
+        chain.slice(0, index + 1).map(([commandId]) => commandId),
+      ),
+    });
+  }
+
+  /**
+   * Anchors each write past the chain's echo on it, so the pin still showing
+   * the echo once they land is stale, not a peer's.
+   */
+  function anchorPastEcho(
     key: string,
     chain: readonly (readonly [string, LaneWrite])[],
-    value: PendingMetadataValue,
-    identity: LaneArtifactIdentity,
-  ): boolean {
+  ): void {
     const echo = echoed.get(key);
-    if (echo !== undefined && !sameLaneIdentity(echo.identity, identity)) {
-      echoed.delete(key);
-    } else if (echo !== undefined && movedOffEcho(echo, chain, value)) {
-      return true;
-    }
-    const prefix = echoedPrefix(chain, value, echoed.get(key));
-    if (prefix >= 0) {
-      echoed.set(key, {
-        value,
-        identity,
-        settled: new Set(
-          chain.slice(0, prefix + 1).map(([commandId]) => commandId),
-        ),
-      });
-    }
-    const current = echoed.get(key);
-    if (current === undefined) return false;
+    if (echo === undefined) return;
     for (const [commandId, write] of chain) {
-      if (!current.settled.has(commandId)) anchorOnEcho(write, current.value);
+      if (!echo.settled.has(commandId)) anchorOnEcho(write, echo.value);
     }
-    return false;
   }
 
   /**

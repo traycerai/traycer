@@ -354,3 +354,70 @@ describe("publication", () => {
     expect(rig.overlay.writes()).toBe(before);
   });
 });
+
+describe("the pin's evidence of an echo", () => {
+  it("takes no echo from a pin that never moved: a rename back to the baseline, committed with the pin at it, settles nothing", () => {
+    const rig = openRig("base");
+    stampRename(rig, "A", "c1");
+    commit(rig, "A", "c1");
+    stampRename(rig, "base", "c2");
+    commit(rig, "base", "c2");
+    stampRename(rig, "X", "c3");
+
+    pinShows(rig, "A", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(3);
+    expect(drawnOnPin(rig)).toBe("X");
+
+    pinShows(rig, "base", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(3);
+    expect(drawnOnPin(rig)).toBe("X");
+
+    commit(rig, "X", "c3");
+    pinShows(rig, "X", 1);
+
+    expect(drawnOnPin(rig)).toBe("X");
+    expect(drawnOnLevelRow(rig, "base")).toBe("X");
+  });
+
+  describe("a pin that moved to a repeated title of a chain it lagged", () => {
+    /** A echoed, then B, C and B again committed with the pin at "A", then the pin shows "B". */
+    function pinAtFirstB(): Rig {
+      const rig = echoedA();
+      stampRename(rig, "B", "c2");
+      commit(rig, "B", "c2");
+      stampRename(rig, "C", "c3");
+      commit(rig, "C", "c3");
+      stampRename(rig, "B", "c4");
+      commit(rig, "B", "c4");
+      pinShows(rig, "B", 1);
+      return rig;
+    }
+
+    it("settles only up to the first write it showed: the later C still reads as the chain's own with Y pending, and so does B again", () => {
+      const rig = pinAtFirstB();
+      stampRename(rig, "Y", "c5");
+
+      pinShows(rig, "C", 1);
+
+      expect(rig.overlay.writes().overlay.size).toBe(5);
+      expect(drawnOnPin(rig)).toBe("Y");
+
+      pinShows(rig, "B", 1);
+
+      expect(rig.overlay.writes().overlay.size).toBe(5);
+      expect(drawnOnPin(rig)).toBe("Y");
+    });
+
+    it("is a peer's when it then shows C with every write landed: an intermediate value stays a peer's", () => {
+      const rig = pinAtFirstB();
+      expect(rig.overlay.writes().overlay.size).toBe(4);
+
+      pinShows(rig, "C", 1);
+
+      expect(rig.overlay.writes().overlay.size).toBe(0);
+      expect(drawnOnPin(rig)).toBe("C");
+    });
+  });
+});
