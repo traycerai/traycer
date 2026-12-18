@@ -238,6 +238,11 @@ describe("the three-value mode and update source", () => {
     expect(untouchedRepo.source).toEqual({
       kind: "repo",
       label: "acme/skills",
+      refKind: "branch",
+      ref: null,
+      subpath: "",
+      commitSha: null,
+      settled: null,
       customized: false,
     });
     expect(skillSourceOf(untouchedRepo)).toEqual({
@@ -248,6 +253,11 @@ describe("the three-value mode and update source", () => {
     expect(customizedRepo.source).toEqual({
       kind: "repo",
       label: "acme/skills",
+      refKind: "branch",
+      ref: null,
+      subpath: "",
+      commitSha: null,
+      settled: null,
       customized: true,
     });
     expect(skillSourceOf(customizedRepo)).toEqual({

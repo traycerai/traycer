@@ -314,14 +314,15 @@ describe("the review of a waiting change", () => {
     await user.click(within(strip).getAllByRole("button", { name: "View" })[0]);
     const review = await screen.findByRole("dialog");
 
-    expect(
-      within(review).getByText("Change from Scribe", { exact: false }),
-    ).toBeTruthy();
+    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
     expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
     expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "Decline" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Decline both" }),
     ).toBeNull();
     expect(within(review).queryByText(/Already in use/)).toBeNull();
     expect(within(review).queryByText(/Either choice drops/)).toBeNull();

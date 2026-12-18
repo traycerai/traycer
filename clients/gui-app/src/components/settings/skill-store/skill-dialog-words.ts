@@ -190,8 +190,7 @@ const BUILT_IN_MARK = {
 } as const;
 export const CUSTOMIZED_MARK = {
   label: "Customized",
-  tooltip:
-    "This environment has its own version. Traycer's updates wait for approval.",
+  tooltip: "Edited here. Updates from Traycer wait for approval.",
 } as const;
 
 /** Tooltip for the `Customized` chip on a built-in or repository-imported skill. */

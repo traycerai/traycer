@@ -336,6 +336,12 @@ function StepButton(props: {
   );
 }
 
+function hasLocalVersionForSourceUpdate(skill: ListedSkill): boolean {
+  if (skill.builtIn !== null) return skill.inUse !== null;
+  if (skill.source !== null) return skillIsCustomized(skill);
+  return true;
+}
+
 function compareContextFor(
   skill: ListedSkill,
   change: WaitingChange,
@@ -348,7 +354,7 @@ function compareContextFor(
 } {
   const publisher = sourceUpdatePublisher(change);
   const isSource = publisher !== null;
-  const customized = skillIsCustomized(skill);
+  const customized = hasLocalVersionForSourceUpdate(skill);
   const settledMarker = skill.builtIn?.settled ?? skill.source?.settled ?? null;
   const showCompareToggle = isSource && customized && settledMarker !== null;
   const beforeVersion =
@@ -974,7 +980,8 @@ function reviewerFooterModel(
           : { change: sourceChange, publisher: sourcePublisher },
     };
   }
-  const customizedSourceUpdate = publisher !== null && skillIsCustomized(skill);
+  const customizedSourceUpdate =
+    publisher !== null && hasLocalVersionForSourceUpdate(skill);
   if (customizedSourceUpdate) {
     return {
       declineLabel: "Keep yours",

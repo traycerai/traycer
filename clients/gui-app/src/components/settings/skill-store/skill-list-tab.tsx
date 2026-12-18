@@ -624,6 +624,7 @@ function NeedsApproval(props: {
 }): ReactNode {
   const { lines } = props;
   if (lines.length === 0) return null;
+  const groups = groupWaitingLinesBySkill(lines);
   const explainsNewSkills =
     props.newSkillsFrozen && lines.some((line) => isNewSkill(line.skill));
   return (
@@ -634,7 +635,7 @@ function NeedsApproval(props: {
       <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
         Needs approval
         <UnreadCountBadge
-          count={lines.length}
+          count={groups.length}
           size="sm"
           testId="skills-needs-approval-count"
           corner={null}
@@ -654,7 +655,7 @@ function NeedsApproval(props: {
           onChange={props.onChangeNewSkills}
         />
       ) : null}
-      {groupWaitingLinesBySkill(lines).map((group) =>
+      {groups.map((group) =>
         group.length === 1 ? (
           <WaitingLineRow
             key={`${group[0].skill.skillId}:${group[0].change.version}`}

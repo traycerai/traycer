@@ -1294,7 +1294,7 @@ describe("an opened built-in", () => {
     await user.hover(within(dialog).getByText("Customized"));
     expect(
       await screen.findByText(
-        "This environment has its own version. Traycer's updates wait for approval.",
+        "Edited here. Updates from Traycer wait for approval.",
       ),
     ).toBeTruthy();
   });
