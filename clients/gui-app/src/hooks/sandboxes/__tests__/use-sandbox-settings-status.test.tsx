@@ -699,7 +699,7 @@ it.each(["a re-admission", "the row leaving the list"] as const)(
 it.each([
   "a list read re-admits its row",
   "an outage drops its setup",
-  "the account switches and its setup is cleared",
+  "the account switches",
 ] as const)(
   "starts a new settings episode when %s, with the row, host entry and client unchanged",
   async (change) => {
@@ -733,8 +733,6 @@ it.each([
             },
           }),
         );
-        // The return watch clears every setup on an account change.
-        useSetupAfter.setState(new Map(), true);
       }
     });
 

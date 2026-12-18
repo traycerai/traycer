@@ -111,8 +111,8 @@ const MAX_TEST_WORKERS = Math.min(
 // - `use-sandbox-settings-status` with `pending-sandbox-sends`: the settings
 //   episode read the setup stamp and the signed-in account at render, so a
 //   new admission, an outage or an account switch kept the receipt read
-//   before it; the dispatch row's setup guard and the watched row's stamp
-//   were cached on ids that do not change with them.
+//   before it; the dispatch row's setup guard, the watched row's stamp and a
+//   send's Cancel offer were cached on ids that do not change with them.
 // - `new-conversation-modal`: its staged Send check read the staged sandbox
 //   at render and kept the one there when the modal opened.
 // `workspace-file-tile`, `split-slot-chooser`, `resource-monitor-popover`,

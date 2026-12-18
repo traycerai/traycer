@@ -4180,10 +4180,15 @@ function usePendingSendWithdrawal(id: string): {
       ownership.release();
     };
   }, [id]);
-  return {
-    legacy: ready && canWithdrawPendingSandboxSend(id),
-    marked: ready && canCancelMarkedPendingSandboxSend(id),
-  };
+  // Judged inside the store's subscription, so a confirmation or any other
+  // change to the send is seen while its row stays on screen.
+  const legacy = usePendingSandboxSendStore(
+    () => ready && canWithdrawPendingSandboxSend(id),
+  );
+  const marked = usePendingSandboxSendStore(
+    () => ready && canCancelMarkedPendingSandboxSend(id),
+  );
+  return { legacy, marked };
 }
 
 /**

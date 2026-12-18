@@ -107,11 +107,14 @@ import {
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
+  forgetPendingSandboxSendHanded,
   holdPendingSandboxSendOwnership,
+  markPendingSandboxSendHanded,
   ownsPendingSandboxSend,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
+  confirmPendingSandboxSendEpic,
   endPendingSandboxSend,
   handPendingSandboxSend,
   returnPendingSandboxSend,
@@ -355,6 +358,45 @@ describe("a pending chat create", () => {
       }
     },
   );
+
+  it("takes Cancel away once its task is confirmed, in a window without Web Locks", async () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Reflect.deleteProperty(navigator, "locks");
+    onTestFinished(() => {
+      if (originalLocks !== undefined)
+        Object.defineProperty(navigator, "locks", originalLocks);
+    });
+    seed({
+      ...SEEDED,
+      send: { epicConfirmed: false },
+      phase: "creating",
+      created: false,
+      elapsedSeconds: 120,
+    });
+    // Handed in here: without an exclusive lock it may be withdrawn only
+    // until its task is confirmed.
+    markPendingSandboxSendHanded(SEND_ID);
+    onTestFinished(() => forgetPendingSandboxSendHanded(SEND_ID));
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        failure: { kind: "settings", code: "SBX-0520" },
+      });
+    });
+    expect(await screen.findByTestId("sandbox-setup-cancel")).toBeDefined();
+
+    act(() => confirmPendingSandboxSendEpic(SEND_ID));
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.epicConfirmed,
+      ).toBe(true);
+    });
+    await settleAsyncWork();
+
+    expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+  });
 
   it("does not stop the sandbox or return its message while createChat is unresolved", async () => {
     seed({ ...SEEDED, elapsedSeconds: 120 });
