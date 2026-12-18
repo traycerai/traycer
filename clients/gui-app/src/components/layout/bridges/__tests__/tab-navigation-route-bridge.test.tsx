@@ -24,6 +24,13 @@ import {
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
 import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { flattenLayoutRefs, tabItemId } from "@/stores/tabs/layout";
+import type { TabRef } from "@/stores/tabs/types";
+import type {
+  DesktopJsonValue,
+  DesktopPerWindowSnapshot,
+} from "@/lib/windows/types";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import * as preferenceStorage from "@/lib/persist/preference-storage";
@@ -988,5 +995,243 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       historyRepos: ["traycerai/traycer", "traycerai/traycer-internal"],
       historyOwnership: ["mine", "shared"],
     });
+  });
+});
+
+describe("TabNavigationRouteBridge restart with a startup REPLACE before the account snapshot", () => {
+  /** A ref as plain data, so a strip built from it is a snapshot value. */
+  type SnapshotRef = { readonly kind: TabRef["kind"]; readonly id: string };
+  const historyRef: SnapshotRef = { kind: "history", id: "history" };
+  const settingsRef: SnapshotRef = { kind: "settings", id: "settings" };
+  const taskARef: SnapshotRef = { kind: "epic", id: "tab-a" };
+  const taskBRef: SnapshotRef = { kind: "epic", id: "tab-b" };
+  const historyTab = {
+    id: "history",
+    kind: "history",
+    name: "History",
+    lastPath: "/epics",
+    openedAsTab: true,
+  } as const;
+  const settingsTab = {
+    id: "settings",
+    kind: "settings",
+    name: "Settings",
+    lastPath: "/settings/general",
+    openedAsTab: true,
+  } as const;
+
+  function tabItem(ref: SnapshotRef) {
+    return { kind: "tab", id: tabItemId(ref), ref };
+  }
+
+  function strip(
+    refs: readonly SnapshotRef[],
+    selected: SnapshotRef,
+    withHistory: boolean,
+    withSettings: boolean,
+  ) {
+    return {
+      version: 2,
+      items: refs.map(tabItem),
+      activeItemId: tabItemId(selected),
+      systemTabs: {
+        history: withHistory ? historyTab : null,
+        settings: withSettings ? settingsTab : null,
+      },
+    };
+  }
+
+  beforeEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  afterEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  /**
+   * One restart: the bridge sees `navigation` land in place before hydration,
+   * then main's admitted snapshot carrying `savedStrip` hydrates, and the
+   * bridge replays whatever route the hydration left to restore.
+   */
+  function restart(input: {
+    readonly savedStrip: DesktopJsonValue;
+    readonly activeRoute: string;
+    readonly navigation: {
+      readonly pathname: string;
+      readonly declaredIntent: boolean;
+    };
+  }): { readonly draftId: string } {
+    testState.hydrated = false;
+    const canvas = useEpicCanvasStore.getState();
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const neutral: DesktopPerWindowSnapshot = {
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [],
+      activeLandingDraftId: null,
+      tabStripLayout: {
+        version: 2,
+        items: [],
+        activeItemId: null,
+        systemTabs: { history: null, settings: null },
+      },
+      activeRoute: "/",
+      landingRoutePending: true,
+    };
+    DesktopTabsPersistence.hydrateDesktopTabs(neutral, true, null);
+    DesktopTabsPersistence.observeDesktopLandingRoute(neutral);
+
+    // The restored entry already exists when the window's bridge mounts.
+    const restoredState = { __TSR_key: "entry-1", __TSR_index: 0 };
+    const restoredPath = input.navigation.declaredIntent
+      ? input.activeRoute
+      : input.navigation.pathname;
+    testState.historyLocation = { href: restoredPath, state: restoredState };
+    testState.routerLocation = {
+      pathname: restoredPath,
+      search: {},
+      searchStr: "",
+      state: restoredState,
+    };
+    const { rerender } = render(<TabNavigationRouteBridge />);
+    // A declared deep link is a new entry; the bind's REPLACE keeps the key.
+    const state = input.navigation.declaredIntent
+      ? {
+          __TSR_key: "entry-2",
+          __TSR_index: 1,
+          [STARTUP_NAVIGATION_INTENT_KEY]: true,
+        }
+      : restoredState;
+    if (input.navigation.declaredIntent)
+      canvas.openEpicTabWithId("tab-b", "epic-b", "Beta");
+    testState.historyLocation = {
+      href: input.navigation.pathname,
+      state,
+    };
+    testState.routerLocation = {
+      pathname: input.navigation.pathname,
+      search: {},
+      searchStr: "",
+      state,
+    };
+    act(() => {
+      testState.subscriber?.({
+        location: { pathname: input.navigation.pathname, state, search: "" },
+        action: { type: "REPLACE" },
+      });
+    });
+
+    const admitted: DesktopPerWindowSnapshot = {
+      ...neutral,
+      epicTabs: [
+        { id: "tab-a", epicId: "epic-a", name: "Alpha" },
+        { id: "tab-b", epicId: "epic-b", name: "Beta" },
+      ],
+      tabStripLayout: input.savedStrip,
+      activeRoute: input.activeRoute,
+      landingRoutePending: false,
+      landingAdmissionId: 41,
+      landingPlacements: [{ ref: { kind: "draft", id: draftId }, index: 0 }],
+    };
+    // The admitted snapshot's canvas projection opens the saved tabs.
+    canvas.openEpicTabWithId("tab-a", "epic-a", "Alpha");
+    canvas.openEpicTabWithId("tab-b", "epic-b", "Beta");
+    act(() => {
+      DesktopTabsPersistence.hydrateDesktopTabs(admitted, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(admitted);
+      testState.hydrated = true;
+      rerender(<TabNavigationRouteBridge />);
+    });
+    return { draftId };
+  }
+
+  function expectTasksDraftAndCanvasKept(draftId: string): void {
+    const refs = flattenLayoutRefs(useTabsStore.getState());
+    expect(refs).toContainEqual(taskARef);
+    expect(refs).toContainEqual({ kind: "draft", id: draftId });
+    expect(Object.keys(useEpicCanvasStore.getState().tabsById)).toEqual(
+      expect.arrayContaining(["tab-a", "tab-b"]),
+    );
+  }
+
+  it("keeps History opened as a tab, and selected, when the bind REPLACEs in place before hydration", () => {
+    const { draftId } = restart({
+      savedStrip: strip([taskARef, historyRef], historyRef, true, false),
+      activeRoute: "/epics",
+      navigation: { pathname: "/epics", declaredIntent: false },
+    });
+
+    const tabs = useTabsStore.getState();
+    expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
+    expect(flattenLayoutRefs(tabs)).toContainEqual(historyRef);
+    expect(tabs.activeItemId).toBe(tabItemId(historyRef));
+    expectTasksDraftAndCanvasKept(draftId);
+  });
+
+  it("keeps Settings opened as a tab, and selected, when the bind REPLACEs in place before hydration", () => {
+    const { draftId } = restart({
+      savedStrip: strip([taskARef, settingsRef], settingsRef, false, true),
+      activeRoute: "/settings/general",
+      navigation: { pathname: "/settings/general", declaredIntent: false },
+    });
+
+    const tabs = useTabsStore.getState();
+    expect(tabs.systemTabs.settings?.openedAsTab).toBe(true);
+    expect(flattenLayoutRefs(tabs)).toContainEqual(settingsRef);
+    expect(tabs.activeItemId).toBe(tabItemId(settingsRef));
+    expectTasksDraftAndCanvasKept(draftId);
+  });
+
+  it("keeps the saved task tab selected, and the History and Settings tabs, after the in-place REPLACE", () => {
+    const { draftId } = restart({
+      savedStrip: strip(
+        [historyRef, taskARef, settingsRef],
+        taskARef,
+        true,
+        true,
+      ),
+      activeRoute: "/epics/epic-a/tab-a",
+      navigation: { pathname: "/epics/epic-a/tab-a", declaredIntent: false },
+    });
+
+    const tabs = useTabsStore.getState();
+    expect(tabs.activeItemId).toBe(tabItemId(taskARef));
+    expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
+    expect(tabs.systemTabs.settings?.openedAsTab).toBe(true);
+    const refs = flattenLayoutRefs(tabs);
+    expect(refs).toContainEqual(historyRef);
+    expect(refs).toContainEqual(settingsRef);
+    expectTasksDraftAndCanvasKept(draftId);
+  });
+
+  it("selects a task the person declared as a startup navigation and keeps the saved strip's other tabs", () => {
+    const { draftId } = restart({
+      savedStrip: strip([taskARef, historyRef], historyRef, true, false),
+      activeRoute: "/epics",
+      navigation: { pathname: "/epics/epic-b/tab-b", declaredIntent: true },
+    });
+
+    const tabs = useTabsStore.getState();
+    expect(tabs.activeItemId).toBe(tabItemId(taskBRef));
+    const refs = flattenLayoutRefs(tabs);
+    expect(refs).toContainEqual(historyRef);
+    expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
+    expectTasksDraftAndCanvasKept(draftId);
+  });
+
+  it("does not count the bind's in-place REPLACE as a startup navigation, so the saved route is restored", () => {
+    restart({
+      savedStrip: strip([taskARef, historyRef], historyRef, true, false),
+      activeRoute: "/epics",
+      navigation: { pathname: "/epics", declaredIntent: false },
+    });
+
+    // With the saved selection intact the bridge replays it; a counted
+    // startup navigation would have spent the route without replaying it.
+    expect(testState.replaceCalls).toEqual([
+      { path: "/epics", ignoreBlocker: true },
+    ]);
   });
 });

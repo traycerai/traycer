@@ -24,6 +24,7 @@ import {
   emptyTabStripLayout,
   findStripItemForRef,
   flattenLayoutRefs,
+  flattenStripItemRefs,
   focusLayoutRef,
   repairLayout,
   removeLayoutRef,
@@ -537,13 +538,14 @@ function hydrateDesktopTabsWithSelection(
     (snapshot.landingAdmissionId !== undefined ||
       pendingNeutralLayout !== null) &&
     hasStartupNavigationIntent();
-  const preservedLayout = preserveNavigation
+  const navigationLayout = preserveNavigation
     ? (pendingNeutralLayout ?? currentLayout())
     : null;
-  if (preservedLayout !== null) layout = preservedLayout;
+  if (navigationLayout !== null)
+    layout = withStartupNavigationSelection(layout, navigationLayout);
   const placements = landingPlacementsOf(snapshot);
   if (placements.length > 0)
-    layout = placeLandingDrafts(layout, placements, preservedLayout);
+    layout = placeLandingDrafts(layout, placements, navigationLayout);
   const savedRef = savedDraftSelection(snapshot);
   if (
     !preserveNavigation &&
@@ -561,6 +563,46 @@ function hydrateDesktopTabsWithSelection(
       : `/draft/${encodeURIComponent(heldDraftId)}`;
   rememberRestoredRoute(snapshot, layout, restoredRoute);
   return { route: restoredRoute, revision: snapshot.revision ?? 0 };
+}
+
+/**
+ * The account's own strip with a startup navigation's selected item. Before
+ * the account is admitted, the window's strip holds only what that navigation
+ * opened, so its selected item, split and all, takes the place of the saved
+ * items showing the same tabs, and it never stands in for the saved strip.
+ */
+function withStartupNavigationSelection(
+  saved: PersistedTabStripLayout,
+  navigation: PersistedTabStripLayout,
+): PersistedTabStripLayout {
+  const systemTabs = {
+    history: saved.systemTabs.history ?? navigation.systemTabs.history,
+    settings: saved.systemTabs.settings ?? navigation.systemTabs.settings,
+  };
+  const selected = navigation.items.find(
+    (item) => item.id === navigation.activeItemId,
+  );
+  if (selected === undefined) return { ...saved, systemTabs };
+  const shown = new Set(flattenStripItemRefs(selected).map(refKey));
+  const overlaps = (item: StripItem): boolean =>
+    flattenStripItemRefs(item).some((ref) => shown.has(refKey(ref)));
+  const first = saved.items.findIndex(overlaps);
+  const kept = saved.items.filter((item) => !overlaps(item));
+  const at = first === -1 ? kept.length : first;
+  const activated = navigation.activationHistory ?? [];
+  const activatedKeys = new Set(activated.map(refKey));
+  return {
+    ...saved,
+    systemTabs,
+    items: [...kept.slice(0, at), selected, ...kept.slice(at)],
+    activeItemId: selected.id,
+    activationHistory: [
+      ...activated,
+      ...(saved.activationHistory ?? []).filter(
+        (ref) => !activatedKeys.has(refKey(ref)),
+      ),
+    ],
+  };
 }
 
 /** A saved landing draft's header position, with its place in focus history. */
