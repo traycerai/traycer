@@ -90,19 +90,21 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         awaitPickerClosed: menuClosed.awaitClosed,
       };
       if (chatId === null) {
-        await newChat.send({ ...capture, record });
-        return null;
+        const sent = await newChat.send({ ...capture, record });
+        return sent ? { chatId: null } : null;
       }
-      await captureAndAttachCanvasAnnotation({
+      const attached = await captureAndAttachCanvasAnnotation({
         ...capture,
         address: { epicId: scope.epicId, chatId },
         record,
       });
-      return chatId;
+      if (attached === null) return null;
+      return { chatId };
     },
-    onSuccess: (chatId) => {
+    onSuccess: (result) => {
+      if (result === null) return;
       props.onSent();
-      if (chatId !== null) revealChat(chatId);
+      if (result.chatId !== null) revealChat(result.chatId);
     },
     onError: (error: Error) => {
       props.onFailure(error.message);

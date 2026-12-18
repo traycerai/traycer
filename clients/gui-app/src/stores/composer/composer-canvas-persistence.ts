@@ -20,10 +20,13 @@ import {
   retiredComposerCanvasAnnotationsKeyPrefix,
 } from "@/lib/persist";
 import {
+  captureDraftOwnerLifetime,
   currentDraftOwner,
+  draftOwnerLifetimeCurrent,
   ensurePhoneComposerClaim,
   isDraftOwnerResetting,
   ownerScopedEntries,
+  type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 
@@ -201,17 +204,24 @@ function claimWindowCanvasRecord(
   return claimed;
 }
 
-/** Complete sidecars stay local to their native window, including across reload. */
-export function persistWindowCanvasAnnotations(
-  drafts: Partial<
-    Record<
-      string,
-      { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
-    >
-  >,
+type WindowCanvasAnnotationDrafts = Partial<
+  Record<
+    string,
+    { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
+  >
+>;
+
+function persistWindowCanvasAnnotationsForLifetime(
+  drafts: WindowCanvasAnnotationDrafts,
+  lifetime: DraftOwnerLifetime | null,
 ): void {
-  const owner = currentDraftOwner();
-  if (owner === null || isDraftOwnerResetting()) return;
+  if (
+    lifetime === null ||
+    !draftOwnerLifetimeCurrent(lifetime) ||
+    isDraftOwnerResetting()
+  )
+    return;
+  const { owner } = lifetime;
   const target = windowStorage();
   if (target === null) return;
   try {
@@ -236,6 +246,29 @@ export function persistWindowCanvasAnnotations(
   } catch {
     // Storage may be unavailable or full; the in-memory draft remains sendable.
   }
+}
+
+/**
+ * Capture a deferred flush callback bound to the active draft owner's lifetime
+ * so a late flush after sign-out, clear, or account switch is a no-op.
+ */
+export function captureWindowCanvasAnnotationsFlush(
+  drafts: WindowCanvasAnnotationDrafts,
+): () => void {
+  const lifetime = captureDraftOwnerLifetime();
+  return () => {
+    persistWindowCanvasAnnotationsForLifetime(drafts, lifetime);
+  };
+}
+
+/** Complete sidecars stay local to their native window, including across reload. */
+export function persistWindowCanvasAnnotations(
+  drafts: WindowCanvasAnnotationDrafts,
+): void {
+  persistWindowCanvasAnnotationsForLifetime(
+    drafts,
+    captureDraftOwnerLifetime(),
+  );
 }
 
 export function readWindowCanvasAnnotations(): CanvasAnnotationsByDraft {

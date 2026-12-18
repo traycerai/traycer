@@ -47,7 +47,10 @@ import {
   writeHeldHashKeys,
 } from "@/lib/composer/landing-image-store";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
-import { addStoredImageHashes } from "@/lib/composer/stored-image-hashes";
+import {
+  addStoredImageHashes,
+  registerPhoneTaskDraftImageRootSource,
+} from "@/lib/composer/stored-image-hashes";
 import { appLogger } from "@/lib/logger";
 
 const RECONCILE_DEBOUNCE_MS = 250;
@@ -358,6 +361,8 @@ export function scheduleLandingImageReconcile(): void {
 // is excluded here and instead readies on the first inbound projection: an
 // ungated sweep there would see an empty draft set (drafts arrive async over
 // IPC) and delete every restored image's bytes. [C1]
+registerPhoneTaskDraftImageRootSource();
+
 if (!isDesktopRuntime()) {
   queueMicrotask(markLandingDraftsReady);
 }

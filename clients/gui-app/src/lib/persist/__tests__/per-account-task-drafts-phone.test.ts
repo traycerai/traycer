@@ -118,6 +118,18 @@ function readSessionCanvasRecord(): Record<string, unknown> {
   return parsed ?? {};
 }
 
+function snapshotStorage(storage: Storage): Record<string, string> {
+  const entries: Array<readonly [string, string]> = [];
+  for (let i = 0; i < storage.length; i += 1) {
+    const key = storage.key(i);
+    if (key === null) continue;
+    const value = storage.getItem(key);
+    if (value !== null) entries.push([key, value]);
+  }
+  entries.sort(([a], [b]) => a.localeCompare(b));
+  return Object.fromEntries(entries);
+}
+
 function interviewStorageKeysForOwner(owner: string): string[] {
   const ownerPrefix = `${interviewDraftKeyPrefix()}@${encodeURIComponent(owner)}/`;
   const matched: string[] = [];
@@ -606,6 +618,8 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         .setSnapshot(ADDRESS, typed("B original"), { from: 1, to: 1 });
 
       useAuthStore.getState().setSignedOut();
+      const localSnapshotBefore = snapshotStorage(window.localStorage);
+      const sessionSnapshotBefore = snapshotStorage(window.sessionStorage);
 
       composerMod.useComposerDraftStore
         .getState()
@@ -638,19 +652,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
           ],
         });
 
-      const composerMap = readZustandMap(COMPOSER_KEY, "drafts");
-      expect(composerMap[CHAT_KEY]).toBeUndefined();
-      const ncMap = readZustandMap(
-        NEW_CONVERSATION_KEY,
-        "draftPatchesByEpicId",
+      expect(snapshotStorage(window.localStorage)).toEqual(localSnapshotBefore);
+      expect(snapshotStorage(window.sessionStorage)).toEqual(
+        sessionSnapshotBefore,
       );
-      expect(ncMap[EPIC_ID]).toBeUndefined();
-      expect(
-        window.localStorage.getItem(
-          interviewDraftKey(EPIC_ID, CHAT_ID, BLOCK_ID),
-        ),
-      ).toBeNull();
-      expect(readSessionCanvasRecord()[CHAT_KEY]).toBeUndefined();
     }
 
     const { useAuthStore, composerMod, canvasMod, newChatMod, interviewMod } =
@@ -676,7 +681,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     );
   });
 
-  it("prevents a late image settle, late selection write, or late annotation after A->B switch from landing under B or corrupting A", async () => {
+  it("prevents a late image settle, late selection write, or late annotation after A->B switch from landing under B or corrupting A, while applying for same-account control", async () => {
     vi.resetModules();
     const [rtl, authMod, composerMod, canvasMod, editorFixtureMod, hookMod] =
       await Promise.all([
@@ -690,6 +695,8 @@ describe("per-account task drafts (phone / localStorage path)", () => {
 
     const { act, cleanup, renderHook } = rtl;
     const annA = makeAnnotation("ann-late-a", "A kept annotation");
+    const annB = makeAnnotation("ann-late-b", "B kept annotation");
+    const annALate = makeAnnotation("ann-late-a-control", "A control flush");
     signInVerified(authMod.useAuthStore, ACCT_A, EMAIL_A);
 
     const pendingContent = pendingImageDoc("draft from A", "img-a-1");
@@ -709,13 +716,12 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       onClear: null,
     });
 
-    let liveHook: {
-      handleDocumentChange: (
-        next: JsonContent,
-        selection: { from: number; to: number },
-      ) => void;
-    } | null = null;
+    let capturedDocHandler: (
+      next: JsonContent,
+      selection: { from: number; to: number },
+    ) => void = () => undefined;
 
+    let docHandlerCalls = 0;
     const handleWithSettle: ComposerPromptEditorHandle = {
       ...fakeEditor.handle,
       rewriteImageAttachmentHashById: (
@@ -749,14 +755,35 @@ describe("per-account task drafts (phone / localStorage path)", () => {
           ],
         };
         fakeEditor.setContent(settled, { from: 1, to: 1 });
-        liveHook?.handleDocumentChange(settled, { from: 1, to: 1 });
+        docHandlerCalls += 1;
+        capturedDocHandler(settled, { from: 1, to: 1 });
         return true;
       },
     };
     fakeEditor.editorRef.current = handleWithSettle;
 
+    const captureCanvasFlush = (
+      drafts: Partial<
+        Record<
+          string,
+          { readonly browserAnnotations: ReadonlyArray<CanvasAnnotationRecord> }
+        >
+      >,
+    ): (() => void) => {
+      const optionalMod: {
+        readonly captureWindowCanvasAnnotationsFlush?: (
+          input: typeof drafts,
+        ) => () => void;
+      } = canvasMod;
+      return optionalMod.captureWindowCanvasAnnotationsFlush !== undefined
+        ? optionalMod.captureWindowCanvasAnnotationsFlush(drafts)
+        : () => {
+            canvasMod.persistWindowCanvasAnnotations(drafts);
+          };
+    };
+
     try {
-      const { result, rerender } = renderHook(() =>
+      const { result } = renderHook(() =>
         hookMod.useChatComposerDraft({
           address: ADDRESS,
           hostId: "host-1",
@@ -767,16 +794,31 @@ describe("per-account task drafts (phone / localStorage path)", () => {
           epicTitle: "Epic",
         }),
       );
-      liveHook = result.current;
 
-      // Capture A's in-flight selection & canvas references while A is active, then switch to B.
+      // Capture A's actual callbacks BEFORE switching to B.
+      capturedDocHandler = result.current.handleDocumentChange;
+      const capturedSelectionHandlerA = result.current.handleSelectionChange;
+      const capturedCanvasFlushA = captureCanvasFlush({
+        [CHAT_KEY]: { browserAnnotations: [annA] },
+      });
       const lateSelection = { from: 4, to: 4 } as const;
+
+      // Switch to Account B and give B its own draft, selection, and canvas annotation at ADDRESS.
       act(() => {
         signInVerified(authMod.useAuthStore, ACCT_B, EMAIL_B);
+        composerMod.useComposerDraftStore
+          .getState()
+          .setSnapshot(ADDRESS, typed("draft from B"), { from: 2, to: 2 });
+        composerMod.useComposerDraftStore
+          .getState()
+          .addBrowserAnnotation(ADDRESS, annB);
       });
-      rerender();
 
-      // Late image settle resolves after A -> B switch.
+      // Keep A's pending image content in the editor so rewriteImageAttachmentHashById
+      // actually reaches its write path (capturedDocHandler -> handleDocumentChange).
+      fakeEditor.setContent(pendingContent, { from: 1, to: 1 });
+
+      // Invoke all 3 captured Account A callbacks AFTER Account B is bound.
       act(() => {
         const rewrote = handleWithSettle.rewriteImageAttachmentHashById(
           "img-a-1",
@@ -788,19 +830,27 @@ describe("per-account task drafts (phone / localStorage path)", () => {
             byHashEligible: true,
           },
         );
-        expect(rewrote).toBe(false);
-        // Late caret / canvas flush for ADDRESS when B has no draft row writes nothing.
-        result.current.handleSelectionChange(lateSelection, false);
-        canvasMod.persistWindowCanvasAnnotations(
-          composerMod.useComposerDraftStore.getState().drafts,
-        );
+        expect(rewrote).toBe(true);
+        expect(docHandlerCalls).toBe(1);
+        capturedSelectionHandlerA(lateSelection, false);
+        capturedCanvasFlushA();
       });
 
-      expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toBeNull();
-      expect(canvasMod.readWindowCanvasAnnotations()[CHAT_KEY]).toBeUndefined();
-      const rawDrafts = readZustandMap(COMPOSER_KEY, "drafts");
-      expect(rawDrafts[stampedKey(ACCT_B, CHAT_KEY)]).toBeUndefined();
+      // Account B's draft, selection, and canvas annotations at ADDRESS must stay untouched.
+      expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        typed("draft from B"),
+      );
+      expect(composerMod.readComposerDraftSnapshot(ADDRESS).selection).toEqual({
+        from: 2,
+        to: 2,
+      });
+      expect(canvasMod.readWindowCanvasAnnotations()[CHAT_KEY]).toEqual([annB]);
+      const rawDraftsB = readZustandMap(COMPOSER_KEY, "drafts");
+      expect(
+        JSON.stringify(rawDraftsB[stampedKey(ACCT_B, CHAT_KEY)]),
+      ).not.toContain("f".repeat(64));
 
+      // Account A's persisted draft & annotation remain intact (uncorrupted by B or stale settle).
       act(() => {
         signInVerified(authMod.useAuthStore, ACCT_A, EMAIL_A);
       });
@@ -808,6 +858,52 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       expect(restoredA).toEqual(typed("draft from A"));
       expect(JSON.stringify(restoredA)).not.toContain("f".repeat(64));
       expect(canvasMod.readWindowCanvasAnnotations()[CHAT_KEY]).toEqual([annA]);
+
+      // Same-account control: while Account A stays bound, A's fresh callbacks apply cleanly.
+      const controlHook = renderHook(() =>
+        hookMod.useChatComposerDraft({
+          address: ADDRESS,
+          hostId: "host-1",
+          followsStoredDraft: true,
+          editorRef: fakeEditor.editorRef,
+          editorReadyTick: 2,
+          chatTitle: "Chat",
+          epicTitle: "Epic",
+        }),
+      );
+      capturedDocHandler = controlHook.result.current.handleDocumentChange;
+      const selectionHandlerControl =
+        controlHook.result.current.handleSelectionChange;
+      const controlFlush = captureCanvasFlush({
+        [CHAT_KEY]: { browserAnnotations: [annA, annALate] },
+      });
+      fakeEditor.setContent(pendingContent, { from: 1, to: 1 });
+
+      act(() => {
+        const rewroteControl = handleWithSettle.rewriteImageAttachmentHashById(
+          "img-a-1",
+          {
+            hash: "e".repeat(64),
+            fileName: "capture.png",
+            mimeType: "image/png",
+            size: 16,
+            byHashEligible: true,
+          },
+        );
+        expect(rewroteControl).toBe(true);
+        selectionHandlerControl(lateSelection, false);
+        controlFlush();
+      });
+
+      const updatedA = composerMod.readStoredComposerDraftContent(ADDRESS);
+      expect(JSON.stringify(updatedA)).toContain("e".repeat(64));
+      expect(composerMod.readComposerDraftSnapshot(ADDRESS).selection).toEqual(
+        lateSelection,
+      );
+      expect(canvasMod.readWindowCanvasAnnotations()[CHAT_KEY]).toEqual([
+        annA,
+        annALate,
+      ]);
     } finally {
       cleanup();
     }

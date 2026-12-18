@@ -91,6 +91,7 @@ export function CanvasAnnotationAction(props: {
         captureRect: props.captureRect,
         awaitPickerClosed: menuClosed.awaitClosed,
       });
+      if (record === null) return null;
       return { chatId, record };
     },
     onSuccess: (result) => {

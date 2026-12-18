@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -693,20 +693,19 @@ describe("per-account task drafts (desktop main + bridge path)", () => {
         COMPOSER_FILE,
       );
       expect(composerState.ownerlessClaim).toBe(ACCT_A);
+      expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        typed("Unverified desktop c"),
+      );
+      expect(
+        newChatMod.useNewConversationModalStore.getState().draftPatchesByEpicId[
+          EPIC_ID
+        ]?.content,
+      ).toEqual(typed("Unverified desktop nc"));
+      expect(
+        interviewMod.readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)?.answers[0]
+          ?.selected,
+      ).toEqual(["Unverified desktop iv"]);
     });
-
-    expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
-      typed("Unverified desktop c"),
-    );
-    expect(
-      newChatMod.useNewConversationModalStore.getState().draftPatchesByEpicId[
-        EPIC_ID
-      ]?.content,
-    ).toEqual(typed("Unverified desktop nc"));
-    expect(
-      interviewMod.readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)?.answers[0]
-        ?.selected,
-    ).toEqual(["Unverified desktop iv"]);
 
     bindVerified(main, authMod.useAuthStore, ACCT_B, EMAIL_B);
     expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toBeNull();
@@ -782,20 +781,19 @@ describe("per-account task drafts (desktop main + bridge path)", () => {
       const ivState = await readDiskRecordState(main.directory, INTERVIEW_FILE);
       expect(ncState.ownerlessClaim).toBe(ACCT_A);
       expect(ivState.ownerlessClaim).toBe(ACCT_A);
+      expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        typed("A claimed composer"),
+      );
+      expect(
+        newChatMod.useNewConversationModalStore.getState().draftPatchesByEpicId[
+          EPIC_ID
+        ]?.content,
+      ).toEqual(typed("Unclaimed desktop nc"));
+      expect(
+        interviewMod.readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)?.answers[0]
+          ?.selected,
+      ).toEqual(["Unclaimed desktop iv"]);
     });
-
-    expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
-      typed("A claimed composer"),
-    );
-    expect(
-      newChatMod.useNewConversationModalStore.getState().draftPatchesByEpicId[
-        EPIC_ID
-      ]?.content,
-    ).toEqual(typed("Unclaimed desktop nc"));
-    expect(
-      interviewMod.readInterviewDraftSnapshot(ADDRESS, BLOCK_ID)?.answers[0]
-        ?.selected,
-    ).toEqual(["Unclaimed desktop iv"]);
   });
 
   it("loads owner rows both when record is served before owner binds and when owner binds before openDesktopPreferences finishes", async () => {
@@ -1016,5 +1014,116 @@ describe("per-account task drafts (desktop main + bridge path)", () => {
     expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
       typed("A draft for handback"),
     );
+  });
+
+  it("upgrades a pre-update unstamped TrackedChatSend so composerShowsHandBack shows the returned draft under Account A after drafts-claim-ownerless", async () => {
+    const { session, main } = await createMainWithSession();
+    await seedDeviceDraftRecord(main, COMPOSER_KEY, {
+      drafts: {},
+      draftSlotsByAddress: {
+        [CHAT_KEY]: { draftId: "fresh-pre-update", used: false },
+      },
+    });
+    const preUpdateSend = {
+      formatVersion: 2,
+      generation: 0,
+      body: {
+        chatSends: [
+          {
+            accountId: ACCT_A,
+            hostId: "host-1",
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            messageId: "msg-pre-update",
+            clientActionId: "act-pre-update",
+            drafts: [
+              {
+                draftId: "old-pre-update",
+                target: { hostId: "host-1", accountId: ACCT_A },
+                take: {
+                  address: { kind: "chat-composer", key: CHAT_KEY },
+                  draftId: "old-pre-update",
+                  freshId: "fresh-pre-update",
+                  clearRevision: 0,
+                  clearGeneration: 0,
+                  submitted: rawComposerRow(
+                    "old-pre-update",
+                    "Pre-update refused prompt",
+                  ),
+                  kept: null,
+                },
+              },
+            ],
+          },
+        ],
+        restoreReceipts: [],
+        deliveries: [],
+        deliveryRevision: 0,
+        retirements: { sequence: 0, hardCapActive: false, entries: {} },
+      },
+    };
+    await writeFile(
+      join(main.directory, "landing-sends.json"),
+      `${JSON.stringify(preUpdateSend)}\n`,
+      "utf8",
+    );
+
+    const ledger = await LandingSendsTestMain.attachWithDraftAccount(
+      main.service,
+      main.directory,
+      new ManualSendsClock(),
+      session,
+    );
+    ledgers.push(ledger);
+
+    await launchDesktopDraftWindow(main, "w1", null);
+    const [{ authMod, composerMod }, portMod] = await Promise.all([
+      importDesktopStores(),
+      import("@/lib/persist/landing-sends-port"),
+    ]);
+
+    const winSends = ledger.openWindow("w1");
+    portMod.installDesktopLandingSends(winSends.landingSends);
+    bindVerified(main, authMod.useAuthStore, ACCT_A, EMAIL_A);
+
+    await vi.waitFor(async () => {
+      await main.flush();
+      const state = await readDiskRecordState(main.directory, COMPOSER_FILE);
+      expect(state.ownerlessClaim).toBe(ACCT_A);
+    });
+
+    const scopeA = {
+      accountId: ACCT_A,
+      hostId: "host-1",
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+    };
+    expect(
+      portMod.returnDesktopDraftTake(scopeA, "msg-pre-update", {
+        clientActionId: "act-pre-update",
+      }),
+    ).toBe("slot");
+
+    await vi.waitFor(async () => {
+      await main.flush();
+      expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        typed("Pre-update refused prompt"),
+      );
+    });
+
+    const handBack = portMod.peekMainDraftHandBack(
+      "msg-pre-update",
+      "act-pre-update",
+    );
+    expect(handBack).not.toBeNull();
+    if (handBack === null) {
+      throw new Error("expected hand-back for upgraded pre-update take");
+    }
+    expect(handBack.returnedTo?.address.key).toBe(stampedKey(ACCT_A, CHAT_KEY));
+    expect(composerMod.composerShowsHandBack(ADDRESS, handBack)).toBe("shown");
+
+    bindVerified(main, authMod.useAuthStore, ACCT_B, EMAIL_B);
+    expect(composerMod.composerShowsHandBack(ADDRESS, handBack)).toBe("hidden");
+    expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toBeNull();
   });
 });

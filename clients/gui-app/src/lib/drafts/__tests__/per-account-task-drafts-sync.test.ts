@@ -533,54 +533,59 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
     // for all three kinds after Account B binds — must never stamp under Account B.
     const lateClientA = createHostClient({ owner: ACCT_A });
     const lateStreamA = createTestStream();
-    acquireDraftMirrorSession({
-      hostId: "host-sync-late-a",
-      client: lateClientA.requester,
-      streamClient: lateStreamA.client,
-      timing: undefined,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    if (lateStreamA.subscribeCount() > 0) {
-      lateStreamA.emitFrame({
-        kind: "upsert",
-        hasBinaryPayload: false,
-        storeSeq: 2,
-        draftId: "c-late-a-frame",
-        revision: 1,
-        draft: makeChatComposerDoc({
+    vi.useFakeTimers();
+    try {
+      acquireDraftMirrorSession({
+        hostId: "host-sync-late-a",
+        client: lateClientA.requester,
+        streamClient: lateStreamA.client,
+        timing: undefined,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      if (lateStreamA.subscribeCount() > 0) {
+        lateStreamA.emitFrame({
+          kind: "upsert",
+          hasBinaryPayload: false,
+          storeSeq: 2,
           draftId: "c-late-a-frame",
           revision: 1,
-          hostId: "host-sync-late-a",
-          text: "A composer late frame leak",
-        }),
-      });
-      lateStreamA.emitFrame({
-        kind: "upsert",
-        hasBinaryPayload: false,
-        storeSeq: 3,
-        draftId: "nc-late-a-frame",
-        revision: 1,
-        draft: makeNewChatDoc({
+          draft: makeChatComposerDoc({
+            draftId: "c-late-a-frame",
+            revision: 1,
+            hostId: "host-sync-late-a",
+            text: "A composer late frame leak",
+          }),
+        });
+        lateStreamA.emitFrame({
+          kind: "upsert",
+          hasBinaryPayload: false,
+          storeSeq: 3,
           draftId: "nc-late-a-frame",
           revision: 1,
-          hostId: "host-sync-late-a",
-          text: "A new-chat late frame leak",
-        }),
-      });
-      lateStreamA.emitFrame({
-        kind: "upsert",
-        hasBinaryPayload: false,
-        storeSeq: 4,
-        draftId: "iv-late-a-frame",
-        revision: 1,
-        draft: makeInterviewDoc({
+          draft: makeNewChatDoc({
+            draftId: "nc-late-a-frame",
+            revision: 1,
+            hostId: "host-sync-late-a",
+            text: "A new-chat late frame leak",
+          }),
+        });
+        lateStreamA.emitFrame({
+          kind: "upsert",
+          hasBinaryPayload: false,
+          storeSeq: 4,
           draftId: "iv-late-a-frame",
           revision: 1,
-          hostId: "host-sync-late-a",
-          answerLabel: "A interview late frame leak",
-        }),
-      });
-      await new Promise((resolve) => setTimeout(resolve, 25));
+          draft: makeInterviewDoc({
+            draftId: "iv-late-a-frame",
+            revision: 1,
+            hostId: "host-sync-late-a",
+            answerLabel: "A interview late frame leak",
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(100);
+      }
+    } finally {
+      vi.useRealTimers();
     }
 
     // 3. Also simulate a direct DraftMirrorSession started under A receiving subscribe
@@ -710,38 +715,39 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
       }),
     ];
 
-    pendingListA.resolve({
-      scopeId: "scp_from_a",
-      snapshotSeq: 3,
-      tombstones: [],
-      drafts: [...aBootstrapDrafts],
-    });
-    await Promise.resolve();
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    vi.useFakeTimers();
+    try {
+      pendingListA.resolve({
+        scopeId: "scp_from_a",
+        snapshotSeq: 3,
+        tombstones: [],
+        drafts: [...aBootstrapDrafts],
+      });
+      await vi.advanceTimersByTimeAsync(100);
 
-    // 2. Listing initiated through Account A's client after Account B binds.
-    const pendingListStale = Promise.withResolvers<DraftsListResponse>();
-    const staleClientA = createHostClient({
-      owner: ACCT_A,
-      listHandler: () => pendingListStale.promise,
-    });
-    const staleStreamA = createTestStream();
-    acquireDraftMirrorSession({
-      hostId: HOST_ID,
-      client: staleClientA.requester,
-      streamClient: staleStreamA.client,
-      timing: undefined,
-    });
-    pendingListStale.resolve({
-      scopeId: "scp_from_a_stale",
-      snapshotSeq: 4,
-      tombstones: [],
-      drafts: [...aBootstrapDrafts],
-    });
-    await Promise.resolve();
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+      // 2. Listing initiated through Account A's client after Account B binds.
+      const pendingListStale = Promise.withResolvers<DraftsListResponse>();
+      const staleClientA = createHostClient({
+        owner: ACCT_A,
+        listHandler: () => pendingListStale.promise,
+      });
+      const staleStreamA = createTestStream();
+      acquireDraftMirrorSession({
+        hostId: HOST_ID,
+        client: staleClientA.requester,
+        streamClient: staleStreamA.client,
+        timing: undefined,
+      });
+      pendingListStale.resolve({
+        scopeId: "scp_from_a_stale",
+        snapshotSeq: 4,
+        tombstones: [],
+        drafts: [...aBootstrapDrafts],
+      });
+      await vi.advanceTimersByTimeAsync(100);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(readStoredComposerDraftContent(ADDRESS)).toBeNull();
     expect(

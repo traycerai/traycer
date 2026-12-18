@@ -15,8 +15,13 @@ import {
   type PreferenceFieldRecord,
   type PreferenceFieldValue,
 } from "@traycer-clients/shared/preference-field-edits";
+import { registerPhoneTaskDraftImageRootSource } from "@/lib/composer/stored-image-hashes";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  appliedClearCount,
+  preferenceStorage,
+  subscribeAppliedClear,
+} from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 export interface DraftOwnerParticipant {
@@ -30,10 +35,23 @@ function readAuthOwner(): string | null {
   return useAuthStore.getState().contextMetadata?.userId ?? null;
 }
 
+export interface DraftOwnerLifetime {
+  readonly owner: string;
+  readonly transitionEpoch: number;
+  readonly appliedClears: number;
+}
+
 const participants = new Map<ClaimableDraftRecordKey, DraftOwnerParticipant>();
+const lifetimeListeners = new Set<() => void>();
 let activeOwner: string | null = readAuthOwner();
+let ownerTransitionEpoch = 0;
+let cachedLifetimeSnapshot: DraftOwnerLifetime | null = null;
 let transitioning = false;
 let resetting = false;
+
+function notifyLifetimeListeners(): void {
+  for (const listener of [...lifetimeListeners]) listener();
+}
 
 /**
  * Synchronize the task-draft stores' owner with `useAuthStore`.
@@ -47,12 +65,14 @@ let resetting = false;
 export function syncDraftOwnerFromAuth(): string | null {
   if (transitioning) return activeOwner;
   transitioning = true;
+  let changed = false;
   try {
     for (
       let next = readAuthOwner();
       next !== activeOwner;
       next = readAuthOwner()
     ) {
+      changed = true;
       resetting = true;
       try {
         for (const participant of participants.values()) {
@@ -62,6 +82,7 @@ export function syncDraftOwnerFromAuth(): string | null {
         resetting = false;
       }
       activeOwner = next;
+      ownerTransitionEpoch += 1;
       if (next !== null) {
         for (const participant of participants.values()) {
           participant.rehydrate();
@@ -71,12 +92,80 @@ export function syncDraftOwnerFromAuth(): string | null {
     return activeOwner;
   } finally {
     transitioning = false;
+    if (changed) notifyLifetimeListeners();
   }
 }
 
 /** The currently bound draft owner (`contextMetadata.userId`), or `null`. */
 export function currentDraftOwner(): string | null {
   return syncDraftOwnerFromAuth();
+}
+
+/** Monotonic counter bumped on every task-draft owner transition. */
+export function currentDraftOwnerEpoch(): number {
+  syncDraftOwnerFromAuth();
+  return ownerTransitionEpoch;
+}
+
+/**
+ * Capture the active draft owner's write lifetime before async work or a
+ * deferred callback. Returns `null` while signed out.
+ */
+export function captureDraftOwnerLifetime(): DraftOwnerLifetime | null {
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) return null;
+  return {
+    owner,
+    transitionEpoch: ownerTransitionEpoch,
+    appliedClears: appliedClearCount(),
+  };
+}
+
+/** True iff `lifetime` is still the active owner with no intervening transition or clear. */
+export function draftOwnerLifetimeCurrent(
+  lifetime: DraftOwnerLifetime | null,
+): boolean {
+  if (lifetime === null) return false;
+  const owner = syncDraftOwnerFromAuth();
+  return (
+    owner === lifetime.owner &&
+    ownerTransitionEpoch === lifetime.transitionEpoch &&
+    appliedClearCount() === lifetime.appliedClears
+  );
+}
+
+/** Stable snapshot for `useSyncExternalStore` callers binding callbacks to the active owner. */
+export function readDraftOwnerLifetimeSnapshot(): DraftOwnerLifetime | null {
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) {
+    cachedLifetimeSnapshot = null;
+    return null;
+  }
+  const appliedClears = appliedClearCount();
+  if (
+    cachedLifetimeSnapshot !== null &&
+    cachedLifetimeSnapshot.owner === owner &&
+    cachedLifetimeSnapshot.transitionEpoch === ownerTransitionEpoch &&
+    cachedLifetimeSnapshot.appliedClears === appliedClears
+  ) {
+    return cachedLifetimeSnapshot;
+  }
+  cachedLifetimeSnapshot = {
+    owner,
+    transitionEpoch: ownerTransitionEpoch,
+    appliedClears,
+  };
+  return cachedLifetimeSnapshot;
+}
+
+/** Subscribe to task-draft owner transitions and applied clears. */
+export function subscribeDraftOwnerLifetime(listener: () => void): () => void {
+  lifetimeListeners.add(listener);
+  const unsubClear = subscribeAppliedClear(listener);
+  return () => {
+    lifetimeListeners.delete(listener);
+    unsubClear();
+  };
 }
 
 /** True while an account-switch reset is clearing in-memory store state. */
@@ -90,6 +179,8 @@ export function registerDraftOwnerParticipant(
 ): void {
   participants.set(recordKey, participant);
 }
+
+registerPhoneTaskDraftImageRootSource();
 
 useAuthStore.subscribe(() => {
   syncDraftOwnerFromAuth();

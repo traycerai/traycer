@@ -6,7 +6,12 @@ import {
   createComposerImagePreparationSession,
   prepareComposerImageBytesOrRefuse,
 } from "@/lib/composer/composer-image-preparation";
+import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
+import {
+  captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 type AttachBrowserAnnotationResult =
@@ -31,21 +36,29 @@ export async function attachBrowserAnnotation(input: {
   readonly payload: BrowserAnnotationAttachPayload;
   readonly png: ImageBytes;
 }): Promise<AttachBrowserAnnotationResult> {
+  const lifetime = captureDraftOwnerLifetime();
+  if (lifetime === null) return { status: "store-failed" };
   const write = startImageWrite();
-  const session = createComposerImagePreparationSession();
-  const prepared = await prepareComposerImageBytesOrRefuse(
-    session,
-    input.png,
-    `browser-annotation-${input.payload.annotationId}.png`,
-    "image/png",
-  );
-  // A crop that cannot be made to fit reports as a store failure: the caller
-  // already surfaces exactly one toast for "the crop did not make it", and the
-  // user's next move is the same either way.
-  if (prepared.kind === "refused") return { status: "store-failed" };
   try {
+    const session = createComposerImagePreparationSession();
+    const prepared = await prepareComposerImageBytesOrRefuse(
+      session,
+      input.png,
+      `browser-annotation-${input.payload.annotationId}.png`,
+      "image/png",
+    );
+    // A crop that cannot be made to fit reports as a store failure: the caller
+    // already surfaces exactly one toast for "the crop did not make it", and the
+    // user's next move is the same either way.
+    if (prepared.kind === "refused" || !draftOwnerLifetimeCurrent(lifetime)) {
+      return { status: "store-failed" };
+    }
     const imageHash = await write.put(prepared.image.bytes).catch(() => null);
     if (imageHash === null) return { status: "store-failed" };
+    if (!draftOwnerLifetimeCurrent(lifetime)) {
+      scheduleLandingImageReconcile();
+      return { status: "store-failed" };
+    }
     const record: BrowserAnnotationRecord = {
       kind: "browser-annotation",
       ...input.payload,
