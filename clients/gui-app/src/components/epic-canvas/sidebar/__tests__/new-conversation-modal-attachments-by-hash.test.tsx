@@ -253,6 +253,9 @@ function mixedCapDoc(): JsonContent {
  * assertion instead of as the sentence that says what went wrong.
  */
 interface RecordedInitialMessage {
+  readonly messageId?: string;
+  readonly clientActionId?: string;
+  readonly settings?: { readonly model?: string };
   readonly content: JsonContent;
   readonly attachmentsByHash?: boolean;
   readonly sentFromHostId?: string | null;
@@ -291,6 +294,7 @@ const testState = vi.hoisted(() => ({
   readToolbarSelection: null as (() => TestToolbarSelection) | null,
   resetToolbar: null as (() => void) | null,
   setNamedSelection: null as ((profileId: string) => void) | null,
+  setModel: null as ((modelSlug: string) => void) | null,
   preparationSettled: null as (() => void) | null,
   sandboxStagingEnabled: false as boolean,
   // Held open by `putBlobResponse` below so a test can drive exactly when the
@@ -621,6 +625,11 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
       selection,
       values: { ...state.values, selection },
     });
+  };
+  testState.setModel = (modelSlug) => {
+    const state = store.getState();
+    const selection = { harnessId: "claude", modelSlug, profileId: null };
+    store.setState({ selection, values: { ...state.values, selection } });
   };
   testState.setNamedSelection = (profileId) => {
     const state = store.getState();
@@ -1083,9 +1092,9 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     expect(message.sentFromHostId ?? null).toBeNull();
   });
 
-  // Typing while the upload is in flight ends that press: the draft keeps the
-  // typed text, nothing is sent, and the next press sends the new document.
-  it("typing during the by-hash upload ends the press with a notice, keeps the edit, and the next Send creates once with it without uploading again", async () => {
+  // Typing while the upload is in flight re-enters the submit once the
+  // preparation ends, and the create carries the text then on screen.
+  it("typing during the by-hash upload sends the newer text once, with the image, clears the draft, and says nothing", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
     });
@@ -1105,30 +1114,60 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
       testState.installEditor?.(typed);
     });
 
-    const preparationSettled = new Promise<void>((resolve) => {
-      testState.preparationSettled = resolve;
-    });
-    await act(async () => {
+    act(() => {
       releaseOldestPutBlob(true);
-      await preparationSettled;
     });
+    await waitFor(() => {
+      expect(testState.createRequests).toHaveLength(1);
+    });
+    await submitAndSettle();
 
-    expect(testState.createRequests).toHaveLength(0);
-    expect(screen.getByText(DRAFT_CHANGED_NOTICE)).toBeTruthy();
+    expect(testState.createRequests).toHaveLength(1);
+    expect(screen.queryByText(DRAFT_CHANGED_NOTICE)).toBeNull();
+    const request = testState.createRequests[0];
+    const message = sentInitialMessage(request);
+    expect(JSON.stringify(message.content)).toContain("and then more");
+    expect(collectImageAtoms(message.content)).toHaveLength(1);
+    expect(message.messageId).toBeTruthy();
+    expect(message.clientActionId).toBeTruthy();
+    expect(testState.putBlobCalls).toHaveLength(1);
+    expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
         ?.content,
-    ).toEqual(typed);
+    ).not.toEqual(typed);
+  });
+
+  it("a model change during the by-hash upload rides along: one create with the new model", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    renderModal(byHashImageDoc("pick another model"));
 
     act(() => {
       testState.bodySubmit?.();
     });
     await waitFor(() => {
+      expect(testState.putBlobCalls).toHaveLength(1);
+    });
+    act(() => {
+      testState.setModel?.("opus");
+    });
+
+    act(() => {
+      releaseOldestPutBlob(true);
+    });
+    await waitFor(() => {
       expect(testState.createRequests).toHaveLength(1);
     });
-    const message = sentInitialMessage(testState.createRequests[0]);
-    expect(JSON.stringify(message.content)).toContain("and then more");
-    expect(testState.putBlobCalls).toHaveLength(1);
+    await submitAndSettle();
+
+    expect(testState.createRequests).toHaveLength(1);
+    expect(screen.queryByText(DRAFT_CHANGED_NOTICE)).toBeNull();
+    expect(sentInitialMessage(testState.createRequests[0]).settings?.model).toBe(
+      "opus",
+    );
   });
 
   it("keeps the edited draft when its named account changes during staged by-hash preparation", async () => {
@@ -1687,7 +1726,7 @@ describe("new-conversation modal: an account change during the image read", () =
 });
 
 describe("new-conversation modal: destination race during the by-hash upload", () => {
-  it("a destination switch mid-upload ends the press with a notice and creates nothing; the next Send creates once on the new host, inline", async () => {
+  it("a destination switch mid-upload rides along: one create on the new host, inline, with no notice", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
     });
@@ -1715,24 +1754,16 @@ describe("new-conversation modal: destination race during the by-hash upload", (
       view.rerender(<Harness />);
     });
 
-    const preparationSettled = new Promise<void>((resolve) => {
-      testState.preparationSettled = resolve;
-    });
-    await act(async () => {
-      releaseOldestPutBlob(true);
-      await preparationSettled;
-    });
-
-    expect(testState.createRequests).toHaveLength(0);
-    expect(screen.getByText(DRAFT_CHANGED_NOTICE)).toBeTruthy();
-
     act(() => {
-      testState.bodySubmit?.();
+      releaseOldestPutBlob(true);
     });
     await waitFor(() => {
       expect(testState.createRequests).toHaveLength(1);
     });
+    await submitAndSettle();
 
+    expect(testState.createRequests).toHaveLength(1);
+    expect(screen.queryByText(DRAFT_CHANGED_NOTICE)).toBeNull();
     expect(testState.createRequests[0]?.hostId).toBe(HOST_ID_B);
     expect(testState.putBlobCalls).toHaveLength(1);
     const message = sentInitialMessage(testState.createRequests[0]);
