@@ -165,7 +165,6 @@ function PickGroups(props: {
   readonly list: PickList;
   readonly shipped: ShippedRead;
   readonly onPick: (pick: SkillsPick) => void;
-  readonly onChangeNewSkills: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { pick, list } = props;
@@ -259,7 +258,6 @@ function SubGroupRows(props: {
   /** Said under the rows: why Traycer's built-ins are not all listed. */
   readonly notice: ReactNode;
   readonly onPick: (pick: SkillsPick) => void;
-  readonly onChangeNewSkills: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { group } = props;
