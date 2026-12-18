@@ -25,6 +25,30 @@ export function requestTitle(input: ChatRequestInput): string | null {
   return input.fields.length === 1 ? input.fields[0].label : null;
 }
 
+interface QuestionTextSource {
+  readonly title: string | null;
+  readonly fields: ReadonlyArray<{ readonly label: string }>;
+}
+
+/**
+ * A question's text as a reply quote and clipboard copy hold it: its title
+ * first when present, then each field's label as its own paragraph. Blank
+ * lines keep the sent quote strip on the title alone while preserving every
+ * asked question for the agent and copy-text.
+ */
+export function questionReplyText(input: QuestionTextSource): string {
+  const parts: string[] = [];
+  const title = input.title?.trim() ?? "";
+  if (title.length > 0) parts.push(title);
+  for (const field of input.fields) {
+    const label = field.label.trim();
+    if (label.length === 0) continue;
+    if (parts.length === 1 && parts[0] === label) continue;
+    parts.push(label);
+  }
+  return parts.length === 0 ? "Question" : parts.join("\n\n");
+}
+
 /**
  * What a settled question shows chosen for `field`: the answer the person
  * gave, or the agent recorded from their message.

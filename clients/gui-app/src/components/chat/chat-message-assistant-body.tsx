@@ -88,6 +88,7 @@ import {
 } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
+  COURIER_BOT_BUBBLE_WIDTH,
   CourierBotBubble,
   CourierPullRequestCard,
 } from "@/components/courier/courier-cards";
@@ -113,8 +114,14 @@ import {
 import {
   CourierBubbleActions,
   CourierBubbleLine,
+  CourierQuestionBubbleActions,
 } from "@/components/courier/courier-bubble-actions";
-import { useCourierBesideActions } from "@/components/courier/use-courier-touch-line";
+import {
+  COURIER_TAP_RING,
+  courierBubbleTabIndex,
+  useCourierBesideActions,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
@@ -123,6 +130,7 @@ import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
+import { questionReplyText } from "./segments/request-question-values";
 import { DecidedApprovalLine } from "./segments/approval-segment";
 import { isUncheckedCommandNotice } from "./segments/unchecked-command-notice";
 import { UncheckedCommandLine } from "./segments/unchecked-command-line";
@@ -576,12 +584,13 @@ export function AssistantMessageBody({
               />
             );
           }
-          if (courierSkin && item.segment.kind === "interview") {
-            return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
-                <CourierAnsweredQuestionCard segment={item.segment} />
-              </ChatBlockNavigationAnchor>
+          if (courierSkin) {
+            const questionCard = courierQuestionItem(
+              key,
+              item.id,
+              item.segment,
             );
+            if (questionCard !== null) return questionCard;
           }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
@@ -690,6 +699,112 @@ function courierTurnDetails(input: {
       startedAt={startedAt}
       completedAt={completedAt}
     />
+  );
+}
+
+function courierQuestionItem(
+  itemKey: string,
+  blockId: string,
+  segment: MessageSegment,
+): ReactNode {
+  if (
+    segment.kind === "tool" &&
+    segment.request !== undefined &&
+    segment.request.secret === null &&
+    segment.request.input !== null
+  ) {
+    return (
+      <CourierQuestionBubble
+        key={itemKey}
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={questionReplyText(segment.request.input)}
+      >
+        <RequestQuestionCard
+          stamp={segment.request}
+          askedAt={segment.startedAt}
+        />
+      </CourierQuestionBubble>
+    );
+  }
+  if (segment.kind === "interview") {
+    return (
+      <CourierQuestionBubble
+        key={itemKey}
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={questionReplyText({
+          title: null,
+          fields: segment.questions.map((question) => ({
+            label: question.question,
+          })),
+        })}
+      >
+        <CourierAnsweredQuestionCard segment={segment} />
+      </CourierQuestionBubble>
+    );
+  }
+  return null;
+}
+
+/**
+ * A question card (open or settled) in a bot's conversation: keeps the bot
+ * bubble's action rail so the hover strip stands beside it (or floats on its
+ * bottom edge on narrow panes, and docks on touch), and marks its own box so a
+ * keyboard jump from a reply quote strip lands focus on it.
+ */
+function CourierQuestionBubble(props: {
+  readonly blockId: string;
+  readonly quotedBlockId: string;
+  readonly text: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const scope = useCourierChatScope();
+  const touch = useCourierTouchLine();
+  const besideActions = useCourierBesideActions();
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  if (scope === null) {
+    return (
+      <ChatBlockNavigationAnchor blockId={props.blockId}>
+        {props.children}
+      </ChatBlockNavigationAnchor>
+    );
+  }
+  return (
+    <div
+      data-courier-bubble-group=""
+      className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
+    >
+      <div ref={setColumn} className="relative w-full min-w-0">
+        <ChatBlockNavigationAnchor blockId={props.blockId}>
+          <div
+            ref={setBubble}
+            data-courier-bubble-box=""
+            tabIndex={courierBubbleTabIndex(touch)}
+            className={cn(
+              "w-full min-w-0 rounded-4xl outline-none",
+              besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+              COURIER_TAP_RING,
+            )}
+          >
+            {props.children}
+          </div>
+        </ChatBlockNavigationAnchor>
+        <CourierBubbleLine
+          align="start"
+          actions={
+            <CourierQuestionBubbleActions
+              scope={scope}
+              blockId={props.quotedBlockId}
+              text={props.text}
+            />
+          }
+          bubble={bubble}
+          column={column}
+        />
+      </div>
+    </div>
   );
 }
 

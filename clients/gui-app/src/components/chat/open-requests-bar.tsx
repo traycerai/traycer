@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, Reply } from "lucide-react";
 import { useStore } from "zustand";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
@@ -16,6 +16,10 @@ import {
   RequestPermissionCard,
   type PermissionSubject,
 } from "@/components/chat/segments/request-permission-card";
+import { questionReplyText } from "@/components/chat/segments/request-question-values";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
+import { focusIntroComposer } from "@/components/task-bots/intro-choices";
 import {
   useRequestJump,
   useScopedChatSession,
@@ -31,6 +35,7 @@ import {
   DrawerTrigger,
 } from "@/components/ui/drawer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -41,6 +46,7 @@ import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { cn } from "@/lib/utils";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
+import { setCourierReply } from "@/stores/courier/courier-reply-store";
 
 const KIND_NOUN: Readonly<
   Record<ChatRequest["kind"], { plural: string; label: string }>
@@ -378,6 +384,16 @@ function OpenRequestsSheet(props: {
   const [open, setOpen] = useState(false);
   // A child's row opens its card in the sheet: it has no transcript block.
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const focusComposerOnClose = useRef(false);
+  const courierSkin = useCourierSkin();
+  const attachmentScope = useChatAttachmentScope();
+  const botName = useMaybeEpicStore(
+    (s) =>
+      courierSkin && attachmentScope !== null
+        ? courierBotNameOf(s, attachmentScope.chatId)
+        : null,
+    null,
+  );
   // The drawer portals to <body>; re-assert the theme there, as every sheet
   // does (`TouchActionsSheet`).
   const { resolvedTheme, themePreset } = useResolvedTheme();
@@ -400,51 +416,105 @@ function OpenRequestsSheet(props: {
         data-testid="open-requests-sheet"
         data-theme={themePreset}
         className={cn(resolvedTheme === "dark" && "dark")}
+        onCloseAutoFocus={(event) => {
+          if (!focusComposerOnClose.current || attachmentScope === null) return;
+          focusComposerOnClose.current = false;
+          event.preventDefault();
+          focusIntroComposer(attachmentScope.chatId);
+        }}
       >
         <DrawerHeader>
           <DrawerTitle>Open requests</DrawerTitle>
         </DrawerHeader>
         <div className="flex flex-col gap-3 px-4 pb-safe-bottom-gutter">
-          {props.entries.map((entry) => (
-            <Fragment key={entry.request.id}>
-              <button
-                type="button"
-                aria-expanded={
-                  entry.child === null
-                    ? undefined
-                    : expandedId === entry.request.id
-                }
-                onClick={() => {
-                  if (entry.child !== null) {
-                    setExpandedId(
-                      expandedId === entry.request.id ? null : entry.request.id,
-                    );
-                    return;
+          {props.entries.map((entry) => {
+            const title = requestTitle(entry.request, props.workspaceRoots);
+            const replyableQuestion =
+              entry.child === null &&
+              entry.request.kind === "input" &&
+              attachmentScope !== null &&
+              botName !== null
+                ? {
+                    request: entry.request,
+                    scope: attachmentScope,
+                    author: botName,
                   }
-                  setOpen(false);
-                  props.onSelect(entry);
-                }}
-                className="flex min-h-11 w-full flex-col gap-0.5 rounded-md border border-border/70 px-3 py-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8"
-              >
-                <span className="text-ui-xs font-semibold text-muted-foreground">
-                  {KIND_NOUN[entry.request.kind].label}
-                </span>
-                {entry.childName === null ? null : (
-                  <span className="text-ui-xs break-words text-muted-foreground">
-                    {entry.childName}
-                  </span>
-                )}
-                <span className="font-medium break-words text-foreground">
-                  {requestTitle(entry.request, props.workspaceRoots)}
-                </span>
-              </button>
-              {entry.child !== null && expandedId === entry.request.id ? (
-                <div className="min-w-0">
-                  <ChildRequestCard entry={entry.child} />
+                : null;
+            return (
+              <Fragment key={entry.request.id}>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-expanded={
+                      entry.child === null
+                        ? undefined
+                        : expandedId === entry.request.id
+                    }
+                    onClick={() => {
+                      if (entry.child !== null) {
+                        setExpandedId(
+                          expandedId === entry.request.id
+                            ? null
+                            : entry.request.id,
+                        );
+                        return;
+                      }
+                      setOpen(false);
+                      props.onSelect(entry);
+                    }}
+                    className="flex min-h-11 min-w-0 flex-1 flex-col gap-0.5 rounded-md border border-border/70 px-3 py-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8"
+                  >
+                    <span className="text-ui-xs font-semibold text-muted-foreground">
+                      {KIND_NOUN[entry.request.kind].label}
+                    </span>
+                    {entry.childName === null ? null : (
+                      <span className="text-ui-xs break-words text-muted-foreground">
+                        {entry.childName}
+                      </span>
+                    )}
+                    <span className="font-medium break-words text-foreground">
+                      {title}
+                    </span>
+                  </button>
+                  {replyableQuestion === null ? null : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm-touch"
+                      aria-label={`Reply to ${title}`}
+                      onClick={() => {
+                        setCourierReply(
+                          {
+                            hostId: replyableQuestion.scope.hostId,
+                            chatId: replyableQuestion.scope.chatId,
+                          },
+                          {
+                            author: replyableQuestion.author,
+                            text: questionReplyText(
+                              replyableQuestion.request.payload,
+                            ),
+                            quoted: {
+                              kind: "block",
+                              blockId: replyableQuestion.request.blockId,
+                            },
+                          },
+                        );
+                        focusComposerOnClose.current = true;
+                        setOpen(false);
+                      }}
+                    >
+                      <Reply className="size-4" aria-hidden />
+                    </Button>
+                  )}
                 </div>
-              ) : null}
-            </Fragment>
-          ))}
+                {entry.child !== null && expandedId === entry.request.id ? (
+                  <div className="min-w-0">
+                    <ChildRequestCard entry={entry.child} />
+                  </div>
+                ) : null}
+              </Fragment>
+            );
+          })}
         </div>
       </DrawerContent>
     </Drawer>

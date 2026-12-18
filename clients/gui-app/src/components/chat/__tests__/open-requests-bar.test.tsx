@@ -8,9 +8,23 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
+import {
+  clearCourierReply,
+  readCourierReply,
+} from "@/stores/courier/courier-reply-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   chatTranscriptJumpKey,
@@ -85,6 +99,8 @@ afterEach(() => {
   session.handle.dispose();
   mockSession.handle = null;
   mockSession.phone = false;
+  clearCourierReply({ hostId: SCOPE.hostId, chatId: SCOPE.chatId });
+  coolAllEpics();
 });
 
 function Bar(): ReactNode {
@@ -194,5 +210,73 @@ describe("OpenRequestsBar", () => {
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
     });
+  });
+
+  it("offers Reply for question rows (not permissions) in the Courier phone sheet and arms the reply bar", () => {
+    const permission = fileEditPermissionRequest(
+      "perm-1",
+      ["/repo/src/a.ts"],
+      {},
+    );
+    seatRequests(session, OWNER_ACCESS, [WITH_PICK, permission]);
+    warmEpic(REQUEST_IDS.epicId, [
+      chatProjection(REQUEST_IDS.chatId, {
+        title: "Release helper",
+        userId: "owner-1",
+        hostId: SCOPE.hostId,
+        chatKind: "bot",
+      }),
+    ]);
+    const epicHandle = __getOpenEpicRegistryForTests().peek(REQUEST_IDS.epicId);
+    if (epicHandle === null) throw new Error("epic handle not warm");
+    mockSession.phone = true;
+    render(
+      <ResolvedThemeContext.Provider
+        value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
+      >
+        <EpicSessionContext value={epicHandle}>
+          <CourierSkinContext value>
+            <ChatAttachmentScopeContext.Provider value={SCOPE}>
+              <TileMinimapContext.Provider value="tile-1">
+                <Bar />
+              </TileMinimapContext.Provider>
+            </ChatAttachmentScopeContext.Provider>
+          </CourierSkinContext>
+        </EpicSessionContext>
+      </ResolvedThemeContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /2 need you/ }));
+    const sheet = screen.getByTestId("open-requests-sheet");
+
+    expect(
+      within(sheet).queryByRole("button", { name: /Reply to Edit/ }),
+    ).toBeNull();
+
+    fireEvent.click(
+      within(sheet).getByRole("button", { name: "Reply to Currency" }),
+    );
+
+    expect(screen.queryByTestId("open-requests-sheet")).toBeNull();
+    expect(
+      readCourierReply({ hostId: SCOPE.hostId, chatId: SCOPE.chatId }),
+    ).toEqual({
+      author: "Release helper",
+      text: "Currency\n\nQuestion c",
+      quoted: { kind: "block", blockId: WITH_PICK.blockId },
+    });
+  });
+
+  it("omits Reply in the phone sheet outside Courier view", () => {
+    seatRequests(session, OWNER_ACCESS, [WITH_PICK]);
+    mockSession.phone = true;
+    renderBar("tile-1");
+
+    fireEvent.click(screen.getByRole("button", { name: /1 needs you/ }));
+    const sheet = screen.getByTestId("open-requests-sheet");
+
+    expect(
+      within(sheet).queryByRole("button", { name: "Reply to Currency" }),
+    ).toBeNull();
   });
 });

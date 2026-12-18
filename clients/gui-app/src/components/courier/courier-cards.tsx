@@ -80,7 +80,7 @@ export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
  * buttons (8rem and the 1px rule with the 8px gap); the person's five, with
  * Edit, whether Edit is offered at the moment or not.
  */
-const COURIER_BOT_BUBBLE_WIDTH =
+export const COURIER_BOT_BUBBLE_WIDTH =
   "max-w-[min(100%,max(13rem,calc(100%_-_8rem_-_1px)))]";
 export const COURIER_PERSON_BUBBLE_WIDTH =
   "max-w-[min(86%,max(13rem,calc(100%_-_9.75rem_-_1px)))]";

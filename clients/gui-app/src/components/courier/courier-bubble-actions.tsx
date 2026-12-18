@@ -17,6 +17,7 @@ import {
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
+import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import {
   CourierActionLineContext,
   useCourierActionLine,
@@ -497,6 +498,53 @@ export interface CourierBubbleMoreEntry {
   readonly onCopy: () => void;
 }
 
+function CourierReplyActionButton(props: {
+  readonly scope: CourierChatScope;
+  readonly author: string;
+  readonly text: string;
+  readonly quoted: CourierQuotedMessage;
+}): ReactNode {
+  const { scope, author, text, quoted } = props;
+  return (
+    <BubbleActionButton
+      label="Reply"
+      onClick={() => {
+        setCourierReply(
+          { hostId: scope.hostId, chatId: scope.chatId },
+          { author, text, quoted },
+        );
+        focusIntroComposer(scope.chatId);
+      }}
+    >
+      <Reply className="size-3.5" aria-hidden />
+    </BubbleActionButton>
+  );
+}
+
+/**
+ * The actions on a question card in a bot's conversation: reply with a quote
+ * targeting the question's block, and copy the question text.
+ */
+export function CourierQuestionBubbleActions(props: {
+  readonly scope: CourierChatScope;
+  readonly blockId: string;
+  readonly text: string;
+}): ReactNode {
+  const copyText = useCopyTextEntry(props.text);
+  return (
+    <>
+      <CourierReplyActionButton
+        scope={props.scope}
+        author={props.scope.botName}
+        text={props.text}
+        quoted={{ kind: "block", blockId: props.blockId }}
+      />
+      <CourierActionDivider />
+      <CourierBubbleMore entries={[copyText]} />
+    </>
+  );
+}
+
 /**
  * The actions on a bubble, the bot's or the person's, for the line under it:
  * reply with a quote that names `author` and carries `quoted`, so the reply's
@@ -521,18 +569,12 @@ export function CourierBubbleActions(props: {
   );
   return (
     <>
-      <BubbleActionButton
-        label="Reply"
-        onClick={() => {
-          setCourierReply(
-            { hostId: scope.hostId, chatId: scope.chatId },
-            { author: props.author, text: anchor.text, quoted: props.quoted },
-          );
-          focusIntroComposer(scope.chatId);
-        }}
-      >
-        <Reply className="size-3.5" aria-hidden />
-      </BubbleActionButton>
+      <CourierReplyActionButton
+        scope={scope}
+        author={props.author}
+        text={anchor.text}
+        quoted={props.quoted}
+      />
       {props.react}
       {scope.canCreateThread ? (
         <BubbleActionButton
