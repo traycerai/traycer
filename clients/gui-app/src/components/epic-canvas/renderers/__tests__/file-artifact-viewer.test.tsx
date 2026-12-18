@@ -39,6 +39,8 @@ import {
 } from "@/lib/sandbox/artifact-serving/artifact-server";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import { ARTIFACT_OBJECT_SPAN_BYTES } from "@traycer-clients/shared/platform/sandbox-artifacts";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { createFakeEpicIndexQuestions } from "@/lib/host/test-support/fake-epic-index-questions";
 import type { ArtifactObjectGuard } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
@@ -76,6 +78,8 @@ const mocks = vi.hoisted(() => ({
     reason: "missing",
   } as EpicReadArtifactObjectResponse,
   urlRequests: [] as unknown[],
+  // Every address request made on a client, sent or not.
+  mintCalls: [] as unknown[],
   // The client each URL request was sent on, beside `urlRequests`.
   urlClients: [] as unknown[],
   // Replaces `urlResponse` for a URL request that fails.
@@ -96,6 +100,53 @@ const mocks = vi.hoisted(() => ({
   createdUrls: [] as string[],
   revokedUrls: [] as string[],
 }));
+
+function dispatchSignalOf(options: unknown): object | null {
+  return typeof options === "object" &&
+    options !== null &&
+    "dispatchSignal" in options &&
+    typeof options.dispatchSignal === "object"
+    ? options.dispatchSignal
+    : null;
+}
+
+/**
+ * What a host client does with an address request: it is refused at send when
+ * its dispatch guard says so, as the real client does, and otherwise recorded
+ * and answered from `urlAnswer` or `urlResponse`.
+ */
+function answerAddressRequest(
+  client: unknown,
+  params: unknown,
+  options: unknown,
+): Promise<EpicReadArtifactObjectResponse> {
+  mocks.mintCalls.push(params);
+  if (!hostDispatchIsCurrent(dispatchSignalOf(options)))
+    return Promise.reject(
+      new HostRequestAbortedError({
+        message: "withdrawn before dispatch",
+        requestId: "queued",
+        method: "epic.readArtifactObject",
+        mayHaveDispatched: false,
+      }),
+    );
+  mocks.urlRequests.push(params);
+  mocks.urlClients.push(client);
+  return mocks.urlAnswer === null
+    ? Promise.resolve(mocks.urlResponse)
+    : mocks.urlAnswer();
+}
+
+/** The host-id client, which can only be asked for an address. */
+function urlClientStandIn(hostId: string): object {
+  const client = { hostId };
+  Object.defineProperty(client, "requestWithOptions", {
+    enumerable: false,
+    value: (_method: string, params: unknown, options: unknown) =>
+      answerAddressRequest(client, params, options),
+  });
+  return client;
+}
 
 // The previews have their own tests; what the viewer owns is which one
 // it mounts and what blob URL it hands them.
@@ -132,7 +183,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 // A stand-in client per host, so a test can tell which host a read went to.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string) => ({ hostId }),
+  useHostClientForHostId: (hostId: string) => urlClientStandIn(hostId),
 }));
 // Backed by a real query, so `options.enabled` and the cache behave as in the
 // app; the host's answer is `urlResponse`, and each request is recorded.
@@ -256,6 +307,7 @@ afterEach(() => {
   mocks.hostQuery = null;
   mocks.urlResponse = { kind: "unavailable", reason: "missing" };
   mocks.urlRequests.length = 0;
+  mocks.mintCalls.length = 0;
   mocks.urlAnswer = null;
   mocks.urlClients.length = 0;
   mocks.hostQueryParams.length = 0;
@@ -1719,9 +1771,18 @@ function switchableGuard(initial: {
   // The requester a guarded request goes through, which is none of the
   // host-id clients the viewer would otherwise ask.
   const { hostClient } = createFakeEpicIndexQuestions(new QueryClient());
+  const client = new Proxy(hostClient, {
+    get: (target, property, receiver) => {
+      const value: unknown = Reflect.get(target, property, receiver);
+      return property === "requestWithOptions"
+        ? (_method: string, params: unknown, options: unknown) =>
+            answerAddressRequest(client, params, options)
+        : value;
+    },
+  });
   const guard: ArtifactObjectGuard = {
     scope: "guard-scope",
-    client: hostClient,
+    client,
     maySend: () => state.maySend,
     waits: () => state.waits,
     holds: () => state.holds,
@@ -1751,7 +1812,7 @@ function renderGuarded(
     </QueryClientProvider>
   );
   const view = render(tree());
-  return { ...view, refresh: (): void => view.rerender(tree()) };
+  return { ...view, queryClient, refresh: (): void => view.rerender(tree()) };
 }
 
 function nativeDownloadShell() {
@@ -1797,7 +1858,7 @@ describe("<FileArtifactViewer /> under an object guard", () => {
     await waitFor(() =>
       expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
     );
-    expect(mocks.urlRequests).toEqual([]);
+    expect(mocks.mintCalls).toEqual([]);
     expect(downloadUrl).not.toHaveBeenCalled();
   });
 
@@ -1837,6 +1898,7 @@ describe("<FileArtifactViewer /> under an object guard", () => {
       await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
 
       guarded.state.holds = false;
+      guarded.state.maySend = false;
       minting.resolve({
         kind: "url",
         url: SIGNED,
@@ -1939,19 +2001,18 @@ describe("<FileArtifactViewer /> under an object guard", () => {
     );
     await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
 
+    // An answer that stopped holding the object no longer names it.
     guarded.state.holds = false;
+    guarded.state.maySend = false;
     minting.resolve({
       kind: "url",
       url: SIGNED,
       expiresAt: Date.now() + 60_000,
     });
     expect(
-      await screen.findByText(
-        "This file can't be played here. Save it to open it.",
-      ),
+      await screen.findByText("This file isn't available right now."),
     ).toBeTruthy();
-    guarded.state.holds = true;
-    view.refresh();
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
 
     expect(view.container.querySelector("video")).toBeNull();
     expect(mocks.urlRequests).toHaveLength(1);
@@ -2155,6 +2216,137 @@ describe("<FileArtifactViewer /> under an object guard", () => {
       expect(spans).toEqual([]);
     },
   );
+
+  it.each([
+    ["under a guard", true],
+    ["with no guard", false],
+  ])(
+    "hands each of two viewers' presses its own address when one reply answers both, %s",
+    async (_label, guarded) => {
+      const downloadUrl = nativeDownloadShell();
+      const { guard } = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const reply = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () => reply.promise;
+      const { readSpan, requests } = servingSpan(DOWNLOAD_BYTES);
+      const object = objectOf(
+        DOWNLOAD_BYTES,
+        "a".repeat(64),
+        "application/octet-stream",
+      );
+      const queryClient = new QueryClient();
+      const viewer = () => (
+        <FileArtifactViewer
+          epicId="epic-1"
+          hostId="host-1"
+          name="data.bin"
+          object={object}
+          readSpan={readSpan}
+          guard={guarded ? guard : null}
+          toolbarControls={null}
+        />
+      );
+      render(
+        <QueryClientProvider client={queryClient}>
+          {viewer()}
+          {viewer()}
+        </QueryClientProvider>,
+      );
+      const buttons = screen.getAllByRole("button", { name: "Download" });
+      expect(buttons).toHaveLength(2);
+      const [first, second] = buttons;
+
+      fireEvent.click(first);
+      fireEvent.click(second);
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(2));
+      reply.resolve({
+        kind: "url",
+        url: SIGNED,
+        expiresAt: Date.now() + 60_000,
+      });
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(2));
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it("saves the bytes, not an address, when the guard stops allowing requests while the address was being minted but still holds the object", async () => {
+    const downloadUrl = nativeDownloadShell();
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    mocks.urlAnswer = () => minting.promise;
+    const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+    renderGuarded(
+      "data.bin",
+      objectOf(DOWNLOAD_BYTES, "a".repeat(64), "application/octet-stream"),
+      readSpan,
+      guarded.guard,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+    guarded.state.maySend = false;
+    minting.resolve({
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    await waitFor(() =>
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+    );
+    expect(downloadUrl).not.toHaveBeenCalled();
+  });
+
+  it("plays no stream address answered while the guard's answer does not name the object, and asks again once it does", async () => {
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    const answer: EpicReadArtifactObjectResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const held = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    mocks.urlAnswer = () =>
+      mocks.urlRequests.length === 1 ? held.promise : Promise.resolve(answer);
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+    await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+    guarded.state.maySend = false;
+    view.refresh();
+    expect(
+      await screen.findByText("This file isn't available right now."),
+    ).toBeTruthy();
+    held.resolve(answer);
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    expect(view.container.querySelector("video")).toBeNull();
+
+    guarded.state.maySend = true;
+    view.refresh();
+
+    await waitFor(() =>
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.urlRequests).toHaveLength(2);
+  });
 
   describe("a preview read in more than one span", () => {
     const TOTAL = 2 * ARTIFACT_OBJECT_SPAN_BYTES + 10;

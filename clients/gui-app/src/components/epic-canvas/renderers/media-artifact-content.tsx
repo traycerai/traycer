@@ -22,7 +22,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import {
   guardedObjectQuery,
-  heldObjectResponse,
+  answeredObjectResponse,
   objectAccess,
   type ArtifactObjectGuard,
 } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
@@ -131,7 +131,7 @@ function useMediaSource(
     },
     cacheKeyIdentity: [probeViewing],
     ...guardedObjectQuery(guard, sha256),
-    mapResponse: heldObjectResponse<EpicReadArtifactObjectResponse>(
+    mapResponse: answeredObjectResponse<EpicReadArtifactObjectResponse>(
       guard,
       sha256,
     ),
@@ -255,7 +255,7 @@ function CloudMediaContent(props: {
     },
     cacheKeyIdentity: [viewerUserId, guard?.scope ?? null],
     ...guardedObjectQuery(guard, sha256),
-    mapResponse: heldObjectResponse<EpicReadArtifactObjectResponse>(
+    mapResponse: answeredObjectResponse<EpicReadArtifactObjectResponse>(
       guard,
       sha256,
     ),

@@ -60,16 +60,19 @@ export function guardedObjectQuery(
 }
 
 /**
- * A host query's response for `sha256`, kept only while `guard` holds: a
- * reply that arrives after it no longer does is never cached.
+ * A host query's response for `sha256`, kept only while `guard`'s own answer
+ * names the object, as it must to send one. The host may answer a request
+ * together with another requester's identical one, sent under that
+ * requester's answer, so a reply that arrives while this answer does not
+ * name the object is never cached.
  */
-export function heldObjectResponse<Response>(
+export function answeredObjectResponse<Response>(
   guard: ArtifactObjectGuard | null,
   sha256: string,
 ): (args: { readonly response: Response }) => Response {
   return ({ response }) => {
-    if (guard?.holds(sha256) === false)
-      throw new Error("The artifact no longer names this object");
+    if (guard?.maySend(sha256) === false)
+      throw new Error("The artifact's answer does not name this object");
     return response;
   };
 }

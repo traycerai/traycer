@@ -1,10 +1,12 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { MediaArtifactContent } from "./media-artifact-content";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
-import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
 import { Button } from "@/components/ui/button";
@@ -19,7 +21,6 @@ import { useBlobObjectUrl } from "@/hooks/files/use-blob-object-url";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useFileSaveHost } from "@/hooks/files/use-file-save-host";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   canDownloadToDevice,
@@ -38,8 +39,6 @@ import {
 import { hostQueryKeys } from "@/lib/query-keys";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
-  guardedObjectQuery,
-  heldObjectResponse,
   objectAccess,
   type ArtifactObjectGuard,
 } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
@@ -209,7 +208,6 @@ export function FileArtifactViewer(props: {
     object,
     name,
     fileSave,
-    viewerUserId,
     guard: props.guard,
   });
   const save = async (route: "download" | "share"): Promise<void> => {
@@ -370,69 +368,66 @@ function useCloudDownload(input: {
   readonly object: EpicIndexLocalObjectRef;
   readonly name: string;
   readonly fileSave: IFileSaveHost | null;
-  readonly viewerUserId: string;
   readonly guard: ArtifactObjectGuard | null;
 }): (() => Promise<boolean>) | null {
-  const { guard } = input;
+  const { guard, epicId } = input;
   const { sha256 } = input.object;
   const hostClient = useHostClientForHostId(input.hostId);
   const localHostId = useReactiveLocalHostId();
-  // This viewer's own successful mints. A refetch withdrawn before it was sent
-  // quietly keeps whatever the cache held, which may be an earlier press's
-  // URL or another viewer's, so a press hands on only a URL it minted.
-  const mints = useRef(0);
-  const held = heldObjectResponse<EpicReadArtifactObjectResponse>(
-    guard,
-    sha256,
-  );
-  const url = useHostQueryWithResponseMap({
-    client: guard?.client ?? hostClient,
-    method: "epic.readArtifactObject",
-    params: {
-      epicId: input.epicId,
-      sha256,
-      want: { kind: "url" },
-    },
-    // An entry of its own: a press's request never joins a player's read of
-    // the same address, whose answer this press did not ask for.
-    cacheKeyIdentity: [input.viewerUserId, guard?.scope ?? null, "download"],
-    ...guardedObjectQuery(guard, sha256),
-    mapResponse: (args) => {
-      const response = held(args);
-      mints.current += 1;
-      return response;
-    },
-    // Read only when Download is pressed: a signed URL is short-lived.
-    options: { enabled: false, staleTime: 0 },
-  });
+  const client = guard?.client ?? hostClient;
   const downloadUrl = input.fileSave?.downloadUrl ?? null;
   if (
+    client === null ||
     downloadUrl === null ||
     input.object.status !== "published" ||
     input.hostId === localHostId
   )
     return null;
+  // Under a guard, an address is asked for only on the press's own answer
+  // naming the object.
+  const mayAsk = (): boolean => guard === null || guard.maySend(sha256);
   return async () => {
-    const before = mints.current;
-    const minted = await url.refetch();
-    // A host that cannot mint a URL may still read the bytes, so the press
-    // falls through to the byte read, as it does when this press minted
-    // nothing: a failed refetch keeps an earlier URL in `data`, too.
-    if (
-      minted.isError ||
-      mints.current === before ||
-      minted.data?.kind !== "url"
-    )
-      return false;
-    // An address got for an answer since replaced is not handed on.
-    if (guard?.holds(sha256) === false) return false;
+    if (!mayAsk()) return false;
+    const minted = await mintAddress(client, { epicId, sha256 }, mayAsk);
+    // The host may answer this request together with another viewer's
+    // identical one, sent under that viewer's answer: the address is handed
+    // on only while this press's own answer still names the object.
+    if (minted === null || !mayAsk()) return false;
     await downloadUrl({
-      url: minted.data.url,
+      url: minted,
       name: input.name,
       type: input.object.mediaType,
     });
     return true;
   };
+}
+
+/**
+ * A signed address for one press, asked for afresh: a short-lived URL is
+ * never taken from a cache or from another press's request. `null` when the
+ * host minted none, so the press reads the bytes instead.
+ */
+async function mintAddress(
+  client: HostClient<HostRpcRegistry>,
+  object: { readonly epicId: string; readonly sha256: string },
+  mayAsk: () => boolean,
+): Promise<string | null> {
+  try {
+    const answer = await client.requestWithOptions(
+      "epic.readArtifactObject",
+      { epicId: object.epicId, sha256: object.sha256, want: { kind: "url" } },
+      {
+        signal: undefined,
+        dispatchSignal: guardHostDispatch(new AbortController().signal, mayAsk),
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: null,
+        idempotencyKey: null,
+      },
+    );
+    return answer.kind === "url" ? answer.url : null;
+  } catch {
+    return null;
+  }
 }
 
 function FileContent(props: {
