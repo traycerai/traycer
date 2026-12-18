@@ -121,6 +121,34 @@ describe("nextHandoffTransition", () => {
     expect(nextHandoffTransition(handoff, ctx)).toEqual({ kind: "send" });
   });
 
+  it("consumes with no send when waitingChat and the message is already in messages, even if delivery moved on and cannot act", () => {
+    const handoff = makeHandoff({
+      status: "waitingChat",
+      messageId: "message-1",
+    });
+    const message: Message = {
+      role: "user",
+      messageId: "message-1",
+      sender: { type: "user", userId: "owner-1" },
+      message: {
+        kind: "user",
+        content: CONTENT,
+        browserAnnotations: [],
+      },
+      timestamp: 1000,
+      sessionAnchor: null,
+    };
+    const ctx = makeCtx({
+      canAct: false,
+      deliveryMessageId: "message-2",
+      messages: [message],
+    });
+    expect(nextHandoffTransition(handoff, ctx)).toEqual({
+      kind: "consume",
+      clientActionId: null,
+    });
+  });
+
   it("consume when handoff is sending and the action is accepted", () => {
     const handoff = makeHandoff({
       status: "sending",
