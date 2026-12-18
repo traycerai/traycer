@@ -1,9 +1,16 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   useQueries,
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { forgetNotificationIndicators } from "@/lib/notifications/notification-indicator-cache";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   hasReadyRemoteSession,
@@ -208,6 +215,14 @@ export function useFleetNotificationIndicators(input: {
 }) {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
+  const { unaskedHostIds } = input;
+  // An unasked host's cached answer is dropped, so a later request starts
+  // from nothing instead of folding an answer from before the pause.
+  useEffect(() => {
+    for (const hostId of unaskedHostIds) {
+      forgetNotificationIndicators(queryClient, hostId);
+    }
+  }, [queryClient, unaskedHostIds]);
   const active = input.scopes.length > 0;
   const subscribeAuth = useCallback(
     (notify: () => void) =>

@@ -1,6 +1,6 @@
-import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { useContext, useEffect, useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
 import { useFleetNotificationIndicators } from "@/hooks/notifications/use-fleet-notification-indicators";
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
@@ -12,7 +12,6 @@ import { useNotificationIndicatorsSnapshot } from "@/components/notifications/no
 import type { ChatIndicatorHostScope } from "@/lib/notifications/chat-indicator-scopes";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
-import { forgetNotificationIndicators } from "@/lib/notifications/notification-indicator-cache";
 import {
   EMPTY_INDICATOR_STATE_RESPONSE,
   NotificationIndicatorAccumulator,
@@ -129,12 +128,6 @@ export function useChatIndicatorHostScopes(
     }
     return unasked;
   }, [isCloud, scopes, servingHostId, cloudFresh, deltaHostIds]);
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    for (const hostId of unaskedHostIds) {
-      forgetNotificationIndicators(queryClient, hostId);
-    }
-  }, [queryClient, unaskedHostIds]);
   const hosts = useFleetNotificationIndicators({
     scopes,
     unaskedHostIds,
