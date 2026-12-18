@@ -166,7 +166,7 @@ export function sourceMark(source: SkillSource): {
 }
 
 /** The marks beside a built-in's name, with their tooltips. */
-export const BUILT_IN_MARK = {
+const BUILT_IN_MARK = {
   label: "Built-in",
   tooltip: "Shipped with the app.",
 } as const;

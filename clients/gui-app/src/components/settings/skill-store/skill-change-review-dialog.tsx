@@ -419,7 +419,6 @@ function useRemovesCopyInUse(
 function changeMovesFollowsToFrozen(
   skill: ListedSkill,
   change: WaitingChange,
-  compared: VersionChange | null,
   restoresUntouched: boolean | null,
 ): boolean {
   if (
@@ -429,8 +428,7 @@ function changeMovesFollowsToFrozen(
     change.gone
   )
     return false;
-  if (compared?.restores === true && skill.builtIn !== null)
-    return restoresUntouched === false;
+  if (skill.builtIn !== null) return restoresUntouched === false;
   return true;
 }
 
@@ -456,7 +454,6 @@ function ChangeSummary(props: {
   const movesFollowsToFrozen = changeMovesFollowsToFrozen(
     props.skill,
     props.change,
-    props.compared,
     restoresUntouched,
   );
   return (

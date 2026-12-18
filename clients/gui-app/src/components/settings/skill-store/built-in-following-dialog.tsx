@@ -129,7 +129,7 @@ export function BuiltInFollowingDialog(
       modePending={modePending}
       canAct={offersActions(props, { canRead, mode, waitingCount })}
       canChange={canChange}
-      canRemove={canRead || mode === "frozen"}
+      canRemove={canRead || pinnedFrozen}
       files={
         <FollowingFiles
           environmentId={environmentId}

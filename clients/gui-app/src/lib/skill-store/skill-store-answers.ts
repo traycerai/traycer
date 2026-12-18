@@ -8,7 +8,7 @@ import { savedBotAppearanceSchema } from "./skills-pick";
  * milliseconds.
  */
 
-export const skillModeSchema = z.enum(["follows", "self_evolving", "frozen"]);
+const skillModeSchema = z.enum(["follows", "self_evolving", "frozen"]);
 export type SkillMode = z.infer<typeof skillModeSchema>;
 
 /** Where a sourced skill receives updates from: Traycer's app bundle or an imported repository. */

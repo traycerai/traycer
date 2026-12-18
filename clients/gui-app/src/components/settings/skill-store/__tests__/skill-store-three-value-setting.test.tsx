@@ -803,7 +803,14 @@ describe("sourced repository skills", () => {
       historyVersion({ version: "repo-v2", reason: "Edited here" }),
     ]);
     shell.onWrite = () => {
-      shell.skills = [{ ...repoSkill, mode: "follows", frozen: true }];
+      shell.skills = [
+        {
+          ...repoSkill,
+          mode: "follows",
+          frozen: true,
+          source: { kind: "repo", label: "acme/skills", customized: false },
+        },
+      ];
       return answered({
         outcome: "mode_set",
         skillId: "repo-deploy",
@@ -875,6 +882,10 @@ describe("sourced repository skills", () => {
     await waitFor(() =>
       expect(modeLabelOf(dialog)).toBe("Follows acme/skills"),
     );
+    expect(within(dialog).queryByText("Customized")).toBeNull();
+    const rowAfter = await findListRow("repo-deploy");
+    expect(within(rowAfter).queryByText("Customized")).toBeNull();
+    expect(within(rowAfter).queryByLabelText("Frozen")).toBeNull();
   });
 
   it.each(["frozen", "self_evolving"] as const)(

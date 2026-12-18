@@ -23,7 +23,7 @@ export function sayChangedWhileLooking(): void {
 }
 
 /** The frozen lock's tooltip, on a row. */
-export const FROZEN_LOCK_TOOLTIP =
+const FROZEN_LOCK_TOOLTIP =
   "Frozen. Nothing changes until an admin accepts it.";
 
 export function frozenLockTooltip(personal: boolean): string {
