@@ -16,3 +16,14 @@ export const INERT_ROOT_STATE_PORT = {
   encodeRootState: (): Promise<Uint8Array> => Promise.resolve(new Uint8Array()),
   applyRootUpdate: (): Promise<boolean> => Promise.resolve(false),
 };
+
+/**
+ * The index-lane record members, inert, for the same fixtures: a handle with
+ * no index lane reads every artifact from its projection and has no row to
+ * hold.
+ */
+export const INERT_ARTIFACT_RECORDS = {
+  pinnedArtifactRecordIn: (): null => null,
+  holdArtifactRecord: (): (() => void) => () => undefined,
+  subscribeArtifactRecords: (): (() => void) => () => undefined,
+};

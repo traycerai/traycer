@@ -88,7 +88,8 @@ import {
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { toast } from "sonner";
 import {
-  listedAgentMatch,
+  listedAgentMatchIn,
+  listedRefusesNewOpen,
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
 import {
@@ -1053,7 +1054,7 @@ export function useEpicRouteSynchronization(
         const hostId = getEpicSessionHandleHostId(handle) ?? sessionHostId;
         return hostId === null
           ? "absent"
-          : listedRouteAgent(handle.store.getState(), epicId, answer, hostId);
+          : listedRouteAgent(handle, epicId, answer, hostId);
       },
     };
     // A bound request names a chat (`findRequestedRecord`): a stale terminal
@@ -2456,7 +2457,8 @@ function installAnswerExpectation(
   if (answer.expected === null) {
     return checkRouteFocusReuse(address, answer, intent, readListed);
   }
-  if (readListed(answer) === "collides") return CHAT_OPEN_EXPECTATION_REFUSED;
+  if (listedRefusesNewOpen(readListed(answer)))
+    return CHAT_OPEN_EXPECTATION_REFUSED;
   return (
     deferOccupiedChatOpenExpectation(
       address,
@@ -2467,13 +2469,13 @@ function installAnswerExpectation(
 }
 
 function listedRouteAgent(
-  state: OpenEpicState,
+  handle: OpenEpicStoreHandle,
   epicId: string,
   answer: AgentFocusOpen,
   sessionHostId: string,
 ) {
-  return listedAgentMatch(
-    state,
+  return listedAgentMatchIn(
+    handle,
     {
       identity: {
         taskId: epicId,
@@ -2597,7 +2599,7 @@ function withRoutePlacementAuthority(
         const listed = readListed(answer);
         if (answer.joinConnection)
           return placement.kind === "created" && listed === "same";
-        if (placement.kind === "created") return listed !== "collides";
+        if (placement.kind === "created") return !listedRefusesNewOpen(listed);
         const canvas = state.canvasByTabId[tabId];
         return (
           listed === "same" &&

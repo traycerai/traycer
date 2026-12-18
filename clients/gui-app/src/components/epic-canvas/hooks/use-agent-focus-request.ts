@@ -25,11 +25,11 @@ import {
   useEffect,
   useEffectEvent,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
-import { useStore } from "zustand";
 import {
   isTransientHostRpcFailure,
   type HostRpcError,
@@ -38,7 +38,7 @@ import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subsc
 import {
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentOpen,
-  listedAgentMatch,
+  listedAgentMatchIn,
   type AgentOpenVerdict,
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
@@ -67,7 +67,11 @@ import {
   useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  AGENT_ARTIFACT_RECORD_WAIT_MS,
+  holdAgentArtifactRecord,
+} from "@/components/chat/agent-artifact-record-hold";
 import type { ResolveAgentReferenceResponse } from "@traycer/protocol/host/agent/reference";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -440,12 +444,31 @@ function answeredPlacementIn(
   return hit === null ? "places" : `reuses:${hit.instanceId}`;
 }
 
+/** The tile an answered placement lands on, and whether another owner holds its address. */
+function answeredPlacementFacts(placement: AnsweredPlacement): {
+  readonly existingInstanceId: string | null;
+  readonly answeredHeldByOtherOwner: boolean;
+} {
+  return {
+    existingInstanceId: placement.includes(":")
+      ? placement.slice(placement.indexOf(":") + 1)
+      : null,
+    answeredHeldByOtherOwner:
+      placement === "held-by-other-owner" || placement.startsWith("unproven:"),
+  };
+}
+
 /** Every fact outside the answer a focus request's verdict is decided on. */
 interface FocusVerdictFacts {
   readonly support: boolean | null;
   /** The peer asked to look the agent up is Traycer cloud. */
   readonly lookupPeerIsPool: boolean;
   readonly listed: ListedAgentMatch;
+  /**
+   * The request's one wait for its task's index lane to answer for the chat
+   * id ran out while the match was `pending`: it is not checked.
+   */
+  readonly listedWaitExpired: boolean;
   readonly answeredPlacement: AnsweredPlacement;
   readonly heldExpectation: ChatOpenExpectationEntry | null;
   readonly servingSettled: boolean;
@@ -517,18 +540,14 @@ function decideFocusVerdict(input: {
   ) {
     return { kind: "refused", notice: AGENT_TARGET_CHANGED_NOTICE };
   }
+  if (facts.listed === "pending" && !facts.listedWaitExpired) return ASKING;
   return decideFocusOpen({
     agent,
     askedText: publicId,
     epicId,
     viewerUserId: input.viewerUserId,
     listed: facts.listed,
-    existingInstanceId: facts.answeredPlacement.includes(":")
-      ? facts.answeredPlacement.slice(facts.answeredPlacement.indexOf(":") + 1)
-      : null,
-    answeredHeldByOtherOwner:
-      facts.answeredPlacement === "held-by-other-owner" ||
-      facts.answeredPlacement.startsWith("unproven:"),
+    ...answeredPlacementFacts(facts.answeredPlacement),
     heldExpectation: facts.heldExpectation,
     servingSettled: facts.servingSettled,
     servingUnserved: facts.servingUnserved,
@@ -789,6 +808,57 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
 }
 
 /**
+ * A focus request's wait for its task's index lane to say whether an
+ * artifact holds the answered chat id. It holds the record until the route
+ * has spent the request (`applied`) or the request ends, with one budget per
+ * request (`key`): counted from its first hold and kept across a handle
+ * replacement. Returns whether that budget ran out with the record still
+ * pending. An answer for another task holds nothing.
+ */
+function useAnsweredRecordWait(input: {
+  readonly handle: OpenEpicStoreHandle;
+  readonly key: string;
+  readonly epicId: string;
+  readonly agent: ReferencedAgent | null;
+  readonly applied: boolean;
+}): boolean {
+  const { handle, key } = input;
+  const [expiredKey, setExpiredKey] = useState<string | null>(null);
+  const budget = useRef<{
+    readonly key: string;
+    readonly deadline: number;
+  } | null>(null);
+  const chatId =
+    !input.applied && input.agent?.identity.taskId === input.epicId
+      ? input.agent.identity.chatId
+      : null;
+  useEffect(() => {
+    if (chatId === null) return undefined;
+    if (budget.current?.key !== key) {
+      budget.current = {
+        key,
+        deadline: Date.now() + AGENT_ARTIFACT_RECORD_WAIT_MS,
+      };
+    }
+    const ended = new AbortController();
+    const hold = holdAgentArtifactRecord(
+      handle,
+      chatId,
+      ended.signal,
+      Math.max(0, budget.current.deadline - Date.now()),
+    );
+    void hold.settled.then(() => {
+      if (!ended.signal.aborted && hold.expired()) setExpiredKey(key);
+    });
+    return () => {
+      ended.abort();
+      hold.release();
+    };
+  }, [chatId, handle, key]);
+  return expiredKey === key;
+}
+
+/**
  * Asks about a focus request that names an agent by its public id
  * (`focusAgentPublicId`), which a chip click in another task sends instead of
  * the agent's address. This task asks `agent.resolveReference` itself, through
@@ -838,14 +908,42 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const result = answer.data?.result;
   const agent = result?.match === "agent" ? result.agent : null;
   const answeredChatId = agent?.identity.chatId ?? null;
-  const listedIn = useCallback(
-    (state: OpenEpicState): ListedAgentMatch =>
-      agent === null || sessionHostId === null
-        ? "absent"
-        : listedAgentMatch(state, agent, sessionHostId),
-    [agent, sessionHostId],
+  const key = keyOf({ epicId, tabId, publicId, focusedAt });
+  const applied = useSyncExternalStore(subscribe, () =>
+    appliedRequests.has(key),
   );
-  const listed = useStore(handle.store, listedIn);
+  // From the moment this request's one wait ran out with the match
+  // `pending`, the match stays `pending` and the request is not checked,
+  // whatever answer arrives later.
+  const listedWaitExpired = useAnsweredRecordWait({
+    handle,
+    key,
+    epicId,
+    agent,
+    applied,
+  });
+  const listedIn = useCallback(
+    (task: OpenEpicStoreHandle): ListedAgentMatch => {
+      if (agent === null || sessionHostId === null) return "absent";
+      if (listedWaitExpired) return "pending";
+      return listedAgentMatchIn(task, agent, sessionHostId);
+    },
+    [agent, sessionHostId, listedWaitExpired],
+  );
+  // The match reads the store and the index lane's answers, which do not
+  // reach the store.
+  const subscribeListed = useCallback(
+    (onChange: () => void) => {
+      const offStore = handle.store.subscribe(onChange);
+      const offRecords = handle.subscribeArtifactRecords(onChange);
+      return () => {
+        offStore();
+        offRecords();
+      };
+    },
+    [handle],
+  );
+  const listed = useSyncExternalStore(subscribeListed, () => listedIn(handle));
   const answeredHostId = agent?.ownerHostId ?? null;
   const answeredOwnerUserId = agent?.identity.ownerUserId ?? null;
   // The route opens the answer into this request's tab with a plain intent
@@ -903,6 +1001,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed,
+        listedWaitExpired,
         answeredPlacement,
         heldExpectation,
         servingSettled,
@@ -921,6 +1020,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       support,
       lookupPeerIsPool,
       listed,
+      listedWaitExpired,
       answeredPlacement,
       heldExpectation,
       servingSettled,
@@ -963,7 +1063,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     const support = readSupport();
     const serving = readServingNow();
     const peer = serving?.kind === "served" ? serving.hostId : null;
-    const currentListed = listedIn(handle.store.getState());
+    const currentListed = listedIn(handle);
     const servingVersion =
       peer === null
         ? null
@@ -984,6 +1084,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed: currentListed,
+        listedWaitExpired,
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null
@@ -1000,11 +1101,6 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       },
     });
   });
-
-  const key = keyOf({ epicId, tabId, publicId, focusedAt });
-  const applied = useSyncExternalStore(subscribe, () =>
-    appliedRequests.has(key),
-  );
 
   // Publishing carries the expectation and files none: the route installs it
   // in the step that places the tile. A refusal is said and published only

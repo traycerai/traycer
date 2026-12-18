@@ -87,7 +87,8 @@ import {
   decideAgentChipClick,
   decideAgentOpen,
   decideOfflineAgentChipClick,
-  listedAgentMatch,
+  listedAgentMatchIn,
+  listedRefusesNewOpen,
   type AgentChipSource,
   type AgentOpenVerdict,
   type OpenTaskView,
@@ -97,6 +98,10 @@ import {
   focusLoadingAgentTile,
   observeOpenedAgentTile,
 } from "./focus-loading-agent-tile";
+import {
+  AGENT_ARTIFACT_RECORD_WAIT_MS,
+  holdAgentArtifactRecord,
+} from "./agent-artifact-record-hold";
 
 const METHOD = "agent.resolveReference";
 
@@ -327,16 +332,28 @@ export function useAgentAddressOpen(args: {
       event.stopPropagation();
       if (asking.current) return;
       const modifiers = modifiersFromMouseEvent(event);
-      if (
+      // The agent's own task, whose index lane says whether an artifact holds
+      // its chat id. Another task is asked again where the open lands.
+      const ownTask =
+        handle !== null && handle.epicId === shown.identity.taskId
+          ? handle
+          : null;
+      // A lane that has not answered for the id yet cannot let any check
+      // through: the loading tile is focused once the click's hold answers.
+      const recordPendingAtClick =
+        ownTask?.pinnedArtifactRecordIn(
+          ownTask.store.getState(),
+          shown.identity.chatId,
+        )?.state === "pending";
+      const focusLoadingTile = (): boolean =>
         focusLoadingAgentTile({
           agent: shown,
           task: handle,
           canvasHostId,
           modifiers,
           navigate: navigateNested,
-        })
-      )
-        return;
+        });
+      if (!recordPendingAtClick && focusLoadingTile()) return;
       const click = new AbortController();
       // The tile instance this click placed: the serving state the open was
       // decided on is parked for it until it reads.
@@ -383,7 +400,7 @@ export function useAgentAddressOpen(args: {
           handle !== null &&
           handle.epicId === shown.identity.taskId &&
           host !== null &&
-          listedAgentMatch(handle.store.getState(), shown, host) === "absent"
+          listedAgentMatchIn(handle, shown, host) === "absent"
         ) {
           invalidateTaskChatRecords(
             queryClient,
@@ -457,13 +474,10 @@ export function useAgentAddressOpen(args: {
               host === null
             )
               return false;
-            const listed = listedAgentMatch(
-              handle.store.getState(),
-              agent,
-              host,
-            );
+            const listed = listedAgentMatchIn(handle, agent, host);
             if (placement.kind === "created") {
-              if (verdict.expected !== null) return listed !== "collides";
+              if (verdict.expected !== null)
+                return !listedRefusesNewOpen(listed);
               return (
                 listed === "same" &&
                 ((joinConnection && source === "host") ||
@@ -508,7 +522,7 @@ export function useAgentAddressOpen(args: {
           host === null ||
           conflictNotice(shown) !== undefined ||
           (source === "list" && !readListedWinner(true)) ||
-          listedAgentMatch(handle.store.getState(), shown, host) !== "same" ||
+          listedAgentMatchIn(handle, shown, host) !== "same" ||
           openTileLandsOnOpenTile(chatOpenIntent(shown))
         )
           return false;
@@ -575,7 +589,7 @@ export function useAgentAddressOpen(args: {
           : {
               epicId: handle.epicId,
               matchFor: (agent) =>
-                listedAgentMatch(handle.store.getState(), agent, taskHostId),
+                listedAgentMatchIn(handle, agent, taskHostId),
               opensOntoOpenTile: (agent) =>
                 openTileLandsOnOpenTile(chatOpenIntent(agent)),
               heldExpectation: heldExpectationAt,
@@ -649,11 +663,7 @@ export function useAgentAddressOpen(args: {
             listed:
               handle === null || canvasHostId === null
                 ? "absent"
-                : listedAgentMatch(
-                    handle.store.getState(),
-                    shown,
-                    canvasHostId,
-                  ),
+                : listedAgentMatchIn(handle, shown, canvasHostId),
           }),
         );
       };
@@ -778,27 +788,50 @@ export function useAgentAddressOpen(args: {
       };
       asking.current = true;
       pendingClicks.current.add(click);
+      // Kept through the decision and the placement or refusal it makes, so
+      // every check of the click reads the same answer for the chat id.
+      const hold =
+        ownTask === null
+          ? null
+          : holdAgentArtifactRecord(
+              ownTask,
+              shown.identity.chatId,
+              click.signal,
+              AGENT_ARTIFACT_RECORD_WAIT_MS,
+            );
       // Once started, a re-check that cannot answer is not tried again. It
       // refuses only once the chat is known to be served by a computer.
-      const result =
+      const lookUp = (): Promise<AddressLookup> =>
         askClient === null
-          ? decideAndAct({ kind: "offline" })
+          ? Promise.resolve<AddressLookup>({ kind: "offline" })
           : reask({
               client: askClient,
               taskId: askedTaskId,
               text: askedText,
               signal: click.signal,
-            })
-              .then<AddressLookup, AddressLookup>(
-                (response) => ({ kind: "answered", response }),
-                (error: HostRpcError) =>
-                  error.code === "AGENT_REFERENCE_UNCHECKED" ||
-                  isTransientHostRpcFailure(error)
-                    ? { kind: "unchecked" }
-                    : { kind: "fault", error },
-              )
-              .then(decideAndAct);
-      void result.finally(() => {
+            }).then<AddressLookup, AddressLookup>(
+              (response) => ({ kind: "answered", response }),
+              (error: HostRpcError) =>
+                error.code === "AGENT_REFERENCE_UNCHECKED" ||
+                isTransientHostRpcFailure(error)
+                  ? { kind: "unchecked" }
+                  : { kind: "fault", error },
+            );
+      // A record not answered at the click is waited for, once and bounded,
+      // beside the re-check; one already answered decides as it always did.
+      const run = (): Promise<void> => {
+        if (hold !== null && recordPendingAtClick) {
+          return Promise.all([lookUp(), hold.settled]).then(([lookup]) =>
+            click.signal.aborted || focusLoadingTile()
+              ? undefined
+              : decideAndAct(lookup),
+          );
+        }
+        if (askClient === null) return decideAndAct({ kind: "offline" });
+        return lookUp().then(decideAndAct);
+      };
+      void run().finally(() => {
+        hold?.release();
         pendingClicks.current.delete(click);
         asking.current = false;
       });

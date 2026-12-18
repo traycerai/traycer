@@ -49,6 +49,7 @@ import { createProcessBackedAccountingPort } from "../runtime/process-backed-acc
 import { createRendererRuntimeEnvironment } from "../runtime/runtime-environment";
 import { spawnEpicRuntimeWorker } from "../runtime/worker/spawn-epic-runtime-worker";
 import { createLateBoundProjectionTarget } from "../runtime/worker/late-bound-projection-target";
+import type { ArtifactRecordPort } from "../artifact-record";
 import type { EpicRuntimeStreamFactories } from "../runtime/worker/epic-runtime-composition";
 import type { EpicRuntimeProjection } from "../runtime/epic-runtime-projection";
 import {
@@ -147,7 +148,24 @@ export function openStoreForTest(
     createInProcessEpicRuntimeWorker(options.factories),
     options,
     "sync",
-    "test-host",
+    { hostId: "test-host", artifactRecords: undefined },
+  );
+}
+
+/**
+ * The same worker wiring for a handle whose artifacts are read through an
+ * index lane: `artifactRecords` is the record port the session controller
+ * builds in production, here over a test's own index session.
+ */
+export function openStoreForTestOnLane(
+  options: OpenStoreForTestOptions,
+  artifactRecords: ArtifactRecordPort,
+): OpenedStoreForTest {
+  return openStoreOver(
+    createInProcessEpicRuntimeWorker(options.factories),
+    options,
+    "sync",
+    { hostId: "test-host", artifactRecords },
   );
 }
 
@@ -184,7 +202,7 @@ export function openStoreForTestWithQueuedBridge(
     createInProcessEpicRuntimeWorker(options.factories),
     options,
     "queued",
-    "test-host",
+    { hostId: "test-host", artifactRecords: undefined },
   );
 }
 
@@ -197,7 +215,7 @@ export function openStoreForTestAtHost(
     createInProcessEpicRuntimeWorker(options.factories),
     options,
     "sync",
-    hostId,
+    { hostId, artifactRecords: undefined },
   );
 }
 
@@ -205,8 +223,13 @@ function openStoreOver(
   inProcessWorker: InProcessEpicRuntimeWorker,
   options: OpenStoreForTestOptions,
   deliveryAfterComposition: FakeBridgeDelivery,
-  hostId: string,
+  serving: {
+    readonly hostId: string;
+    /** The handle's index-lane record port; `undefined` reads the projection. */
+    readonly artifactRecords: ArtifactRecordPort | undefined;
+  },
 ): OpenedStoreForTest {
+  const { hostId, artifactRecords } = serving;
   const accounting = createProcessBackedAccountingPort({
     hostId,
     epicId: options.epicId,
@@ -341,6 +364,7 @@ function openStoreOver(
     // fixtures bound to the same host id as the worker runtime.
     hostId,
     accounting,
+    artifactRecords,
     onWakeTransport: () => undefined,
     runtime: {
       port: worker.port,

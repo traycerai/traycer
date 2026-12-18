@@ -1,0 +1,596 @@
+import { useEffect, useRef, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  AgentFocusRequestEffects,
+  useRouteFocusRequest,
+} from "@/components/epic-canvas/hooks/use-agent-focus-request";
+import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import {
+  laneOf,
+  openLaneListing,
+  type LaneListing,
+} from "@/components/chat/__tests__/agent-record-lane-listing";
+import { AGENT_ARTIFACT_RECORD_WAIT_MS } from "@/components/chat/agent-artifact-record-hold";
+import {
+  type EpicRouteFocusIntent,
+  useEpicRouteSynchronization,
+} from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import { __resetChatOpenExpectationsForTests } from "@/lib/chats/chat-open-expectations";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+
+/**
+ * The route's focus sync on a task read through the index lane: the request
+ * holds the answered chat id's record until the route has placed the tile,
+ * and opens only once the lane has said no artifact holds the id. The host's
+ * answer and the surfaces around the canvas are supplied; the store, the
+ * record port, the index session and the route are real.
+ */
+
+const HOST_ID = "host-1";
+const EPIC_ID = "route-focus-lane-epic";
+const TAB_ID = "route-focus-lane-tab";
+const PUBLIC_ID = "agt-public-1";
+const CHAT_ID = "chat-storage-1";
+const OWNER_KEY = "owner-key-1";
+
+const hostMocks = vi.hoisted(() => {
+  const request =
+    vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+  return {
+    request,
+    client: {
+      getActiveHostId: () => "host-1",
+      getRequestContextUserId: () => "user-test",
+      onChange: () => () => undefined,
+      request,
+      requestWithSignal: request,
+    },
+    navigate: vi.fn(() => Promise.resolve() as Promise<unknown>),
+  };
+});
+
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => hostMocks.client,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@tanstack/react-router")>();
+  let router: {
+    readonly history: object;
+    readonly navigate: typeof hostMocks.navigate;
+    readonly state: {
+      readonly location: { readonly pathname: string; readonly search: object };
+    };
+  } | null = null;
+  return {
+    ...actual,
+    useNavigate: () => hostMocks.navigate,
+    useRouter: () => {
+      router ??= {
+        history: {},
+        navigate: hostMocks.navigate,
+        state: {
+          location: {
+            pathname: `/epics/route-focus-lane-epic/route-focus-lane-tab`,
+            search: {},
+          },
+        },
+      };
+      return router;
+    },
+  };
+});
+
+vi.mock("@/lib/persistent-history", () => ({
+  getHistoryController: () => null,
+}));
+
+vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
+  useCanvasHostId: () => "host-1",
+}));
+
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({
+    hostId: "host-1",
+    isReady: true,
+    hasRpcEndpoint: true,
+    canExecute: true,
+    requestContextUserId: "user-test",
+  }),
+}));
+
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  return { ...actual, useHostClient: () => null };
+});
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/chats/use-cloud-chat-queries")
+    >();
+  return {
+    ...actual,
+    useCloudChatList: () => ({
+      data: { chats: [] as ReadonlyArray<CloudChatSummary> },
+      isEnabled: true,
+      isSuccess: true,
+      isError: false,
+      isPending: false,
+      isFetching: false,
+      error: null,
+    }),
+  };
+});
+
+const NO_RECORDS = vi.hoisted((): ReadonlyArray<never> => []);
+
+vi.mock("@/lib/epic-selectors", () => ({
+  epicNodeRecency: () => ({}),
+  useEpicArtifactRecords: (): ReadonlyArray<never> => NO_RECORDS,
+  useEpicChatRecordListAuthoritative: () => true,
+  useEpicChatRecordListFailed: () => false,
+  useEpicLastFocusedArtifactId: () => null,
+  useEpicSnapshotLoaded: () => true,
+}));
+
+const LIVE_ENTRY = entryOf(CHAT_ID, { kind: "spec" });
+
+const INTENT: EpicRouteFocusIntent = {
+  epicId: EPIC_ID,
+  tabId: TAB_ID,
+  focusedAt: 1,
+  focusArtifactId: undefined,
+  focusAgentPublicId: PUBLIC_ID,
+  focusThreadId: undefined,
+  focusPaneId: undefined,
+  focusTileInstanceId: undefined,
+};
+
+const toastError = vi.spyOn(toast, "error");
+let queryClient: QueryClient;
+let listing: LaneListing | null = null;
+const listings: LaneListing[] = [];
+let view: RenderResult | null = null;
+/** Resolves in the commit that first shows the route its request is no longer asking. */
+let routeAnswered: PromiseWithResolvers<void>;
+
+function agentAnswer(): ReferencedAgent {
+  return {
+    identity: { taskId: EPIC_ID, chatId: CHAT_ID, ownerUserId: OWNER_KEY },
+    ownerHostId: HOST_ID,
+    publicId: PUBLIC_ID,
+    title: "Fix the build",
+  };
+}
+
+function answerNow(): void {
+  hostMocks.request.mockImplementation(() =>
+    Promise.resolve({ result: { match: "agent", agent: agentAnswer() } }),
+  );
+}
+
+function openTiles(): ReadonlyArray<EpicCanvasTileRef> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+  if (canvas === undefined) return [];
+  return collectPanes(canvas.root).flatMap((pane) =>
+    pane.tabInstanceIds.flatMap((instanceId) => {
+      const tile = canvas.tilesByInstanceId[instanceId];
+      return tile === undefined ? [] : [tile];
+    }),
+  );
+}
+
+function RouteAnswerSignal(props: {
+  readonly intent: EpicRouteFocusIntent;
+}): null {
+  const { intent } = props;
+  const { asking } = useRouteFocusRequest({
+    epicId: intent.epicId,
+    tabId: intent.tabId,
+    focusArtifactId: intent.focusArtifactId,
+    focusAgentPublicId: intent.focusAgentPublicId,
+    focusedAt: intent.focusedAt,
+    activeArtifactId: null,
+    activeArtifactRef: null,
+    boundHostId: null,
+  });
+  useEffect(() => {
+    if (!asking) routeAnswered.resolve();
+  }, [asking]);
+  return null;
+}
+
+/** What happens in the commit that first shows the request answered, before the route opens. */
+const whenAnswered: { run: (() => void) | null } = { run: null };
+
+function ChangeWhenAnswered(props: {
+  readonly intent: EpicRouteFocusIntent;
+}): null {
+  const { intent } = props;
+  const request = useRouteFocusRequest({
+    epicId: intent.epicId,
+    tabId: intent.tabId,
+    focusArtifactId: intent.focusArtifactId,
+    focusAgentPublicId: intent.focusAgentPublicId,
+    focusedAt: intent.focusedAt,
+    activeArtifactId: null,
+    activeArtifactRef: null,
+    boundHostId: null,
+  });
+  const fired = useRef(false);
+  useEffect(() => {
+    if (fired.current || request.agentAnswer === null) return;
+    fired.current = true;
+    whenAnswered.run?.();
+  }, [request]);
+  return null;
+}
+
+function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
+  useEpicRouteSynchronization(props.intent);
+  return (
+    <>
+      <AgentFocusRequestEffects
+        epicId={props.intent.epicId}
+        tabId={props.intent.tabId}
+        publicId={PUBLIC_ID}
+        focusedAt={props.intent.focusedAt}
+      />
+      <ChangeWhenAnswered intent={props.intent} />
+      <RouteAnswerSignal intent={props.intent} />
+    </>
+  );
+}
+
+interface TaskInput {
+  readonly readsThroughLane: boolean | null;
+  readonly lane: FakeEpicIndexLane | null;
+  readonly arm: "lanes" | "legacy" | null;
+}
+
+/** A task that lists the answered chat and holds no artifact in its projection. */
+function openTask(input: TaskInput): LaneListing {
+  const task = openLaneListing({
+    epicId: EPIC_ID,
+    hostId: HOST_ID,
+    chats: [
+      {
+        ...chatProjection(CHAT_ID, "Fix the build"),
+        userId: OWNER_KEY,
+        hostId: HOST_ID,
+      },
+    ],
+    ...input,
+    register: true,
+  });
+  listing = task;
+  listings.push(task);
+  return task;
+}
+
+function routeOn(task: LaneListing): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext value={task.handle}>
+        <Route intent={INTENT} />
+      </EpicSessionContext>
+    </QueryClientProvider>
+  );
+}
+
+function mountOnLane(input: TaskInput): LaneListing {
+  const task = openTask(input);
+  answerNow();
+  view = render(routeOn(task));
+  return task;
+}
+
+/** The task's handle replaced as production does: the registry lets it go, and the next is acquired and provided. */
+function replaceTask(input: TaskInput): LaneListing {
+  const mounted = view;
+  if (mounted === null || listing === null)
+    throw new Error("no route is mounted");
+  listing.leaveRegistry();
+  const next = openTask(input);
+  mounted.rerender(routeOn(next));
+  return next;
+}
+
+/** Whether the request had answered, once the fake clock has run `ms`. */
+async function stillAskingAfter(ms: number): Promise<boolean> {
+  let answered = false;
+  void routeAnswered.promise.then(() => {
+    answered = true;
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+  return !answered;
+}
+
+beforeEach(() => {
+  routeAnswered = Promise.withResolvers<void>();
+  whenAnswered.run = null;
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Route");
+  hostMocks.navigate.mockClear();
+  toastError.mockClear();
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  resetNestedFocusNavigationIntentsForTests();
+  __resetChatOpenExpectationsForTests();
+  recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map([
+      [
+        "chat.subscribe",
+        { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+      ],
+    ]),
+  );
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-test", userName: "U", email: "u@example.com" },
+      { userId: "user-test", username: "U" },
+      [],
+    );
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+});
+
+afterEach(() => {
+  cleanup();
+  for (const task of listings.splice(0)) task.dispose();
+  listing = null;
+  view = null;
+  vi.useRealTimers();
+  hostMocks.request.mockReset();
+  resetNegotiatedManifests();
+  resetNegotiatedStreamVersions();
+  __resetChatOpenExpectationsForTests();
+  useAuthStore.getState().setSignedOut();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
+
+describe("a route that names an agent by its public id, on a task read through the index lane", () => {
+  it("opens the tile on an unknownId answer, holding the record until the tile is placed and releasing it after", async () => {
+    const task = mountOnLane({
+      readsThroughLane: true,
+      lane: laneOf([], "sync"),
+      arm: "lanes",
+    });
+    const session = task.session();
+    if (session === null) throw new Error("no index session is open");
+    const holds: { released: boolean }[] = [];
+    const takeHold = task.handle.holdArtifactRecord;
+    vi.spyOn(task.handle, "holdArtifactRecord").mockImplementation((id) => {
+      const hold = { released: false };
+      holds.push(hold);
+      const release = takeHold(id);
+      return () => {
+        hold.released = true;
+        release();
+      };
+    });
+    const heldWhenPlaced: boolean[] = [];
+    const stopWatching = useEpicCanvasStore.subscribe(() => {
+      if (
+        heldWhenPlaced.length === 0 &&
+        openTiles().some((tile) => tile.id === CHAT_ID)
+      ) {
+        heldWhenPlaced.push(
+          holds.some((hold) => !hold.released) &&
+            task.isPinned(session, CHAT_ID),
+        );
+      }
+    });
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+    });
+    stopWatching();
+
+    expect(heldWhenPlaced).toEqual([true]);
+    expect(toastError).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(holds.every((hold) => hold.released)).toBe(true);
+      expect(task.isPinned(session, CHAT_ID)).toBe(false);
+    });
+  });
+
+  it.each([
+    {
+      name: "the lane undecided",
+      readsThroughLane: null,
+      decided: (task: LaneListing): void => {
+        task.decide(true);
+        task.bind(laneOf([LIVE_ENTRY], "sync"));
+      },
+    },
+    {
+      name: "the lane chosen and its session not open",
+      readsThroughLane: true,
+      decided: (task: LaneListing): void => {
+        task.bind(laneOf([LIVE_ENTRY], "sync"));
+      },
+    },
+  ])(
+    "stays asking cold with $name, a matching chat listed and the projection empty, then refuses on a live pin of the same id",
+    async ({ readsThroughLane, decided }) => {
+      const task = mountOnLane({ readsThroughLane, lane: null, arm: null });
+
+      expect(await stillAskingAfter(AGENT_ARTIFACT_RECORD_WAIT_MS / 4)).toBe(
+        true,
+      );
+      expect(openTiles()).toEqual([]);
+      expect(toastError).not.toHaveBeenCalled();
+      act(() => {
+        decided(task);
+      });
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+      expect(openTiles()).toEqual([]);
+    },
+  );
+
+  it("refuses when the one budget runs out on a pin never answered, and a late unknownId answer does not reopen it", async () => {
+    const lane = laneOf([], "queued");
+    const task = mountOnLane({ readsThroughLane: true, lane, arm: "lanes" });
+    const session = task.session();
+    if (session === null) throw new Error("no index session is open");
+    expect(await stillAskingAfter(AGENT_ARTIFACT_RECORD_WAIT_MS / 4)).toBe(
+      true,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    const refusal = toastError.mock.calls[0];
+    act(() => {
+      lane.flush();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+    });
+
+    expect(openTiles()).toEqual([]);
+    expect(toastError.mock.calls).toEqual([refusal]);
+  });
+
+  it.each([
+    {
+      name: "a session that does not read through the lane",
+      readsThroughLane: false,
+      arm: null,
+    },
+    { name: "the legacy arm", readsThroughLane: true, arm: "legacy" },
+  ] as const)(
+    "opens as it always did on $name, holding nothing",
+    async ({ readsThroughLane, arm }) => {
+      mountOnLane({ readsThroughLane, lane: null, arm });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("counts one budget for the request across a replacement of the task's handle, and refuses once the original budget runs out", async () => {
+    mountOnLane({
+      readsThroughLane: true,
+      lane: laneOf([], "queued"),
+      arm: "lanes",
+    });
+    expect(await stillAskingAfter(AGENT_ARTIFACT_RECORD_WAIT_MS * 0.4)).toBe(
+      true,
+    );
+
+    replaceTask({
+      readsThroughLane: true,
+      lane: laneOf([], "queued"),
+      arm: "lanes",
+    });
+
+    expect(await stillAskingAfter(AGENT_ARTIFACT_RECORD_WAIT_MS * 0.2)).toBe(
+      true,
+    );
+    expect(toastError).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS * 0.5);
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(openTiles()).toEqual([]);
+  });
+
+  describe("the route re-reads the record the request decided on", () => {
+    it.each([
+      {
+        name: "nothing changes",
+        change: (): void => undefined,
+        placed: 1,
+      },
+      {
+        name: "a pin turns live",
+        change: (_task: LaneListing, lane: FakeEpicIndexLane): void => {
+          lane.upsert([LIVE_ENTRY]);
+        },
+        placed: 0,
+      },
+      {
+        name: "a pin is pending again, its session replaced",
+        change: (task: LaneListing): void => {
+          task.bind(laneOf([], "queued"));
+        },
+        placed: 0,
+      },
+    ])(
+      "places $placed tile when $name between the request's answer and the route's open",
+      async ({ change, placed }) => {
+        const lane = laneOf([], "sync");
+        let changed = false;
+        whenAnswered.run = () => {
+          const task = listing;
+          if (task === null) throw new Error("no task is open");
+          change(task, lane);
+          changed = true;
+        };
+        mountOnLane({ readsThroughLane: true, lane, arm: "lanes" });
+
+        if (placed === 1) {
+          await waitFor(() => {
+            expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+          });
+        } else {
+          await waitFor(() => {
+            expect(changed).toBe(true);
+          });
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(
+              AGENT_ARTIFACT_RECORD_WAIT_MS / 4,
+            );
+          });
+          expect(openTiles()).toEqual([]);
+        }
+      },
+    );
+  });
+});
