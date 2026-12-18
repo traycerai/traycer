@@ -135,6 +135,15 @@ export function cancelSandboxWakeCommand(
       ) {
         const rows = await readTaskSandboxes(cloud, null);
         const current = rows?.find((row) => row.id === sandboxId);
+        // The server can refuse a cancel while the same wait is still queued.
+        if (
+          current !== undefined &&
+          sandboxCapacityWait(current)?.operationId === operationId
+        )
+          throw failure(
+            CLI_ERROR_CODES.HOST_BUSY,
+            "That wake is still waiting. Repeat the same cancel command.",
+          );
         const detail =
           current === undefined
             ? "Check `traycer sandbox waits` or repeat the same cancel command."

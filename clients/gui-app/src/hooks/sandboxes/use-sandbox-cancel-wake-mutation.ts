@@ -1,4 +1,7 @@
-import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  sandboxCapacityWait,
+  type SandboxControlFailure,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
@@ -12,6 +15,22 @@ import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+
+/** Whether a cancel answer leaves the press nothing to report. */
+async function cancelAnswered(
+  result: SandboxControlFailure,
+  stillQueued: () => boolean,
+  reread: () => Promise<boolean>,
+): Promise<boolean> {
+  if (!stillQueued()) return true;
+  if (result.kind !== "refused") return false;
+  if (result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND) return true;
+  // A conflict usually means the wait ended. The server can also refuse
+  // while the same wait is still queued: then the press failed.
+  if (result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)
+    return !(await reread()) || !stillQueued();
+  return false;
+}
 
 /** A cancel belongs to the displayed operation, even if a new wake replaces it. */
 export function useSandboxCancelWake(
@@ -50,29 +69,30 @@ export function useSandboxCancelWake(
           );
         };
         const stillQueued = (): boolean => current() && !replaced();
-        if (replaced()) {
-          // Details shows a new sandbox's create answer until the list reads
-          // past it. Retire older reads and ask again; a wait this account's
-          // list still does not show fails the press instead of passing as a
-          // cancel.
+        /** Retires older reads, then reads this account's list afresh. */
+        const reread = async (): Promise<boolean> => {
           await client.cancelQueries({ queryKey, exact: true });
-          if (!current()) return;
+          if (!current()) return false;
           await client.fetchQuery({
             ...sandboxListQueryOptions(auth, userId, true),
             staleTime: 0,
             retry: false,
           });
-          if (!current()) return;
+          return current();
+        };
+        if (replaced()) {
+          // Details shows a new sandbox's create answer until the list reads
+          // past it. A wait this account's list still does not show fails the
+          // press instead of passing as a cancel.
+          if (!(await reread())) return;
           if (replaced())
             throw new Error("The wait is not listed for this account.");
         }
         try {
           const result = await auth.cancelSandboxWake(sandboxId, operationId);
-          if (!stillQueued() || result.kind === "ok") return;
           if (
-            result.kind === "refused" &&
-            (result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT ||
-              result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND)
+            result.kind === "ok" ||
+            (await cancelAnswered(result, stillQueued, reread))
           )
             return;
           throw new SandboxOperationError(result);

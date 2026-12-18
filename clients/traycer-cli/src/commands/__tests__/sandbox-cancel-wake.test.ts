@@ -260,6 +260,35 @@ describe("traycer sandbox cancel-wake", () => {
     expect(verbMock).not.toHaveBeenCalled();
   });
 
+  it("says the wait is still waiting when the 409 reread still lists this wait, and does not retry", async () => {
+    cancelMock.mockResolvedValue(
+      refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+    );
+    listMock.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          row({
+            state: "starting",
+            wakeOperationId: OPERATION_ID,
+            capacityWait: { operationId: OPERATION_ID, since: 2 },
+          }),
+        ],
+      },
+    });
+
+    const error = await rejection(() =>
+      cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID)(makeCtx()),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toBe(
+      "traycer: That wake is still waiting. Repeat the same cancel command.",
+    );
+    expect(cancelMock).toHaveBeenCalledTimes(1);
+    expect(verbMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       reread: "fails",
