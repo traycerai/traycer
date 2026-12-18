@@ -466,6 +466,35 @@ describe("<ChatDockCompactStrip />", () => {
     );
   });
 
+  // jsdom cannot measure the line, so this pins the classes that let the Goal
+  // pill, and only it, give up width; `chat-dock-joined-pill.spec.ts`
+  // measures the widths in a browser.
+  it("lets only the captioned Goal pill shrink, and hands its caption to its chip", () => {
+    renderStrip(
+      stripValue([
+        chip("filesChanged", "3"),
+        { ...chip("goal", "Active"), caption: "Ship the release notes" },
+        chip("todo", "1"),
+      ]),
+    );
+    const classes = (section: string): ReadonlyArray<string> =>
+      pillBox(section).getAttribute("class")?.split(/\s+/) ?? [];
+
+    expect(classes("goal")).toEqual(
+      expect.arrayContaining(["min-w-0", "shrink"]),
+    );
+    expect(classes("goal")).not.toContain("shrink-0");
+    for (const section of ["filesChanged", "todo"]) {
+      expect(classes(section)).toContain("shrink-0");
+      expect(classes(section)).not.toContain("shrink");
+    }
+    expect(
+      screen
+        .getByTestId("chat-dock-chip-goal")
+        .querySelector("[data-chip-caption]")?.textContent,
+    ).toBe("Ship the release notes");
+  });
+
   // The most important claim in the strip's suite, and it is about the ABSENCE
   // of motion: opening a chat with five pills used to fire five attention
   // rings at once beside the input, because every pill's arrival and its mount

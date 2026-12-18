@@ -25,6 +25,7 @@ import {
   FileDiff,
   GitPullRequest,
   ListChecks,
+  Target,
   type LucideIcon,
 } from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
@@ -91,6 +92,8 @@ const GLYPH_ICONS: Readonly<Record<ChatDockCompactChipGlyph, LucideIcon>> = {
   // the count: a pill and the row it folds have to be recognisable as the same
   // member.
   todo: ListChecks,
+  // The mark the Goal row prints beside its name.
+  goal: Target,
 };
 
 /**
@@ -253,7 +256,7 @@ function ChatDockCompactPill(props: {
       // `contents` at rest, a real box while a session is live: the hotspot
       // ref lands here, and a `display: contents` node has no rect for the
       // hover outline or the travelling ring to measure.
-      className={cn(props.editing ? "inline-flex" : "contents")}
+      className={cn(props.editing ? "inline-flex min-w-0" : "contents")}
       ref={hotspotRef}
     >
       <ChatDockCompactChip
@@ -264,6 +267,7 @@ function ChatDockCompactPill(props: {
           <ChipGlyph glyph={props.chip.glyph} working={props.chip.working} />
         }
         text={props.chip.text}
+        caption={props.chip.caption ?? null}
         working={props.chip.working}
         lineDeltas={props.chip.lineDeltas}
         awake={props.chip.awake}
@@ -336,7 +340,12 @@ function ChatDockCompactPillItem(props: {
     <m.span
       ref={itemRef}
       data-dock-focus-key={chip.section}
-      className="pointer-events-auto inline-flex shrink-0"
+      // A pill with a caption is the one that gives up width, so the line's
+      // other pills keep theirs.
+      className={cn(
+        "pointer-events-auto inline-flex",
+        chip.caption === undefined ? "shrink-0" : "min-w-0 shrink",
+      )}
       initial={props.motionEnabled && props.settled ? PILL_HIDDEN : false}
       animate={PILL_SHOWN}
       transition={PILL_ENTER_TRANSITION}
@@ -427,6 +436,7 @@ function lineSectionChip(
         )
       }
       text={shown ? "" : section.text}
+      caption={shown ? null : section.caption}
       working={section.working}
       tone={section.tone}
       lineDeltas={section.lineDeltas}
@@ -446,7 +456,8 @@ function lineSectionChip(
 /**
  * Most urgent first, for the phone's one chip and its switcher: the requests
  * that wait on the person, failed workers, then working ones (or a chat's own
- * agents), then changed files, pull requests, background work, sandboxes and the todo.
+ * agents), then changed files, pull requests, background work, sandboxes, the
+ * todo and the goal.
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "requests",
@@ -458,6 +469,7 @@ const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "background",
   "sandboxes",
   "todo",
+  "goal",
 ];
 
 function phoneRank(section: ChatDockLineSection): number {
@@ -479,6 +491,7 @@ function chipLineSection(
     name: CHAT_DOCK_SECTION_NAME[chip.section],
     text: chip.text,
     words: null,
+    caption: chip.caption ?? null,
     tone: chip.tone ?? "default",
     working: chip.working,
     lineDeltas: chip.lineDeltas,
@@ -556,7 +569,10 @@ export function ChatDockPhoneChip(props: {
       ref={ref}
       data-dock-phone-chip={top.key}
       data-dock-focus-key={(open ?? top).key}
-      className="pointer-events-auto inline-flex shrink-0"
+      className={cn(
+        "pointer-events-auto inline-flex",
+        top.caption === null ? "shrink-0" : "min-w-0 shrink",
+      )}
     >
       {lineSectionChip(top, {
         label: phoneChipLabel(top, others),

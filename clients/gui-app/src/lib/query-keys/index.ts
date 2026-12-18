@@ -56,6 +56,7 @@ export {
 } from "@/lib/query-keys/browser-mutation-keys";
 export { resourcesMutationKeys } from "@/lib/query-keys/resources-mutation-keys";
 export { chatContinueMutationKeys } from "@/lib/query-keys/chat-continue-mutation-keys";
+export { chatCodexGoalMutationKeys } from "@/lib/query-keys/chat-codex-goal-mutation-keys";
 export { chatHydrateMutationKeys } from "@/lib/query-keys/chat-hydrate-mutation-keys";
 export { feedbackDraftMutationKeys } from "@/lib/query-keys/feedback-draft-mutation-keys";
 export { feedbackDraftQueryKeys } from "@/lib/query-keys/feedback-draft-query-keys";

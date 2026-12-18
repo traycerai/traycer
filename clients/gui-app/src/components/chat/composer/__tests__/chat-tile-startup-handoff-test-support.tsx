@@ -599,6 +599,7 @@ export function surfaceProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: {
       accessRole: "owner",
       activeHostId: "host-1",

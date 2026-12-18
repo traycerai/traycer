@@ -195,6 +195,11 @@ interface ChatDockCompactChipProps {
    */
   readonly text: string;
   /**
+   * Words after the short form that truncate to the room the chip is given,
+   * while the short form always shows; `null` for none.
+   */
+  readonly caption: string | null;
+  /**
    * True while this section has something in flight. Here it tones the number
    * `primary`; the rest of the live treatment belongs to `icon`.
    *
@@ -288,6 +293,27 @@ interface ChatDockCompactChipProps {
   readonly more: number;
   readonly testId: string;
   readonly onClick: () => void;
+}
+
+/**
+ * A chip with a caption may shrink, the caption being the part that gives up
+ * width; every other chip keeps its own.
+ */
+function chipShrinkClass(caption: string | null): string | null {
+  return caption === null ? null : "shrink";
+}
+
+/** The caption, truncated to whatever room the chip is given. */
+function ChipCaption(props: { readonly caption: string | null }): ReactNode {
+  if (props.caption === null) return null;
+  return (
+    <span
+      data-chip-caption
+      className="min-w-0 truncate text-ui-xs text-muted-foreground"
+    >
+      {props.caption}
+    </span>
+  );
 }
 
 interface PulseState {
@@ -418,9 +444,10 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
         }}
         onClick={props.onClick}
         className={cn(
-          "inline-flex shrink-0 items-center gap-1.5 px-2.5 text-ui-xs whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out",
+          "inline-flex min-w-0 shrink-0 items-center gap-1.5 px-2.5 text-ui-xs whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out",
           "text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
           "motion-reduce:transition-none",
+          chipShrinkClass(props.caption),
           props.variant === "pill"
             ? chipPillClass(props.expanded, props.tone)
             : chipSegmentClass(props.expanded),
@@ -431,6 +458,7 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
           <span
             data-chip-count
             className={cn(
+              "shrink-0",
               // The number is the chip's content, so it takes the foreground
               // while the glyph and the frame stay muted (`.dc-n`, A.1).
               "font-mono text-code-xs tabular-nums text-foreground",
@@ -445,6 +473,7 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
             <ChipCounts text={props.text} />
           </span>
         )}
+        <ChipCaption caption={props.caption} />
         {/* Gated here rather than inside the component: the panel's header
             and rows keep an empty counts span so their row geometry does not
             twitch as summaries land, but on a chip it would be a bare `gap-1`

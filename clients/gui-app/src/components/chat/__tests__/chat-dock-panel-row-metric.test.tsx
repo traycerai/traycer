@@ -30,6 +30,7 @@ import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 
 // A port-forward row's Stop is wired through a real `useMutation`, which needs
 // a client above it even though nothing here dispatches one.
@@ -118,6 +119,7 @@ const DOCK_ORDER: ReadonlyArray<ChatDockSection> = [
   "background",
   "sandboxes",
   "todo",
+  "goal",
 ];
 
 const TWO_SANDBOXES = [
@@ -389,6 +391,7 @@ function renderAttached(section: ChatDockSection) {
               }}
               activeAgents={[]}
               todo={ONE_TODO}
+              codexGoal={codexGoal({ status: "active" })}
               restore={RESTORE}
               queue={ONE_QUEUED_MESSAGE}
               folded={new Set(DOCK_ORDER)}
@@ -399,6 +402,7 @@ function renderAttached(section: ChatDockSection) {
                 background: hotspot(),
                 sandboxes: hotspot(),
                 todo: hotspot(),
+                goal: hotspot(),
               }}
               backgroundItems={ONE_BACKGROUND_ITEM}
               runningManagedCommandCount={0}
@@ -485,6 +489,7 @@ const ROWS_PER_SECTION: Readonly<Record<ChatDockSection, number>> = {
   // The shared sandbox status row, two lines by design; L-171 binds one-line rows.
   sandboxes: 0,
   todo: 1,
+  goal: 2,
 };
 
 let backgroundSession: ManagedCommandChatSessionStub | null = null;
@@ -497,7 +502,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("the five attached dock panels share one row metric", () => {
+describe("the six attached dock panels share one row metric", () => {
   for (const section of DOCK_ORDER) {
     it(`draws ${section}'s list and row from the shared recipe`, () => {
       backgroundSession = installBackgroundRowShapes();
@@ -544,6 +549,7 @@ describe("the five attached dock panels share one row metric", () => {
     // The shared sandbox status row, two lines by design; L-171 binds one-line rows.
     sandboxes: [],
     todo: [CHAT_DOCK_PANEL_ROW_TEXT],
+    goal: [CHAT_DOCK_PANEL_ROW_TEXT],
   };
 
   for (const section of DOCK_ORDER) {

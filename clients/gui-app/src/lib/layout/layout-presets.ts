@@ -75,6 +75,7 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   background: { shown: "shown", size: "full" },
   sandboxes: { shown: "shown", size: "full" },
   todo: { shown: "shown", size: "full" },
+  goal: { shown: "shown", size: "full" },
   attachImage: { shown: "shown" },
   access: { size: "full" },
   model: {
@@ -152,6 +153,7 @@ const COMPACT_VALUES: LayoutValues = {
   background: { shown: "shown", size: "chip" },
   sandboxes: { shown: "shown", size: "chip" },
   todo: { shown: "shown", size: "chip" },
+  goal: { shown: "shown", size: "chip" },
   access: { size: "chip" },
   model: {
     style: "bars",
@@ -227,6 +229,7 @@ export function effectiveLayoutValues(
     background: { ...base.background, ...overrides.background },
     sandboxes: { ...base.sandboxes, ...overrides.sandboxes },
     todo: { ...base.todo, ...overrides.todo },
+    goal: { ...base.goal, ...overrides.goal },
     attachImage: { ...base.attachImage, ...overrides.attachImage },
     access: { ...base.access, ...overrides.access },
     model: { ...base.model, ...overrides.model },
