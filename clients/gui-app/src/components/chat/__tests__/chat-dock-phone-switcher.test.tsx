@@ -109,6 +109,7 @@ const CHAT_ID = "chat-phone-switcher";
 const HOST_ID = "host-phone-switcher";
 const PANEL_ID = "dock-panel-phone-switcher";
 const EMPTY_QUEUE: ChatSessionState["queue"] = { status: "idle", items: [] };
+const GOAL_CAPTION = "Ship the release notes";
 const queryClient = new QueryClient();
 
 function hotspot(hasContent: boolean): DockRowHotspot {
@@ -136,6 +137,8 @@ function dockChipModel(
     label: `${section} summary`,
     detail: `${section} detail`,
     pulseToken,
+    // The Goal pill alone carries a caption, its objective.
+    ...(section === "goal" ? { caption: GOAL_CAPTION } : {}),
   };
 }
 
@@ -718,6 +721,47 @@ describe("phone single chip and switcher", () => {
         (button) => button.textContent,
       ),
     ).toEqual(["Pause", "Edit", "Clear"]);
+  });
+
+  // jsdom cannot measure the line, so this pins what lets the phone chip give
+  // up width: the caption on it, and the shrinkable wrapper around it.
+  it("carries the Goal's caption onto the phone chip, which alone may shrink", () => {
+    viewport.mobile = true;
+    const wrapperClasses = (): ReadonlyArray<string> =>
+      document
+        .querySelector("[data-dock-phone-chip]")
+        ?.getAttribute("class")
+        ?.split(/\s+/) ?? [];
+    const { rerender } = render(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["goal"]}
+      />,
+    );
+
+    const goal = screen.getByTestId("chat-dock-chip-goal");
+    expect(goal.querySelector("[data-chip-caption]")?.textContent).toBe(
+      GOAL_CAPTION,
+    );
+    expect(wrapperClasses()).toEqual(
+      expect.arrayContaining(["min-w-0", "shrink"]),
+    );
+
+    // With the todo on top, the phone chip is the todo's: no caption, and
+    // its width kept.
+    rerender(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["goal", "todo"]}
+      />,
+    );
+    expect(document.querySelector("[data-chip-caption]")).toBeNull();
+    expect(wrapperClasses()).toContain("shrink-0");
+    expect(wrapperClasses()).not.toContain("shrink");
   });
 
   it("names the activeAgents phone switcher tab and attached panel Workers", () => {

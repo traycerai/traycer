@@ -374,6 +374,69 @@ test.describe("joined pill status width at narrow sizes", () => {
   }
 });
 
+test.describe("the Goal pill in a narrow desktop pane", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+  const NARROW_PANE = {
+    working: "agents",
+    agents: "3",
+    failed: "1",
+    chips: "many",
+    view: "bots",
+    pane: "560",
+  } as const;
+
+  /** Every pill on the line but the Goal's, by test id, at its drawn width. */
+  async function otherPillWidths(page: Page): Promise<Record<string, number>> {
+    return page.evaluate((pillSelector) => {
+      const widths: Record<string, number> = {};
+      for (const chip of document.querySelectorAll(
+        `${pillSelector} [data-chat-dock-chip]`,
+      )) {
+        const id = chip.getAttribute("data-testid") ?? "";
+        if (id === "chat-dock-chip-goal") continue;
+        widths[id] = chip.getBoundingClientRect().width;
+      }
+      return widths;
+    }, PILL);
+  }
+
+  test("truncates a long objective while every other pill keeps its width", async ({
+    page,
+  }) => {
+    await openDock(page, NARROW_PANE);
+    const without = await otherPillWidths(page);
+
+    await openDock(page, { ...NARROW_PANE, goal: "1" });
+    const beside = await otherPillWidths(page);
+
+    expect(Object.keys(beside).sort()).toEqual(Object.keys(without).sort());
+    for (const [id, width] of Object.entries(without)) {
+      expect(Math.abs((beside[id] ?? 0) - width), id).toBeLessThanOrEqual(0.5);
+    }
+
+    const goal = page.getByTestId("chat-dock-chip-goal");
+    await expect(goal.locator("[data-chip-count]")).toHaveText("Active");
+    const fit = await goal.evaluate((chip) => {
+      const status = chip.querySelector("[data-chip-count]");
+      const caption = chip.querySelector("[data-chip-caption]");
+      if (status === null || caption === null) {
+        throw new Error("the Goal pill drew no status or no caption");
+      }
+      return {
+        statusClipped: status.scrollWidth > status.clientWidth + 1,
+        captionClipped: caption.scrollWidth > caption.clientWidth + 1,
+      };
+    });
+    expect(fit.statusClipped).toBe(false);
+    expect(fit.captionClipped).toBe(true);
+
+    const line = await boxOf(page.locator(CHIP_ROW));
+    const pill = await boxOf(page.locator(PILL));
+    expect(line.height).toBeLessThanOrEqual(pill.height + 1);
+  });
+});
+
 test("the focused pill border takes the message box's focus tone", async ({
   page,
 }) => {

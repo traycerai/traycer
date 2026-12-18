@@ -1867,7 +1867,9 @@ describe("useChatDockChrome's Sandboxes pill", () => {
 });
 
 describe("useChatDockChrome's Goal pill", () => {
-  const LONG_OBJECTIVE = "Ship all release notes\nand tags for staging";
+  // Long enough that any fixed cut would show; the chip carries it whole.
+  const LONG_OBJECTIVE =
+    "Ship all release notes\nand tags for staging, then announce the release";
 
   function chromeFor(goal: CodexGoal | null, snapshotLoaded: boolean) {
     return renderHook(() =>
@@ -1897,7 +1899,7 @@ describe("useChatDockChrome's Goal pill", () => {
     useLayoutStore.getState().setRegionValues("goal", { size: "chip" });
   }
 
-  it("prints the status and the objective cut short, and labels the whole goal", () => {
+  it("prints the status as its short form and the whole objective on one line as its caption", () => {
     foldToChip();
 
     const chrome = chromeFor(
@@ -1910,8 +1912,11 @@ describe("useChatDockChrome's Goal pill", () => {
       expect.objectContaining({
         section: "goal",
         glyph: "goal",
-        text: "Active · Ship all release notes and tags…",
-        label: "Goal. Active. Ship all release notes and tags for staging.",
+        text: "Active",
+        caption:
+          "Ship all release notes and tags for staging, then announce the release",
+        label:
+          "Goal. Active. Ship all release notes and tags for staging, then announce the release.",
         working: true,
         pulseToken: "goal:active",
       }),
@@ -1925,7 +1930,8 @@ describe("useChatDockChrome's Goal pill", () => {
 
     expect(chrome.strip.chips).toEqual([
       expect.objectContaining({
-        text: "Blocked · Ship the release notes",
+        text: "Blocked",
+        caption: "Ship the release notes",
         working: false,
         pulseToken: "goal:blocked",
       }),

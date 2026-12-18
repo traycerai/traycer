@@ -15,6 +15,7 @@ import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtu
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import {
   type BackgroundItem,
   type ChatQueuedPromptItem,
@@ -160,6 +161,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * - `chat`: `bot` (a bot's chat, with the working line in both views) or
  *   `agent` (not a bot's chat: no working line, skin off, Workers chip);
  * - `preset`: `compact` (default) or `default` (only as a query parameter);
+ * - `goal`: an active Codex goal whose objective is far longer than the line,
+ *   a Goal pill in the Compact preset;
  * - `question`: a pending question, which the working line gives way to;
  * - `requests`: how many open question requests the chat session holds
  *   (default 0), so the open-requests bar renders above the message box;
@@ -261,6 +264,7 @@ interface DockState {
   readonly queue: boolean;
   readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
+  readonly goal: boolean;
 }
 
 interface RecordedStop {
@@ -343,6 +347,17 @@ const QUESTION: InterviewQuestion = {
 };
 
 const BACKGROUND: ReadonlyArray<BackgroundItem> = SAMPLE_BACKGROUND_ITEMS;
+
+/** An objective made up for this page, longer than any line it sits on. */
+const LONG_GOAL: CodexGoal = {
+  objective:
+    "Filler goal: rewrite every filler line on this page, then check each one twice, then write a short note about what changed and why it matters",
+  status: "active",
+  tokenBudget: null,
+  tokensUsed: 4_200,
+  timeUsedSeconds: 75,
+  updatedAt: 0,
+};
 
 function agentIds(count: number): string[] {
   return Array.from(
@@ -793,7 +808,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: state.chips === "many" ? longTodo : null,
-    codexGoal: null,
+    codexGoal: state.goal ? LONG_GOAL : null,
     restoreContext:
       state.chips === "none"
         ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
@@ -849,6 +864,7 @@ function startState(): DockState {
     queue: query.get("queue") === "1",
     reconnecting: query.get("reconnecting") === "1",
     tintTranscript: query.get("tintTranscript") === "1",
+    goal: query.get("goal") === "1",
   };
 }
 
