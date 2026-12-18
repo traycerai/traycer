@@ -2,7 +2,6 @@ import type {
   OpencodeLine,
   OpencodeLineHeld,
 } from "@traycer/protocol/common/opencode-line";
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 
 type ChatLineFacts = Pick<Chat, "activeSessionChain"> & {
@@ -34,17 +33,6 @@ export function chatOpencodeLine(chat: ChatLineFacts): OpencodeLine | null {
   return chainHarness !== undefined && isOpencodeFamilyHarness(chainHarness)
     ? 1
     : null;
-}
-
-/**
- * Whether a host's negotiated `providers.setSelection` is 2.3 or later, where a
- * Managed line picked in Settings moves existing chats too.
- */
-export function providersSetSelectionMovesChats(
-  version: SchemaVersion | null,
-): boolean {
-  if (version === null) return false;
-  return version.major > 2 || (version.major === 2 && version.minor >= 3);
 }
 
 /**
