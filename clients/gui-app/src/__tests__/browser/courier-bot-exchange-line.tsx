@@ -63,7 +63,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * one after another (and a worker, not drawn), `?case=received-thread`
  * messaged its own thread and heard back, `?case=back-and-forth` heard from
  * one bot and answered it, twice, `?case=sent-three` messaged one bot in
- * three turns in a row. `?theme=light` or `dark`.
+ * three turns in a row, `?case=both-many` heard from four bots, two with
+ * long names, and answered all four. `?theme=light` or `dark`.
  */
 
 const EPIC_ID = "exchange-line-epic";
@@ -338,6 +339,24 @@ function today(): ReadonlyArray<ChatMessage> {
             ),
           ]),
         ]);
+    case "both-many":
+      return [
+        received(2, HOOK_ID, "Changelog bot", TODAY),
+        received(3, FEED_ID, "Feed watcher", TODAY),
+        received(4, DOCS_ID, "Docs keeper", TODAY),
+        received(5, TRIAGE_ID, "Triage", TODAY),
+        turn(6, TODAY + MINUTE, [
+          send("to-hook", HOOK_ID, "Thanks.", TODAY + MINUTE),
+          send("to-feed", FEED_ID, "Thanks.", TODAY + MINUTE),
+          send("to-docs", DOCS_ID, "Thanks.", TODAY + MINUTE),
+          send("to-triage", TRIAGE_ID, "Thanks.", TODAY + MINUTE),
+          bubble(
+            "thanked",
+            "All four answered. Drafting the notes now.",
+            TODAY + 2 * MINUTE,
+          ),
+        ]),
+      ];
     case "many":
       return [
         turn(2, TODAY, [
@@ -605,9 +624,9 @@ function taskChat(
   of: string,
 ) {
   let taskTitle = title;
-  if (CASE === "many" && id === HOOK_ID) {
+  if ((CASE === "many" || CASE === "both-many") && id === HOOK_ID) {
     taskTitle = "Changelog bot for long release notes and weekly updates";
-  } else if (CASE === "many" && id === FEED_ID) {
+  } else if ((CASE === "many" || CASE === "both-many") && id === FEED_ID) {
     taskTitle = "Feed watcher for long form updates and publication monitoring";
   } else if (CASE === "received" && LONG_RECEIVED_NAMES && id === HOOK_ID) {
     taskTitle = "Changelog bot for long release notes and weekly updates";
