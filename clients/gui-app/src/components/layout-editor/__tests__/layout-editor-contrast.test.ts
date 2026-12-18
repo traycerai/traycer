@@ -380,7 +380,6 @@ const SAMPLE_TAB_COLOR = (() => {
 
 const CLEAN_INDICATOR_STATE: NotificationIndicatorState = {
   unreadFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,

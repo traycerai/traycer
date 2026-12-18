@@ -629,7 +629,7 @@ describe("the page and the sidebar's active Environment", () => {
     expect(await findListRow("own-notes")).toBeTruthy();
   });
 
-  it("draws no More button while a team is not named, and keeps the menu once an environment is", async () => {
+  it("shows New skills only once the sidebar team is resolved", async () => {
     useSkillsPickStore.setState({ pick: null });
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: "env-unnamed" },
@@ -643,7 +643,7 @@ describe("the page and the sidebar's active Environment", () => {
       kind: "team",
       environmentId: "env-unnamed",
     });
-    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    expect(screen.queryByText(/New skills in/)).toBeNull();
     expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
 
     act(() => {
@@ -651,9 +651,11 @@ describe("the page and the sidebar's active Environment", () => {
         .getState()
         .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "More" }));
-    expect(await screen.findByText("New skills in Acme")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", {
+        name: "New skills in Acme Self-evolving",
+      }),
+    ).toBeTruthy();
   });
 });
 

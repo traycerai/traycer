@@ -55,6 +55,8 @@ function skillListFixture(): SkillList {
         skillId: "skill-1",
         owner: { kind: "team", name: "Acme", environmentId: "env-a" },
         frozen: false,
+        mode: "self_evolving",
+        source: null,
         reviewer: false,
         shared: null,
         followsBuiltIn: null,

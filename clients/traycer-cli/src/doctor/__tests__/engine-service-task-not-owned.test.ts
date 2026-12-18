@@ -6,6 +6,10 @@ import type { DoctorResult } from "../issues";
 import type { ServiceRegistrationDisabled } from "../../service/registration-disabled";
 import type { ServiceRegistrationOwnership } from "../../service/registration-owner";
 import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
+// Loads the doctor's module graph while this file is collected, outside every
+// test's time budget: on a cold machine that first load alone outlasts it.
+// Each test still evaluates its own copy after `vi.resetModules()`.
+import "../engine";
 
 /**
  * `traycer host doctor` over a service registration another Windows user owns:

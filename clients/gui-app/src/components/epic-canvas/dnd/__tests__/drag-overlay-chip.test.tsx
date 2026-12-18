@@ -562,7 +562,6 @@ describe("<EpicRootDragOverlayContent />", () => {
             unreadFailure: false,
             unreadNonTerminalFailure: false,
             unreadTerminalFailure: false,
-            pendingFork: false,
             pendingApproval: true,
             pendingInterview: false,
             unreadDone: false,

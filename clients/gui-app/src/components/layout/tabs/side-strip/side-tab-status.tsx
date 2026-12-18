@@ -6,13 +6,14 @@ import { sideTabWaitingLabel, tabWaitingReason } from "../tab-waiting";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
 import { railBadgeOf } from "./rail-badge-kind";
 import type { SideTabRowStatus } from "./side-tab-row";
-import { SideTabFailedChip } from "./side-tab-failed-chip";
+import { CountPing } from "./count-ping";
 import { sideTabAgentsAreFloor } from "./side-tab-live-agents";
 
 /**
  * The one status a task row's trailing edge shows, the first of these that
- * holds: waiting for a reply or an approval (chip), an unread failure (chip),
- * a pending fork (its glyph), several live agents or a floor (the meter), and
+ * holds: waiting for a reply or an approval (chip), an unread failure (the
+ * red ping, which draws one and says "Failed": the indicator says something
+ * failed, not how much), several live agents or a floor (the meter), and
  * then the shared glyph for everything below (running, background, done,
  * terminal failure, generating), which draws nothing for an idle task. The
  * caller leaves an unread reply out of the glyph's indicator: the row's bold
@@ -41,11 +42,21 @@ export function sideTabStatusOf(input: {
     };
   }
   if (hasUnreadNonTerminalFailure(indicator)) {
-    return { yieldsToClose: false, node: <SideTabFailedChip /> };
+    return {
+      yieldsToClose: false,
+      node: (
+        <CountPing
+          tone="failed"
+          count={1}
+          words="Failed"
+          testId="side-tab-failed-ping"
+        />
+      ),
+    };
   }
   const several =
     agents.turn + agents.background > 1 || sideTabAgentsAreFloor(agents);
-  if (several && !indicator.pendingFork) {
+  if (several) {
     const badge = railBadgeOf(indicator);
     return {
       yieldsToClose: input.meterYields,

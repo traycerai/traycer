@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -23,12 +23,15 @@ import { AddSkillButton } from "./add-skill-button";
 import { AddSkillDialog } from "./add-skill-dialog";
 import { InfoTip } from "./info-tip";
 import {
+  NewSkillsControl,
+  type NewSkillsControlHandle,
+} from "./new-skills-control";
+import {
   chooseSkillsPick,
   environmentPickFor,
   environmentShownBy,
 } from "./open-skills-page";
 import { SkillsForPick } from "./skills-for-pick";
-import { SkillsPageMenu } from "./skills-page-menu";
 import { SkillsPicker } from "./skills-picker";
 
 function pickWithinActiveEnvironment(
@@ -102,14 +105,7 @@ function TeamSkillsSettingsPage(props: {
     );
   }
   return (
-    <SkillsPageShell
-      actions={
-        <div className="flex items-center gap-2">
-          <SkillsPageMenu environment={null} />
-          <AddSkillButton onAdd={null} />
-        </div>
-      }
-    >
+    <SkillsPageShell actions={<AddSkillButton onAdd={null} />}>
       <CloudPageFrame
         key={props.sidebarPick.environmentId}
         section="skills"
@@ -233,6 +229,7 @@ function PickedSkillsPageShell(props: {
   readonly onCloseAdd: () => void;
 }): ReactNode {
   const reachLine = useEnvironmentReachLine(null);
+  const newSkillsControlRef = useRef<NewSkillsControlHandle>(null);
   return (
     <SkillsPageShell
       description={reachLine}
@@ -262,7 +259,6 @@ function PickedSkillsPageShell(props: {
               selectedOs="any"
             />
           ) : null}
-          <SkillsPageMenu environment={props.pick.environment} />
           <AddSkillButton onAdd={props.canAdd ? props.onAdd : null} />
         </div>
       }
@@ -275,8 +271,20 @@ function PickedSkillsPageShell(props: {
           pick={props.pick}
         />
       ) : null}
-      <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
-      <SkillsForPick pick={props.pick} onPick={chooseSkillsPick} />
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
+        {props.canAdd ? (
+          <NewSkillsControl
+            environment={props.pick.environment}
+            controlRef={newSkillsControlRef}
+          />
+        ) : null}
+      </div>
+      <SkillsForPick
+        pick={props.pick}
+        onPick={chooseSkillsPick}
+        onChangeNewSkills={() => newSkillsControlRef.current?.open()}
+      />
       {props.adding ? (
         <AddSkillDialog pick={props.pick} onClose={props.onCloseAdd} />
       ) : null}

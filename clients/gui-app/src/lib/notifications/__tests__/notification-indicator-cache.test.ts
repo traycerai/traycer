@@ -21,6 +21,7 @@ import {
   clearNotificationIndicatorCaches,
   COMPLETE_NOTIFICATION_INDICATORS_REASK_QUIET_MS,
   createCompleteNotificationIndicatorsReask,
+  forgetNotificationIndicators,
   invalidateCompleteNotificationIndicators,
   invalidateNotificationIndicatorsForEntities,
 } from "@/lib/notifications/notification-indicator-cache";
@@ -324,6 +325,40 @@ describe("notification indicator cache invalidation", () => {
 
     expect(queryClient.getQueryData(alice)).toBeUndefined();
     expect(queryClient.getQueryData(bob)).toBeUndefined();
+  });
+
+  it("forgets only the named host's indicator answers", () => {
+    const queryClient = new QueryClient();
+    const forgotten = indicatorKey({
+      hostId: "host-a",
+      userId: "user-a",
+      epicIds: [],
+      chatIds: ["chat-a"],
+    });
+    const otherHost = indicatorKey({
+      hostId: "host-b",
+      userId: "user-a",
+      epicIds: [],
+      chatIds: ["chat-a"],
+    });
+    const otherMethod = queryKeys.hostMethod<
+      HostRpcRegistry,
+      "host.chatFork.get"
+    >("host-a", "host.chatFork.get", {});
+    queryClient.setQueryData(forgotten, { epics: {}, chats: {} });
+    queryClient.setQueryData(otherHost, { epics: {}, chats: {} });
+    queryClient.setQueryData(otherMethod, { event: null });
+
+    forgetNotificationIndicators(queryClient, "host-a");
+
+    expect(queryClient.getQueryCache().find({ queryKey: forgotten })).toBe(
+      undefined,
+    );
+    expect(queryClient.getQueryData(otherHost)).toEqual({
+      epics: {},
+      chats: {},
+    });
+    expect(queryClient.getQueryData(otherMethod)).toEqual({ event: null });
   });
 
   it("cancels an in-flight fetch before refetching after an entity invalidation", async () => {

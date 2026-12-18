@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   deletedSkillsSchema,
+  skillIsCustomized,
   skillListSchema,
+  skillSourceOf,
   skillWrittenSchema,
   skillName,
 } from "../skill-store-answers";
@@ -173,6 +175,165 @@ describe("the write answer", () => {
         version: "v1",
       }),
     ).toEqual({ outcome: "adopted", skillId: "copy-1", version: "v1" });
+  });
+
+  it("parses mode_set answers and rejects retired frozen/unfrozen outcomes", () => {
+    expect(
+      skillWrittenSchema.parse({
+        outcome: "mode_set",
+        mode: "frozen",
+        held: [{ environmentName: "Acme" }],
+        released: [],
+      }),
+    ).toEqual({
+      outcome: "mode_set",
+      mode: "frozen",
+      held: [{ environmentName: "Acme" }],
+      released: [],
+    });
+    expect(
+      skillWrittenSchema.safeParse({
+        outcome: "frozen",
+        held: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      skillWrittenSchema.safeParse({
+        outcome: "unfrozen",
+        released: [],
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("the three-value mode and update source", () => {
+  it("keeps explicit mode and repo source metadata, defaulting source to null and repo customized to false", () => {
+    const parsed = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          skillId: "repo-untouched",
+          inUse: IN_USE,
+          frozen: true,
+          mode: "frozen",
+          source: { kind: "repo", label: "acme/skills" },
+        }),
+        wireSkill({
+          skillId: "repo-customized",
+          inUse: IN_USE,
+          frozen: true,
+          mode: "frozen",
+          source: { kind: "repo", label: "acme/skills", customized: true },
+        }),
+        wireSkill({
+          skillId: "plain-skill",
+          inUse: IN_USE,
+          frozen: false,
+          mode: "self_evolving",
+        }),
+      ],
+    });
+
+    const [untouchedRepo, customizedRepo, plain] = parsed.skills;
+    expect(untouchedRepo.mode).toBe("frozen");
+    expect(untouchedRepo.source).toEqual({
+      kind: "repo",
+      label: "acme/skills",
+      customized: false,
+    });
+    expect(skillSourceOf(untouchedRepo)).toEqual({
+      kind: "repo",
+      label: "acme/skills",
+    });
+    expect(skillIsCustomized(untouchedRepo)).toBe(false);
+    expect(customizedRepo.source).toEqual({
+      kind: "repo",
+      label: "acme/skills",
+      customized: true,
+    });
+    expect(skillSourceOf(customizedRepo)).toEqual({
+      kind: "repo",
+      label: "acme/skills",
+    });
+    expect(skillIsCustomized(customizedRepo)).toBe(true);
+    expect(plain.mode).toBe("self_evolving");
+    expect(plain.source).toBeNull();
+    expect(skillSourceOf(plain)).toBeNull();
+    expect(skillIsCustomized(plain)).toBe(false);
+  });
+
+  it("infers mode from frozen, builtIn and inUse when an older server omits mode", () => {
+    const parsed = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          skillId: "ordinary-frozen",
+          inUse: IN_USE,
+          frozen: true,
+        }),
+        wireSkill({
+          skillId: "ordinary-self",
+          inUse: IN_USE,
+          frozen: false,
+        }),
+        wireSkill({
+          skillId: "built-in-following",
+          builtIn: { name: "bundled", settled: "app-1" },
+          inUse: null,
+          frozen: true,
+        }),
+        wireSkill({
+          skillId: "built-in-self",
+          builtIn: { name: "bundled-self", settled: "app-1" },
+          inUse: null,
+          frozen: false,
+        }),
+        wireSkill({
+          skillId: "built-in-customized-frozen",
+          builtIn: { name: "bundled-custom", settled: "app-1" },
+          inUse: IN_USE,
+          frozen: true,
+        }),
+      ],
+    });
+
+    expect(parsed.skills.map((skill) => [skill.skillId, skill.mode])).toEqual([
+      ["ordinary-frozen", "frozen"],
+      ["ordinary-self", "self_evolving"],
+      ["built-in-following", "follows"],
+      ["built-in-self", "self_evolving"],
+      ["built-in-customized-frozen", "frozen"],
+    ]);
+  });
+
+  it("returns built_in for built-ins, null for derived copies, and reports skillIsCustomized for built-in vs derived copies", () => {
+    const parsed = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          skillId: "built-in-untouched",
+          builtIn: { name: "bundled", settled: "app-1" },
+          inUse: null,
+          mode: "follows",
+        }),
+        wireSkill({
+          skillId: "built-in-customized",
+          builtIn: { name: "bundled-custom", settled: "app-1" },
+          inUse: IN_USE,
+          mode: "frozen",
+        }),
+        wireSkill({
+          skillId: "derived-copy",
+          followsBuiltIn: "bundled",
+          inUse: IN_USE,
+          mode: "frozen",
+        }),
+      ],
+    });
+
+    expect(skillSourceOf(parsed.skills[0])).toEqual({ kind: "built_in" });
+    expect(skillIsCustomized(parsed.skills[0])).toBe(false);
+    expect(skillSourceOf(parsed.skills[1])).toEqual({ kind: "built_in" });
+    expect(skillIsCustomized(parsed.skills[1])).toBe(true);
+    expect(skillSourceOf(parsed.skills[2])).toBeNull();
+    expect(skillIsCustomized(parsed.skills[2])).toBe(false);
   });
 });
 

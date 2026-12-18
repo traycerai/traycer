@@ -1,6 +1,10 @@
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { organizationVersionSchema } from "./version-schema";
 import {
+  taskKindFactsSchema,
+  taskKindSchema,
+} from "@traycer/protocol/host/epic/task-kind";
+import {
   taskFiltersSchema,
   listTasksRequestSchema,
   listTasksRequestSchemaPre110,
@@ -194,6 +198,65 @@ export const personalAppearanceSchema = lazySchema(() =>
   }),
 );
 export type PersonalAppearance = z.infer<typeof personalAppearanceSchema>;
+/**
+ * A person's own order of one task's bots. An entry is a rank key and nothing
+ * more: `me:<chatId>` for a bot in the person's own projection, `t:<chatId>`
+ * for a teammate's. It carries no owner, so it never identifies a chat, grants
+ * access or names an account; which chats are bots is the client's call.
+ */
+export const BOT_ORDER_MAX_ENTRIES = 2000;
+export const BOT_ORDER_MAX_BYTES = 128 * 1024;
+// `u`: up to 36 code points, not UTF-16 units; no control character and no
+// lone surrogate, so every id is well-formed text a key can be built from.
+export const botOrderIdSchema = lazySchema(() =>
+  z.string().regex(/^[^\p{Cc}\p{Cs}]{1,36}$/u),
+);
+const botOrderEntrySchema = lazySchema(() =>
+  z.string().regex(/^(me|t):[^\p{Cc}\p{Cs}]{1,36}$/u),
+);
+// The grammar gates the range check: `organizationVersionSchema` alone runs
+// its `BigInt` refinement on a failed match and throws.
+export const botOrderVersionSchema = lazySchema(() =>
+  z
+    .string()
+    .regex(/^(0|[1-9][0-9]{0,18})$/)
+    .pipe(organizationVersionSchema),
+);
+export const botOrderEntriesSchema = lazySchema(() =>
+  z
+    .array(botOrderEntrySchema)
+    .max(BOT_ORDER_MAX_ENTRIES)
+    .refine(
+      (entries) => new Set(entries).size === entries.length,
+      "Repeated bot order entry",
+    )
+    .refine(
+      (entries) =>
+        new TextEncoder().encode(JSON.stringify(entries)).byteLength <=
+        BOT_ORDER_MAX_BYTES,
+      "Bot order is too large",
+    ),
+);
+export const personalBotOrderSchema = lazySchema(() =>
+  z.object({
+    taskId: botOrderIdSchema,
+    version: botOrderVersionSchema,
+    entries: botOrderEntriesSchema,
+  }),
+);
+export type PersonalBotOrder = z.infer<typeof personalBotOrderSchema>;
+export const readBotOrdersRequestSchema = lazySchema(() =>
+  z.object({ taskIds: z.array(botOrderIdSchema).min(1).max(10) }),
+);
+export const patchBotOrderRequestSchema = lazySchema(() =>
+  z.object({
+    taskId: botOrderIdSchema,
+    operationId: botOrderIdSchema,
+    expectedVersion: botOrderVersionSchema,
+    entries: botOrderEntriesSchema,
+  }),
+);
+export type PatchBotOrderRequest = z.infer<typeof patchBotOrderRequestSchema>;
 export const patchPersonalAppearanceRequestSchema = lazySchema(() =>
   z
     .object({
@@ -258,7 +321,8 @@ export const taskLabelStateSchema = lazySchema(() =>
 );
 export type TaskLabelState = z.infer<typeof taskLabelStateSchema>;
 
-export const cloudTaskFiltersSchema = lazySchema(() =>
+// `organization.history@1.0`–`@1.2` filters, frozen before `taskKinds` (`@1.3`).
+export const cloudTaskFiltersSchemaPre13 = lazySchema(() =>
   taskFiltersSchema.extend({
     labelNames: z.array(labelNameSchema).max(50).optional(),
     labelMatchMode: z.enum(["any", "all"]).optional(),
@@ -266,12 +330,23 @@ export const cloudTaskFiltersSchema = lazySchema(() =>
     includeUngrouped: z.boolean().optional(),
   }),
 );
+export const cloudTaskFiltersSchema = lazySchema(() =>
+  cloudTaskFiltersSchemaPre13.extend({
+    taskKinds: z.array(taskKindSchema).max(10).optional(),
+  }),
+);
 export type CloudTaskFilters = z.infer<typeof cloudTaskFiltersSchema>;
 // `organization.history@1.0`/`@1.1` requests, frozen before the
 // `created-desc` sort (`@1.2`, with `epic.listTasks@1.10`).
 export const cloudListTasksRequestSchemaPre12 = lazySchema(() =>
   listTasksRequestSchemaPre110.extend({
-    filters: cloudTaskFiltersSchema.nullable(),
+    filters: cloudTaskFiltersSchemaPre13.nullable(),
+  }),
+);
+// `organization.history@1.2` requests, frozen before `taskKinds` (`@1.3`).
+export const cloudListTasksRequestSchemaPre13 = lazySchema(() =>
+  listTasksRequestSchema.extend({
+    filters: cloudTaskFiltersSchemaPre13.nullable(),
   }),
 );
 export const cloudListTasksRequestSchema = lazySchema(() =>
@@ -310,13 +385,27 @@ export const cloudListTasksResponseSchemaV10 = lazySchema(() =>
   }),
 );
 
-// The current cloud row is also the `organization.history@1.1` response,
-// pinned to the `epic.listTasks@1.7` row: a released response must not follow
-// the moving `listTaskLightSchema`.
-export const cloudListTaskLightSchema = lazySchema(() =>
+// `organization.history@1.1`/`@1.2` rows, pinned to the `epic.listTasks@1.7`
+// row and frozen before `kind` and `appearance` (`@1.3`): a released response
+// must not follow the moving `listTaskLightSchema`.
+export const cloudListTaskLightSchemaPre13 = lazySchema(() =>
   listTaskLightSchemaPre18.extend({
     organization: taskOrganizationSchema.optional(),
   }),
+);
+export const cloudListTasksResponseSchemaPre13 = lazySchema(() =>
+  listTasksResponseSchemaPre18.extend({
+    tasks: z.array(cloudListTaskLightSchemaPre13),
+    organizationFacets: z
+      .object({ labelNames: z.array(labelNameSchema) })
+      .optional(),
+  }),
+);
+
+// `organization.history@1.3`: carries optional `kind` and `appearance` so
+// filtered history rows retain their Factory badge.
+export const cloudListTaskLightSchema = lazySchema(() =>
+  cloudListTaskLightSchemaPre13.extend(taskKindFactsSchema.partial().shape),
 );
 export const cloudListTasksResponseSchema = lazySchema(() =>
   listTasksResponseSchemaPre18.extend({

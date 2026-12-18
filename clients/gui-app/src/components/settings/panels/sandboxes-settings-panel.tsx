@@ -964,7 +964,7 @@ function UnstartedAutomationsRow(props: {
             </div>
           </div>
           <p className="text-ui-sm text-muted-foreground wrap-anywhere">
-            {automationsShapeLine(props.configuration)}
+            {automationsShapeLine(props.configuration, null)}
           </p>
           <p
             className="flex items-start gap-1.5 text-ui-xs text-muted-foreground wrap-anywhere"

@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  taskKindSchema,
+  type TaskKind,
+} from "@traycer/protocol/host/epic/task-kind";
 import type {
   HistoryMatchMode,
   HistoryOwnershipScope,
@@ -37,12 +41,14 @@ export const historySearchParamsSchema = z.object({
   historyOwnership: z
     .union([historyOwnershipSchema, z.array(historyOwnershipSchema)])
     .optional(),
+  historyKinds: z.union([taskKindSchema, z.array(taskKindSchema)]).optional(),
   historyLabels: z.union([z.string(), z.array(z.string())]).optional(),
   historyLabelMode: historyMatchModeSchema.optional(),
   historySort: historySortSchema.optional(),
 });
 
 export interface HistorySearchState {
+  readonly taskKinds?: ReadonlyArray<TaskKind>;
   readonly labelNames?: ReadonlyArray<string>;
   readonly labelMode?: HistoryMatchMode;
   readonly query: string;
@@ -66,6 +72,7 @@ export interface HistorySearchState {
 export type HistorySearchPatch = Partial<
   Pick<
     HistorySearchState,
+    | "taskKinds"
     | "labelNames"
     | "labelMode"
     | "query"
@@ -90,6 +97,7 @@ export function isHistoryPath(pathname: string): boolean {
 export const HISTORY_SEARCH_DEBOUNCE_MS = 250;
 
 export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
+  taskKinds: [],
   labelNames: [],
   labelMode: "any",
   query: "",
@@ -117,6 +125,7 @@ export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
  */
 export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
   return (
+    (search.taskKinds?.length ?? 0) > 0 ||
     (search.labelNames?.length ?? 0) > 0 ||
     search.repos.length > 0 ||
     search.workspaces.length > 0 ||
@@ -128,6 +137,7 @@ export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
 }
 
 const persistedHistorySearchSchema = z.object({
+  taskKinds: z.array(taskKindSchema).optional(),
   labelNames: z.array(z.string()).optional(),
   labelMode: historyMatchModeSchema.optional(),
   query: z.string().optional(),
@@ -158,6 +168,7 @@ export function normalizePersistedHistorySearch(
   const parsed = persistedHistorySearchSchema.safeParse(value);
   if (!parsed.success) return DEFAULT_HISTORY_SEARCH;
   return {
+    taskKinds: normalizeTaskKinds(parsed.data.taskKinds),
     labelNames: parsed.data.labelNames ?? [],
     labelMode: parsed.data.labelMode ?? "any",
     query: parsed.data.query ?? DEFAULT_HISTORY_SEARCH.query,
@@ -185,6 +196,7 @@ export function parseHistorySearch(
   const query = normalizeQuery(parsed.data.historyQuery);
   const sortExplicit = parsed.data.historySort !== undefined;
   return {
+    taskKinds: normalizeTaskKinds(parsed.data.historyKinds),
     labelNames: normalizeRepos(parsed.data.historyLabels),
     labelMode: parsed.data.historyLabelMode ?? "any",
     query,
@@ -232,15 +244,18 @@ function patchOrganizationSearch(
   patch: HistorySearchPatch,
 ) {
   return {
+    taskKinds: patch.taskKinds ?? current.taskKinds ?? [],
     labelNames: patch.labelNames ?? current.labelNames ?? [],
     labelMode: patch.labelMode ?? current.labelMode ?? "any",
   };
 }
 function organizationSearchParams(state: HistorySearchState) {
+  const selectedCount =
+    (state.taskKinds?.length ?? 0) + (state.labelNames?.length ?? 0);
   return {
+    historyKinds: state.taskKinds?.length ? state.taskKinds : undefined,
     historyLabels: state.labelNames?.length ? state.labelNames : undefined,
-    historyLabelMode:
-      (state.labelNames?.length ?? 0) > 1 ? state.labelMode : undefined,
+    historyLabelMode: selectedCount > 1 ? state.labelMode : undefined,
   };
 }
 
@@ -282,6 +297,7 @@ export function historySearchToParams(
 }
 
 export type HistorySearchParamKey =
+  | "historyKinds"
   | "historyLabels"
   | "historyLabelMode"
   // Retired filters, still cleared so an old link's value leaves the URL.
@@ -309,6 +325,7 @@ export function clearHistorySearchParams<
   TPrev extends HistorySearchParamRecord,
 >(prev: TPrev): HistorySearchParamsCleared<TPrev> {
   const {
+    historyKinds: _historyKinds,
     historyLabels: _historyLabels,
     historyLabelMode: _historyLabelMode,
     historyGroups: _historyGroups,
@@ -337,6 +354,14 @@ function normalizeArray<T extends string>(
 ): ReadonlyArray<T> {
   if (value === undefined) return [];
   return Array.from(new Set(Array.isArray(value) ? value : [value]));
+}
+
+function normalizeTaskKinds(
+  value: TaskKind | TaskKind[] | undefined,
+): ReadonlyArray<TaskKind> {
+  return [...normalizeArray(value)].sort((left, right) =>
+    left.localeCompare(right),
+  );
 }
 
 function normalizeRepos(

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// In the phone's drawer a task row's state sits inside its card opener, whose
+// The task list's drawer form (not mounted in production) puts row state in its card opener, whose
 // own name is "Show its card": Chromium leaves the words inside out of that
 // name. What a screen reader is given for each opener is read here from
 // Chromium's own accessibility tree, not a library's reckoning of it: every
@@ -54,19 +54,17 @@ async function openersAsAnnounced(
   return announced;
 }
 
-test("each card opener keeps its name and is described by the state its row shows: the Failed chip, unselected or selected, and nothing for a bare time", async ({
+test("each card opener keeps its name and is described by the state its row shows: the Failed ping, unselected or selected, and nothing for a bare time", async ({
   page,
 }) => {
   await page.goto(DRAWER);
   await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
   await nextFrames(page, 4);
   const delta = page.getByTestId("tab-epic-fixture-delta");
-  // The list is narrow: the label is the chip or, folded, the failure icon.
+  await expect(delta.getByTestId("task-row-failed-ping")).toBeVisible();
   await expect(
-    delta
-      .getByTestId("side-tab-failed-chip")
-      .or(delta.getByTestId("task-row-failed-glyph")),
-  ).toBeVisible();
+    delta.getByTestId("task-row-failed-ping").locator(".sr-only"),
+  ).toHaveText("Failed");
   await expect(delta).toHaveAttribute("aria-selected", "false");
 
   const unselected = await openersAsAnnounced(page);
@@ -80,9 +78,7 @@ test("each card opener keeps its name and is described by the state its row show
 
   await page.evaluate('window.__sideTabStripProbe.activate("fixture-delta")');
   await expect(delta).toHaveAttribute("aria-selected", "true");
-  // The selected row has its panel toggle beside the marks, so its Failed
-  // label folds to the failure icon, which keeps the word for the opener.
-  await expect(delta.getByTestId("task-row-failed-glyph")).toBeVisible();
+  await expect(delta.getByTestId("task-row-failed-ping")).toBeVisible();
   await nextFrames(page, 2);
 
   const selected = await openersAsAnnounced(page);

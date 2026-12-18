@@ -4,18 +4,31 @@ import {
   organizationReadUpgradeV10ToV11,
   organizationReadV10,
   organizationReadV11,
+  organizationReadV12,
   organizationRefreshUpgradeV10ToV11,
   organizationRefreshV10,
   organizationRefreshV11,
+  organizationCommandV10,
+  organizationCommandV11,
+  organizationCommandUpgradeV10ToV11,
+  organizationCommandSchemaV10,
+  organizationReadSchemaV10,
+  organizationReadSchema,
+  organizationViewSchemaV11,
+  organizationReadUpgradeV11ToV12,
   organizationHistoryV10,
   organizationHistoryV11,
   organizationHistoryV12,
+  organizationHistoryV13,
   organizationHistoryUpgradeV10ToV11,
+  organizationHistoryUpgradeV12ToV13,
   organizationSubscribeV10,
   organizationSubscribeV11,
+  organizationSubscribeV12,
   organizationViewSchemaV10,
   organizationViewSchema,
 } from "../contracts";
+import { botOrderEntriesSchema } from "../schemas";
 
 const VIEW = {
   catalog: [],
@@ -78,6 +91,110 @@ describe("organization metadata invalidation contract versions", () => {
   });
 });
 
+describe("personal bot order contract versions", () => {
+  const botOrder = {
+    kind: "botOrder",
+    taskId: "task-1",
+    expectedVersion: "3",
+    entries: ["me:x"],
+  };
+  const orders = [{ taskId: "task-1", version: "3", entries: ["me:x"] }];
+
+  it("freezes command v1.0 and upgrades its commands unchanged", () => {
+    const command = { commandId: "command-1", action: botOrder };
+    expect(organizationCommandSchemaV10.safeParse(command).success).toBe(false);
+
+    const legacy = {
+      commandId: "command-2",
+      action: { kind: "appearance", taskId: "task-1", color: null },
+    };
+    const parsed = organizationCommandV10.requestSchema.parse(legacy);
+    expect(organizationCommandUpgradeV10ToV11.upgradeRequest(parsed)).toEqual(
+      parsed,
+    );
+    expect(organizationCommandV11.requestSchema.parse(command).action).toEqual(
+      botOrder,
+    );
+  });
+
+  it("keeps bot order requests and responses out of the frozen 1.1 read contract", () => {
+    const request = { taskIds: ["task-1"], botOrderTaskIds: ["task-1"] };
+    expect(organizationReadSchemaV10.parse(request)).not.toHaveProperty(
+      "botOrderTaskIds",
+    );
+    expect(organizationReadSchema.parse(request).botOrderTaskIds).toEqual([
+      "task-1",
+    ]);
+    expect(
+      organizationReadSchema.safeParse({
+        taskIds: [],
+        botOrderTaskIds: Array(11).fill("task-1"),
+      }).success,
+    ).toBe(false);
+
+    const response = { ...VIEW, botOrders: orders };
+    expect(organizationViewSchemaV11.parse(response)).not.toHaveProperty(
+      "botOrders",
+    );
+    expect(
+      organizationReadV12.responseSchema.parse(response).botOrders,
+    ).toEqual(orders);
+    const upgraded = organizationReadUpgradeV11ToV12.upgradeResponse(
+      organizationReadV11.responseSchema.parse(VIEW),
+    );
+    expect(upgraded).not.toHaveProperty("botOrders");
+  });
+
+  it("carries bot orders only in subscribe v1.2 frames", () => {
+    const frame = {
+      kind: "snapshot" as const,
+      hasBinaryPayload: false as const,
+      view: { ...VIEW, botOrders: orders },
+    };
+    expect(
+      organizationSubscribeV11.serverFrameSchema.parse(frame).view,
+    ).not.toHaveProperty("botOrders");
+    expect(
+      organizationSubscribeV12.serverFrameSchema.parse(frame).view.botOrders,
+    ).toEqual(orders);
+  });
+
+  it("refuses a malformed version or id in a bot order command without throwing", () => {
+    for (const action of [
+      { ...botOrder, expectedVersion: "xyz" },
+      { ...botOrder, expectedVersion: "1.5" },
+      { ...botOrder, taskId: "task\u0001" },
+      { ...botOrder, taskId: "\ud800" },
+    ]) {
+      expect(
+        organizationCommandV11.requestSchema.safeParse({
+          commandId: "command-3",
+          action,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("validates bot order entry limits and uniqueness", () => {
+    expect(
+      botOrderEntriesSchema.parse(["me:x", `t:${"界".repeat(36)}`]),
+    ).toHaveLength(2);
+    for (const entries of [
+      [`me:${"x".repeat(37)}`],
+      ["me:x\u0000"],
+      ["other:x"],
+      ["me:x", "me:x"],
+      Array.from({ length: 2001 }, (_, index) => `me:${index}`),
+      Array.from(
+        { length: 2000 },
+        (_, index) => `me:${"😀".repeat(32)}${index}`,
+      ),
+    ]) {
+      expect(botOrderEntriesSchema.safeParse(entries).success).toBe(false);
+    }
+  });
+});
+
 describe("organization contract registry minors", () => {
   it("strips recentAt from history v1.0 and retains it in v1.1", () => {
     const response = {
@@ -105,7 +222,7 @@ describe("organization contract registry minors", () => {
     };
     const line = hostRpcRegistry["organization.history"][1];
 
-    expect(line.latestMinor).toBe(2);
+    expect(line.latestMinor).toBe(3);
     expect(line.versions[2].contract).toBe(organizationHistoryV12);
     expect(
       organizationHistoryV10.requestSchema.safeParse(request).success,
@@ -118,13 +235,77 @@ describe("organization contract registry minors", () => {
     );
   });
 
-  it("installs v1.0 and v1.1 for unary organization reads", () => {
+  it("carries taskKinds and kind/appearance on history v1.3 while keeping v1.2 frozen", () => {
+    const request = {
+      limit: 20,
+      filters: {
+        taskKinds: ["factory" as const],
+        labelNames: ["Ops"],
+        labelMatchMode: "all" as const,
+      },
+      sort: "created-desc" as const,
+      extensionPhaseVersion: "1.0.0",
+      extensionEpicVersion: "2.0.0",
+    };
+    const response = {
+      tasks: [
+        {
+          epic: null,
+          phase: null,
+          recentAt: 1_234,
+          kind: "factory" as const,
+          appearance: { color: "green" },
+        },
+      ],
+      hasMore: false,
+    };
+    const line = hostRpcRegistry["organization.history"][1];
+
+    expect(line.versions[3].contract).toBe(organizationHistoryV13);
+    expect(line.versions[3].upgradeFromPreviousVersion).toBe(
+      organizationHistoryUpgradeV12ToV13,
+    );
+
+    const v12Request = organizationHistoryV12.requestSchema.parse(request);
+    const v13Request = organizationHistoryV13.requestSchema.parse(request);
+    expect(v12Request.filters).not.toHaveProperty("taskKinds");
+    expect(v13Request.filters?.taskKinds).toEqual(["factory"]);
+    expect(
+      organizationHistoryV13.requestSchema.safeParse({
+        ...request,
+        filters: { taskKinds: ["unknown"] },
+      }).success,
+    ).toBe(false);
+
+    const v12Response = organizationHistoryV12.responseSchema.parse(response);
+    const v13Response = organizationHistoryV13.responseSchema.parse(response);
+    expect(v12Response.tasks[0]).not.toHaveProperty("kind");
+    expect(v12Response.tasks[0]).not.toHaveProperty("appearance");
+    expect(v13Response.tasks[0]).toMatchObject({
+      recentAt: 1_234,
+      kind: "factory",
+      appearance: { color: "green" },
+    });
+
+    const upgradedRequest =
+      organizationHistoryUpgradeV12ToV13.upgradeRequest(v12Request);
+    const upgradedResponse =
+      organizationHistoryUpgradeV12ToV13.upgradeResponse(v12Response);
+    expect(organizationHistoryV13.requestSchema.parse(upgradedRequest)).toEqual(
+      v12Request,
+    );
+    expect(
+      organizationHistoryV13.responseSchema.parse(upgradedResponse),
+    ).toEqual(v12Response);
+  });
+
+  it("installs v1.0, v1.1 and v1.2 for unary organization reads", () => {
     for (const method of [
       "organization.read",
       "organization.refresh",
     ] as const) {
       const line = hostRpcRegistry[method][1];
-      expect(line.latestMinor).toBe(1);
+      expect(line.latestMinor).toBe(2);
       expect(line.versions[0].contract.schemaVersion).toEqual({
         major: 1,
         minor: 0,
@@ -134,13 +315,25 @@ describe("organization contract registry minors", () => {
         minor: 1,
       });
       expect(line.versions[1].upgradeFromPreviousVersion).toBeDefined();
+      expect(line.versions[2].contract.schemaVersion).toEqual({
+        major: 1,
+        minor: 2,
+      });
     }
   });
 
-  it("installs both subscribe minors while retaining the frozen v1.0 contract", () => {
+  it("installs all subscribe minors while retaining the frozen v1.0 contract", () => {
     const line = hostStreamRpcRegistry["organization.subscribe"][1];
-    expect(line.latestMinor).toBe(1);
+    expect(line.latestMinor).toBe(2);
     expect(line.versions[0].contract).toBe(organizationSubscribeV10);
     expect(line.versions[1].contract).toBe(organizationSubscribeV11);
+    expect(line.versions[2].contract).toBe(organizationSubscribeV12);
+  });
+
+  it("installs organization.command v1.0 and v1.1", () => {
+    const line = hostRpcRegistry["organization.command"][1];
+    expect(line.latestMinor).toBe(1);
+    expect(line.versions[0].contract).toBe(organizationCommandV10);
+    expect(line.versions[1].contract).toBe(organizationCommandV11);
   });
 });

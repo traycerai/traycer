@@ -1052,7 +1052,10 @@ today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A resting clock appends
+**created by {agent} for {task}** on an agent sandbox. A personal Automations
+row ends with its rate and **uses your credits** when it has a price, **no
+charge** when the server gives it none, and no cost before its first shell
+starts it. A resting clock appends
 **storage uses your credits** on Personal, or **storage uses {team}'s
 credits** on a team: the team's credits pay for a team sandbox whoever wakes
 it. A frozen team row says **{team}'s credits ran out.**, and its primary is
@@ -6804,13 +6807,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
   trailing "working" dropped, otherwise Idle or Busy); a health detail when
   the host is not live, or when it needs an update; this computer's lifecycle
   line; and the cost. A team sandbox's header cost is the rate only. A
-  personal sandbox adds "{amount} today", or **Free today** for a personal
-  Automations host, when a ledger row exists. The rate itself reads Free for
-  personal Automations hosts, Not billing, or the hourly rate, and is left out
-  when no price is known. Team Automations hosts show the same rates as team
-  sandboxes. During a transition, the header omits the current rate until the
-  ledger supplies it; personal Automations remain Free and frozen sandboxes
-  show Not billing.
+  personal sandbox adds "{amount} today" when a ledger row exists. The rate
+  itself reads Not billing or the hourly rate, and is left out when no price
+  is known. A personal Automations host reads Free and **Free today** only
+  when the server gives it no price; a priced one reads like any personal
+  sandbox. Team Automations hosts show the same rates as team sandboxes.
+  During a transition, the header omits the current rate until the ledger
+  supplies it; frozen sandboxes show Not billing.
   Installation omits the other rate during transitions.
 
   The header offers Update now when due. A sandbox also offers Suspend while

@@ -25,8 +25,10 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useNewSkillsSettingChanging } from "@/hooks/skill-store/use-new-skills-setting-mutation";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
+  isNewSkill,
   skillName,
   type Author,
   type ListedSkill,
@@ -34,11 +36,11 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  FROZEN_LOCK_TOOLTIP,
   WAITING_FOR_AN_ADMIN,
   authorIsAgent,
   authorName,
   authorWhere,
+  frozenLockTooltip,
   reachesWholeEnvironment,
   requestWords,
 } from "@/lib/skill-store/skill-store-words";
@@ -75,6 +77,7 @@ export function SkillListTab(props: {
   readonly search: string;
   readonly onSearch: (search: string) => void;
   readonly onPick: (pick: SkillsPick) => void;
+  readonly onChangeNewSkills: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
 }): ReactNode {
@@ -89,6 +92,9 @@ export function SkillListTab(props: {
   const rowOverrides = isEnvPick
     ? { hosts: overrideHosts, summary: overrideSummary.data }
     : null;
+  const changingNewSkills = useNewSkillsSettingChanging(
+    props.pick.environment.environmentId,
+  );
   const readFailure = (
     <TeamReadFailed
       message={skillsReadFailed(props.pick.environment.name)}
@@ -107,7 +113,11 @@ export function SkillListTab(props: {
         {props.failed ? readFailure : null}
         <NeedsApproval
           lines={listing.list.waiting}
+          environmentName={props.pick.environment.name}
+          newSkillsFrozen={list.data.newSkillsFrozen}
+          newSkillsDisabled={list.isError || changingNewSkills}
           reviewer={list.data.reviewer}
+          onChangeNewSkills={props.onChangeNewSkills}
           onOpenSkill={props.onOpenSkill}
           onOpenReview={(skillId, version) =>
             props.onOpen({ kind: "review", skillId, version })
@@ -376,11 +386,7 @@ function SearchedRows(props: {
       </p>
     );
   return (
-    <Rows
-      rows={rows}
-      rowOverrides={props.rowOverrides}
-      onOpen={props.onOpen}
-    />
+    <Rows rows={rows} rowOverrides={props.rowOverrides} onOpen={props.onOpen} />
   );
 }
 
@@ -426,13 +432,30 @@ function SkillRowChips(props: { readonly row: ListRow }): ReactNode {
       {row.notInUse === null ? null : (
         <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
       )}
-      {row.builtIn === null ? null : (
+      {row.source === null ? null : (
         <>
-          <TextChip text="Built-in" tooltip="Shipped with the app." />
-          {row.builtIn.customized ? (
+          {row.source.kind === "built_in" ? (
+            <TextChip
+              text="Built-in"
+              tooltip="Shipped with the app."
+              truncate={false}
+            />
+          ) : (
+            <TextChip
+              text={`From ${row.source.label}`}
+              tooltip={`Imported from ${row.source.label}.`}
+              truncate
+            />
+          )}
+          {row.customized ? (
             <TextChip
               text="Customized"
-              tooltip="This environment has its own version. Traycer's updates wait for approval."
+              tooltip={
+                row.source.kind === "built_in"
+                  ? "This environment has its own version. Traycer's updates wait for approval."
+                  : `Updates from ${row.source.label} wait for approval.`
+              }
+              truncate={false}
             />
           ) : null}
         </>
@@ -446,7 +469,7 @@ function SkillRowChips(props: { readonly row: ListRow }): ReactNode {
 }
 
 /**
- * A row opens its skill wherever it is pressed; it holds no other control.
+ * A row opens its skill. The optional Differs link sits beside the button.
  * Wide, the name's column is as wide on every row, so the descriptions start
  * together. Under 28rem the name keeps the row's width beside who changed it,
  * and the description and the chips each take a line of their own. There the
@@ -491,9 +514,9 @@ function SkillListEntry(props: {
         >
           {row.name}
         </span>
-        {row.frozen ? (
+        {row.mode === "frozen" ? (
           <TooltipWrapper
-            label={FROZEN_LOCK_TOOLTIP}
+            label={frozenLockTooltip(row.owner.kind === "user")}
             side="top"
             sideOffset={undefined}
             align="center"
@@ -560,6 +583,7 @@ function SkillListEntry(props: {
 function TextChip(props: {
   readonly text: string;
   readonly tooltip: string;
+  readonly truncate: boolean;
 }): ReactNode {
   return (
     <TooltipWrapper
@@ -568,9 +592,15 @@ function TextChip(props: {
       sideOffset={undefined}
       align="end"
     >
-      <Badge variant="muted" className="shrink-0">
-        {props.text}
-      </Badge>
+      {props.truncate ? (
+        <Badge variant="muted" className="min-w-0 max-w-full shrink">
+          <span className="truncate">{props.text}</span>
+        </Badge>
+      ) : (
+        <Badge variant="muted" className="shrink-0">
+          {props.text}
+        </Badge>
+      )}
     </TooltipWrapper>
   );
 }
@@ -692,12 +722,18 @@ function authorChatMark(author: Author): ResolvedTaskChatMark | null {
  */
 function NeedsApproval(props: {
   readonly lines: readonly WaitingLine[];
+  readonly environmentName: string;
+  readonly newSkillsFrozen: boolean;
+  readonly newSkillsDisabled: boolean;
   readonly reviewer: boolean;
+  readonly onChangeNewSkills: () => void;
   readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onOpenReview: (skillId: string, version: string) => void;
 }): ReactNode {
   const { lines } = props;
   if (lines.length === 0) return null;
+  const explainsNewSkills =
+    props.newSkillsFrozen && lines.some((line) => isNewSkill(line.skill));
   return (
     <section
       aria-label="Needs approval"
@@ -718,6 +754,14 @@ function NeedsApproval(props: {
           side="top"
         />
       </div>
+      {explainsNewSkills ? (
+        <NeedsApprovalNewSkillsLine
+          environmentName={props.environmentName}
+          reviewer={props.reviewer}
+          disabled={props.newSkillsDisabled}
+          onChange={props.onChangeNewSkills}
+        />
+      ) : null}
       {lines.map((line) => (
         <WaitingLineRow
           key={`${line.skill.skillId}:${line.change.version}`}
@@ -731,6 +775,36 @@ function NeedsApproval(props: {
         />
       ))}
     </section>
+  );
+}
+
+function NeedsApprovalNewSkillsLine(props: {
+  readonly environmentName: string;
+  readonly reviewer: boolean;
+  readonly disabled: boolean;
+  readonly onChange: () => void;
+}): ReactNode {
+  return (
+    <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
+      New skills in {props.environmentName} start Frozen, so new ones wait here.
+      {props.reviewer ? (
+        <>
+          {" "}
+          <span className="text-foreground">
+            <Button
+              type="button"
+              variant="plain-link"
+              size="inline-xs"
+              className="underline underline-offset-2"
+              disabled={props.disabled}
+              onClick={props.onChange}
+            >
+              Change
+            </Button>
+          </span>
+        </>
+      ) : null}
+    </p>
   );
 }
 

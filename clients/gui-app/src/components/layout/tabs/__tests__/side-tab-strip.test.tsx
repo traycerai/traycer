@@ -586,7 +586,7 @@ const PHONE_EXPANDED_STRIP: StripOptions = {
 /** The phone shell's rail, where the expanded strip has no room. */
 const PHONE_RAIL_STRIP: StripOptions = { ...LEFT_STRIP, phoneForm: "rail" };
 
-/** Whether the strip is drawn as the phone's drawer draws the task list. */
+/** Test-only drawer form of the task list; production uses a separate phone drawer. */
 const drawer = { value: false };
 
 const phone = vi.hoisted(() => ({ viewport: false }));
@@ -3660,7 +3660,8 @@ describe("<SideTabStrip />", () => {
         ).toBe("2m");
         // A two-line row carries no chip: its second line says it.
         expect(screen.queryByTestId("side-tab-waiting-chip")).toBeNull();
-        expect(screen.queryByTestId("side-tab-failed-chip")).toBeNull();
+        expect(screen.queryByTestId("task-row-failed-ping")).toBeNull();
+        expect(screen.queryByTestId("side-tab-failed-ping")).toBeNull();
         // Only the unread reply makes a task title bold; sections keep their
         // own second lines and muted idle tone.
         const title = (epic: string): string =>
@@ -3930,7 +3931,7 @@ describe("<SideTabStrip />", () => {
         ).toBe("1m");
       });
 
-      it("keeps a two-line row's pending-fork glyph and time, then the chevron, then the close, at the trailing edge", async () => {
+      it("keeps a two-line row's time, then the chevron, then the close, at the trailing edge", async () => {
         openEpicTabs(["Alpha", "Gamma"]);
         warmEpic("e-gamma", [chatProjection("c-run", { title: "Runs" })]);
         isWorking("e-gamma", "c-run");
@@ -3939,7 +3940,6 @@ describe("<SideTabStrip />", () => {
             "e-gamma": {
               ...NO_FLAGS,
               pendingApproval: true,
-              pendingFork: true,
             },
           },
           chats: {},
@@ -3971,12 +3971,7 @@ describe("<SideTabStrip />", () => {
                 "close",
               ),
           ),
-        ).toEqual([
-          "fork",
-          "side-tab-section-time",
-          "side-tab-disclosure",
-          "close",
-        ]);
+        ).toEqual(["side-tab-section-time", "side-tab-disclosure", "close"]);
       });
 
       it("lets a one-line row's meter and glyph yield to the chevron and the close, where a chip stayed", async () => {
@@ -4283,10 +4278,14 @@ describe("<SideTabStrip />", () => {
           "tab-epic-e-epsilon",
           "tab-epic-e-zeta",
         ]);
-        // One line at today's 32px, with a chip where a section draws a second line.
+        // One line at today's 32px, with a waiting chip and a failure ping.
         expect(screen.queryByTestId("side-tab-section-detail")).toBeNull();
-        expect(screen.getByTestId("side-tab-waiting-chip")).toBeTruthy();
-        expect(screen.getByTestId("side-tab-failed-chip")).toBeTruthy();
+        const waiting = screen.getByTestId("side-tab-waiting-chip");
+        expect(["Approve", "Reply"]).toContain(waiting.textContent);
+        const failed = screen.getByTestId("side-tab-failed-ping");
+        expect(failed.dataset["pingCount"]).toBe("1");
+        expect(failed.querySelector("[aria-hidden]")?.textContent).toBe("1");
+        expect(failed.querySelector(".sr-only")?.textContent).toBe("Failed");
       });
 
       it("frames the layout editor's sample task as a Needs you row with its agents nested", async () => {
@@ -4554,29 +4553,16 @@ describe("<SideTabStrip />", () => {
       },
       {
         ...NONE,
-        name: "1 an approval over a pending fork",
-        flags: { pendingApproval: true, pendingFork: true },
-        shows: "Approve chip",
-      },
-      {
-        ...NONE,
         name: "2 an unread failure",
         flags: { unreadFailure: true },
-        shows: "Failed chip",
+        shows: "Failed ping",
       },
       {
         ...NONE,
         name: "2 an unread failure over several agents",
         flags: { unreadFailure: true },
         turn: 2,
-        shows: "Failed chip",
-      },
-      {
-        ...NONE,
-        name: "3 a pending fork over several agents",
-        flags: { pendingFork: true },
-        turn: 2,
-        shows: "fork glyph",
+        shows: "Failed ping",
       },
       {
         ...NONE,
@@ -4694,8 +4680,12 @@ describe("<SideTabStrip />", () => {
     /** What a row's trailing edge shows, apart from its close. */
     function shownBy(row: HTMLElement): string {
       const slot = within(row).getByTestId("side-tab-trailing");
-      if (slot.querySelector('[data-testid="side-tab-failed-chip"]')) {
-        return "Failed chip";
+      if (
+        row.querySelector(
+          '[data-testid="task-row-failed-ping"], [data-testid="side-tab-failed-ping"]',
+        )
+      ) {
+        return "Failed ping";
       }
       const waiting = slot.querySelector(
         '[data-testid="side-tab-waiting-chip"]',
@@ -5076,7 +5066,7 @@ describe("<SideTabStrip />", () => {
       // The row's marks are read once, in its name, never again as a
       // description.
       expect(after.get("tab-epic-e-beta")).toBe(
-        `${before.get("tab-epic-e-beta") ?? ""}Needs you`,
+        `${before.get("tab-epic-e-beta") ?? ""}1 needs you`,
       );
       expect(after.get("tab-epic-e-gamma")).toContain(
         before.get("tab-epic-e-gamma") ?? "",
@@ -5155,7 +5145,7 @@ describe("<SideTabStrip />", () => {
       };
     }
 
-    it("in the phone's drawer, describes each unselected row's card opener by the state it shows, keeping its name", async () => {
+    it("in the task list's drawer form (not mounted in production), describes each unselected row's card opener by its ping words, keeping its name", async () => {
       drawer.value = true;
       openEpicTabs(["Alpha", "Beta", "Gamma", "Delta"]);
       markTasks(false);
@@ -5165,8 +5155,8 @@ describe("<SideTabStrip />", () => {
       };
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      expect(openerOf("e-beta").description).toBe("Needs you");
-      expect(openerOf("e-gamma").description).toBe("1 running");
+      expect(openerOf("e-beta").description).toBe("1 needs you");
+      expect(openerOf("e-gamma").description).toBe("");
       expect(openerOf("e-delta").description).toBe("Failed");
       // The opener says it; the tab around it does not say it again.
       for (const id of ["e-beta", "e-gamma", "e-delta"]) {
@@ -5174,7 +5164,7 @@ describe("<SideTabStrip />", () => {
       }
     });
 
-    it("in the phone's drawer, describes the selected row's card opener by its words, whatever its state", async () => {
+    it("in the task list's drawer form (not mounted in production), describes the selected row's card opener by ping words and leaves out its meter", async () => {
       drawer.value = true;
       openEpicTabs(["Alpha", "Beta"]);
       act(() => {
@@ -5187,9 +5177,8 @@ describe("<SideTabStrip />", () => {
       });
       await renderStrip("/elsewhere", LEFT_STRIP);
       expect(tab("e-alpha").getAttribute("aria-selected")).toBe("true");
-      // The task's chats are not listed yet, so the request cannot be told
-      // from another agent's: the words, with no number.
-      expect(openerOf("e-alpha").description).toBe("Needs you");
+      // This test-only drawer form has not listed the task's chats yet.
+      expect(openerOf("e-alpha").description).toBe("1 needs you");
       cleanup();
       quiet();
 
@@ -5201,7 +5190,7 @@ describe("<SideTabStrip />", () => {
       );
       await renderStrip("/elsewhere", LEFT_STRIP);
       // Its meter has its own name.
-      expect(openerOf("e-alpha").description).toBe("1 running");
+      expect(openerOf("e-alpha").description).toBe("");
       cleanup();
       quiet();
 
@@ -5278,7 +5267,7 @@ describe("<SideTabStrip />", () => {
       ).toBeNull();
     });
 
-    it("in the phone's drawer opens the task on its bots instead of toggling", async () => {
+    it("in the task list's drawer form (not mounted in production), opens the task on its bots instead of toggling", async () => {
       drawer.value = true;
       phone.viewport = true;
       selectAlphaWithArtifactsOpen();
@@ -5300,7 +5289,7 @@ describe("<SideTabStrip />", () => {
       useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
     });
 
-    it("opens the phone task panel on the task's bots while the panel is collapsed, with no drawer", async () => {
+    it("opens the task's bots while the panel is collapsed, with no drawer form", async () => {
       phone.viewport = true;
       openEpicTabs(["Alpha", "Beta"]);
       useEpicCanvasStore.setState({ activeTabId: "e-alpha" });
@@ -5411,23 +5400,24 @@ describe("<SideTabStrip />", () => {
       };
     }
 
-    it("shows the classic Failed chip while a task without a session has an unread failure, and not once it is read", async () => {
+    it("shows the Failed ping while a task without a session has an unread failure, and not once it is read", async () => {
       openEpicTabs(["Alpha"]);
       taskFailure(true);
       const row = await selectedRow();
-      expect(within(row).getByTestId("side-tab-failed-chip").textContent).toBe(
-        "Failed",
-      );
+      const failed = within(row).getByTestId("task-row-failed-ping");
+      expect(failed.dataset["pingCount"]).toBe("1");
+      expect(failed.querySelector("[aria-hidden]")?.textContent).toBe("1");
+      expect(failed.querySelector(".sr-only")?.textContent).toBe("Failed");
       expect(row.textContent).not.toContain("Stopped");
       cleanup();
 
       taskFailure(false);
       const read = await selectedRow();
-      expect(within(read).queryByTestId("side-tab-failed-chip")).toBeNull();
+      expect(within(read).queryByTestId("task-row-failed-ping")).toBeNull();
       expect(read.textContent).not.toContain("Stopped");
     });
 
-    it("shows the Failed chip beside the meter while an agent works and the failure is unread", async () => {
+    it("shows the Failed ping beside the meter while an agent works and the failure is unread", async () => {
       openEpicTabs(["Alpha"]);
       __setAgentActivityStateForTests(
         { "e-alpha": { working: ["c-bot"], turn: ["c-bot"] } },
@@ -5438,7 +5428,7 @@ describe("<SideTabStrip />", () => {
 
       const row = await selectedRow();
 
-      expect(within(row).getByTestId("side-tab-failed-chip")).toBeTruthy();
+      expect(within(row).getByTestId("task-row-failed-ping")).toBeTruthy();
       expect(within(row).getByTestId("side-tab-meter")).toBeTruthy();
       expect(row.querySelector(".working-dots")).toBeNull();
       expect(row.textContent).not.toContain("Stopped");
@@ -5452,10 +5442,10 @@ describe("<SideTabStrip />", () => {
 
       const row = await selectedRow();
 
-      expect(within(row).queryByTestId("side-tab-failed-chip")).toBeNull();
+      expect(within(row).queryByTestId("task-row-failed-ping")).toBeNull();
     });
 
-    it("says who needs the person beside the meter, and no Failed chip while no chat of the task failed", async () => {
+    it("says who needs the person beside the meter, and no Failed ping while no chat of the task failed", async () => {
       openEpicTabs(["Alpha"]);
       warmEpic("e-alpha", [BOT]);
       __setAgentActivityStateForTests(
@@ -5471,11 +5461,11 @@ describe("<SideTabStrip />", () => {
 
       expect(row.textContent).toContain("1 needs you");
       expect(within(row).getByTestId("side-tab-meter")).toBeTruthy();
-      expect(within(row).queryByTestId("side-tab-failed-chip")).toBeNull();
+      expect(within(row).queryByTestId("task-row-failed-ping")).toBeNull();
       expect(row.querySelector(".working-dots")).toBeNull();
     });
 
-    it("shows the Failed chip on a row that is not selected", async () => {
+    it("shows the Failed ping on a row that is not selected", async () => {
       openEpicTabs(["Alpha", "Beta"]);
       indicatorState.value = {
         epics: { "e-beta": { ...NO_FLAGS, unreadFailure: true } },
@@ -5485,10 +5475,10 @@ describe("<SideTabStrip />", () => {
 
       const beta = screen.getByTestId("tab-epic-e-beta");
       expect(beta.getAttribute("aria-selected")).not.toBe("true");
-      expect(within(beta).getByTestId("side-tab-failed-chip")).toBeTruthy();
+      expect(within(beta).getByTestId("task-row-failed-ping")).toBeTruthy();
       expect(
         within(screen.getByTestId("tab-epic-e-alpha")).queryByTestId(
-          "side-tab-failed-chip",
+          "task-row-failed-ping",
         ),
       ).toBeNull();
     });
@@ -5518,30 +5508,32 @@ describe("<SideTabStrip />", () => {
       expect(row.querySelector(".working-dots")).toBeNull();
     });
 
-    it("says only that the person is needed, with no number, before the task's chats load, and counts a bot and its waiting agent once after", async () => {
+    it("recounts a bot and its waiting worker as one conversation once the task's chats load", async () => {
       openEpicTabs(["Alpha"]);
       seedNotifications([
         approvalEntry("approval-1", "c-bot"),
         approvalEntry("approval-2", "c-agent"),
       ]);
       const row = await selectedRow();
-      expect(row.textContent).toContain("Needs you");
-      expect(row.textContent).not.toMatch(/\d/);
+      expect(row.textContent).toContain("2 need you");
 
       warmEpic("e-alpha", [BOT, AGENT]);
 
-      expect(row.textContent).toContain("1 needs you");
+      await waitFor(() =>
+        expect(
+          document.querySelector('[data-task-list-row="e-alpha"]')?.textContent,
+        ).toContain("1 needs you"),
+      );
     });
 
-    it("says only that the person is needed before the task's chats load, and counts two waiting bots as two after", async () => {
+    it("counts two unplaced waiting chats before they load and two bots after", async () => {
       openEpicTabs(["Alpha"]);
       seedNotifications([
         approvalEntry("approval-1", "c-bot"),
         approvalEntry("approval-2", "c-other"),
       ]);
       const row = await selectedRow();
-      expect(row.textContent).toContain("Needs you");
-      expect(row.textContent).not.toMatch(/\d/);
+      expect(row.textContent).toContain("2 need you");
 
       warmEpic("e-alpha", [BOT, OTHER_BOT]);
 

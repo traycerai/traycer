@@ -138,7 +138,6 @@ export function SandboxInstallationGroup(props: {
       ) : (
         <>
           <SandboxFacts
-            ownerKind={props.sandbox.ownerKind}
             summary={summary}
             teamOwned={teamOwned}
             state={state}
@@ -229,9 +228,27 @@ function sandboxRateNeedsLedger(state: HostSandboxState): boolean {
   );
 }
 
+/**
+ * A person's own Automations host is free while the server leaves it
+ * unpriced, which it does only for a pod it does not meter. A priced one
+ * reads like any personal sandbox.
+ */
+function sandboxIsFreePersonalPod(
+  summary: SandboxSummary,
+  teamOwned: boolean,
+  ownerKind: HostScopeSandbox["ownerKind"],
+): boolean {
+  return (
+    summary.kind === "automation" &&
+    !teamOwned &&
+    ownerKind === "user" &&
+    summary.priceMcPerHour === null
+  );
+}
+
 function formatHeaderRate(props: SandboxHeaderRateProps): string | null {
   const { summary, state, frozen, cost, teamOwned } = props;
-  if (summary.kind === "automation" && !teamOwned && props.ownerKind === "user")
+  if (sandboxIsFreePersonalPod(summary, teamOwned, props.ownerKind))
     return "Free";
   if (cost !== null) {
     if (cost.currentRateMillicreditsPerHour !== 0)
@@ -280,7 +297,7 @@ function SandboxPersonalHeaderCost(props: {
         <>
           <span aria-hidden>·</span>
           <span data-testid="sandbox-card-cost-today">
-            {props.summary.kind === "automation"
+            {sandboxIsFreePersonalPod(props.summary, false, "user")
               ? "Free today"
               : `${formatSandboxCost(sandboxCostTodayMc(cost, now))} today`}
           </span>
@@ -419,7 +436,6 @@ function SandboxDetailsMissing(props: {
 }
 
 function SandboxFacts(props: {
-  readonly ownerKind: HostScopeSandbox["ownerKind"];
   readonly summary: SandboxSummary;
   readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
@@ -447,12 +463,7 @@ function SandboxFacts(props: {
           <dd data-testid="sandbox-card-region">{regionLabel}</dd>
         </>
       )}
-      <SandboxOtherRate
-        ownerKind={props.ownerKind}
-        summary={summary}
-        state={props.state}
-        teamOwned={props.teamOwned}
-      />
+      <SandboxOtherRate summary={summary} state={props.state} />
       <dt className="text-muted-foreground">Idle policy</dt>
       <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
         {sandboxIdleLine(summary, props.state)}
@@ -479,20 +490,11 @@ function SandboxFacts(props: {
 
 /** The header states the current rate; these facts retain the other rate. */
 function SandboxOtherRate(props: {
-  readonly ownerKind: HostScopeSandbox["ownerKind"];
   readonly summary: SandboxSummary;
-  readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
 }): ReactNode {
   const price = props.summary.priceMcPerHour;
-  if (
-    price === null ||
-    (props.summary.kind === "automation" &&
-      !props.teamOwned &&
-      props.ownerKind === "user")
-  ) {
-    return null;
-  }
+  if (price === null) return null;
   const state = props.state ?? props.summary.state;
   if (sandboxRateNeedsLedger(state) || state === "destroyed") return null;
   const field = sandboxBilledPriceField(state);
@@ -657,9 +659,7 @@ function SandboxCostRates(props: {
   readonly teamOwned: boolean;
 }): ReactNode {
   if (
-    props.summary.kind === "automation" &&
-    !props.teamOwned &&
-    props.ownerKind === "user"
+    sandboxIsFreePersonalPod(props.summary, props.teamOwned, props.ownerKind)
   ) {
     return (
       <dl className="col-span-full grid grid-cols-subgrid gap-y-1">

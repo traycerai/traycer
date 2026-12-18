@@ -83,17 +83,26 @@ import {
   organizationReadV10,
   organizationReadV11,
   organizationReadUpgradeV10ToV11,
+  organizationReadV12,
+  organizationReadUpgradeV11ToV12,
   organizationRefreshV10,
   organizationRefreshV11,
   organizationRefreshUpgradeV10ToV11,
+  organizationRefreshV12,
+  organizationRefreshUpgradeV11ToV12,
   organizationCommandV10,
+  organizationCommandV11,
+  organizationCommandUpgradeV10ToV11,
   organizationHistoryV10,
   organizationHistoryV11,
   organizationHistoryV12,
+  organizationHistoryV13,
   organizationHistoryUpgradeV10ToV11,
   organizationHistoryUpgradeV11ToV12,
+  organizationHistoryUpgradeV12ToV13,
   organizationSubscribeV10,
   organizationSubscribeV11,
+  organizationSubscribeV12,
 } from "./organization/contracts";
 import {
   defineDowngradePath,
@@ -10160,12 +10169,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: organizationReadV10, upgradeFromPreviousVersion: null },
         1: {
           contract: organizationReadV11,
           upgradeFromPreviousVersion: organizationReadUpgradeV10ToV11,
+        },
+        2: {
+          contract: organizationReadV12,
+          upgradeFromPreviousVersion: organizationReadUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -10174,7 +10187,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.refresh": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: organizationRefreshV10,
@@ -10184,6 +10197,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: organizationRefreshV11,
           upgradeFromPreviousVersion: organizationRefreshUpgradeV10ToV11,
         },
+        2: {
+          contract: organizationRefreshV12,
+          upgradeFromPreviousVersion: organizationRefreshUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10191,11 +10208,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.command": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: organizationCommandV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: organizationCommandV11,
+          upgradeFromPreviousVersion: organizationCommandUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10204,7 +10225,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.history": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: organizationHistoryV10,
@@ -10217,6 +10238,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: organizationHistoryV12,
           upgradeFromPreviousVersion: organizationHistoryUpgradeV11ToV12,
+        },
+        3: {
+          contract: organizationHistoryV13,
+          upgradeFromPreviousVersion: organizationHistoryUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -16270,10 +16295,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
   "organization.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: organizationSubscribeV10 },
         1: { contract: organizationSubscribeV11 },
+        2: { contract: organizationSubscribeV12 },
       },
     },
   },
