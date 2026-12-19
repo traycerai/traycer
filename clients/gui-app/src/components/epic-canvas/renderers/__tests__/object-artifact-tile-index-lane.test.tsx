@@ -972,6 +972,39 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     ).toBeGreaterThan(reads);
   });
 
+  it("gives the content pin back when the tile of a Download still waiting for the pin's answer closes", async () => {
+    const BIN_SHA = "c".repeat(64);
+    payloads.set(BIN_SHA, FILE_BYTES);
+    rig.lane.upsert([
+      notesEntry({
+        refs: "object",
+        object: objectRef(BIN_SHA, "application/octet-stream", "published"),
+      }),
+    ]);
+    const tiles = mountTiles([
+      { ...FILE_NODE, name: "data.bin", instanceId: "only" },
+    ]);
+    const download = await screen.findByRole("button", { name: "Download" });
+    holdPinPending();
+    const unpins = () =>
+      rig.lane.session.queued.filter(
+        (frame) => frame.kind === "unpin" && frame.artifactIds.includes("doc"),
+      );
+    fireEvent.click(download);
+    expect(unpins()).toEqual([]);
+
+    tiles.close("only");
+
+    // Nothing has answered: the read's own wait for the answer lets go too.
+    await waitFor(() => {
+      expect(unpins()).toHaveLength(1);
+    });
+    act(() => {
+      rig.lane.flush();
+    });
+    expect(sessionReads.filter((r) => r.sha256 === BIN_SHA)).toEqual([]);
+  });
+
   it("delivers a late read of an object the new head still names", async () => {
     const source = await mountPage(
       confirmedHead({ "index.html": PAGE_SHA }, 1),

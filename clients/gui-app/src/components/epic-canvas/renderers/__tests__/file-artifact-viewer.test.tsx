@@ -2572,6 +2572,50 @@ describe("<FileArtifactViewer /> under an object guard", () => {
     expect(mocks.urlRequests).toHaveLength(2);
   });
 
+  it("lets go of a saved whole file a minute after its viewer closes", async () => {
+    vi.useFakeTimers();
+    try {
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const BIG = new Uint8Array(150_000).fill(65);
+      const { readSpan } = servingSpan(BIG);
+      const view = renderGuarded(
+        "big.txt",
+        objectOf(BIG, "a".repeat(64), "text/plain"),
+        readSpan,
+        guarded.guard,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1);
+      const keepsWholeFile = (): boolean =>
+        view.queryClient
+          .getQueryCache()
+          .getAll()
+          .some(
+            (query) =>
+              query.state.data instanceof Blob &&
+              query.state.data.size === BIG.length,
+          );
+      expect(keepsWholeFile()).toBe(true);
+
+      view.unmount();
+      await vi.advanceTimersByTimeAsync(60_001);
+
+      expect(keepsWholeFile()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("a preview read in more than one span", () => {
     const TOTAL = 2 * ARTIFACT_OBJECT_SPAN_BYTES + 10;
     const IMAGE_SHA = "e".repeat(64);

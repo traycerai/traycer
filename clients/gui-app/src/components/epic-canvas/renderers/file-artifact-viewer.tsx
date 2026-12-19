@@ -1,7 +1,7 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { MediaArtifactContent } from "./media-artifact-content";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
@@ -203,10 +203,13 @@ export function FileArtifactViewer(props: {
       retry: false,
     }),
   );
+  const lifetime = useViewerLifetime();
   // Under a guard, a press reads the whole file through its own tile's
   // reader, never joining a read another press started: that press's tile
-  // may have closed, ending its reader's reads with it. What is read is kept
-  // for the next press.
+  // may have closed, ending its reader's reads with it. The read ends with
+  // this viewer, letting go of what it holds while it waits, such as the
+  // pin's answer. What is read is kept for the next press in the full file's
+  // own entry, which lets it go a minute after its last use.
   const readWholeFile = async (): Promise<Blob> => {
     if (props.guard === null) return queryClient.fetchQuery(fullBlobOptions);
     const kept = queryClient.getQueryData(fullBlobOptions.queryKey);
@@ -214,8 +217,11 @@ export function FileArtifactViewer(props: {
     const blob = await readArtifactBlob(
       content,
       props.readSpan,
-      new AbortController().signal,
+      lifetime.current ?? AbortSignal.abort(),
     );
+    queryClient
+      .getQueryCache()
+      .build(queryClient, queryClient.defaultQueryOptions(fullBlobOptions));
     queryClient.setQueryData(fullBlobOptions.queryKey, blob);
     return blob;
   };
@@ -337,6 +343,17 @@ export function FileArtifactViewer(props: {
         ))}
     </div>
   );
+}
+
+/** A signal that ends when the viewer unmounts; `null` before it mounts. */
+function useViewerLifetime(): { readonly current: AbortSignal | null } {
+  const lifetime = useRef<AbortSignal | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller.signal;
+    return () => controller.abort();
+  }, []);
+  return lifetime;
 }
 
 /**
