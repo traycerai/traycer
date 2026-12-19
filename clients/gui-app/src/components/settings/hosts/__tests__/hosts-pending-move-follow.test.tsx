@@ -343,9 +343,9 @@ describe("Settings after the window's computer moved out of a team", () => {
     for (const state of [null, "ended", "pending"]) {
       reply = state;
       await act(retryVerdict);
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
-        TEAM_PICK,
-      );
+      const { pick, pendingMoves } = useSettingsEnvironmentPickStore.getState();
+      expect(pick).toEqual(TEAM_PICK);
+      expect(pendingMoves).toMatchObject([{ move, userId }]);
       expect(useMoveProgressDialogStore.getState().target).not.toBeNull();
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
     }
