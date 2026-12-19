@@ -5863,10 +5863,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         if (!isLaidOutScrollNode(scrollNode)) return false;
         const index = currentIndex();
         const state = list.getState();
-        // Hydration can leave the old offset in place until the list applies
-        // its size changes. Releasing a keyed jump before the reader can
-        // take its anchor would leave that movement unowned.
-        if ("rowKey" in location && state.readerAnchorCaptureBlocked)
+        // A minimap jump hands the row directly to the reader. Its offset
+        // can still change during hydration, before the latch can take an
+        // anchor. Find instead hands off to its own inner reveal.
+        if (
+          "rowKey" in location &&
+          afterSettle === null &&
+          state.readerAnchorCaptureBlocked
+        )
           return false;
         return (
           index !== undefined &&
