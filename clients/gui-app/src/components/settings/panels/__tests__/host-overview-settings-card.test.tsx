@@ -653,7 +653,7 @@ describe("<HostOverviewSettingsCard />", () => {
     ).toBe(false);
   });
 
-  it("holds the Move button during a give on Personal", () => {
+  it("holds Move on Personal and names the team once its label loads", async () => {
     setEnvironmentDirectory(
       [GIVE_DIRECTORY_ROW],
       [[GIVE_ENVIRONMENT_ID, "admin"]],
@@ -683,6 +683,11 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(
       screen.getByTestId("host-environment-move-to").hasAttribute("disabled"),
     ).toBe(true);
+
+    expect(screen.getByText("Giving this computer to a team")).toBeTruthy();
+    expect(
+      await screen.findByText("Giving this computer to Admin team"),
+    ).toBeTruthy();
 
     statusController.update({ ...activeGiveStatus, move: null });
 

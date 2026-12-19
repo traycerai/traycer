@@ -40,6 +40,7 @@ beforeEach(() => {
     token: MANAGED_TOKEN,
     expiresAtMs: Date.now() + 3_600_000,
     identity: { kind: "user", id: "fixture-owner", label: "fixture-owner" },
+    actorId: "fixture-owner",
   });
 });
 

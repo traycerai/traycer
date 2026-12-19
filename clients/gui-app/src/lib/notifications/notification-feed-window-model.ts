@@ -1,5 +1,5 @@
 import {
-  temporalGroupForTimestamp,
+  createTemporalGroupClassifier,
   type NotificationTemporalGroup,
 } from "@/lib/notifications/notification-temporal-group";
 
@@ -26,6 +26,12 @@ export const NOTIFICATION_FEED_UNMEASURED_VIEWPORT_PX = 2400;
 export const NOTIFICATION_FEED_SEPARATOR_STICKY_PX = 20;
 
 export const NOTIFICATION_FEED_UNMEASURED_WIDTH_PX = 320;
+
+/** Prompt count above which the inbox drawer windows its `Needs you` list. */
+export const NEEDS_YOU_WINDOW_THRESHOLD = 32;
+
+/** Estimated height of one `Needs you` prompt button until measured. */
+export const NEEDS_YOU_ROW_ESTIMATE_PX = 56;
 
 export const TEMPORAL_GROUP_LABEL: Readonly<
   Record<NotificationTemporalGroup, string>
@@ -71,10 +77,16 @@ export interface TimedFeedRow {
   readonly at: number;
 }
 
+export interface NotificationFeedSeparatorPlacement {
+  readonly index: number;
+  readonly item: NotificationFeedSeparatorItem;
+}
+
 interface NotificationFeedRowPlacement {
   readonly indexByFeedId: ReadonlyMap<string, number>;
   readonly positionByFeedId: ReadonlyMap<string, number>;
   readonly setSize: number;
+  readonly separators: ReadonlyArray<NotificationFeedSeparatorPlacement>;
 }
 
 /** Where a notification sorts in Attention: its tier, then newest first. */
@@ -146,6 +158,7 @@ export function recentFeedItems(input: {
   readonly relocatedIds: ReadonlySet<string>;
 }): readonly NotificationFeedItem[] {
   const { ids, createdAtByFeedId, now, relocatedIds } = input;
+  const classifyGroup = createTemporalGroupClassifier(now);
   const waiting = input.others.toSorted((a, b) => b.at - a.at);
   const items: NotificationFeedItem[] = [];
   let previousGroup: NotificationTemporalGroup | null = null;
@@ -154,7 +167,7 @@ export function recentFeedItems(input: {
     at: number | undefined,
   ): void => {
     if (at !== undefined) {
-      const group = temporalGroupForTimestamp(at, now);
+      const group = classifyGroup(at);
       if (group !== previousGroup) {
         items.push({
           kind: "separator",
@@ -262,28 +275,24 @@ export function holdDepartingRows(
  * window and would be stuck under the section header. `null` when that
  * separator is still mounted (it sticks on its own) or none has reached the
  * sticky line.
- *
- * `itemStartPx` is parallel to `items` and uses the same coordinate space as
- * `scrollOffsetPx`. A short array means measurements are incomplete.
  */
 export function stuckTemporalGroup(input: {
-  readonly items: readonly NotificationFeedItem[];
+  readonly separators: ReadonlyArray<NotificationFeedSeparatorPlacement>;
   readonly mountedKeys: ReadonlySet<string>;
-  readonly itemStartPx: readonly number[] | null;
+  readonly measurements: readonly { readonly start: number }[];
+  readonly itemCount: number;
   readonly scrollOffsetPx: number;
   readonly stickyOffsetPx: number;
 }): NotificationTemporalGroup | null {
-  const starts = input.itemStartPx;
-  if (starts === null || starts.length < input.items.length) return null;
+  const { separators, mountedKeys, measurements, itemCount } = input;
+  if (separators.length === 0 || measurements.length < itemCount) return null;
   const line = input.scrollOffsetPx + input.stickyOffsetPx;
   let active: NotificationFeedSeparatorItem | null = null;
-  for (let index = 0; index < input.items.length; index += 1) {
-    const start = starts[index];
-    if (start > line) break;
-    const item = input.items[index];
-    if (item.kind === "separator") active = item;
+  for (const entry of separators) {
+    if (measurements[entry.index].start > line) break;
+    active = entry.item;
   }
-  if (active === null || input.mountedKeys.has(active.key)) return null;
+  if (active === null || mountedKeys.has(active.key)) return null;
   return active.group;
 }
 
@@ -293,13 +302,17 @@ export function feedRowPlacement(
 ): NotificationFeedRowPlacement {
   const indexByFeedId = new Map<string, number>();
   const positionByFeedId = new Map<string, number>();
+  const separators: NotificationFeedSeparatorPlacement[] = [];
   let setSize = 0;
   items.forEach((item, index) => {
-    if (item.kind === "separator" || (item.kind === "row" && item.departing))
+    if (item.kind === "separator") {
+      separators.push({ index, item });
       return;
+    }
+    if (item.kind === "row" && item.departing) return;
     setSize += 1;
     indexByFeedId.set(item.feedId, index);
     positionByFeedId.set(item.feedId, setSize);
   });
-  return { indexByFeedId, positionByFeedId, setSize };
+  return { indexByFeedId, positionByFeedId, setSize, separators };
 }

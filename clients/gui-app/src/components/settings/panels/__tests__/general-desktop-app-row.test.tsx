@@ -187,7 +187,7 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
     expect(screen.queryByTestId("settings-general-desktop-app")).toBeNull();
   });
 
-  it("renders quiet version row and Check for updates button in idle and up-to-date states", async () => {
+  it("shows progress inside Check for updates until the check finishes", async () => {
     const harness = makeFakeAppUpdatesBridge(
       makeUpdateSnapshot({
         sequence: 0,
@@ -215,10 +215,21 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
     expect(checkButton.textContent).toContain("Check for updates");
     fireEvent.click(checkButton);
     expect(harness.checkForUpdates).toHaveBeenCalledWith("manual");
-
     harness.emit(
       makeUpdateSnapshot({
         sequence: 1,
+        status: "checking",
+        currentVersion: "1.9.0",
+        latestVersion: null,
+      }),
+    );
+    const spinner = "settings-general-check-app-updates-spinner";
+    expect(await within(checkButton).findByTestId(spinner)).not.toBeNull();
+    expect(checkButton.hasAttribute("disabled")).toBe(true);
+
+    harness.emit(
+      makeUpdateSnapshot({
+        sequence: 2,
         status: "up-to-date",
         currentVersion: "1.9.0",
         latestVersion: null,
@@ -227,9 +238,8 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
     expect(
       await screen.findByText("Version 1.9.0 · Up to date"),
     ).not.toBeNull();
-    expect(
-      screen.getByTestId("settings-general-check-app-updates"),
-    ).not.toBeNull();
+    const ready = screen.getByRole("button", { name: "Check for updates" });
+    expect(within(ready).queryByTestId(spinner)).toBeNull();
   });
 
   it("renders HostOverviewDesktopAppRow active update UI when status is available or ready", async () => {

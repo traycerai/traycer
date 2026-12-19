@@ -14,7 +14,7 @@ export interface EnvironmentsTransientSnapshot {
   readonly selectedEnv: EnvironmentPick | null;
   readonly selectedHostId: string | null;
   readonly searchQuery: string;
-  readonly explicitSearchPick: boolean;
+  readonly searchOrigin: "environment" | "host" | null;
   readonly showMoreTeams: boolean;
   readonly showMoreLocal: boolean;
   readonly mobileDetailOpen: boolean;
@@ -30,7 +30,11 @@ export interface EnvironmentsPageState extends EnvironmentsTransientSnapshot {
   readonly handoffPending: boolean;
   readonly openFromSidebar: (fromSection: SettingsSectionId | null) => void;
   readonly previewEnvironment: (env: EnvironmentPick) => void;
-  readonly previewHost: (env: EnvironmentPick, hostId: string) => void;
+  readonly previewHost: (
+    env: EnvironmentPick,
+    hostId: string,
+    origin: "environment" | "host",
+  ) => void;
   readonly setSearchQuery: (query: string) => void;
   readonly setShowMoreTeams: (expanded: boolean) => void;
   readonly setShowMoreLocal: (expanded: boolean) => void;
@@ -46,7 +50,7 @@ const INITIAL_STATE = {
   selectedEnv: null,
   selectedHostId: null,
   searchQuery: "",
-  explicitSearchPick: false,
+  searchOrigin: null,
   showMoreTeams: false,
   showMoreLocal: false,
   mobileDetailOpen: false,
@@ -61,7 +65,7 @@ export function takeEnvironmentsSnapshot(
     selectedEnv: state.selectedEnv,
     selectedHostId: state.selectedHostId,
     searchQuery: state.searchQuery,
-    explicitSearchPick: state.explicitSearchPick,
+    searchOrigin: state.searchOrigin,
     showMoreTeams: state.showMoreTeams,
     showMoreLocal: state.showMoreLocal,
     mobileDetailOpen: state.mobileDetailOpen,
@@ -77,7 +81,7 @@ export const useEnvironmentsPageStore = create<EnvironmentsPageState>(
         selectedEnv: null,
         selectedHostId: null,
         searchQuery: "",
-        explicitSearchPick: false,
+        searchOrigin: null,
         mobileDetailOpen: false,
         returnSection:
           fromSection !== null && fromSection !== "environments"
@@ -90,16 +94,16 @@ export const useEnvironmentsPageStore = create<EnvironmentsPageState>(
       set({
         selectedEnv: env,
         selectedHostId: null,
-        explicitSearchPick: searching,
+        searchOrigin: searching ? "environment" : null,
         mobileDetailOpen: true,
       });
     },
-    previewHost: (env, hostId) => {
+    previewHost: (env, hostId, origin) => {
       const searching = get().searchQuery.trim().length > 0;
       set({
         selectedEnv: env,
         selectedHostId: hostId,
-        explicitSearchPick: searching,
+        searchOrigin: searching ? origin : null,
         mobileDetailOpen: true,
       });
     },
@@ -110,7 +114,7 @@ export const useEnvironmentsPageStore = create<EnvironmentsPageState>(
           searchQuery: query,
           selectedEnv: null,
           selectedHostId: null,
-          explicitSearchPick: false,
+          searchOrigin: null,
         });
         return;
       }
@@ -124,7 +128,7 @@ export const useEnvironmentsPageStore = create<EnvironmentsPageState>(
         selectedEnv: null,
         selectedHostId: null,
         searchQuery: "",
-        explicitSearchPick: false,
+        searchOrigin: null,
         mobileDetailOpen: false,
       }),
     beginHandoff: () => set({ handoffPending: true }),

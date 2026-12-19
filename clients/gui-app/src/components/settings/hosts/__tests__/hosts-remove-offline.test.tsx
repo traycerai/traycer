@@ -13,6 +13,8 @@ import {
 } from "@traycer/protocol/host/sandbox-control";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { poolSource } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   SandboxRemoveOfflineDialog,
@@ -41,22 +43,25 @@ function offered(sandbox: SandboxSummary): RemovableOfflineSandbox {
 function renderDialog(
   targets: readonly RemovableOfflineSandbox[],
   onOpenChange: (open: boolean) => void,
-): void {
+): () => void {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  const tree = (
+  const tree = (role: "admin" | "viewer") => (
     <QueryClientProvider client={client}>
       <HostRuntimeTestProvider>
-        <SandboxRemoveOfflineDialog
-          open
-          targets={targets}
-          onOpenChange={onOpenChange}
-        />
+        <ConfigurationSourceContext.Provider value={poolSource(role)}>
+          <SandboxRemoveOfflineDialog
+            open
+            targets={targets}
+            onOpenChange={onOpenChange}
+          />
+        </ConfigurationSourceContext.Provider>
       </HostRuntimeTestProvider>
     </QueryClientProvider>
   );
-  render(tree);
+  const view = render(tree("admin"));
+  return () => view.rerender(tree("viewer"));
 }
 
 describe("Remove N offline sandboxes", () => {
@@ -210,5 +215,52 @@ describe("Remove N offline sandboxes", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(listSandboxes).not.toHaveBeenCalled();
     expect(destroySandbox).not.toHaveBeenCalled();
+  });
+
+  it("closes an unsubmitted offer when the configuration role is revoked", () => {
+    const stopped = row("stopped-box", "stopped", "agent");
+    const onOpenChange = vi.fn();
+    const demote = renderDialog([offered(stopped)], onOpenChange);
+    demote();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.getByTestId("confirm-action").hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
+  it("keeps a pending removal and its result after demotion, then blocks Retry", async () => {
+    const stopped = row("stopped-box", "stopped", "agent");
+    vi.spyOn(AuthService.prototype, "listSandboxes").mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [stopped] },
+    });
+    const started = Promise.withResolvers<void>();
+    const finishDestroy = Promise.withResolvers<{
+      readonly kind: "network-error";
+      readonly detail: string;
+    }>();
+    const destroySandbox = vi
+      .spyOn(AuthService.prototype, "destroySandbox")
+      .mockImplementation(() => {
+        started.resolve();
+        return finishDestroy.promise;
+      });
+    const onOpenChange = vi.fn();
+    const demote = renderDialog([offered(stopped)], onOpenChange);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await started.promise;
+    demote();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    finishDestroy.resolve({
+      kind: "network-error",
+      detail: "temporary outage",
+    });
+    expect(await screen.findByText(/stopped-box · /)).toBeTruthy();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    const retry = screen.getByTestId("confirm-action");
+    expect(retry.textContent).toContain("Retry");
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(retry);
+    expect(destroySandbox).toHaveBeenCalledTimes(1);
   });
 });

@@ -814,6 +814,7 @@ describe("<MoveProgressDialog />", () => {
       screen.getByTestId("move-progress-dialog-progress").textContent,
     ).toBe("Moving this computer's settings to Personal");
     expect(screen.getByTestId("update-progress-indeterminate")).toBeTruthy();
+    expect(screen.queryByText(/keeps its own settings/)).toBeNull();
 
     await settle();
 
@@ -908,6 +909,33 @@ describe("<MoveProgressDialog />", () => {
       screen.getByTestId("move-progress-dialog-progress").textContent,
     ).toBe("Moving this computer's settings to Personal");
     expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+  });
+
+  it("keeps running and stalled Team transfers neutral while the destination is owed", async () => {
+    const harness = mount({
+      ...teamStatus("Alpha", { stage: "moving_settings", state: "running" }),
+      planes: LOCAL_PLANES,
+      moveDestination: { kind: "team", teamName: "Beta" },
+    });
+    openOnePlan({
+      planId: "team-to-team-pending",
+      movedCount: 2,
+      destinationLabel: "Beta",
+      destinationKind: "team",
+      targetEnvironmentId: "env-team-b",
+      commitGeneration: 5,
+    });
+    await settle();
+
+    expect(screen.getByText("Moving Old laptop to Beta")).toBeTruthy();
+    expect(screen.queryByText(/keeps its own settings/)).toBeNull();
+
+    harness.feed.answer = {
+      ...harness.feed.answer,
+      setup: { stage: "moving_settings", state: "stalled" },
+    };
+    await deliverNextStatusRead();
+    expect(screen.getByText("Retry applies nothing twice.")).toBeTruthy();
   });
 
   describe("when the move finishes", () => {
@@ -1331,6 +1359,7 @@ describe("<MoveProgressDialog />", () => {
       await deliverNextStatusRead();
       expect(dialogIsGone()).toBe(false);
       expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+      expect(screen.queryByText(/keeps its own settings/)).toBeNull();
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
 
       harness.feed.answer = followedStatus();

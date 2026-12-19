@@ -325,13 +325,15 @@ function renderWithQueryClient(
   queryClient: QueryClient,
 ): RenderResult {
   const runnerHost = createFakeRunnerHost({});
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <RunnerHostProvider runnerHost={runnerHost}>
-        <TooltipProvider>{ui}</TooltipProvider>
-      </RunnerHostProvider>
-    </QueryClientProvider>,
-  );
+  return render(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <TooltipProvider>{children}</TooltipProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 function makeLocalRow(input: {
@@ -548,6 +550,83 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const team = screen.getByTestId("environments-row-team-env-acme");
     expect(team.textContent).toContain("4 hosts");
     expect(team.textContent).not.toMatch(/member|Admin/);
+  });
+
+  it("keeps pending, failed, and answered-empty team host lists distinct", () => {
+    const retryFailed = vi.fn();
+    const page = renderWithProviders(<EnvironmentsPage />);
+    fireEvent.click(screen.getByTestId("environments-row-team-env-acme"));
+    const pane = within(screen.getByTestId("environments-detail-pane"));
+    expect(pane.getByRole("status").textContent).toBe("Loading hosts…");
+    expect(pane.queryByText("No hosts yet")).toBeNull();
+
+    harnessState.hostLists = {
+      hostsByEnvironmentId: new Map(),
+      failedEnvironmentIds: new Set(["env-acme"]),
+      retryFailed,
+    };
+    page.rerender(<EnvironmentsPage />);
+    expect(pane.getByRole("status").textContent).toBe("Couldn't load hosts");
+    fireEvent.click(pane.getByRole("button", { name: "Try again" }));
+    expect(retryFailed).toHaveBeenCalledTimes(1);
+    expect(pane.queryByText("No hosts yet")).toBeNull();
+
+    harnessState.hostLists = {
+      hostsByEnvironmentId: new Map([["env-acme", []]]),
+      failedEnvironmentIds: new Set(),
+      retryFailed,
+    };
+    page.rerender(<EnvironmentsPage />);
+    expect(pane.getByText("No hosts yet")).not.toBeNull();
+    expect(pane.queryByRole("status")).toBeNull();
+  });
+
+  it("classifies hidden Local rows by the rows actually omitted", () => {
+    const hostIds = [
+      "host-mac",
+      "online-one",
+      "online-two",
+      "online-three",
+      "online-four",
+    ];
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: {
+        defaultPick: PERSONAL_PICK,
+        localRows: hostIds.map((hostId) =>
+          makeLocalRow({
+            hostId,
+            name: hostId,
+            verb: "move_to_personal",
+            defaultsToLocal: false,
+          }),
+        ),
+      },
+    };
+    harnessState.hostScope = hostScopeFixture({
+      hosts: hostIds.map((hostId) =>
+        hostScopeOptionFixture({
+          hostId,
+          name: hostId,
+          isLocalMachine: hostId === "host-mac",
+          health: hostId === "host-mac" ? OFFLINE_HEALTH : ONLINE_HEALTH,
+        }),
+      ),
+      activeHostId: "host-mac",
+    });
+
+    renderWithProviders(<EnvironmentsPage />);
+
+    expect(
+      screen.getByTestId("environments-row-local-online-one"),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("environments-row-local-online-four"),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("environments-row-local-host-mac")).toBeNull();
+    expect(screen.getByTestId("environments-show-more-local").textContent).toBe(
+      "1 offline",
+    );
   });
 
   it("keeps the long Local title and shortens Open without changing the selected computer", () => {
@@ -921,6 +1000,48 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(screen.queryByTestId("environments-open-settings")).toBeNull();
   });
 
+  it("clears a Local preview when its search result disappears", () => {
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: {
+        defaultPick: PERSONAL_PICK,
+        localRows: [
+          makeLocalRow({
+            hostId: "host-studio-mini",
+            name: "Studio Mini",
+            verb: "move_to_personal",
+            defaultsToLocal: false,
+          }),
+        ],
+      },
+    };
+    const page = renderWithProviders(<EnvironmentsPage />);
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "Studio" },
+    });
+    fireEvent.click(
+      screen.getByTestId("environments-row-local-host-studio-mini"),
+    );
+    expect(screen.getByTestId("environments-open-settings")).toHaveProperty(
+      "disabled",
+      false,
+    );
+
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: { ...harnessState.pickerModel.picker, localRows: [] },
+    };
+    page.rerender(<EnvironmentsPage />);
+
+    expect(screen.getByTestId("environments-no-matches")).not.toBeNull();
+    expect(screen.queryByTestId("environments-select-result")).toBeNull();
+    expect(screen.queryByTestId("environments-open-settings")).toBeNull();
+    expect(useEnvironmentsPageStore.getState().selectedEnv).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+  });
+
   it("disambiguates duplicate host names with 4-char short IDs including trailing fallback and opens host in env", () => {
     const dupId1 = "runner-dup-1";
     const dupId2 = "runner-dup-2";
@@ -978,6 +1099,136 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       name: "CI Runner",
     });
     expect(spies.setSection).toHaveBeenCalledWith("host");
+  });
+
+  it("keeps same-name host labels unique across prefix and suffix collisions", () => {
+    const ids = ["same-aa-1111", "same-bb-1111", "1111-zzzz", "safe-yyyy"];
+    harnessState.hostLists = {
+      hostsByEnvironmentId: new Map([
+        [
+          "env-acme",
+          ids.map((hostId) =>
+            makeTeamHostRecord({
+              hostId,
+              hostName: "CI Runner",
+              online: true,
+            }),
+          ),
+        ],
+      ]),
+      failedEnvironmentIds: new Set(),
+      retryFailed: () => {},
+    };
+    renderWithProviders(<EnvironmentsPage />);
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "CI Runner" },
+    });
+
+    const labels = ids.map((hostId) => {
+      const row = screen.getByTestId(`environments-search-host-${hostId}`);
+      return within(row).getByText(/^[a-z0-9-]{4,}$/i).textContent;
+    });
+    expect(new Set(labels).size).toBe(ids.length);
+    expect(labels[3]).toBe("safe");
+  });
+
+  it("keeps a parent-search host preview through handoff and clears stale direct-host search", () => {
+    harnessState.hostLists = {
+      hostsByEnvironmentId: new Map([
+        [
+          "env-acme",
+          [
+            makeTeamHostRecord({
+              hostId: "host-build-box",
+              hostName: "Build Box",
+              online: true,
+            }),
+          ],
+        ],
+      ]),
+      failedEnvironmentIds: new Set(),
+      retryFailed: () => {},
+    };
+    const firstPage = renderWithProviders(<EnvironmentsPage />);
+    const search = screen.getByTestId("environments-search-input");
+    fireEvent.change(search, { target: { value: "Acme" } });
+    fireEvent.click(screen.getByTestId("environments-row-team-env-acme"));
+    fireEvent.click(
+      screen.getByTestId("environments-preview-host-host-build-box"),
+    );
+    expect(screen.getByTestId("environments-open-host").textContent).toContain(
+      "Build Box",
+    );
+
+    useEnvironmentsPageStore.getState().beginHandoff();
+    firstPage.unmount();
+    const promotedPage = renderWithProviders(<EnvironmentsPage />);
+    expect(screen.getByTestId("environments-open-host").textContent).toContain(
+      "Build Box",
+    );
+
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "Build Box" },
+    });
+    fireEvent.click(
+      screen.getByTestId("environments-search-host-host-build-box"),
+    );
+    expect(screen.getByTestId("environments-open-host").textContent).toContain(
+      "Build Box",
+    );
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "Acme" },
+    });
+    expect(screen.queryByTestId("environments-open-host")).toBeNull();
+    expect(screen.getByTestId("environments-select-result")).not.toBeNull();
+
+    promotedPage.unmount();
+    expect(useEnvironmentsPageStore.getState().searchOrigin).toBeNull();
+  });
+
+  it("clears a vanished preview host after promotion when another Acme host matches", () => {
+    const acmeRunner = makeTeamHostRecord({
+      hostId: "host-acme-runner",
+      hostName: "Acme Runner",
+      online: true,
+    });
+    const buildBox = makeTeamHostRecord({
+      hostId: "host-build-box",
+      hostName: "Build Box",
+      online: true,
+    });
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([["env-acme", [acmeRunner, buildBox]]]),
+    };
+    const firstPage = renderWithProviders(<EnvironmentsPage />);
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "Acme" },
+    });
+    fireEvent.click(
+      screen.getByTestId("environments-search-host-host-acme-runner"),
+    );
+    fireEvent.click(
+      screen.getByTestId("environments-preview-host-host-build-box"),
+    );
+    expect(screen.getByTestId("environments-open-host").textContent).toBe(
+      "Open Build Box in Acme Eng",
+    );
+
+    useEnvironmentsPageStore.getState().beginHandoff();
+    firstPage.unmount();
+    const promotedPage = renderWithProviders(<EnvironmentsPage />);
+    expect(screen.getByTestId("environments-open-host").textContent).toBe(
+      "Open Build Box in Acme Eng",
+    );
+
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([["env-acme", [acmeRunner]]]),
+    };
+    promotedPage.rerender(<EnvironmentsPage />);
+    expect(screen.queryByTestId("environments-open-host")).toBeNull();
+    expect(screen.getByTestId("environments-select-result")).not.toBeNull();
   });
 
   it("caps Cloud/Team host preview at 6 with All N hosts and hides host preview on Local with online/offline Move states", () => {

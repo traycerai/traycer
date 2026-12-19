@@ -2610,6 +2610,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary,
           ownerKind: "unknown",
@@ -2673,6 +2674,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: false,
           summary: sandboxSummaryFixture({
             hostId: "sleeping-host",
@@ -2723,6 +2725,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: false,
           summary: sandboxSummaryFixture({
             hostId: "sleeping-host",
@@ -2806,6 +2809,7 @@ describe("Terminals opener sub-page", () => {
         item,
         sandbox: {
           state: "released",
+          registryState: "released",
           frozen: false,
           summary: sandboxSummaryFixture({
             id: POD_ID,
@@ -3300,6 +3304,7 @@ describe("Browser opener sub-page", () => {
       kind: "sandbox",
       sandbox: {
         state: "suspended",
+        registryState: "suspended",
         frozen: false,
         summary: sandboxSummaryFixture({
           hostId: "team-browser-sandbox",
@@ -3324,6 +3329,7 @@ describe("Browser opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: true,
           summary: sandboxSummaryFixture({
             hostId: "frozen-host",
@@ -3523,6 +3529,7 @@ describe("Browser opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: true,
           summary: sandboxSummaryFixture({
             hostId: "linux-exact",

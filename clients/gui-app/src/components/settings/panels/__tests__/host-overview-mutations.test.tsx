@@ -106,8 +106,8 @@ import {
 import {
   ConfigurationSourceContext,
   type ConfigurationRole,
-  type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -1572,18 +1572,55 @@ describe("<HostSettingsPanel /> Overview per-button capability degrade", () => {
   });
 });
 
-function teamConfigSource(role: ConfigurationRole): ConfigurationSource {
-  return {
-    kind: "pool",
-    configuration: "team",
-    environmentId: "env-team",
-    roomId: "room-team",
-    providerHandle: null,
-    effectiveRole: role,
-  };
-}
+describe("<HostSettingsPanel /> Overview permission demotion", () => {
+  it("drops an active rename draft on editor-to-viewer demotion and does not reopen it when access returns", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+      customName: "Studio",
+      effectiveName: "Studio",
+    });
+    recordNegotiatedHostMethods("host-local", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    localHostIdMock.current = "host-local";
+    scopeOverrides.current = scopeFromWithLocality("host-local", fixture, true);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = makeRunnerHostWithManagement(
+      buildOverviewManagement({}),
+    );
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+            <HostSettingsPanel />
+          </ConfigurationSourceContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
 
-describe("<HostSettingsPanel /> Overview restart permission demotion", () => {
+    const view = render(tree("editor"));
+    await screen.findByText("Studio");
+    fireEvent.click(screen.getByRole("button", { name: "Edit name" }));
+    const input = await screen.findByTestId<HTMLInputElement>(
+      "host-overview-name-input",
+    );
+    fireEvent.change(input, { target: { value: "Unsubmitted draft" } });
+
+    view.rerender(tree("viewer"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-overview-name-input")).toBeNull();
+    });
+    expect(fixture.identitySetCalls()).toBe(0);
+
+    view.rerender(tree("editor"));
+    expect(screen.queryByTestId("host-overview-name-input")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit name" }));
+    expect(await screen.findByDisplayValue("Studio")).toBeTruthy();
+    expect(fixture.identitySetCalls()).toBe(0);
+  });
+
   it("closes an open cooperative restart confirm on editor -> viewer demotion and keeps Run doctor enabled", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-local",

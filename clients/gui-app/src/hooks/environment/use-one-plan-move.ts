@@ -275,6 +275,13 @@ export interface OnePlanMoveConfirm {
   readonly profileSignIns: readonly EnvironmentMoveProfileSignInChoice[];
 }
 
+export interface PlacementQueryBaseline {
+  readonly dataCount: number;
+  readonly errorCount: number;
+}
+
+export type PlacementReadFence = ReadonlyMap<string, PlacementQueryBaseline>;
+
 /**
  * What Confirm came to:
  * - `completed`: the plan was applied as reviewed.
@@ -283,19 +290,12 @@ export interface OnePlanMoveConfirm {
  *   ({@link COMMITTED_CONFLICT_REASONS}); the progress dialog follows it from
  *   the host.
  * - `stale`: something the plan was read from changed; nothing was applied.
- * - `placed`: the computer is no longer where the review started; nothing
- *   was applied. The dialog reads where it is now.
+ * - `placed`: the source was refused or a stored claim may have committed.
+ *   The dialog reads where the computer is now.
  * - `sign_ins_stale`: a staged Personal sign-in expired; nothing was applied.
  * - `conflict`: the host refused the move, or answered a conflict that does
  *   not say the cloud committed it.
  */
-export interface PlacementQueryBaseline {
-  readonly dataCount: number;
-  readonly errorCount: number;
-}
-
-export type PlacementReadFence = ReadonlyMap<string, PlacementQueryBaseline>;
-
 export type OnePlanMoveOutcome =
   | {
       readonly kind: "completed";
@@ -474,6 +474,7 @@ async function resolveAmbiguousClaimAcceptance(input: {
       // Fall through to placement refresh and re-read.
     }
   }
+  if (!cloud.onOriginSignIn()) return { kind: "conflict" };
   await queryClient.cancelQueries(
     { predicate: isPlacementCacheQuery },
     { revert: true },

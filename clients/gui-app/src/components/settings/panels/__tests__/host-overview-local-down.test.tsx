@@ -77,6 +77,11 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+} from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
+import {
   buildOverviewManagement,
   selectHostOverviewTab,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -118,6 +123,7 @@ function renderLocalDown(options: {
   readonly shownFromRow: boolean;
   /** The host's lease is dead as incompatible: its row reads update-required. */
   readonly updateRequired: boolean;
+  readonly role?: ConfigurationRole;
 }): void {
   const hostId = "host-local-down";
   scopeOverrides.current = {
@@ -165,7 +171,15 @@ function renderLocalDown(options: {
   render(
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
-        <HostSettingsPanel />
+        <ConfigurationSourceContext.Provider
+          value={
+            options.role === undefined
+              ? { kind: "host" }
+              : teamConfigSource(options.role)
+          }
+        >
+          <HostSettingsPanel />
+        </ConfigurationSourceContext.Provider>
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
@@ -364,6 +378,39 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       name: "Run doctor",
     });
     expect(doctorButton.disabled).toBe(true);
+  });
+
+  it("keeps Run doctor available to a viewer while Reinstall stays blocked", async () => {
+    const management = buildOverviewManagement({
+      getRemovalState: vi.fn(() => Promise.resolve({ removedByUser: true })),
+    });
+    renderLocalDown({
+      settingUp: false,
+      management,
+      name: "This Mac",
+      shownFromRow: false,
+      updateRequired: false,
+      role: "viewer",
+    });
+
+    const doctorButton = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Run doctor",
+    });
+    expect(doctorButton.disabled).toBe(false);
+    const reinstallButton = await screen.findByRole<HTMLButtonElement>(
+      "button",
+      { name: "Reinstall Traycer" },
+    );
+    expect(reinstallButton.disabled).toBe(true);
+    fireEvent.click(reinstallButton);
+    fireEvent.click(doctorButton);
+    await waitFor(() => {
+      expect(management.runDoctor).toHaveBeenCalledWith({
+        expectedHostId: "host-local-down",
+      });
+    });
+    expect(management.clearRemoval).not.toHaveBeenCalled();
+    expect(management.convergeReady).not.toHaveBeenCalled();
   });
 
   it("a removed host gets Reinstall Traycer, which clears the sentinel and converges", async () => {

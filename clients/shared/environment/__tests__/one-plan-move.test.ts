@@ -10,6 +10,7 @@ import {
 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import {
   EnvironmentCloudError,
+  EnvironmentTransportError,
   SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
   type EnvironmentTransportAnswer,
@@ -528,6 +529,54 @@ describe("one-plan-move authn client", () => {
     ).catch((error: unknown) => error);
     expect(nonClaimErr).toBeInstanceOf(EnvironmentCloudError);
     expect(nonClaimErr).not.toBeInstanceOf(OnePlanMoveAcceptanceAmbiguousError);
+  });
+
+  it("classifies a lost commitNow response as ambiguous without an acceptance id", async () => {
+    const plan = buildPlanFixture({
+      direction: "team_to_local",
+      sourceSnapshot: null,
+      targetTeamId: null,
+    });
+    const target: OnePlanMoveTarget = {
+      direction: "team_to_local",
+      targetEnvironmentId: null,
+      targetTeamId: null,
+      sourceSnapshot: null,
+      isThisHost: false,
+    };
+    const { cloud, requests } = fakeCloud(() => {
+      throw new Error("The response was lost after dispatch.");
+    });
+    const request = {
+      target,
+      plan,
+      attemptId: ATTEMPT_ID,
+      hostVersion: "unknown",
+      profileMode: null,
+      commitNow: true,
+    };
+    await expect(
+      recordOnePlanMoveAcceptance(cloud, HOST_ID, request),
+    ).rejects.toMatchObject({
+      name: "OnePlanMoveAcceptanceAmbiguousError",
+      acceptanceId: null,
+    });
+    expect(requests).toHaveLength(1);
+
+    const noBearerCloud: EnvironmentCloud = {
+      ...cloud,
+      bearer: { kind: "cloud", getBearerToken: () => null },
+    };
+    await expect(
+      recordOnePlanMoveAcceptance(noBearerCloud, HOST_ID, request),
+    ).rejects.toMatchObject({ kind: "no_response" });
+    expect(requests).toHaveLength(1);
+    await expect(
+      recordOnePlanMoveAcceptance(cloud, HOST_ID, {
+        ...request,
+        commitNow: false,
+      }),
+    ).rejects.toBeInstanceOf(EnvironmentTransportError);
   });
 
   it("maps 409 E_MOVE_PLAN_STALE to OnePlanMovePlanStaleError and other errors to EnvironmentCloudError", async () => {

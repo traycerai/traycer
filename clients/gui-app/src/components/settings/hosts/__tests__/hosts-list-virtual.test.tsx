@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { type ReactElement } from "react";
 import {
   buildHostsListPresentation,
   buildHostsPageRows,
@@ -7,7 +14,10 @@ import {
   type HostListRowItem,
   type HostsListPresentation,
 } from "@/components/settings/hosts/hosts-page-model";
-import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import {
+  HostsListPane,
+  type HostsListPaneProps,
+} from "@/components/settings/hosts/hosts-list";
 import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
 
 const HOST_COUNT = 283;
@@ -81,18 +91,22 @@ function present(input: {
   });
 }
 
-function renderPane(
+type PaneOptions = Pick<
+  HostsListPaneProps,
+  | "query"
+  | "differs"
+  | "reveal"
+  | "onQueryChange"
+  | "onToggleDiffers"
+  | "onShowLocalOffline"
+> &
+  Partial<Pick<HostsListPaneProps, "onSelectListSegment">>;
+
+function pane(
   presentation: HostsListPresentation,
-  extra: {
-    readonly query: string;
-    readonly differs: boolean;
-    readonly reveal: { readonly hostId: string; readonly at: number } | null;
-    readonly onQueryChange: (query: string) => void;
-    readonly onToggleDiffers: () => void;
-    readonly onShowLocalOffline: () => void;
-  },
-): void {
-  render(
+  extra: PaneOptions,
+): ReactElement {
+  return (
     <HostsListPane
       presentation={presentation}
       selectedHostId={null}
@@ -104,14 +118,21 @@ function renderPane(
       onQueryChange={extra.onQueryChange}
       onToggleDiffers={extra.onToggleDiffers}
       onClearHostFilter={() => undefined}
-      onSelectListSegment={() => undefined}
+      onSelectListSegment={extra.onSelectListSegment ?? (() => undefined)}
       onSelectHost={() => undefined}
       onExpandSuspended={() => undefined}
       onShowMoreOffline={() => undefined}
       onShowLocalOffline={extra.onShowLocalOffline}
       onOpenRemoveOffline={() => undefined}
-    />,
+    />
   );
+}
+
+function renderPane(
+  presentation: HostsListPresentation,
+  extra: PaneOptions,
+): void {
+  render(pane(presentation, extra));
 }
 
 function hostButtons(): HTMLButtonElement[] {
@@ -299,6 +320,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     restoreLayout?.();
     restoreLayout = null;
   });
@@ -386,6 +408,102 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
     expect(hostButtons().length).toBeLessThan(80);
     expect(screen.getByTestId("hosts-list-row-h282")).toBeTruthy();
     expect(screen.queryByTestId("hosts-list-row-h000")).toBeNull();
+  });
+
+  it("moves focus and selects the next host kind with ArrowRight", () => {
+    const built = rowsFromRecords(
+      [
+        record({ hostId: "computer", hostLabel: "Computer", overrideCount: 0 }),
+        {
+          ...record({
+            hostId: "sandbox",
+            hostLabel: "Sandbox",
+            overrideCount: 0,
+          }),
+          kind: "sandbox",
+          sandboxState: "awake",
+        },
+      ],
+      [],
+    );
+    const presentation = present({
+      envHosts: built.envHosts,
+      stillLocalHosts: [],
+      query: "",
+      differs: false,
+      localOfflineShown: false,
+    });
+    const onSelectListSegment = vi.fn();
+    vi.useFakeTimers();
+    renderPane(presentation, {
+      query: "",
+      differs: false,
+      reveal: null,
+      onQueryChange: () => undefined,
+      onToggleDiffers: () => undefined,
+      onShowLocalOffline: () => undefined,
+      onSelectListSegment,
+    });
+    const computers = screen.getByRole("tab", { name: /Computers/ });
+    expect(
+      computers.closest('[role="tablist"]')?.getAttribute("aria-label"),
+    ).toBe("Host kinds");
+    expect(computers.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tabpanel").id).toBe(
+      computers.getAttribute("aria-controls"),
+    );
+    act(() => computers.focus());
+    fireEvent.keyDown(computers, { key: "ArrowRight" });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: /Sandboxes/ }),
+    );
+    expect(onSelectListSegment).toHaveBeenCalledWith("sandboxes");
+  });
+
+  it("does not repeat a reveal on refresh but accepts a fresh reveal token", () => {
+    const envHosts = manyComputers(HOST_COUNT);
+    const reveal = { hostId: "h282", at: 1 };
+    const filteredPane = (
+      query: string,
+      request: HostsListPaneProps["reveal"],
+    ): ReactElement =>
+      pane(
+        present({
+          envHosts,
+          stillLocalHosts: [],
+          query,
+          differs: false,
+          localOfflineShown: false,
+        }),
+        {
+          query,
+          differs: false,
+          reveal: request,
+          onQueryChange: () => undefined,
+          onToggleDiffers: () => undefined,
+          onShowLocalOffline: () => undefined,
+        },
+      );
+    const view = render(filteredPane("no match", reveal));
+    const scroll = screen.getByTestId("hosts-virtual-scroll");
+    expect(scrollTops).toEqual([]);
+    expect(
+      screen.getByRole("button", { name: "Clear search" }).closest("label"),
+    ).toBeNull();
+
+    view.rerender(filteredPane("Computer", reveal));
+    expect(scroll.scrollTop).toBeGreaterThanOrEqual(200 * ROW_ESTIMATE_PX);
+
+    scroll.scrollTop = 0;
+    fireEvent.scroll(scroll);
+    view.rerender(filteredPane("Computer", reveal));
+    expect(scroll.scrollTop).toBe(0);
+
+    view.rerender(filteredPane("Computer", { ...reveal }));
+    expect(scroll.scrollTop).toBeGreaterThanOrEqual(200 * ROW_ESTIMATE_PX);
   });
 
   it("shows a sandbox-only fleet directly but keeps Computers for Still local", () => {

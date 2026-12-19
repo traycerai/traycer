@@ -31,6 +31,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { computerPlacement } from "@/components/settings/move/one-plan/move-placement";
 import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
@@ -493,6 +494,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
   cleanup();
   resetNegotiatedManifests();
   boundary.client = null;
@@ -837,12 +840,12 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(within(keepSection).getByText("Shell · /bin/zsh")).toBeTruthy();
     expect(within(keepSection).getByText("2 connectors")).toBeTruthy();
     expect(
-      within(keepSection).getByText("Codex · docs, Claude Code · docs"),
+      within(keepSection).getByText("Claude Code · docs, Codex · docs"),
     ).toBeTruthy();
     expect(within(keepSection).getByText("2 skills")).toBeTruthy();
     expect(
       within(keepSection).getByText(
-        "Codex · review · Off, Claude Code · review",
+        "Claude Code · review, Codex · review · Off",
       ),
     ).toBeTruthy();
     expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
@@ -1080,39 +1083,36 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       TEAM_TRANSFER_DISCLOSURE.every(
         (line) => screen.queryByText(line) === null,
       );
-    const macrotask = (): Promise<void> =>
-      act(async () => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    vi.useFakeTimers();
+    // Testing Library checks for the Jest clock before advancing its own timers.
+    vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
+    const advance = async (ms: number): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
       });
-    const expectOpen = async (): Promise<void> => {
+    };
+    const expectOpen = (): void => {
       for (const line of TEAM_TRANSFER_DISCLOSURE) {
-        expect(await screen.findByText(line)).toBeTruthy();
+        expect(screen.getByText(line)).toBeTruthy();
       }
     };
     // The modal dialog leaves the body at pointer-events: none in jsdom.
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-
-    // Closed when the review opens, and focus alone does not open it.
-    expect(closed()).toBe(true);
-    act(() => {
-      mark.focus();
+    const user = userEvent.setup({
+      pointerEventsCheck: 0,
+      advanceTimers: vi.advanceTimersByTime,
     });
-    await macrotask();
-    expect(closed()).toBe(true);
 
-    // Enter and Space open it; Escape closes it, and it stays closed once
-    // Radix has given focus back to the mark.
-    await user.keyboard("{Enter}");
-    await expectOpen();
-    await user.keyboard("{Escape}");
-    await macrotask();
-    await macrotask();
     expect(closed()).toBe(true);
-    await user.keyboard(" ");
-    await expectOpen();
-    await user.keyboard("{Escape}");
-    await macrotask();
+    act(() => mark.focus());
     expect(closed()).toBe(true);
+    for (const key of ["{Enter}", " "]) {
+      await user.keyboard(key);
+      expectOpen();
+      await user.keyboard("{Escape}");
+      await advance(0);
+      expect(closed()).toBe(true);
+      expect(document.activeElement).toBe(mark);
+    }
 
     // A resting pointer opens it, and leaving closes it for good. Focus stays
     // on the control that had it, not pulled to the mark.
@@ -1122,11 +1122,19 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     });
     expect(document.activeElement).toBe(confirm);
     await user.hover(mark);
-    await expectOpen();
+    expectOpen();
     expect(document.activeElement).toBe(confirm);
+    const content = screen.getByText(TEAM_TRANSFER_DISCLOSURE[0]);
     await user.unhover(mark);
-    await macrotask();
-    await macrotask();
+    await advance(199);
+    expect(content.isConnected).toBe(true);
+    await user.hover(content);
+    await advance(200);
+    expect(content.isConnected).toBe(true);
+    await user.unhover(content);
+    await advance(199);
+    expect(content.isConnected).toBe(true);
+    await advance(1);
     expect(closed()).toBe(true);
     expect(document.activeElement).toBe(confirm);
   });
@@ -1376,15 +1384,22 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
   });
 
   it.each([
-    { firstOutcome: "local" as const, secondOutcome: null },
-    { firstOutcome: "still_team" as const, secondOutcome: "local" as const },
+    { response: "malformed", firstOutcome: "local", secondOutcome: null },
     {
-      firstOutcome: "still_team" as const,
-      secondOutcome: "still_team" as const,
+      response: "malformed",
+      firstOutcome: "still_team",
+      secondOutcome: "local",
     },
-  ])(
-    "waits for post-acceptance host lists despite a warm Team A sidebar cache on malformed 201 (first=$firstOutcome, second=$secondOutcome)",
-    async ({ firstOutcome, secondOutcome }) => {
+    {
+      response: "malformed",
+      firstOutcome: "still_team",
+      secondOutcome: "still_team",
+    },
+    { response: "lost", firstOutcome: "local", secondOutcome: null },
+    { response: "lost", firstOutcome: "still_team", secondOutcome: "local" },
+  ] as const)(
+    "checks fresh lists after a $response claim response with Team A cached (first=$firstOutcome, second=$secondOutcome)",
+    async ({ response, firstOutcome, secondOutcome }) => {
       const teamA = makeEnvironmentDescriptor({
         environmentId: TEST_TEAM_A_ENV_ID,
         ownerId: TEST_TEAM_A_ID,
@@ -1427,10 +1442,13 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         handshook: false,
         activeTurns: 0,
         warmSidebarCache: true,
-        acceptanceResponder: () => ({
-          status: 201,
-          body: { acceptanceId: "not-a-uuid", broken: true },
-        }),
+        acceptanceResponder: () => {
+          if (response === "lost") throw new Error("Lost claim response");
+          return {
+            status: 201,
+            body: { acceptanceId: "not-a-uuid", broken: true },
+          };
+        },
         onHostListRequest: (envId) => {
           if (!holdFreshLists) {
             return envId === TEST_TEAM_A_ENV_ID ? [teamHostRow] : [];
@@ -1464,6 +1482,11 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         from: "team",
       });
 
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+      ).toBe(false);
+      expect(mounted.messengerCalls()).toEqual([]);
       releaseFreshLists();
       if (firstOutcome === "local") {
         await waitFor(() =>
@@ -1476,6 +1499,8 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
         expect(mounted.acceptances).toHaveLength(1);
         expect(mounted.verdictReads()).toBe(0);
+        expect(mounted.messengerCalls()).toEqual([]);
+        expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
         return;
       }
 
@@ -1533,6 +1558,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       }
       expect(mounted.acceptances).toHaveLength(2);
       expect(mounted.verdictReads()).toBe(0);
+      expect(mounted.messengerCalls()).toEqual([]);
     },
   );
 
@@ -1855,6 +1881,12 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
       expect(dialog.getAttribute("data-layout")).toBe("banded");
       expect(dialog.className).toContain("max-h-[min(85dvh,44rem)]");
+      expect(dialog.className).toContain(
+        "w-[min(92vw,42rem,var(--safe-area-width))]",
+      );
+      expect(dialog.className).toContain(
+        "sm:max-w-[min(92vw,42rem,var(--safe-area-width))]",
+      );
       expect(dialog.className).toContain("overflow-hidden");
       expect(dialog.className).toContain("flex-col");
       expect(header?.className).toContain("shrink-0");
@@ -1883,4 +1915,30 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       });
     }
   });
+});
+
+describe("computer placement resolution", () => {
+  const personal = personalDescriptor(0);
+  const team = makeEnvironmentDescriptor({
+    environmentId: TEST_TEAM_A_ENV_ID,
+    label: "Alpha",
+  });
+  it.each([
+    { environments: [personal, team], failedFirst: false },
+    { environments: [team, personal], failedFirst: true },
+  ])(
+    "reports a failure despite a pending list (failed first: $failedFirst)",
+    ({ environments }) => {
+      expect(
+        computerPlacement({
+          hostId: TEST_HOST_ID,
+          environmentsAnswered: true,
+          environmentsFailed: false,
+          environments,
+          hostsByEnvironmentId: new Map(),
+          failedEnvironmentIds: new Set([TEST_TEAM_A_ENV_ID]),
+        }),
+      ).toEqual({ kind: "unknown" });
+    },
+  );
 });

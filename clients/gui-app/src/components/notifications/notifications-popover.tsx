@@ -24,6 +24,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NotificationFilterMenu } from "@/components/notifications/notification-filter-menu";
 import {
+  NeedsYouFeedWindow,
   NotificationFeedWindow,
   type NotificationFeedWindowBindings,
 } from "@/components/notifications/notification-feed-window";
@@ -36,7 +37,6 @@ import {
   type NotificationFeedItem,
   type TimedFeedRow,
 } from "@/lib/notifications/notification-feed-window-model";
-import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import { SkillChangeLineItem } from "@/components/notifications/skill-change-line-item";
 import {
   useSkillSeenMutation,
@@ -142,7 +142,8 @@ const VARIANT_CHROME: Readonly<
   inbox: {
     title: "Notifications",
     attentionLabel: "Updates",
-    shellClassName: "h-full w-[min(90vw,24rem)]",
+    shellClassName:
+      "h-full max-h-(--radix-popover-content-available-height,100dvh) w-[min(90vw,24rem)]",
   },
 };
 
@@ -411,8 +412,7 @@ export function NotificationsPopover(
   } = props;
   const inbox = variant === "inbox";
   const chrome = VARIANT_CHROME[variant];
-  const allNeedsYouItems = useNeedsYouItems("all");
-  const needsYouItems = inbox ? allNeedsYouItems : NO_NEEDS_YOU_ITEMS;
+  const needsYouItems = useNeedsYouItems(inbox ? "all" : null);
   // No notification row stands for a skill request: its rows are placed by
   // time among a section's notifications, as one of them would be.
   const skillRows = useBellSkillReviewRows();
@@ -563,6 +563,8 @@ export function NotificationsPopover(
   const {
     scrollRef: feedScrollRef,
     isAtTop,
+    isScrolling,
+    syncVisibleAnchor,
     scrollToTop,
   } = useNotificationCenterScrollAnchor({ orderedFeedIds });
   // Feed traversal is bound to the shell, not the scrollport, so Up/Down also
@@ -585,13 +587,24 @@ export function NotificationsPopover(
     },
     [feedScrollRef],
   );
+  const handleWindowCommit = useCallback(() => {
+    syncVisibleAnchor(orderedFeedIds);
+  }, [orderedFeedIds, syncVisibleAnchor]);
   const feedWindow = useMemo(
     (): NotificationFeedWindowBindings => ({
       scrollElement: feedScrollElement,
       pendingFocusRef: traversal.pendingFocusRef,
       registerScroller: traversal.registerScroller,
+      suspendLayout: isScrolling,
+      onWindowCommit: handleWindowCommit,
     }),
-    [feedScrollElement, traversal.pendingFocusRef, traversal.registerScroller],
+    [
+      feedScrollElement,
+      handleWindowCommit,
+      isScrolling,
+      traversal.pendingFocusRef,
+      traversal.registerScroller,
+    ],
   );
 
   // Full, unfiltered occurrence order is the identity source for live-arrival
@@ -986,6 +999,7 @@ export function NotificationsPopover(
               needsYou={
                 <NeedsYouGroup
                   items={needsYouItems}
+                  bindings={feedWindow}
                   onActivate={handleActivate}
                 />
               }
@@ -1066,6 +1080,8 @@ function NotificationsFeedSections(
   props: NotificationsFeedSectionsProps,
 ): ReactNode {
   const shouldReduceMotion = useReducedMotion() === true;
+  const sectionLayout =
+    shouldReduceMotion || props.feedWindow.suspendLayout ? false : "position";
   return (
     <LayoutGroup id="notifications-feed">
       {props.needsYou}
@@ -1076,7 +1092,7 @@ function NotificationsFeedSections(
         }) ? (
           <m.section
             key="attention-section"
-            layout={shouldReduceMotion ? false : "position"}
+            layout={sectionLayout}
             exit={shouldReduceMotion ? undefined : { height: 0, opacity: 0 }}
             transition={{ duration: 0.2, ease: "easeOut" }}
             className="overflow-hidden px-4 pt-3"
@@ -1104,7 +1120,7 @@ function NotificationsFeedSections(
       </AnimatePresence>
 
       <m.section
-        layout={shouldReduceMotion ? false : "position"}
+        layout={sectionLayout}
         transition={{ layout: { duration: 0.24, ease: "easeOut" } }}
         className="px-4 pt-3 pb-2"
       >
@@ -1523,8 +1539,6 @@ function useRelocatedNotificationIds(
   return relocatedIds;
 }
 
-const NO_NEEDS_YOU_ITEMS: ReadonlyArray<NeedsYouItemData> = [];
-
 const NO_CHANGE_LINES: readonly SkillChangeLine[] = [];
 
 interface SkillNewsInFeed {
@@ -1735,6 +1749,7 @@ function skillsEnvironmentOf(
  */
 function NeedsYouGroup(props: {
   readonly items: ReadonlyArray<NeedsYouItemData>;
+  readonly bindings: NotificationFeedWindowBindings;
   readonly onActivate: (row: MergedNotificationRow) => void;
 }): ReactNode {
   const count = props.items.length;
@@ -1744,15 +1759,11 @@ function NeedsYouGroup(props: {
       <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-overline font-semibold uppercase tracking-wide text-warning-foreground">
         Needs you · {count}
       </div>
-      <div className="-mx-2 flex flex-col">
-        {props.items.map((item) => (
-          <NeedsYouItem
-            key={item.row.feedId}
-            item={item}
-            onActivate={props.onActivate}
-          />
-        ))}
-      </div>
+      <NeedsYouFeedWindow
+        items={props.items}
+        bindings={props.bindings}
+        onActivate={props.onActivate}
+      />
     </section>
   );
 }

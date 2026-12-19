@@ -1414,7 +1414,7 @@ function ServiceShellSettingsPanel(): ReactNode {
                 tab="variables"
                 providerId={null}
                 segment={null}
-                focusKey="shell"
+                focusKey="control:shell"
                 returnTo={returnTo}
                 hostFilterLabel="Shell"
                 className={undefined}

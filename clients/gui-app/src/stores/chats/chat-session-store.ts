@@ -4706,6 +4706,7 @@ export function createChatSessionStoreWithNotificationDependencies(
   const ownedStateAccount = createChatOwnedStateAccount();
   const lineBreakNotices = new WeakSet<ChatErrorNotice>();
   let settleOwnedStateBudget = (): void => undefined;
+  let retireSweptEvidence: (clientActionId: string) => void = () => undefined;
   let unsubscribeOwnedState = (): void => undefined;
   let recencyStamp = 0;
   let disposed = false;
@@ -5120,6 +5121,39 @@ export function createChatSessionStoreWithNotificationDependencies(
       ? canSendResponderAction(input.get)
       : canSendAction(input.get);
 
+  /**
+   * A dispatched action a transport dropped unsent because its write lifetime
+   * ended: nothing reached the host, so it settles as the check before
+   * dispatch settles it, handing nothing back.
+   */
+  const settleWithdrawnAction = (
+    input: SendActionInput,
+    clientActionId: string,
+  ): void => {
+    if (pendingActionForId(input.get().pendingActions, clientActionId) === null)
+      return;
+    if (
+      input.frame.kind === "send" &&
+      input.pending.restore?.draftDeliveries !== undefined
+    )
+      settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    retireSweptEvidence(clientActionId);
+    input.set((state) => ({
+      pendingActions: withoutPendingAction(
+        state.pendingActions,
+        clientActionId,
+      ),
+      pendingUserMessages: state.pendingUserMessages.filter(
+        (message) => message.clientActionId !== clientActionId,
+      ),
+      queue: removeOptimisticQueuedItemByClientActionId(
+        state.queue,
+        clientActionId,
+      ),
+    }));
+    settleOwnedStateBudget();
+  };
+
   const sendAction = (input: SendActionInput): string | null => {
     if (!canSendInput(input)) return null;
     const client = streamClient;
@@ -5204,10 +5238,21 @@ export function createChatSessionStoreWithNotificationDependencies(
     }
     // The stream owns the action after submission. A later access update
     // cannot silently cancel its queued frame before the host settles it.
+    const transportIsCurrent = input.transportIsCurrent;
     const frame =
-      input.transportIsCurrent === undefined
+      transportIsCurrent === undefined
         ? input.frame
-        : guardHostDispatch({ ...input.frame }, input.transportIsCurrent);
+        : guardHostDispatch({ ...input.frame }, () => {
+            if (transportIsCurrent()) return true;
+            // A transport asks just before the frame's first byte and drops
+            // it unsent on `false`; an ended write lifetime never comes back.
+            // It asks from inside its queue scan, where a throw would end
+            // the connection, so the settle runs once the scan is over.
+            queueMicrotask(() => {
+              settleWithdrawnAction(input, pending.clientActionId);
+            });
+            return false;
+          });
     client.sendAction(frame);
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
@@ -11693,6 +11738,9 @@ export function createChatSessionStoreWithNotificationDependencies(
      * action settles.
      */
     const stickySweptByAction = new Map<string, RemovedWorktreeRefs>();
+    retireSweptEvidence = (clientActionId) => {
+      stickySweptByAction.delete(clientActionId);
+    };
 
     /** Fold whatever the host ledger currently says about `intent` into the record. */
     const observeSweptForAction = (

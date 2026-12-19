@@ -38,14 +38,14 @@ export function computerPlacement(input: {
   if (!input.environmentsAnswered) {
     return input.environmentsFailed ? { kind: "unknown" } : { kind: "pending" };
   }
+  let pending = false;
   for (const env of input.environments) {
     if (input.failedEnvironmentIds.has(env.environmentId)) {
       return { kind: "unknown" };
     }
-    if (!input.hostsByEnvironmentId.has(env.environmentId)) {
-      return { kind: "pending" };
-    }
+    if (!input.hostsByEnvironmentId.has(env.environmentId)) pending = true;
   }
+  if (pending) return { kind: "pending" };
   const onTeam = input.environments.find(
     (env) =>
       env.kind === "team" &&

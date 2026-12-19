@@ -5437,6 +5437,188 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.reclaimCount()).toBe(1);
     await pending;
   });
+
+  it("holds the window focus turn and end signal on a retried OOPIF press until the retry's own hand-back settles", async () => {
+    const h = new FocusHarness();
+    const lease = h.session.acquire();
+    await lease.ready();
+
+    let oopifLive = true;
+    let holdRetryAppHandBack = false;
+    let releaseRetryAppHandBack: (() => void) | null = null;
+    const retryHandBackHeld = Promise.withResolvers<void>();
+
+    const agentSpy = vi.mocked(h.entryContents.debugger.sendCommand);
+    const baseAgentSend = agentSpy.getMockImplementation();
+    if (baseAgentSend === undefined) {
+      throw new Error("expected agent debugger sendCommand mock");
+    }
+    agentSpy.mockImplementation(
+      (
+        method: string,
+        params: Record<string, unknown>,
+        sessionId: string | undefined,
+      ) => {
+        if (method === "Page.getFrameTree") {
+          return Promise.resolve({
+            frameTree: {
+              frame: {
+                id: "main-frame",
+                url: "https://top.test/",
+                name: "",
+              },
+            },
+          });
+        }
+        if (method === "Page.getLayoutMetrics") {
+          return Promise.resolve({
+            cssVisualViewport: { pageX: 0, pageY: 0, scale: 1 },
+          });
+        }
+        if (method === "DOM.getNodeForLocation") {
+          if (!oopifLive) return Promise.reject(new Error("No node"));
+          return Promise.resolve({ backendNodeId: 20, frameId: "main-frame" });
+        }
+        if (method === "DOM.describeNode") {
+          return Promise.resolve({
+            node: { nodeName: "IFRAME", frameId: "oopif-1" },
+          });
+        }
+        if (method === "DOM.getBoxModel") {
+          return Promise.resolve({
+            model: {
+              border: [0, 0, 100, 0, 100, 100, 0, 100],
+              content: [0, 0, 100, 0, 100, 100, 0, 100],
+              width: 100,
+              height: 100,
+            },
+          });
+        }
+        if (method === "Target.getTargets") {
+          return Promise.resolve({
+            targetInfos: oopifLive
+              ? [
+                  {
+                    targetId: "oopif-1",
+                    type: "iframe",
+                    url: "https://child.test/",
+                  },
+                ]
+              : [],
+          });
+        }
+        if (method === "Target.attachToTarget") {
+          return Promise.resolve({ sessionId: "child-session-1" });
+        }
+        if (
+          method === "Input.dispatchMouseEvent" &&
+          sessionId === "child-session-1"
+        ) {
+          oopifLive = false;
+          h.entryContents.debugger.emitMessage(
+            "Target.detachedFromTarget",
+            { sessionId: "child-session-1", targetId: "oopif-1" },
+            undefined,
+          );
+          return Promise.reject(new Error("Target closed"));
+        }
+        if (
+          method === "Input.dispatchMouseEvent" &&
+          sessionId === undefined &&
+          !oopifLive &&
+          params.button === "left"
+        ) {
+          holdRetryAppHandBack = true;
+        }
+        return baseAgentSend(method, params, sessionId);
+      },
+    );
+
+    const appSpy = vi.mocked(h.window.debugger.sendCommand);
+    const baseAppSend = appSpy.getMockImplementation();
+    if (baseAppSend === undefined) {
+      throw new Error("expected app debugger sendCommand mock");
+    }
+    appSpy.mockImplementation(
+      (
+        method: string,
+        params: Record<string, unknown>,
+        sessionId: string | undefined,
+      ) => {
+        if (
+          holdRetryAppHandBack &&
+          method === "Input.dispatchMouseEvent" &&
+          params.type === "mousePressed" &&
+          params.button === "none"
+        ) {
+          holdRetryAppHandBack = false;
+          return new Promise<unknown>((resolve) => {
+            releaseRetryAppHandBack = (): void => {
+              resolve(baseAppSend(method, params, sessionId));
+            };
+            retryHandBackHeld.resolve();
+          });
+        }
+        return baseAppSend(method, params, sessionId);
+      },
+    );
+
+    const retriedPress = h.dispatch(PRESS);
+    await retryHandBackHeld.promise;
+
+    // Queue a second agent tab's field edit behind the window focus turn (`this.ordinary > 0`)
+    // while the retry's hand-back is still in flight.
+    h.ownerContents.debugger.attach("1.3");
+    h.owner.agentCdpLease = h.entry.agentCdpLease;
+    const ownerSession = new BrowserDebugSession({
+      webContents: h.ownerContents,
+      onDetached: () => undefined,
+      interceptFileChooser: () => false,
+    });
+    vi.spyOn(ownerSession, "isReady").mockReturnValue(true);
+    vi.spyOn(ownerSession, "attachment").mockImplementation(() => h.attachment);
+    setFocusedFieldEdit(ownerSession, async () => ({
+      outcome: "applied",
+      sample: null,
+    }));
+    const queuedFieldOnOtherTab = h.focus.dispatchInput(
+      h.owner,
+      ownerSession,
+      TARGET,
+      FIELD_EDIT,
+      ownerSession.inputResetCount(),
+      () => null,
+    );
+    await nextTurn();
+    await nextTurn();
+
+    const beginsWhileHeld = h.signals.filter((s) => s.kind === "begin");
+    const endsWhileHeld = h.signals.filter((s) => s.kind === "end");
+    // Attempt 0 opened and closed; Attempt 1 opened (`beginsWhileHeld[1]`) and must NOT have closed
+    // or released the window turn to `queuedFieldOnOtherTab` yet!
+    expect(beginsWhileHeld).toHaveLength(2);
+    expect(endsWhileHeld).toHaveLength(1);
+    expect(endsWhileHeld[0]?.bracketId).toBe(beginsWhileHeld[0]?.bracketId);
+
+    if (releaseRetryAppHandBack === null) {
+      throw new Error("expected retry app hand-back to be held");
+    }
+    const releaseHandBack: () => void = releaseRetryAppHandBack;
+    releaseHandBack();
+
+    await expect(retriedPress).resolves.toEqual(MOUSE_OK);
+    await expect(queuedFieldOnOtherTab).resolves.toMatchObject({
+      kind: "cdpApplyTextEdit",
+      ok: true,
+    });
+
+    const finalBegins = h.signals.filter((s) => s.kind === "begin");
+    const finalEnds = h.signals.filter((s) => s.kind === "end");
+    expect(finalBegins).toHaveLength(3);
+    expect(finalEnds).toHaveLength(3);
+
+    lease.release();
+  });
 });
 
 function appEmulation(h: FocusHarness): Record<string, unknown>[] {

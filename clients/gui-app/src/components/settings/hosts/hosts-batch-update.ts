@@ -8,8 +8,10 @@ import type {
 import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
 import {
   compareSemver,
+  normalizeSemver,
   type HostListRowItem,
 } from "@/components/settings/hosts/hosts-page-model";
+import { hostPolicyWritable } from "@/hooks/auth/use-host-policy-write-route";
 import {
   onPressedSignIn,
   pressedSignInEnded,
@@ -26,7 +28,10 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
+import {
+  warrantsFastPoll,
+  type FleetUpdateView,
+} from "@/lib/host/fleet-update/fleet-update-view";
 import {
   authMutationKeys,
   authQueryKeys,
@@ -48,6 +53,7 @@ type RecordAnsweredPolicy = (
 ) => void;
 
 export type HostBatchUpdateState =
+  | { readonly kind: "already-updating" }
   | { readonly kind: "updating" }
   | { readonly kind: "queued-resume" }
   | { readonly kind: "queued-checkin" }
@@ -66,8 +72,12 @@ export interface HostBatchUpdateReceipt {
   readonly results: readonly HostBatchUpdateTargetResult[];
 }
 
+export interface HostBatchUpdateTarget extends HostListRowItem {
+  readonly targetVersion: string;
+}
+
 export interface HostBatchUpdateRequest {
-  readonly targets: readonly HostListRowItem[];
+  readonly targets: readonly HostBatchUpdateTarget[];
   readonly targetVersion: string;
 }
 
@@ -164,7 +174,7 @@ async function tryDirectOnlineComputerInstall(
   binding: HostBinding,
   target: HostListRowItem,
   version: string,
-): Promise<HostBatchUpdateTargetResult | null> {
+): Promise<HostBatchUpdateTargetResult | "dispatch-indeterminate" | null> {
   if (!target.isOnline) return null;
   const client = resolveNamedHostClient(binding, target.hostId);
   if (client === null) return null;
@@ -176,9 +186,11 @@ async function tryDirectOnlineComputerInstall(
     });
     switch (answer.outcome) {
       case "accepted":
-      case "already-updating":
-      case "dispatch-indeterminate":
         return makeTargetResult(target, version, { kind: "updating" });
+      case "already-updating":
+        return makeTargetResult(target, version, { kind: "already-updating" });
+      case "dispatch-indeterminate":
+        return answer.outcome;
       case "externally-managed":
         return makeTargetResult(target, version, {
           kind: "failed",
@@ -204,22 +216,21 @@ async function tryDirectOnlineComputerInstall(
 
 interface UpdateSingleBatchTargetInput {
   readonly binding: HostBinding;
-  readonly target: HostListRowItem;
-  readonly fallbackTargetVersion: string;
+  readonly target: HostBatchUpdateTarget;
   readonly recordAnswer: RecordAnsweredPolicy;
-  readonly signInEnded: () => boolean;
+  readonly blockedReason: () => string | null;
 }
 
 async function updateSingleBatchTarget(
   input: UpdateSingleBatchTargetInput,
 ): Promise<HostBatchUpdateTargetResult> {
-  const { binding, target, fallbackTargetVersion, recordAnswer, signInEnded } =
-    input;
-  const version = target.latestAvailableVersion ?? fallbackTargetVersion;
-  if (signInEnded()) {
+  const { binding, target, recordAnswer, blockedReason } = input;
+  const version = target.targetVersion;
+  const blocked = blockedReason();
+  if (blocked !== null) {
     return makeTargetResult(target, version, {
       kind: "failed",
-      detail: SIGN_IN_ENDED_DETAIL,
+      detail: blocked,
     });
   }
   if (target.kind === "sandbox") {
@@ -230,30 +241,33 @@ async function updateSingleBatchTarget(
   // version. One that installs, or that could not be asked, gets the version
   // written, and that answer takes it out of the count.
   const direct = await tryDirectOnlineComputerInstall(binding, target, version);
-  if (direct !== null && direct.state.kind === "failed") return direct;
-  // Re-check after the direct install settles: a sign-in switch mid-install
-  // must never follow up with a registry policy write under another account.
-  if (signInEnded()) {
-    return (
-      direct ??
-      makeTargetResult(target, version, {
-        kind: "failed",
-        detail: SIGN_IN_ENDED_DETAIL,
-      })
-    );
-  }
+  const result = direct === "dispatch-indeterminate" ? null : direct;
+  if (result?.state.kind === "failed") return result;
+
+  // Only an accepted install confirms this version independently of the policy.
+  const policyFailure = (detail: string): HostBatchUpdateTargetResult => {
+    if (result?.state.kind === "updating") return result;
+    return makeTargetResult(target, version, {
+      kind: "failed",
+      detail:
+        direct === "dispatch-indeterminate"
+          ? `Couldn't confirm the install. ${detail}`
+          : detail,
+    });
+  };
+  const policyBlocked = blockedReason();
+  if (policyBlocked !== null) return policyFailure(policyBlocked);
   let answered: HostVersionPolicyResult;
   try {
     answered = await writeTargetVersionPolicy(binding, target, version);
   } catch (err) {
-    if (direct !== null) return direct;
-    const detail =
-      err instanceof Error ? err.message : "Couldn't update this host.";
-    return makeTargetResult(target, version, { kind: "failed", detail });
+    return policyFailure(
+      err instanceof Error ? err.message : "Couldn't update this host.",
+    );
   }
   recordAnswer(target.hostId, answered);
   return (
-    direct ?? makeTargetResult(target, version, { kind: "queued-checkin" })
+    result ?? makeTargetResult(target, version, { kind: "queued-checkin" })
   );
 }
 
@@ -289,6 +303,12 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
           }
           const { targets, targetVersion } = request;
           const signInEnded = (): boolean => pressedSignInEnded(pressed);
+          const blockedReason = (): string | null => {
+            if (signInEnded()) return SIGN_IN_ENDED_DETAIL;
+            return canEditNow()
+              ? null
+              : "You don't have permission to update this host.";
+          };
           const recordAnswer: RecordAnsweredPolicy = (hostId, policy) => {
             recordAnsweredVersionPolicy(
               queryClient,
@@ -300,10 +320,8 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
                   userId,
             );
           };
-          const eligible = targets.filter(
-            (target) =>
-              target.policyRoute.kind === "registry" ||
-              target.policyRoute.kind === "sandbox",
+          const eligible = targets.filter((target) =>
+            hostPolicyWritable(target.policyRoute),
           );
           const out = new Array<HostBatchUpdateTargetResult | undefined>(
             eligible.length,
@@ -318,9 +336,8 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
               out[index] = await updateSingleBatchTarget({
                 binding,
                 target,
-                fallbackTargetVersion: targetVersion,
                 recordAnswer,
-                signInEnded,
+                blockedReason,
               });
             }
           };
@@ -356,28 +373,43 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
   });
 }
 
-type BatchItemBucket =
-  | { readonly kind: "updated" }
-  | { readonly kind: "updating" }
-  | { readonly kind: "waiting-busy" }
-  | { readonly kind: "queued-resume" }
-  | { readonly kind: "queued-checkin" }
-  | { readonly kind: "failed"; readonly detail: string };
+type BatchItemBucket = HostBatchUpdateState | { readonly kind: "updated" };
 
 function classifyBatchReceiptItem(
   item: HostBatchUpdateTargetResult,
   liveRow: HostListRowItem | undefined,
   view: FleetUpdateView,
 ): BatchItemBucket {
-  if (item.state.kind === "failed") {
-    return { kind: "failed", detail: item.state.detail };
-  }
-  if (
-    liveRow !== undefined &&
-    liveRow.currentVersion !== null &&
-    (compareSemver(liveRow.currentVersion, item.targetVersion) ?? -1) >= 0
-  ) {
+  if (item.state.kind === "failed") return item.state;
+  if ((compareSemver(liveRow?.currentVersion, item.targetVersion) ?? -1) >= 0) {
     return { kind: "updated" };
+  }
+  if (item.state.kind === "queued-resume") {
+    return liveRow?.sandboxBucket === "awake"
+      ? { kind: "updating" }
+      : item.state;
+  }
+  return classifyInstallProgress(item, view);
+}
+
+function classifyInstallProgress(
+  item: HostBatchUpdateTargetResult,
+  view: FleetUpdateView,
+): HostBatchUpdateState {
+  // An already-running attempt may be installing a different release.
+  if (
+    item.state.kind === "already-updating" ||
+    item.state.kind === "queued-checkin"
+  ) {
+    if (
+      view.qualified ||
+      normalizeSemver(view.targetVersion) !== item.targetVersion
+    ) {
+      return item.state;
+    }
+    if (view.kind === "updating" || warrantsFastPoll(view)) {
+      return { kind: "updating" };
+    }
   }
   if (view.kind === "waiting-for-work" || view.kind === "waiting-to-activate") {
     return { kind: "waiting-busy" };
@@ -391,6 +423,7 @@ function classifyBatchReceiptItem(
 function formatBatchSummaryParts(counts: {
   readonly updated: number;
   readonly updating: number;
+  readonly busy: number;
   readonly waitingBusy: number;
   readonly queuedResume: number;
   readonly queuedCheckin: number;
@@ -399,6 +432,7 @@ function formatBatchSummaryParts(counts: {
   const parts: string[] = [];
   if (counts.updated > 0) parts.push(`${counts.updated} updated`);
   if (counts.updating > 0) parts.push(`${counts.updating} updating`);
+  if (counts.busy > 0) parts.push(`${counts.busy} busy`);
   if (counts.waitingBusy > 0) {
     parts.push(`${counts.waitingBusy} waiting on busy sessions`);
   }
@@ -428,6 +462,7 @@ export function formatBatchUpdateHeaderSummary(input: {
 } {
   let updated = 0;
   let updating = 0;
+  let busy = 0;
   let waitingBusy = 0;
   let queuedResume = 0;
   let queuedCheckin = 0;
@@ -449,6 +484,9 @@ export function formatBatchUpdateHeaderSummary(input: {
       case "updating":
         updating += 1;
         break;
+      case "already-updating":
+        busy += 1;
+        break;
       case "waiting-busy":
         waitingBusy += 1;
         break;
@@ -468,6 +506,7 @@ export function formatBatchUpdateHeaderSummary(input: {
     text: formatBatchSummaryParts({
       updated,
       updating,
+      busy,
       waitingBusy,
       queuedResume,
       queuedCheckin,

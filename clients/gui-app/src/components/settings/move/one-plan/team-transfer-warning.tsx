@@ -1,4 +1,10 @@
-import { useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { TriangleAlert } from "lucide-react";
 import { TEAM_TRANSFER_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import {
@@ -6,6 +12,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+
+const HOVER_CLOSE_DELAY_MS = 200;
 
 /**
  * What a team receives with a computer, kept behind a warning mark at the start
@@ -17,15 +25,33 @@ import {
  */
 export function TeamTransferWarning(): ReactNode {
   const [open, setOpen] = useState(false);
-  // Opened by a resting pointer, and closed again when it leaves; a press
-  // keeps it open.
-  const byHover = useRef(false);
-  // How this opening began, still true once the pointer has left: a pointer
-  // that only rested on the mark never moved focus, so closing must not move
-  // it to the mark either.
+  // Keep the opening mode through Radix's close autofocus. A press takes
+  // ownership even when the pointer already opened the disclosure.
   const openedByHover = useRef(false);
+  const closeTimer = useRef<number | undefined>(undefined);
+  const cancelHoverClose = useCallback(() => {
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = undefined;
+  }, []);
+  useEffect(() => cancelHoverClose, [cancelHoverClose]);
+
+  // Allow time to cross the gap between the trigger and the portalled text.
+  function leaveHover(): void {
+    if (!open || !openedByHover.current) return;
+    cancelHoverClose();
+    closeTimer.current = window.setTimeout(() => {
+      setOpen(false);
+    }, HOVER_CLOSE_DELAY_MS);
+  }
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        cancelHoverClose();
+        setOpen(next);
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -34,19 +60,16 @@ export function TeamTransferWarning(): ReactNode {
           className="mr-1.5 inline-flex size-5 shrink-0 translate-y-0.75 items-center justify-center rounded-sm text-warning-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onPointerEnter={(event) => {
             if (event.pointerType !== "mouse") return;
-            byHover.current = true;
+            cancelHoverClose();
+            if (open) return;
             openedByHover.current = true;
             setOpen(true);
           }}
-          onPointerLeave={() => {
-            if (!byHover.current) return;
-            byHover.current = false;
-            setOpen(false);
-          }}
+          onPointerLeave={leaveHover}
           onClick={(event) => {
             // A press opens it and keeps it open, never toggles it shut.
             event.preventDefault();
-            byHover.current = false;
+            cancelHoverClose();
             openedByHover.current = false;
             setOpen(true);
           }}
@@ -56,9 +79,11 @@ export function TeamTransferWarning(): ReactNode {
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        onPointerEnter={cancelHoverClose}
+        onPointerLeave={leaveHover}
         onOpenAutoFocus={(event) => {
           // A resting pointer reads it; it must not take the keyboard's place.
-          if (byHover.current) event.preventDefault();
+          if (openedByHover.current) event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
           // Radix gives focus to the mark on close; after a hover it was

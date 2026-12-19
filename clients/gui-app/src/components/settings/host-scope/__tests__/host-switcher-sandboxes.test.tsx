@@ -55,6 +55,7 @@ function listed(
 ): HostScopeSandbox {
   return {
     state,
+    registryState: state,
     frozen,
     summary: sandboxSummaryFixture({
       id: `sbx-${hostId}`,
@@ -103,6 +104,7 @@ const UNKNOWN_BURST = sandboxOption({
   connectable: true,
   sandbox: {
     state: "awake",
+    registryState: "awake",
     frozen: false,
     summary: null,
     ownerKind: "unknown",
@@ -116,6 +118,7 @@ const POD_AWAKE = sandboxOption({
   connectable: true,
   sandbox: {
     state: "awake",
+    registryState: "awake",
     frozen: false,
     summary: sandboxSummaryFixture({
       id: "sbx-pod-awake",
@@ -132,6 +135,7 @@ const POD_RELEASED = sandboxOption({
   connectable: false,
   sandbox: {
     state: "released",
+    registryState: "released",
     frozen: false,
     summary: sandboxSummaryFixture({
       id: "sbx-pod-released",

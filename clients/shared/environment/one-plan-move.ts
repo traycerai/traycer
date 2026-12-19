@@ -21,6 +21,7 @@ import {
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
   EnvironmentCloudError,
+  EnvironmentTransportError,
   SETTINGS_REFUSED_MESSAGE,
   errorBodyCode,
   isSuccess,
@@ -132,8 +133,8 @@ export class OnePlanMovePlacedElsewhereError extends EnvironmentCloudError {
 }
 
 /**
- * A `commitNow` acceptance answered 2xx, but its payload failed schema
- * validation or its `commit` was absent or inconsistent with the accepted plan.
+ * A `commitNow` response was lost or its successful answer had no valid
+ * commit matching the accepted plan.
  * Authn may have committed the claim, so callers must refresh placement (and
  * check the exact verdict when `acceptanceId` was independently valid) before
  * reporting failure.
@@ -272,7 +273,14 @@ export async function recordOnePlanMoveAcceptance(
       profileMode: request.profileMode,
       ...(request.commitNow ? { commitNow: true } : {}),
     },
-  );
+  ).catch((error: unknown) => {
+    // A missing sign-in fails before transport. Only a dispatched claim
+    // can have committed without returning an acceptance ID.
+    if (request.commitNow && error instanceof EnvironmentTransportError) {
+      throw new OnePlanMoveAcceptanceAmbiguousError(null);
+    }
+    throw error;
+  });
   if (request.commitNow && isSuccess(answer)) {
     const parsed = onePlanMoveAcceptanceSchema.safeParse(answer.body);
     if (!parsed.success) {

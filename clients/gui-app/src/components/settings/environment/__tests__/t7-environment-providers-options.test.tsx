@@ -1,6 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { notifyManager } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -18,16 +19,25 @@ import {
 import {
   environmentConfigurationItemPutRequestSchema,
   type EnvironmentConfigurationItem,
+  type EnvironmentConfigurationItemWriteResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { HostPageTarget } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
-import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
+import { CloudModelProvidersSection } from "@/components/settings/environment/cloud-model-providers-section";
+import { CloudProviderOptionsGroups } from "@/components/settings/environment/cloud-provider-options-groups";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { providerOptionsValueSchema } from "@/hooks/environment/use-provider-environment-items";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
+import { environmentMutationKeys } from "@/lib/query-keys";
 import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
@@ -280,6 +290,33 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await waitFor(() => {
       expect(railButton("Claude Code")).toBeTruthy();
     });
+    const inventoryKey = environmentCloudQuery(
+      "environment.host.list",
+      { environmentId: "env-a" },
+      TEAM_TEST_VIEWER,
+      [],
+    ).queryKey;
+    const inventoryHash = harness.queryClient.defaultQueryOptions({
+      queryKey: inventoryKey,
+    }).queryHash;
+    await waitFor(() => {
+      expect(harness.queryClient.getQueryData(inventoryKey)).toMatchObject({
+        hosts: [
+          { hostId: "host-offline" },
+          { hostId: "host-unborrowed" },
+          { hostId: "sb-suspended" },
+        ],
+      });
+      // Membership has reached the model once both non-sandbox computers
+      // have observers. Neither observer may start a request.
+      const reports = harness.queryClient.getQueryCache().findAll({
+        predicate: (query) =>
+          query.meta?.providerInventory === inventoryHash &&
+          query.getObserversCount() > 0,
+      });
+      expect(reports).toHaveLength(2);
+      expect(reports.every((query) => !query.isActive())).toBe(true);
+    });
     expect(providerListCalls).toBe(0);
     expect(hostIdsOf(harness, "providers.list")).toEqual([]);
 
@@ -504,6 +541,8 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       }),
     ];
     let revisionSeq = 3;
+    const pinWrite = Promise.withResolvers<void>();
+    const clearWrite = Promise.withResolvers<void>();
     const installed = (
       version: string,
       current: boolean,
@@ -571,8 +610,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
           ],
           native: null,
         }),
-        "environment.configuration.items.put": (raw) => {
+        "environment.configuration.items.put": async (raw) => {
           const put = environmentConfigurationItemPutRequestSchema.parse(raw);
+          const policy = configurationPackValueSchema.parse(put.value);
+          if (policy.pinnedVersion === "3.0.0") await pinWrite.promise;
+          if (policy.pinnedVersion === null) await clearWrite.promise;
           revisionSeq += 1;
           const idx = items.findIndex(
             (row) => row.kind === put.kind && row.key === put.key,
@@ -692,15 +734,22 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       });
       expect(use.hasAttribute("disabled")).toBe(false);
     }
-    await userEvent.click(
-      within(reopened).getByRole("button", { name: "Use 3.0.0" }),
-    );
+    const pin = within(reopened).getByRole("button", { name: "Use 3.0.0" });
+    const spinner = ':scope > span[aria-hidden="true"]';
+    await userEvent.click(pin);
     await waitFor(() => {
       expect(packPutValues(harness)).toEqual([
         { pinnedVersion: "1.2.0", autoDownload: true },
         { pinnedVersion: "3.0.0", autoDownload: true },
       ]);
     });
+    expect(pin).toHaveProperty("disabled", true);
+    expect(pin.querySelector(spinner)).not.toBeNull();
+    expect(updatesSwitch.parentElement?.querySelector(spinner)).toBeNull();
+    pinWrite.resolve();
+    await waitFor(() =>
+      expect(within(managed).getByText("3.0.0")).toBeTruthy(),
+    );
     // A version the computer does not hold is offered too: pinning it writes
     // only the environment's item, and the computer fetches it itself.
     const notHere = within(reopened).getByTestId(
@@ -717,6 +766,24 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         { pinnedVersion: "4.0.0", autoDownload: true },
       ]);
     });
+    await waitFor(() =>
+      expect(within(managed).getByText("4.0.0")).toBeTruthy(),
+    );
+    const clear = within(reopened).getByTestId("provider-pack-clear-pin");
+    await userEvent.click(clear);
+    await waitFor(() =>
+      expect(packPutValues(harness).at(-1)).toEqual({
+        pinnedVersion: null,
+        autoDownload: true,
+      }),
+    );
+    expect(clear).toHaveProperty("disabled", true);
+    expect(clear.querySelector(spinner)).not.toBeNull();
+    expect(updatesSwitch.parentElement?.querySelector(spinner)).toBeNull();
+    clearWrite.resolve();
+    await waitFor(() =>
+      expect(within(managed).getByText("Latest")).toBeTruthy(),
+    );
     expect(harness.paramsOf("providers.installPackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.usePackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.setPackPolicy")).toEqual([]);
@@ -896,59 +963,27 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(sameForAll);
 
     await waitFor(() => {
-      const puts = harness.paramsOf("environment.configuration.items.put");
-      const claudePuts = puts.filter(
-        (
-          entry,
-        ): entry is {
-          readonly kind: string;
-          readonly key: string;
-          readonly value: Record<string, unknown>;
-        } =>
-          typeof entry === "object" &&
-          entry !== null &&
-          "kind" in entry &&
-          entry.kind === "provider_options" &&
-          "key" in entry &&
-          entry.key === "claude" &&
-          "value" in entry &&
-          typeof entry.value === "object" &&
-          entry.value !== null,
-      );
-      expect(
-        claudePuts.some((entry) => entry.value.nativeSubagents === false),
-      ).toBe(true);
-      expect(
-        claudePuts.some((entry) => entry.value.nativeMemory === false),
-      ).toBe(true);
-      expect(
-        claudePuts.some((entry) => entry.value.claudeArtifacts === true),
-      ).toBe(true);
-      expect(
-        claudePuts.some(
-          (entry) => entry.value.claudeAgentLaunchNativeMemory === false,
-        ),
-      ).toBe(true);
-      expect(
-        claudePuts.some(
-          (entry) => entry.value.claudeAgentLaunchLeanSkills === true,
-        ),
-      ).toBe(true);
-      expect(
-        claudePuts.some(
-          (entry) => entry.value.claudeSessionNameTemplate === "sprint",
-        ),
-      ).toBe(true);
-      expect(
-        claudePuts.some(
-          (entry) => entry.value.catalogProbeTimeoutSeconds === 120,
-        ),
-      ).toBe(true);
-      expect(
-        claudePuts.some(
-          (entry) => !("catalogProbeTimeoutSeconds" in entry.value),
-        ),
-      ).toBe(true);
+      const claudePuts = harness
+        .paramsOf("environment.configuration.items.put")
+        .map((entry) =>
+          environmentConfigurationItemPutRequestSchema.parse(entry),
+        )
+        .filter(
+          (put) => put.kind === "provider_options" && put.key === "claude",
+        )
+        .map((put) => providerOptionsValueSchema.parse(put.value));
+      const otherOptions = {
+        nativeSubagents: false,
+        nativeMemory: false,
+        claudeArtifacts: true,
+        claudeAgentLaunchNativeMemory: false,
+        claudeAgentLaunchLeanSkills: true,
+        claudeSessionNameTemplate: "sprint",
+      };
+      expect(claudePuts.slice(-2)).toStrictEqual([
+        { ...otherOptions, catalogProbeTimeoutSeconds: 120 },
+        otherOptions,
+      ]);
     });
 
     // Claude Code Permissions vs non-Claude read-only Permissions.
@@ -1116,22 +1151,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
   });
 
   it("gates Connect & Save on settled shared keys, blocks Save & Enter when a warm refresh introduces the ID, sends create-only PUTs, and handles 409 provider_key_present safely", async () => {
-    function createDeferred<T>(): {
-      readonly promise: Promise<T>;
-      readonly resolve: (value: T) => void;
-    } {
-      let resolveFn: (value: T) => void = () => undefined;
-      const promise = new Promise<T>((resolve) => {
-        resolveFn = resolve;
-      });
-      return {
-        promise,
-        resolve: (value: T) => {
-          resolveFn(value);
-        },
-      };
-    }
-
     async function holdingNotifications(
       run: () => Promise<void>,
     ): Promise<void> {
@@ -1161,7 +1180,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       readonly state: "live";
     }> = [];
     let keysMode: "deferred" | "failed" | "live" = "deferred";
-    let heldGet = createDeferred<EnvironmentTransportAnswer>();
+    let heldGet = Promise.withResolvers<EnvironmentTransportAnswer>();
     let getRequested = false;
 
     const harness = await mountProvidersPage({
@@ -1251,18 +1270,25 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     // 1b. Failed GET: Connect controls stay disabled and send 0 PUTs.
     keysMode = "failed";
-    heldGet.resolve({
-      status: 500,
-      text: JSON.stringify({ code: "request_failed" }),
+    const modelKeys = hostOverrideQueryKeys.modelProviderKeys(
+      "env-a",
+      TEAM_TEST_VIEWER,
+    );
+    await act(async () => {
+      await holdingNotifications(async () => {
+        heldGet.resolve({
+          status: 500,
+          text: JSON.stringify({ code: "request_failed" }),
+        });
+        await harness.queryClient.invalidateQueries({ queryKey: modelKeys });
+        expect(harness.queryClient.getQueryState(modelKeys)?.status).toBe(
+          "error",
+        );
+      });
     });
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostOverrideQueryKeys.environment("env-a"),
-    });
-    await waitFor(() => {
-      expect(
-        within(section).getByRole("button", { name: "Connect OpenAI" }),
-      ).toHaveProperty("disabled", true);
-    });
+    expect(
+      within(section).getByRole("button", { name: "Connect OpenAI" }),
+    ).toHaveProperty("disabled", true);
     fireEvent.click(
       within(section).getByRole("button", { name: "Connect OpenAI" }),
     );
@@ -1287,7 +1313,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(openAiSave).toHaveProperty("disabled", false);
 
     // Also verify a pending warm refresh disables Save/input and blocks Enter + Save.
-    heldGet = createDeferred<EnvironmentTransportAnswer>();
+    heldGet = Promise.withResolvers<EnvironmentTransportAnswer>();
     keysMode = "deferred";
     void harness.queryClient.invalidateQueries({
       queryKey: hostOverrideQueryKeys.environment("env-a"),
@@ -1383,6 +1409,208 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(document.body.textContent).not.toContain(
       "sk-mistral-synth-create-02",
     );
+  });
+
+  it("drops a Connect draft when edit access is lost and starts empty after access returns", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [enabledOn("opencode", 1)],
+      extraHandlers: {},
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/model-provider-keys",
+      () => jsonEnvironmentAnswer({ modelProviderKeys: [] }),
+    );
+    const page = (role: "editor" | "viewer") => (
+      <ConfigurationSourceContext.Provider value={poolSource(role)}>
+        <EnvironmentProviderSource />
+      </ConfigurationSourceContext.Provider>
+    );
+    const view = render(page("editor"), { wrapper: harness.Wrapper });
+    await waitFor(() => expect(railButton("OpenCode")).toBeTruthy());
+    await userEvent.click(railButton("OpenCode"));
+    await userEvent.click(screen.getByRole("tab", { name: "Model Providers" }));
+    const connect = await screen.findByRole("button", {
+      name: "Connect OpenAI",
+    });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    await userEvent.click(connect);
+    fireEvent.change(screen.getByLabelText("OpenAI API key"), {
+      target: { value: "synthetic-connect-draft" },
+    });
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    view.rerender(page("viewer"));
+    expect(screen.queryByLabelText("OpenAI API key")).toBeNull();
+    expect(connect).toHaveProperty("disabled", true);
+    view.rerender(page("editor"));
+    expect(screen.queryByLabelText("OpenAI API key")).toBeNull();
+    await userEvent.click(connect);
+    expect(screen.getByLabelText("OpenAI API key")).toHaveProperty("value", "");
+  });
+
+  it("keeps native removal closed when a pending key refresh resolves with the same native-only provider", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [],
+      extraHandlers: {
+        "providers.modelProviderAuth": () => ({ result: { kind: "done" } }),
+      },
+    });
+    const keys = hostOverrideQueryKeys.modelProviderKeys(
+      "env-a",
+      TEAM_TEST_VIEWER,
+    );
+    const pendingKeys = Promise.withResolvers<EnvironmentTransportAnswer>();
+    const url = "GET /api/v3/environments/env-a/model-provider-keys";
+    const empty = jsonEnvironmentAnswer({ modelProviderKeys: [] });
+    harness.cloudResponses.set(url, () => empty);
+    const native = {
+      id: "openai",
+      name: "OpenAI",
+      sourceLabel: "API key",
+      canDisconnect: true,
+      configDeclaredCustom: false,
+    } as const;
+    const baseMode = {
+      kind: "host" as const,
+      hostId: reachableHost.hostId,
+      hostDisplayName: "Mac",
+      environmentName: "Acme",
+      overrides: [],
+      focusKey: null,
+      overridesReady: true,
+      nativeProviders: [native],
+      liveClient: resolveNamedHostClient(
+        requireTeamEnvironmentAuthnBinding(),
+        reachableHost.hostId,
+      ),
+      offlineNote: null,
+    };
+    render(
+      <CloudModelProvidersSection
+        environmentId="env-a"
+        providerId="opencode"
+        items={[]}
+        canEdit
+        mode={baseMode}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const remove = { name: "Remove OpenAI" };
+    await userEvent.click(await screen.findByRole("button", remove));
+    expect(
+      await screen.findByRole("dialog", { name: "Remove provider" }),
+    ).toBeTruthy();
+
+    harness.cloudResponses.set(url, () => pendingKeys.promise);
+    const refreshing = harness.queryClient.invalidateQueries({
+      queryKey: keys,
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("button", remove)).toBeNull();
+    });
+    pendingKeys.resolve(empty);
+    await refreshing;
+    expect(await screen.findByRole("button", remove)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.modelProviderAuth")).toEqual([]);
+    await userEvent.click(screen.getByRole("button", remove));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Remove" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(hostIdsOf(harness, "providers.modelProviderAuth")).toEqual([
+      reachableHost.hostId,
+    ]);
+    expect(harness.paramsOf("providers.modelProviderAuth")).toEqual([
+      {
+        providerId: "opencode",
+        action: { action: "disconnect", modelProviderId: "openai" },
+      },
+    ]);
+  });
+
+  it("keeps Same for all disabled when a host inherits the environment's 120-second timeout", async () => {
+    const items = [
+      configurationItem({
+        kind: "provider_options",
+        key: "claude",
+        value: { catalogProbeTimeoutSeconds: 120 },
+        revision: 1,
+      }),
+    ];
+    const harness = await mountProvidersPage({
+      items: () => items,
+      extraHandlers: {},
+    });
+    render(
+      <CloudProviderOptionsGroups
+        environmentId="env-a"
+        providerId="claude-code"
+        items={items}
+        canEdit
+        mode={{
+          kind: "host",
+          hostId: reachableHost.hostId,
+          hostDisplayName: "Mac",
+          environmentName: "Acme",
+          overrideRow: null,
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    expect(
+      screen.getByText("Inherited from the environment (120 s)."),
+    ).toBeTruthy();
+    const sameForAll = screen.getByTestId(
+      "cloud-provider-timeout-same-for-all",
+    );
+    expect(sameForAll).toHaveProperty("disabled", true);
+    fireEvent.click(sameForAll);
+    expect(
+      harness.cloudRequests.filter(
+        (request) =>
+          request.method === "PUT" && request.url.includes("/host-overrides/"),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("delivers a refused enable write after selecting another provider in the same environment", async () => {
+    const refusal = Promise.withResolvers<{ readonly outcome: "forbidden" }>();
+    const harness = await mountProvidersPage({
+      items: () => [enabledOn("opencode", 1)],
+      extraHandlers: {
+        "environment.configuration.items.put": () => refusal.promise,
+      },
+    });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await waitFor(() => expect(railButton("OpenCode")).toBeTruthy());
+    await userEvent.click(railButton("OpenCode"));
+    await userEvent.click(screen.getByTestId("cloud-provider-enabled-switch"));
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([
+        {
+          kind: "provider_enabled",
+          key: "opencode",
+          value: { enabled: false },
+        },
+      ]);
+    });
+    await userEvent.click(railButton("Claude Code"));
+    expect(
+      screen.getByRole("switch", { name: "Claude Code enabled" }),
+    ).toBeTruthy();
+    refusal.resolve({ outcome: "forbidden" });
+    expect(
+      await screen.findByText(
+        "You no longer have access to change these settings.",
+      ),
+    ).toBeTruthy();
   });
 
   function enabledOn(
@@ -1566,6 +1794,71 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       revision: 5,
       value: { enabled: true },
     });
+  });
+
+  it("keeps Droid's conflict visible after an older OpenCode write succeeds", async () => {
+    const openCodeWrite =
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+    const droidWrite =
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+    const items = [enabledOn("opencode", 4)];
+    const harness = await mountProvidersPage({
+      items: () => items,
+      extraHandlers: {
+        "environment.configuration.items.put": (raw) => {
+          const put = environmentConfigurationItemPutRequestSchema.parse(raw);
+          return put.key === "opencode"
+            ? openCodeWrite.promise
+            : droidWrite.promise;
+        },
+      },
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides/summary",
+      () => jsonEnvironmentAnswer({ hosts: [] }),
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await waitFor(() => expect(railButton("OpenCode")).toBeTruthy());
+    await userEvent.click(railButton("OpenCode"));
+    await userEvent.click(
+      screen.getByRole("switch", { name: "OpenCode enabled" }),
+    );
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([{ key: "opencode", value: { enabled: false } }]);
+    });
+    await userEvent.click(railButton("Droid"));
+    await userEvent.click(
+      screen.getByRole("switch", { name: "Droid enabled" }),
+    );
+    await waitFor(() => {
+      expect(droidPuts(harness)).toMatchObject([{ value: { enabled: true } }]);
+    });
+    droidWrite.resolve({ outcome: "conflict", current: null });
+    const message = "Changed by another member a moment ago";
+    await screen.findByText(message);
+
+    items[0] = configurationItem({
+      kind: "provider_enabled",
+      key: "opencode",
+      value: { enabled: false },
+      revision: 6,
+    });
+    await act(async () => {
+      openCodeWrite.resolve({ outcome: "saved", revision: 6 });
+      await waitFor(() => {
+        const writes = harness.queryClient.getMutationCache().findAll({
+          mutationKey: environmentMutationKeys.configurationItemsPut(),
+          exact: true,
+        });
+        expect(writes.map((write) => write.state.data)).toMatchObject([
+          { outcome: "saved" },
+          { outcome: "conflict" },
+        ]);
+      });
+    });
+    expect(screen.queryByText(message)).not.toBeNull();
   });
 
   it("mirrors authn's provider_options rule: a template is a string or absent, and a timeout is 1..300", () => {

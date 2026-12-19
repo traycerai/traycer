@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -51,6 +51,7 @@ export type CloudProviderPermissionsMode =
       readonly hostDisplayName: string;
       readonly environmentName: string;
       readonly overrideRow: HostOverrideRow | null;
+      readonly focusJudge: boolean;
     };
 
 function resolveHostAutoJudgeValue(
@@ -83,6 +84,13 @@ function NativeAutoJudgeControls(props: {
     diffingIds,
     isOverridden,
   } = props;
+  const judgeRef = useRef<HTMLButtonElement>(null);
+  const focusJudge = mode.kind === "host" && mode.focusJudge;
+  useEffect(() => {
+    if (!focusJudge) return;
+    judgeRef.current?.scrollIntoView({ block: "nearest" });
+    judgeRef.current?.focus();
+  }, [focusJudge]);
   return (
     <div className="flex w-full min-w-0 flex-col gap-1.5">
       <div className="flex min-w-0 items-center gap-2">
@@ -92,6 +100,7 @@ function NativeAutoJudgeControls(props: {
           onValueChange={props.onChange}
         >
           <SelectTrigger
+            ref={judgeRef}
             aria-label={`Who reviews ${providerName}'s commands`}
             className="w-full min-w-0"
             data-testid="provider-auto-judge-select"

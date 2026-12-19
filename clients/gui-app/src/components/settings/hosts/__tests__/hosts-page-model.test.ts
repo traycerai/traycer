@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildHostsListPresentation,
+  compareSemver,
   type BuildHostsPageRowsInput,
   type HostListRowItem,
   type HostsListPresentation,
@@ -100,6 +101,21 @@ describe("buildHostsListPresentation differs counts", () => {
     });
     expect(hostIds(result)).toEqual(["host-a"]);
     expect(countText(result)).toBe("No differences");
+    const host = result.virtualItems.find((item) => item.kind === "host");
+    expect(host?.rightStatusOverride).toBeNull();
+  });
+
+  it("omits the narrowed host when the loaded summary is empty and no host is sticky", () => {
+    const result = presentation({
+      envHosts: [row("host-a", false)],
+      hostFilter: ["host-a"],
+      stickHostId: null,
+      summaryByHostId: new Map(),
+    });
+    expect(hostIds(result)).toEqual([]);
+    expect(result.virtualItems.some((item) => item.kind === "empty")).toBe(
+      true,
+    );
   });
 
   it("leaves a cleared host out of an unfiltered Differs list unless it is stuck", () => {
@@ -149,5 +165,37 @@ describe("buildHostsListPresentation differs counts", () => {
     });
     expect(countText(result)).toBe("1 of 1");
     expect(hostIds(result)).toEqual(["host-a"]);
+  });
+
+  it("offers Show all when a scoped list excludes a differing host", () => {
+    const result = presentation({
+      envHosts: [
+        row("host-a", true),
+        row("host-b", true),
+        row("host-c", false),
+      ],
+      hostFilter: ["host-a"],
+      stickHostId: "host-c",
+      summaryByHostId: new Map(),
+    });
+    expect(result.virtualItems[0]).toMatchObject({
+      countText: "1 of 2",
+      showAllTotal: 2,
+    });
+  });
+});
+
+describe("compareSemver", () => {
+  it("rejects missing and non-decimal core components", () => {
+    expect(compareSemver("2.0.", "2.0.1")).toBeNull();
+    expect(compareSemver("2..1", "2.0.1")).toBeNull();
+    expect(compareSemver("2.0.1", "2.0.1e2")).toBeNull();
+  });
+
+  it("orders prereleases and ignores version prefixes and build metadata", () => {
+    expect(
+      compareSemver("2.0.0-rc.2+build.7", "2.0.0-rc.10+build.9"),
+    ).toBeLessThan(0);
+    expect(compareSemver("v2.0.0+build.1", "2.0.0+build.2")).toBe(0);
   });
 });

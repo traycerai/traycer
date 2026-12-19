@@ -151,7 +151,8 @@ describe("a row's chips", () => {
     expect(await tooltipOf(within(mine).getByText("All of Personal"))).toBe(
       "Every agent in Personal.",
     );
-    expect(screen.getByRole("button", { name: "From traycerai" })).toBeTruthy();
+    expect(screen.getByText("From traycerai")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "From traycerai" })).toBeNull();
     expect(
       within(await findListRow("team-everywhere")).getByText("Everywhere"),
     ).toBeTruthy();

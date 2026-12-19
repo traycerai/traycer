@@ -22,7 +22,6 @@ import type {
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type { SandboxDestroyGuard } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
 import {
@@ -51,6 +50,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
+  SandboxDestroyGuard,
   SandboxPatchRequest,
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,

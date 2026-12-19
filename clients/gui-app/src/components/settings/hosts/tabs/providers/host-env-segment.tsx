@@ -106,6 +106,37 @@ export function HostSaveFeedbackConsumer(props: {
   return props.children(feedback);
 }
 
+export function HostCliSaveAndNextArrival(props: {
+  readonly environmentId: string;
+  readonly hostId: string;
+  readonly providerId: ProviderId;
+  readonly ready: boolean;
+  readonly onArrive: () => void;
+}): ReactNode {
+  const context = useContext(SaveAndNextArrivalContext);
+  const consumedToken = useRef<number | null>(null);
+  const { environmentId, hostId, providerId, ready, onArrive } = props;
+  useEffect(() => {
+    if (context === null || !ready) return;
+    const { arrival } = context;
+    if (
+      arrival === null ||
+      arrival.token === consumedToken.current ||
+      arrival.tab !== "providers" ||
+      arrival.environmentId !== environmentId ||
+      arrival.hostId !== hostId ||
+      arrival.field.kind !== "cli_path" ||
+      arrival.field.providerId !== providerId ||
+      arrival.field.key !== harnessIdOfProvider(providerId)
+    )
+      return;
+    consumedToken.current = arrival.token;
+    context.consumeArrival(arrival.token);
+    onArrive();
+  }, [context, environmentId, hostId, providerId, ready, onArrive]);
+  return null;
+}
+
 function saveAndNextTargetKey(field: SaveAndNextField): string {
   if (field.kind === "shell") return "shell";
   if (field.providerId === null) return `var:${field.key}`;
@@ -166,6 +197,7 @@ export function HostSaveAndNextArrivalFocus(props: {
     environmentId !== null &&
     arrival.environmentId === environmentId &&
     arrival.hostId === hostId &&
+    arrival.field.kind !== "cli_path" &&
     arrival.field.providerId === providerId
       ? arrival
       : null;
@@ -555,6 +587,11 @@ function HostAddedEnvRow(props: {
   );
 }
 
+// Compare draft identity on completion so a later edit survives, even for identical text.
+export type HostOverrideDrafts = Readonly<
+  Partial<Record<string, { readonly value: string }>>
+>;
+
 export function HostEnvSegment(props: {
   readonly environmentId: string;
   readonly hostId: string;
@@ -618,7 +655,7 @@ export function HostEnvSegment(props: {
     putOverride.isPending ||
     deleteOverride.isPending;
 
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [drafts, setDrafts] = useState<HostOverrideDrafts>({});
   const [failures, setFailures] = useState<
     Readonly<Record<string, HostOverrideWriteFailure>>
   >({});
@@ -699,9 +736,15 @@ export function HostEnvSegment(props: {
   };
 
   const updateRowDraft = (draftKey: string, value: string): void => {
-    setDrafts((prev) => ({ ...prev, [draftKey]: value }));
+    setDrafts((prev) => ({ ...prev, [draftKey]: { value } }));
     setFailures((prev) => omitRecordKey(prev, draftKey));
     setSavedHosts((prev) => omitRecordKey(prev, draftKey));
+  };
+
+  const clearSubmittedDraft = (key: string): void => {
+    setDrafts((prev) =>
+      prev[key] === drafts[key] ? omitRecordKey(prev, key) : prev,
+    );
   };
 
   const saveOverride = async (input: {
@@ -749,7 +792,7 @@ export function HostEnvSegment(props: {
         return false;
       }
       if (scope.matches(pressed)) {
-        setDrafts((prev) => omitRecordKey(prev, draftKey));
+        clearSubmittedDraft(draftKey);
         if (matchesAddDraft()) {
           setFailures((prev) => omitRecordKey(prev, input.issueKey));
         }
@@ -803,7 +846,8 @@ export function HostEnvSegment(props: {
       });
       if (answer.outcome !== "saved") {
         setFailureIfHere(pressed, draftKey, { kind: "answer", answer });
-      } else {
+      } else if (scope.matches(pressed)) {
+        clearSubmittedDraft(draftKey);
         setFailureIfHere(pressed, draftKey, null);
       }
     } catch (error: unknown) {
@@ -880,7 +924,7 @@ export function HostEnvSegment(props: {
                 ? readTextValue(overrideRow.value)
                 : readTextValue(item.value);
             const draftKey = `env_override:${item.key}`;
-            const currentValue = drafts[draftKey] ?? effectiveValue;
+            const currentValue = drafts[draftKey]?.value ?? effectiveValue;
             return (
               <HostInheritedEnvRow
                 key={item.key}
@@ -921,7 +965,7 @@ export function HostEnvSegment(props: {
             const varName = stripPrefix(row.key, prefix);
             const effectiveValue = readTextValue(row.value);
             const draftKey = `host_env_override:${row.key}`;
-            const currentValue = drafts[draftKey] ?? effectiveValue;
+            const currentValue = drafts[draftKey]?.value ?? effectiveValue;
             return (
               <HostAddedEnvRow
                 key={`added:${row.key}`}

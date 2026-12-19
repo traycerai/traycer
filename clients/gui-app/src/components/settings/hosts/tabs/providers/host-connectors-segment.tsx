@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { z } from "zod";
 import {
@@ -11,6 +12,8 @@ import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -25,14 +28,14 @@ import {
 } from "@/hooks/environment/use-host-overrides-query";
 import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { AntigravityAccountScopeBar } from "@/components/settings/panels/antigravity-account-scope-bar";
-import type {
-  AntigravityAccountSelection,
-  AntigravityAccountTabContext,
+import {
+  antigravityAccountKey,
+  type AntigravityAccountSelection,
+  type AntigravityAccountTabContext,
 } from "@/components/settings/panels/antigravity-account-selection";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
 import { cn } from "@/lib/utils";
 import {
-  closeIfSameScope,
   resetHostFormOnSwitch,
   useHostFormScope,
   writeLocksScope,
@@ -171,6 +174,35 @@ function HostConnectorInlineAddForm(props: {
   );
 }
 
+function ConnectorListStatus(props: {
+  readonly query: UseQueryResult<readonly McpServerName[]> | null;
+  readonly overridesReady: boolean;
+  readonly totalCount: number;
+}): ReactNode {
+  const { query, overridesReady, totalCount } = props;
+  if (query?.isPending) {
+    return (
+      <div role="status" aria-label="Loading connectors">
+        <MutedAgentSpinner />
+      </div>
+    );
+  }
+  if (query?.isError) {
+    return (
+      <TeamReadFailed
+        message="Couldn't load connectors."
+        onRetry={() => void query.refetch()}
+      />
+    );
+  }
+  if (totalCount > 0 || (query !== null && !overridesReady)) return null;
+  return (
+    <div className="rounded-lg border border-border/60 p-4 text-ui-sm font-medium text-foreground">
+      {query === null ? "No MCP servers" : "No connectors"}
+    </div>
+  );
+}
+
 export function HostConnectorsSegment(props: {
   readonly environmentId: string | null;
   readonly hostId: string;
@@ -219,23 +251,19 @@ export function HostConnectorsSegment(props: {
   const deleteOverride = useDeleteHostOverrideMutation();
   const pending = putOverride.isPending || deleteOverride.isPending;
 
-  const [adding, setAdding] = useState(false);
-  const [addName, setAddName] = useState("");
-  const [addTarget, setAddTarget] = useState("");
+  const [draft, setDraft] = useState<{ name: string; target: string } | null>(
+    null,
+  );
   const addTriggerRef = useRef<HTMLButtonElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const lastFocusedSignatureRef = useRef<string | null>(null);
 
   const scope = useHostFormScope(
-    `${environmentId ?? ""}\0${hostId}\0${providerId}`,
+    `${environmentId ?? ""}\0${hostId}\0${providerId}\0${antigravityAccountKey(antigravityContext)}`,
   );
   const [writeScope, setWriteScope] = useState<string | null>(null);
   const locked = writeLocksScope(scope, pending, writeScope);
-  resetHostFormOnSwitch(scope, () => {
-    setAdding(false);
-    setAddName("");
-    setAddTarget("");
-  });
+  resetHostFormOnSwitch(scope, () => setDraft(null));
 
   const toggleOverrideByServerId = useMemo(() => {
     const map = new Map<string, HostOverrideRow>();
@@ -300,18 +328,16 @@ export function HostConnectorsSegment(props: {
   ]);
 
   const cancelAdd = (): void => {
-    setAdding(false);
-    setAddName("");
-    setAddTarget("");
+    setDraft(null);
     queueMicrotask(() => addTriggerRef.current?.focus());
   };
 
   const commitAdd = (): void => {
-    const trimmed = addName.trim();
+    if (draft === null) return;
+    const trimmed = draft.name.trim();
     if (!canEdit || environmentId === null || trimmed.length === 0) return;
-    const pressed = scope.capture();
-    setWriteScope(pressed);
-    const target = addTarget.trim();
+    setWriteScope(scope.capture());
+    const target = draft.target.trim();
     const isUrl = target.startsWith("http://") || target.startsWith("https://");
     putOverride.mutate(
       {
@@ -331,11 +357,7 @@ export function HostConnectorsSegment(props: {
       {
         onSuccess: (answer) => {
           if (answer.outcome === "saved") {
-            closeIfSameScope(scope, pressed, () => {
-              setAdding(false);
-              setAddName("");
-              setAddTarget("");
-            });
+            setDraft((current) => (current === draft ? null : current));
           }
         },
       },
@@ -367,7 +389,7 @@ export function HostConnectorsSegment(props: {
           disabled={!canEdit || locked}
           data-testid="host-add-connector-button"
           onClick={() => {
-            setAdding(true);
+            setDraft((current) => current ?? { name: "", target: "" });
           }}
         >
           <Plus className="size-3.5" aria-hidden />
@@ -375,23 +397,24 @@ export function HostConnectorsSegment(props: {
         </Button>
       </div>
 
-      {adding ? (
+      {draft !== null ? (
         <HostConnectorInlineAddForm
-          addName={addName}
-          addTarget={addTarget}
-          pending={locked}
-          onNameChange={setAddName}
-          onTargetChange={setAddTarget}
+          addName={draft.name}
+          addTarget={draft.target}
+          pending={locked || !canEdit}
+          onNameChange={(name) => setDraft({ ...draft, name })}
+          onTargetChange={(target) => setDraft({ ...draft, target })}
           onCommit={commitAdd}
           onCancel={cancelAdd}
         />
       ) : null}
 
-      {totalCount === 0 ? (
-        <div className="rounded-lg border border-border/60 p-4 text-ui-sm font-medium text-foreground">
-          {isCloudHost ? "No connectors" : "No MCP servers"}
-        </div>
-      ) : (
+      <ConnectorListStatus
+        query={isCloudHost ? serversQuery : null}
+        overridesReady={overridesReady}
+        totalCount={totalCount}
+      />
+      {totalCount > 0 ? (
         <ul className="flex flex-col gap-2">
           {envServers.map((server) => {
             const overrideRow = toggleOverrideByServerId.get(server.id) ?? null;
@@ -573,7 +596,7 @@ export function HostConnectorsSegment(props: {
             );
           })}
         </ul>
-      )}
+      ) : null}
     </div>
   );
 }

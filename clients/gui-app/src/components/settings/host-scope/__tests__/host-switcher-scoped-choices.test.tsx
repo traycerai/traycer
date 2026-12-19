@@ -73,6 +73,7 @@ function sandboxRow(
     item: registryItem(hostId, owner),
     sandbox: {
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary: sandboxSummaryFixture({
         id: `sbx-${hostId}`,

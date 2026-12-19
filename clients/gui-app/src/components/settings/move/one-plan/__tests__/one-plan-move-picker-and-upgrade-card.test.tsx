@@ -14,6 +14,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -35,14 +36,18 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { LocalUpgradeCard } from "@/components/settings/move/one-plan/local-upgrade-card";
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { OnePlanMoveReviewView } from "@/components/settings/move/one-plan/one-plan-move-review";
+import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
 import { useLocalUpgradeCardShown } from "@/components/settings/move/one-plan/use-local-upgrade-card-shown";
 import { NO_RECEIPT } from "@/components/settings/panels/__tests__/ownership-receipt-fixture";
 import {
   HostOverviewSettingsCard,
   type RailFollowOwner,
 } from "@/components/settings/panels/host-overview-settings-card";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { useEnvironmentMembersPages } from "@/hooks/environment/use-environment-members-list";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -94,6 +99,7 @@ const boundary = vi.hoisted(
     auth: unknown;
     localHostId: string | null;
     registeredHosts: HostListItem[];
+    registeredHostsState: "ready" | "pending" | "error";
     scope: HostScope | null;
     openedHostTargets: HostPageTarget[];
   } => ({
@@ -101,6 +107,7 @@ const boundary = vi.hoisted(
     auth: null,
     localHostId: null,
     registeredHosts: [],
+    registeredHostsState: "ready",
     scope: null,
     openedHostTargets: [],
   }),
@@ -136,7 +143,12 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => ({
-    data: { hosts: boundary.registeredHosts },
+    data:
+      boundary.registeredHostsState === "ready"
+        ? { hosts: boundary.registeredHosts }
+        : undefined,
+    isPending: boundary.registeredHostsState === "pending",
+    isError: boundary.registeredHostsState === "error",
   }),
 }));
 
@@ -589,6 +601,7 @@ afterEach(() => {
   boundary.auth = null;
   boundary.localHostId = null;
   boundary.registeredHosts = [];
+  boundary.registeredHostsState = "ready";
   boundary.scope = null;
   useOnePlanMoveStore.setState({
     request: null,
@@ -601,6 +614,119 @@ afterEach(() => {
     contextMetadata: null,
     shareableTeams: [],
   });
+});
+
+describe("Move review", () => {
+  it("preserves spaces in both replacement values and blocks Confirm during submission", () => {
+    const before = 'shell "a b"';
+    const after = 'shell "a  b"';
+    const onConfirm = vi.fn();
+    render(
+      <Dialog open>
+        <DialogContent>
+          <OnePlanMoveReviewView
+            review={{
+              title: "Move to Personal",
+              subtitle: null,
+              footer: "Review these replacements.",
+              confirmLabel: "Move to Personal",
+              sections: [
+                {
+                  kind: "replaced",
+                  hostColumn: TEST_HOST_NAME,
+                  rows: [
+                    {
+                      id: "shell",
+                      label: "Shell",
+                      before,
+                      after,
+                      beforeDetail: null,
+                      afterDetail: null,
+                    },
+                  ],
+                },
+              ],
+            }}
+            destination={{ kind: "personal" }}
+            staleNotice={false}
+            confirmPending
+            confirmDisabled={false}
+            confirmError={null}
+            extraContent={null}
+            footerWarning={null}
+            onBack={null}
+            onClose={vi.fn()}
+            onConfirm={onConfirm}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    for (const value of [before, after]) {
+      const cell = screen.getByText(value, { collapseWhitespace: false });
+      expect(cell.classList.contains("whitespace-pre-wrap")).toBe(true);
+    }
+    const confirm = screen.getByRole("button", { name: "Move to Personal" });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(confirm);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("keeps Details open across the gap between the mark and its text", () => {
+    vi.useFakeTimers();
+    try {
+      render(<TeamTransferWarning />);
+      const mark = screen.getByRole("button", { name: "Details" });
+      fireEvent.pointerEnter(mark, { pointerType: "mouse" });
+      const disclosure = screen.getByRole("dialog");
+      fireEvent.pointerLeave(mark, { pointerType: "mouse" });
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      fireEvent.pointerEnter(disclosure, { pointerType: "mouse" });
+      act(() => {
+        vi.advanceTimersByTime(201);
+      });
+      expect(screen.getByRole("dialog")).toBe(disclosure);
+      fireEvent.pointerLeave(disclosure, { pointerType: "mouse" });
+      act(() => {
+        vi.advanceTimersByTime(201);
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["Enter", "Space", "click"])(
+    "keeps a %s press pinned across mouse re-entry until Escape",
+    async (press) => {
+      const user = userEvent.setup();
+      render(<TeamTransferWarning />);
+      const mark = screen.getByRole("button", { name: "Details" });
+      mark.focus();
+      if (press === "click") await user.click(mark);
+      else await user.keyboard(press === "Enter" ? "{Enter}" : " ");
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.pointerLeave(mark, { pointerType: "mouse" });
+        fireEvent.pointerEnter(mark, { pointerType: "mouse" });
+        fireEvent.pointerLeave(mark, { pointerType: "mouse" });
+        act(() => {
+          vi.advanceTimersByTime(201);
+        });
+        expect(screen.getByRole("dialog")).toBeTruthy();
+        fireEvent.keyDown(document, { key: "Escape" });
+        act(() => {
+          vi.advanceTimersByTime(0);
+        });
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(mark);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("<MoveDestinationPicker />", () => {
@@ -723,56 +849,95 @@ describe("<MoveDestinationPicker />", () => {
     ).toBeNull();
   });
 
-  it("says the teams could not be loaded, with a Retry that reads them again", async () => {
-    failedListReads = 1;
-    mountPickerAndCardHarness({
-      localHostId: TEST_HOST_ID,
-      probeHostId: null,
-      registeredHosts: [],
-      registeredOwner: undefined,
-      scopeHosts: [
-        hostScopeOptionFixture({ hostId: TEST_HOST_ID, name: TEST_HOST_NAME }),
-      ],
-      initialSnapshot: makeEffectiveSnapshot({
-        hostId: TEST_HOST_ID,
-        hostOs: "macos",
-        bindingKind: "local",
-        environmentId: null,
-        teamId: null,
-        detectedPathVersions: {},
-        declarative: {},
-      }),
-      environments: [
-        personalDescriptor(0),
-        makeEnvironmentDescriptor({
-          environmentId: TEST_TEAM_A_ENV_ID,
-          ownerId: TEST_TEAM_A_ID,
-          label: "Alpha",
-          effectiveRole: "admin",
+  it.each(["status", "directory"] as const)(
+    "waits for both reads before showing an empty Personal when %s answers first",
+    async (first) => {
+      failedListReads = 1;
+      const harness = mountPickerAndCardHarness({
+        localHostId: TEST_HOST_ID,
+        probeHostId: TEST_HOST_ID,
+        registeredHosts: [],
+        registeredOwner: undefined,
+        scopeHosts: [
+          hostScopeOptionFixture({
+            hostId: TEST_HOST_ID,
+            name: TEST_HOST_NAME,
+            connectable: false,
+          }),
+          hostScopeOptionFixture({
+            hostId: TEST_OTHER_HOST_ID,
+            isLocalMachine: false,
+            connectable: false,
+          }),
+        ],
+        initialSnapshot: makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: "local",
+          environmentId: null,
+          teamId: null,
+          detectedPathVersions: {},
+          declarative: {},
         }),
-      ],
-      personalHosts: [],
-      seedMembers: null,
-      isLocalStatus: true,
-    });
+        environments: [
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_A_ENV_ID,
+            ownerId: TEST_TEAM_A_ID,
+            label: "Alpha",
+            effectiveRole: "admin",
+          }),
+        ],
+        personalHosts: [],
+        seedMembers: null,
+        isLocalStatus: true,
+      });
 
-    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+      const answerStatus = (): void => {
+        act(() => {
+          harness.queryClient.setQueryData(
+            environmentStatusQueryOptions(null, TEST_HOST_ID, false).queryKey,
+            environmentStatusFixture({
+              principal: null,
+              planes: { records: "local", broker: "local", room: "local" },
+            }),
+          );
+        });
+      };
+      if (first === "status") answerStatus();
+      openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
 
-    const failed = await screen.findByText("Couldn't load teams.");
-    expect(
-      screen.queryByTestId(`move-destination-team:${TEST_TEAM_A_ID}`),
-    ).toBeNull();
-    fireEvent.click(
-      within(failed.closest("p") ?? failed).getByRole("button", {
-        name: "Retry",
-      }),
-    );
+      const card = screen.getByTestId("local-upgrade-card");
+      const personal = screen.getByTestId("move-destination-personal");
+      const expectUnresolved = (): void => {
+        expect(personal.textContent).not.toMatch(/No hosts yet|\d+ hosts?/);
+        expect(card.textContent).not.toMatch(
+          /No hosts yet|Each computer keeps its own settings today/,
+        );
+      };
+      expectUnresolved();
+      const failed = await screen.findByText("Couldn't load teams.");
+      expectUnresolved();
+      expect(
+        screen.queryByTestId(`move-destination-team:${TEST_TEAM_A_ID}`),
+      ).toBeNull();
+      fireEvent.click(
+        within(failed.closest("p") ?? failed).getByRole("button", {
+          name: "Retry",
+        }),
+      );
 
-    await screen.findByTestId(`move-destination-team:${TEST_TEAM_A_ID}`);
-    expect(screen.queryByText("Couldn't load teams.")).toBeNull();
-  });
+      await screen.findByTestId(`move-destination-team:${TEST_TEAM_A_ID}`);
+      expect(screen.queryByText("Couldn't load teams.")).toBeNull();
+      if (first === "directory") {
+        expectUnresolved();
+        answerStatus();
+      }
+      await within(personal).findByText("No hosts yet");
+      await within(card).findByText("No hosts yet");
+    },
+  );
 
-  it("from Team omits current team, shows Local and 3 hosts on Personal, and returns to picker via Back", async () => {
+  function openTeamPicker(): void {
     const teamHostOption = hostScopeOptionFixture({
       hostId: TEST_HOST_ID,
       name: TEST_HOST_NAME,
@@ -829,7 +994,10 @@ describe("<MoveDestinationPicker />", () => {
     });
 
     openFor({ hostId: TEST_HOST_ID, from: "team", to: null });
+  }
 
+  it("from Team omits current team, shows Local and 3 hosts on Personal, and returns to picker via Back", async () => {
+    openTeamPicker();
     await screen.findByTestId("move-destination-picker");
     const localBtn = screen.getByTestId("move-destination-local");
     expect(localBtn.textContent).toContain(`${TEST_HOST_NAME}'s own settings`);
@@ -847,6 +1015,23 @@ describe("<MoveDestinationPicker />", () => {
     fireEvent.click(screen.getByTestId("one-plan-move-back"));
     await screen.findByTestId("move-destination-picker");
   });
+
+  it.each(["pending", "error"] as const)(
+    "withholds team choices when the source registry read is %s",
+    async (state) => {
+      boundary.registeredHostsState = state;
+      openTeamPicker();
+      const personal = screen.getByTestId("move-destination-personal");
+      await within(personal).findByText("3 hosts");
+      expect(screen.getByTestId("move-destination-local")).toBeTruthy();
+      expect(
+        screen.queryByTestId(`move-destination-team:${TEST_TEAM_A_ID}`),
+      ).toBeNull();
+      expect(
+        screen.queryByTestId(`move-destination-team:${TEST_TEAM_B_ID}`),
+      ).toBeNull();
+    },
+  );
 
   it("reads cached member count from QueryClient without issuing any members fetch", async () => {
     const localHostOption = hostScopeOptionFixture({

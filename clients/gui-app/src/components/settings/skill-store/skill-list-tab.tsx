@@ -239,6 +239,7 @@ function PickGroups(props: {
             <SubGroupRows
               key={group.key}
               group={group}
+              environmentId={pick.environment.environmentId}
               notice={null}
               rowOverrides={null}
               onPick={props.onPick}
@@ -257,6 +258,7 @@ function PickGroups(props: {
             <SubGroupRows
               key={group.key}
               group={group}
+              environmentId={pick.environment.environmentId}
               rowOverrides={
                 group.key === FROM_TRAYCER ? props.rowOverrides : null
               }
@@ -290,13 +292,10 @@ function GroupHeading(props: {
   );
 }
 
-/**
- * A task's, a bot's or a source's rows under its name. A name that names a
- * task, a bot or an environment picks it, so the page shows that place's
- * view without leaving Settings.
- */
+/** A heading can only narrow the sidebar's current environment. */
 function SubGroupRows(props: {
   readonly group: SubGroup;
+  readonly environmentId: string;
   /** Said under the rows: why Traycer's built-ins are not all listed. */
   readonly notice: ReactNode;
   readonly rowOverrides: SkillRowOverrides | null;
@@ -308,7 +307,8 @@ function SubGroupRows(props: {
   return (
     <>
       <div className="border-t border-border/60 px-3 pt-2.5 pb-1 pl-6 text-ui-xs font-semibold text-muted-foreground">
-        {picks === null ? (
+        {picks === null ||
+        picks.environment.environmentId !== props.environmentId ? (
           group.heading
         ) : (
           <Button

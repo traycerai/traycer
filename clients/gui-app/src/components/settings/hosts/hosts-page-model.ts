@@ -6,6 +6,7 @@ import {
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { HOST_DESIRED_VERSION_LATEST } from "@traycer/protocol/host/version";
+import { compareHostVersions } from "@traycer/protocol/host/version-order";
 import type { RemovableOfflineSandbox } from "@/components/hosts/sandbox-confirm-dialogs";
 import {
   buildShortHostIds,
@@ -74,67 +75,6 @@ export function normalizeSemver(
   return trimmed.length > 0 ? trimmed : null;
 }
 
-interface ParsedSemver {
-  readonly major: number;
-  readonly minor: number;
-  readonly patch: number;
-  readonly prerelease: readonly string[];
-}
-
-function parseSemver(raw: string): ParsedSemver | null {
-  const clean = normalizeSemver(raw);
-  if (clean === null) return null;
-  const withoutBuild = clean.split("+")[0] ?? "";
-  const hyphenIndex = withoutBuild.indexOf("-");
-  const core =
-    hyphenIndex === -1 ? withoutBuild : withoutBuild.slice(0, hyphenIndex);
-  const pre =
-    hyphenIndex === -1
-      ? []
-      : withoutBuild
-          .slice(hyphenIndex + 1)
-          .split(".")
-          .filter((part) => part.length > 0);
-  const parts = core.split(".");
-  if (parts.length !== 3) return null;
-  const major = Number(parts[0]);
-  const minor = Number(parts[1]);
-  const patch = Number(parts[2]);
-  if (
-    !Number.isInteger(major) ||
-    !Number.isInteger(minor) ||
-    !Number.isInteger(patch)
-  ) {
-    return null;
-  }
-  return { major, minor, patch, prerelease: pre };
-}
-
-function comparePrereleasePart(pa: string, pb: string): number {
-  if (pa === pb) return 0;
-  const na = /^\d+$/.test(pa) ? Number(pa) : null;
-  const nb = /^\d+$/.test(pb) ? Number(pb) : null;
-  if (na !== null && nb !== null) return na - nb;
-  if (na !== null) return -1;
-  if (nb !== null) return 1;
-  return pa < pb ? -1 : 1;
-}
-
-function comparePrereleaseArrays(
-  left: readonly string[],
-  right: readonly string[],
-): number {
-  if (left.length === 0 && right.length === 0) return 0;
-  if (left.length === 0) return 1;
-  if (right.length === 0) return -1;
-  const minLen = Math.min(left.length, right.length);
-  for (let i = 0; i < minLen; i += 1) {
-    const diff = comparePrereleasePart(left[i], right[i]);
-    if (diff !== 0) return diff;
-  }
-  return left.length - right.length;
-}
-
 /**
  * Compares two semver strings (`< 0` when `left < right`, `0` when equal,
  * `> 0` when `left > right`). Returns `null` if either string is not semver.
@@ -143,14 +83,13 @@ export function compareSemver(
   left: string | null | undefined,
   right: string | null | undefined,
 ): number | null {
-  if (typeof left !== "string" || typeof right !== "string") return null;
-  const a = parseSemver(left);
-  const b = parseSemver(right);
+  const a = normalizeSemver(left);
+  const b = normalizeSemver(right);
   if (a === null || b === null) return null;
-  if (a.major !== b.major) return a.major - b.major;
-  if (a.minor !== b.minor) return a.minor - b.minor;
-  if (a.patch !== b.patch) return a.patch - b.patch;
-  return comparePrereleaseArrays(a.prerelease, b.prerelease);
+  const result = compareHostVersions(a, b);
+  if (!result.comparable) return null;
+  if (result.ordering === "equal") return 0;
+  return result.ordering === "less" ? -1 : 1;
 }
 
 export interface HostListRowItem {
@@ -1091,22 +1030,21 @@ function buildDiffersHeadingItem(input: {
   readonly envName: string;
   readonly hostFilter: readonly string[] | null;
   readonly hostFilterLabel: string | null;
-  readonly counted: number;
+  readonly hits: readonly HostListRowItem[];
   readonly totalDiffersCount: number;
-  readonly hiddenDifferingCount: number;
 }): HostsVirtualItem {
   if (input.hostFilter !== null) {
-    const totalForHeading = Math.max(input.totalDiffersCount, input.counted);
+    const counted = input.hits.filter((host) => host.hasDifferences).length;
     return {
       kind: "heading",
       key: "heading-differs-scoped",
       title: input.hostFilterLabel ?? `Differs from ${input.envName}`,
       countText:
-        input.counted > 0
-          ? `${input.counted} of ${totalForHeading}`
+        counted > 0
+          ? `${counted} of ${input.totalDiffersCount}`
           : "No differences",
       showAllTotal:
-        input.hiddenDifferingCount > 0 ? input.totalDiffersCount : null,
+        counted < input.totalDiffersCount ? input.totalDiffersCount : null,
     };
   }
   return {
@@ -1163,19 +1101,13 @@ function buildDiffersFilteredItems(
     };
   }
 
-  const hiddenDifferingCount = envHosts.filter(
-    (host) =>
-      host.hasDifferences && !hits.some((hit) => hit.hostId === host.hostId),
-  ).length;
-  const counted = hits.filter((host) => host.hasDifferences).length;
   const virtualItems: HostsVirtualItem[] = [
     buildDiffersHeadingItem({
       envName,
       hostFilter: input.hostFilter,
       hostFilterLabel: input.hostFilterLabel,
-      counted,
+      hits,
       totalDiffersCount,
-      hiddenDifferingCount,
     }),
   ];
   for (const host of hits) {
@@ -1183,7 +1115,8 @@ function buildDiffersFilteredItems(
       kind: "host",
       key: `host-${host.hostId}`,
       host,
-      rightStatusOverride: host.hasDifferences ? null : `Matches ${envName}`,
+      rightStatusOverride:
+        summaryNotLoaded || host.hasDifferences ? null : `Matches ${envName}`,
       sublabel: null,
     });
   }

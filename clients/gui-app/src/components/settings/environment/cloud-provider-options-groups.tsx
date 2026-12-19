@@ -561,6 +561,7 @@ function ClaudeOnlyOptionsGroups(props: {
 
 function ModelListTimeoutGroup(props: {
   readonly customTimeout: number | null;
+  readonly environmentTimeout: number | undefined;
   readonly overridden: boolean;
   readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
@@ -573,6 +574,16 @@ function ModelListTimeoutGroup(props: {
 }): ReactNode {
   const { customTimeout, canEdit, pending, writeOptions } = props;
   const sameForAll = customTimeout === null;
+  // Omitting a host field inherits the environment's timeout. There is no
+  // separate wire value for bypassing it in favour of the shared default.
+  const environmentTimeout =
+    props.mode.kind === "host" ? props.environmentTimeout : undefined;
+  let timeoutStatus: string | undefined;
+  if (environmentTimeout !== undefined) {
+    timeoutStatus = props.overridden
+      ? `Resetting uses the environment’s ${environmentTimeout} s timeout.`
+      : `Inherited from the environment (${environmentTimeout} s).`;
+  }
   const shownTimeout = customTimeout ?? DEFAULT_TIMEOUT_SECONDS;
   const timeoutOptions = catalogTimeoutOptions(null, shownTimeout);
 
@@ -616,10 +627,11 @@ function ModelListTimeoutGroup(props: {
         />
         <SettingsRow
           row={PROVIDERS.definitions.modelListSameForAll}
+          status={timeoutStatus}
           control={
             <Switch
               checked={sameForAll}
-              disabled={pending || !canEdit}
+              disabled={pending || !canEdit || environmentTimeout !== undefined}
               aria-label="Same for all providers"
               data-testid="cloud-provider-timeout-same-for-all"
               onCheckedChange={(checked) => {
@@ -810,6 +822,7 @@ export function CloudProviderOptionsGroups(
 
       <ModelListTimeoutGroup
         customTimeout={effective.catalogProbeTimeoutSeconds ?? null}
+        environmentTimeout={envOptions.catalogProbeTimeoutSeconds}
         overridden={timeoutOverridden}
         providerName={providerName}
         mode={mode}

@@ -70,6 +70,7 @@ import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-q
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import {
+  ENVIRONMENT_ITEM_WRITE_FAILED,
   findProviderEnvironmentItem,
   resolveCloudProviderEnabled,
   usePutProviderEnvironmentItemMutation,
@@ -551,7 +552,7 @@ export function EnvironmentProviderSource(): ReactNode {
                         enabled={selectedEnabled}
                         isLastEnabled={isLastEnabled}
                         canEdit={canEdit}
-                        onOutcome={onOutcome}
+                        onIssue={setIssue}
                       />
                     )
                   }
@@ -608,9 +609,7 @@ function CloudProviderEnabledAction(props: {
   readonly enabled: boolean;
   readonly isLastEnabled: boolean;
   readonly canEdit: boolean;
-  readonly onOutcome: (
-    result: EnvironmentConfigurationItemWriteResponse,
-  ) => void;
+  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
   const { environmentId, providerId, items, enabled, isLastEnabled, canEdit } =
     props;
@@ -637,16 +636,28 @@ function CloudProviderEnabledAction(props: {
         data-testid="cloud-provider-enabled-switch"
         onCheckedChange={(next) => {
           if (disabled) return;
-          putItem.mutate(
-            {
+          // Feedback outlives this switch. An older success must not clear
+          // another provider's refusal, so clear only at the next press.
+          props.onIssue(null);
+          void putItem
+            .mutateAsync({
               environmentId,
               kind: "provider_enabled",
               key: harnessId,
               value: { enabled: next },
               revision: existing?.revision ?? null,
-            },
-            { onSuccess: props.onOutcome },
-          );
+            })
+            .then(
+              (answer) => {
+                const issue = configurationWriteIssue(answer);
+                if (issue !== null) props.onIssue(issue);
+              },
+              () =>
+                props.onIssue({
+                  kind: "refused",
+                  line: ENVIRONMENT_ITEM_WRITE_FAILED,
+                }),
+            );
         }}
       />
     </div>

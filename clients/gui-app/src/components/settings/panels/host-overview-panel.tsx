@@ -15,7 +15,13 @@ import {
   SandboxHeaderCost,
   SandboxHeaderNotices,
 } from "@/components/hosts/sandbox-card";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { HostDoctorIssue } from "@traycer/protocol/host/maintenance/index";
@@ -647,7 +653,9 @@ export function HostOverviewPanel(props: {
     readonly attempt: number;
   } | null>(null);
   const reopenRenameRef = useRef<() => void>(() => undefined);
+  if (!canEdit && failedRename !== null) setFailedRename(null);
   const submitRename = (customName: string | null): void => {
+    if (!canEditNow()) return;
     // Belt to the Save button's braces. The button is the UI guard against a
     // no-op write; this is the one that holds if a caller ever routes here
     // another way, because the write is not harmless: storing the current
@@ -1523,6 +1531,12 @@ export function HostOverviewPanel(props: {
     canEdit: canRename,
     onCommit: (next) => submitRename(customNameFromIdentityDraft(next)),
   });
+  // Settle the inline editor after the live write gate closes. Blocking blur
+  // inside the hook would leave the old draft open when access returns.
+  const { onBlur: finishRename } = rename.inputProps;
+  useLayoutEffect(() => {
+    if (!canEdit && rename.isEditing) finishRename();
+  }, [canEdit, rename.isEditing, finishRename]);
   // Ref-carried so the reopen effect below always calls THIS render's
   // `startEditing` - the closure that captured the failed draft as value.
   useEffect(() => {
@@ -1808,7 +1822,9 @@ export function HostOverviewPanel(props: {
     headerActions = (
       <LocalHostDownActions
         hostName={displayName}
-        settingUp={host.settingUp || !canEdit}
+        settingUp={host.settingUp}
+        canEdit={canEdit}
+        canEditNow={canEditNow}
         onOpenDoctor={() => setDoctorOpen(true)}
       />
     );
@@ -2958,6 +2974,8 @@ export function HostUpdateRequiredSlot(props: {
 function LocalHostDownActions(props: {
   readonly hostName: string;
   readonly settingUp: boolean;
+  readonly canEdit: boolean;
+  readonly canEditNow: () => boolean;
   readonly onOpenDoctor: () => void;
 }): ReactNode {
   const management = useRunnerHostOrNull()?.hostManagement ?? null;
@@ -2990,9 +3008,10 @@ function LocalHostDownActions(props: {
           type="button"
           variant="default"
           size="sm"
-          disabled={busy}
+          disabled={busy || !props.canEdit}
           data-testid="host-overview-reinstall-local"
           onClick={() => {
+            if (!props.canEditNow()) return;
             reinstall.mutate(undefined, {
               onSuccess: () => {
                 toast.success(`Reinstalling Traycer on ${props.hostName}…`);

@@ -842,8 +842,13 @@ function useSaveAndNextArrivalState(input: {
         setTracked(null);
         return;
       }
+      if (field.kind === "cli_path") {
+        // The editor can show a fallback while the store remembers another provider.
+        useHostsPageStore.getState().selectProvider(field.providerId, "cli");
+      } else {
+        useHostsPageStore.getState().clearFocusKey();
+      }
       const store = useHostsPageStore.getState();
-      store.clearFocusKey();
       arrivalTokenRef.current += 1;
       setTracked({
         arrival: {
@@ -1502,6 +1507,9 @@ function HostsPageBody(props: {
     useState<HostBatchUpdateReceipt | null>(null);
   const [removeOfflineOpen, setRemoveOfflineOpen] = useState(false);
   const batchUpdate = useHostsBatchUpdateMutation();
+  if (batchUpdateOpen && !inventory.canEdit && !batchUpdate.isPending) {
+    setBatchUpdateOpen(false);
+  }
 
   const updatableHosts = useMemo(
     () =>
@@ -1623,11 +1631,11 @@ function HostsPageBody(props: {
         targetVersion={batchTargetVersion}
         canEdit={inventory.canEdit}
         onOpenChange={setBatchUpdateOpen}
-        onConfirm={async (confirmedTargets) => {
+        onConfirm={async (targets, targetVersion) => {
           const life = batchLife.current;
           const receipt = await batchUpdate.mutateAsync({
-            targets: confirmedTargets,
-            targetVersion: batchTargetVersion,
+            targets,
+            targetVersion,
           });
           if (batchLife.current !== life) return;
           setBatchReceipt(receipt);

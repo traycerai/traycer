@@ -640,6 +640,7 @@ describe("Overview ▸ Installation — account facts", () => {
     });
     const sandbox = {
       state: "awake" as const,
+      registryState: "awake" as const,
       frozen: false,
       summary,
       ownerKind: "unknown",

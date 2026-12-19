@@ -32,7 +32,7 @@ export type SaveAndNextField =
     }
   | {
       readonly providerId: ProviderId;
-      readonly kind: "env_override" | "host_env_override";
+      readonly kind: "env_override" | "host_env_override" | "cli_path";
       readonly key: string;
     };
 
@@ -45,7 +45,7 @@ export type SaveAndNextButtonProps =
       readonly save: () => Promise<boolean>;
     }
   | {
-      /** Exact field identity plus a legacy availability predicate (used by always-present fields like Shell). */
+      /** A provider-specific check for CLI paths, or a fallback outside the queue. */
       readonly field: SaveAndNextField;
       readonly hasField: (hostId: string) => boolean;
       readonly disabled: boolean;
@@ -134,6 +134,8 @@ function resolveHostHasSaveAndNextField(input: {
 }): boolean {
   const { targetHostId, field, envItems, hostOsById, summaryByHostId } = input;
   if (field.kind === "shell") return true;
+  // The override summary cannot prove a provider is enabled on another host.
+  if (field.kind === "cli_path") return false;
 
   const targetOs = hostOsById.get(targetHostId) ?? null;
   const summaryEntries = summaryByHostId?.get(targetHostId) ?? [];
@@ -448,7 +450,9 @@ function resolveCandidateHasField(
 ): boolean {
   if (candidate === null) return false;
   if ("field" in props) {
-    if (queue !== null) return queue.hostHasField(candidate, props.field);
+    if (queue !== null && props.field.kind !== "cli_path") {
+      return queue.hostHasField(candidate, props.field);
+    }
     return "hasField" in props ? props.hasField(candidate) : false;
   }
   return props.hasField(candidate);

@@ -1,13 +1,12 @@
 import {
   use,
-  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type Mutation } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -18,18 +17,20 @@ import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
-import type {
-  ProviderNativeAccountSelector,
-  ProviderNativeScope,
-  ProviderPlugin,
-  ProviderPluginIconTheme,
-  ProviderPluginsCapabilities,
-  ProvidersPluginsMutateAction,
+import {
+  providersPluginsMutateActionSchema,
+  type ProviderNativeAccountSelector,
+  type ProviderNativeScope,
+  type ProviderPlugin,
+  type ProviderPluginIconTheme,
+  type ProviderPluginsCapabilities,
+  type ProvidersPluginsMutateAction,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   ProviderCliState,
   ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import { AntigravityAccountScopeBar } from "@/components/settings/panels/antigravity-account-scope-bar";
 import {
@@ -55,7 +56,10 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
+import {
+  useHostMutation,
+  useHostQueryWithResponseMap,
+} from "@/hooks/host/use-host-query";
 import {
   isProviderNativeRpcError,
   mapNativeMutateToPluginsMutate,
@@ -64,9 +68,10 @@ import {
   type PluginIconData,
   type PluginsListData,
 } from "@/hooks/providers/native-response-map";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import {
   nativePluginIconParams,
   nativePluginsListParams,
@@ -76,6 +81,7 @@ import { cn } from "@/lib/utils";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import type { HostLiveReadiness } from "./use-host-live-readiness";
 
+const PLUGIN_WRITE_FAILED = "Couldn't update plugins.";
 const EMPTY_PLUGINS: readonly ProviderPlugin[] = [];
 
 const SESSION_TOOLS_NOTICE =
@@ -513,44 +519,14 @@ function formatPluginsMutationError(error: HostRpcError): string {
   return error.message;
 }
 
-async function dispatchHostPluginsMutation(args: {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly environmentId: string | null;
-  readonly providerId: ProviderId;
-  readonly effectiveScope: ProviderNativeScope;
-  readonly account: ProviderNativeAccountSelector | null;
-  readonly requiresAccountFloor: boolean;
-  readonly mutation: ProvidersPluginsMutateAction;
-}): Promise<PluginsListData> {
-  if (args.environmentId !== null) {
-    cloudVerdictPreflight("providers.nativeMutate")();
-  }
-  const request = {
-    providerId: args.providerId,
-    executableWriteGrant: null,
-    expectedEnvironmentId: args.environmentId,
-    ...(args.account !== null ? { account: args.account } : {}),
-    mutation: {
-      kind: "plugins" as const,
-      scope: args.effectiveScope,
-      workspaceRoot: null,
-      mutation: args.mutation,
-    },
-  };
-  const requiredVersion = resolvePluginsMutateRequiredVersion({
-    requiresAccountFloor: args.requiresAccountFloor,
-    environmentId: args.environmentId,
-  });
-  const response =
-    requiredVersion === null
-      ? await args.client.request("providers.nativeMutate", request)
-      : await args.client.requestWithSignalRequiringHostMethodVersion(
-          "providers.nativeMutate",
-          request,
-          undefined,
-          requiredVersion,
-        );
-  return mapNativeMutateToPluginsMutate({ response });
+function pluginTrackId(action: ProvidersPluginsMutateAction): string {
+  return action.action === "add" ? `add:${action.source}` : action.id;
+}
+
+function pendingPluginId(mutation: Mutation): string {
+  return pluginTrackId(
+    providersPluginsMutateActionSchema.parse(mutation.state.variables),
+  );
 }
 
 function useHostPluginsController(args: {
@@ -558,127 +534,161 @@ function useHostPluginsController(args: {
   readonly environmentId: string | null;
   readonly hostId: string;
   readonly providerId: ProviderId;
-  readonly canEdit: boolean;
+  readonly canAdd: boolean;
+  readonly canRemove: boolean;
+  readonly canToggle: boolean;
+  readonly listId: string;
+  readonly plugins: readonly ProviderPlugin[];
   readonly effectiveScope: ProviderNativeScope;
   readonly account: ProviderNativeAccountSelector | null;
   readonly requiresAccountFloor: boolean;
 }) {
-  const {
-    client,
-    environmentId,
-    hostId,
-    providerId,
-    canEdit,
-    effectiveScope,
-    account,
-    requiresAccountFloor,
-  } = args;
+  const { client, environmentId, hostId, providerId, effectiveScope, account } =
+    args;
   const queryClient = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
   const [sourceDraft, setSourceDraft] = useState("");
-  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   const [reloadHint, setReloadHint] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ProviderPlugin | null>(null);
-  const inFlightKeysRef = useRef(new Set<string>());
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const listParams = {
+    providerId,
+    scope: effectiveScope,
+    workspaceRoot: null,
+    account,
+  };
+  const listId = args.listId;
+  const mutationKey = providersMutationKeys.pluginsMutate();
+  const pendingIds = new Set(
+    useMutationStateOf(
+      {
+        mutationKey,
+        status: "pending",
+        predicate: (mutation) => mutation.options.scope?.id === listId,
+      },
+      pendingPluginId,
+    ),
+  );
 
-  const markPending = useCallback((trackId: string, active: boolean): void => {
-    setPendingIds((prev) => {
-      const next = new Set(prev);
-      if (active) next.add(trackId);
-      else next.delete(trackId);
-      return next;
-    });
-  }, []);
+  const mayAdd = useLiveFlag(args.canAdd);
+  const mayRemove = useLiveFlag(args.canRemove);
+  const mayToggle = useLiveFlag(args.canToggle);
+  const mayWrite = (action: ProvidersPluginsMutateAction): boolean => {
+    if (action.action === "add") return mayAdd();
+    if (action.action === "remove" ? !mayRemove() : !mayToggle()) return false;
+    const pressed =
+      action.action === "remove"
+        ? removeTarget
+        : args.plugins.find((plugin) => plugin.id === action.id);
+    // A queued action can resume before React renders the preceding answer.
+    const list = queryClient
+      .getQueryCache()
+      .get<PluginsListData>(listId)?.state;
+    if (list?.status !== "success" || pressed?.id !== action.id) return false;
+    const current = list.data?.plugins.find(
+      (plugin) => plugin.id === action.id,
+    );
+    return (
+      current !== undefined &&
+      !current.readOnly &&
+      current.name === pressed.name &&
+      current.source === pressed.source &&
+      current.version === pressed.version
+    );
+  };
 
-  const runMutation = useCallback(
-    (mutation: ProvidersPluginsMutateAction, trackId: string): void => {
-      if (!canEdit || inFlightKeysRef.current.has(trackId)) return;
-      inFlightKeysRef.current.add(trackId);
-      setLocalError(null);
-      markPending(trackId, true);
-      const targetHostId = client.getActiveHostId() ?? hostId;
-      const listParams = {
+  const write = useHostMutation<
+    HostRpcRegistry,
+    "providers.nativeMutate",
+    string,
+    ProvidersPluginsMutateAction
+  >({
+    client,
+    method: "providers.nativeMutate",
+    mapVariables: (action) => {
+      if (!mayWrite(action)) throw new Error(PLUGIN_WRITE_FAILED);
+      if (environmentId !== null)
+        cloudVerdictPreflight("providers.nativeMutate")();
+      return {
         providerId,
-        scope: effectiveScope,
-        workspaceRoot: null,
-        account,
+        executableWriteGrant: null,
+        expectedEnvironmentId: environmentId,
+        ...(account !== null ? { account } : {}),
+        mutation: {
+          kind: "plugins",
+          scope: effectiveScope,
+          workspaceRoot: null,
+          mutation: action,
+        },
       };
-
-      void dispatchHostPluginsMutation({
-        client,
-        environmentId,
-        providerId,
-        effectiveScope,
-        account,
-        requiresAccountFloor,
-        mutation,
-      })
-        .then((mapped) => {
-          queryClient.setQueryData<PluginsListData>(
-            providersNativeQueryKeys.pluginsList(targetHostId, listParams),
-            mapped,
-          );
+    },
+    requiredHostMethodVersion: () => resolvePluginsMutateRequiredVersion(args),
+    options: {
+      mutationKey,
+      // Each answer replaces the entire list, so even different rows must
+      // finish in order. Other hosts, providers and accounts stay independent.
+      scope: { id: listId },
+      onMutate: () => client.getActiveHostId() ?? hostId,
+      onSuccess: async (response, action, targetHostId) => {
+        const mapped = mapNativeMutateToPluginsMutate({ response });
+        const queryKey = providersNativeQueryKeys.pluginsList(
+          targetHostId,
+          listParams,
+        );
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        queryClient.setQueryData<PluginsListData>(queryKey, mapped);
+        void queryClient.invalidateQueries({
+          predicate: (query) =>
+            providersNativeQueryKeys.isPluginIconKey(
+              targetHostId,
+              query.queryKey,
+            ),
+        });
+        setReloadHint(true);
+        if (action.action === "add") {
+          setSourceDraft("");
+          setAddOpen(false);
+        } else if (action.action === "remove") {
+          setRemoveTarget(null);
+        }
+      },
+      onError: (error) => {
+        if (
+          isProviderNativeRpcError(error) &&
+          error.nativeCode === "environment_mismatch"
+        ) {
           void queryClient.invalidateQueries({
             predicate: (query) =>
-              providersNativeQueryKeys.isPluginIconKey(
-                targetHostId,
+              hostQueryKeys.matchesMethodOnAnyHost(
                 query.queryKey,
+                "environment.host.list",
               ),
           });
-          if (!mountedRef.current) return;
-          setReloadHint(true);
-          if (mutation.action === "add") {
-            setSourceDraft("");
-            setAddOpen(false);
-          } else if (mutation.action === "remove") {
-            setRemoveTarget(null);
-          }
-        })
-        .catch((error: HostRpcError) => {
-          if (
-            isProviderNativeRpcError(error) &&
-            error.nativeCode === "environment_mismatch"
-          ) {
-            void queryClient.invalidateQueries({
-              predicate: (query) =>
-                hostQueryKeys.matchesMethodOnAnyHost(
-                  query.queryKey,
-                  "environment.host.list",
-                ),
-            });
-          }
-          if (mountedRef.current) {
-            setLocalError(formatPluginsMutationError(error));
-          }
-        })
-        .finally(() => {
-          inFlightKeysRef.current.delete(trackId);
-          if (mountedRef.current) markPending(trackId, false);
-        });
+        }
+        setLocalError(formatPluginsMutationError(error));
+      },
     },
-    [
-      account,
-      canEdit,
-      client,
-      effectiveScope,
-      environmentId,
-      hostId,
-      markPending,
-      providerId,
-      queryClient,
-      requiresAccountFloor,
-    ],
-  );
+  });
+
+  const runMutation = (action: ProvidersPluginsMutateAction): void => {
+    const trackId = pluginTrackId(action);
+    if (
+      queryClient.isMutating({
+        mutationKey,
+        predicate: (mutation) =>
+          mutation.options.scope?.id === listId &&
+          pendingPluginId(mutation) === trackId,
+      }) > 0
+    )
+      return;
+    if (!mayWrite(action)) {
+      if (action.action === "remove") setRemoveTarget(null);
+      setLocalError(PLUGIN_WRITE_FAILED);
+      return;
+    }
+    setLocalError(null);
+    write.mutate(action);
+  };
 
   return {
     addOpen,
@@ -710,7 +720,6 @@ function useHostPluginsListQuery(args: {
   readonly account: ProviderNativeAccountSelector | null;
   readonly accountReady: boolean;
   readonly requiresAccountFloor: boolean;
-  readonly caps: ProviderPluginsCapabilities;
 }) {
   return useHostQueryWithResponseMap<
     HostRpcRegistry,
@@ -732,9 +741,7 @@ function useHostPluginsListQuery(args: {
         : null,
     mapResponse: ({ response }) => mapProvidersListToPlugins({ response }),
     options: {
-      enabled:
-        args.accountReady &&
-        args.caps.actionScopes.list.includes(args.effectiveScope),
+      enabled: args.accountReady,
       staleTime: 30_000,
       poll: false,
     },
@@ -750,12 +757,12 @@ function HostPluginsAddControlsSection(props: {
   readonly pendingIds: ReadonlySet<string>;
   readonly onToggleOpen: () => void;
   readonly onChangeDraft: (value: string) => void;
-  readonly onInstallSource: (trimmedSource: string, trackId: string) => void;
+  readonly onInstallSource: (trimmedSource: string) => void;
   readonly onCloseDraft: () => void;
 }): ReactNode {
   const addTriggerRef = useRef<HTMLButtonElement | null>(null);
   const trimmedDraft = props.sourceDraft.trim();
-  const addTrackId = `add:${trimmedDraft}`;
+  const addTrackId = pluginTrackId({ action: "add", source: trimmedDraft });
   const addPending =
     trimmedDraft.length > 0 && props.pendingIds.has(addTrackId);
 
@@ -788,9 +795,10 @@ function HostPluginsAddControlsSection(props: {
           onChange={props.onChangeDraft}
           onInstall={() => {
             if (trimmedDraft.length === 0) return;
-            props.onInstallSource(trimmedDraft, addTrackId);
+            props.onInstallSource(trimmedDraft);
           }}
           onCancel={() => {
+            if (addPending) return;
             props.onCloseDraft();
             queueMicrotask(() => addTriggerRef.current?.focus());
           }}
@@ -878,35 +886,38 @@ function HostPluginsOnlineBody(props: {
     account,
     accountReady,
     requiresAccountFloor,
-    caps,
   });
 
+  const plugins = pluginsQuery.data?.plugins ?? EMPTY_PLUGINS;
+  const showAddButton =
+    capabilityFlags.canAdd &&
+    accountReady &&
+    !isUnsupportedAccountError(pluginsQuery.error);
+  const isReadOnly = !canEdit || !accountReady || capabilityFlags.isReadOnly;
+  const canRemove = !isReadOnly && capabilityFlags.canRemove;
   const controller = useHostPluginsController({
     client,
     environmentId,
     hostId,
     providerId,
-    canEdit,
+    canAdd: canEdit && showAddButton,
+    canRemove,
+    canToggle: !isReadOnly && capabilityFlags.canEnableDisable,
+    listId: pluginsQuery.entryHash,
+    plugins,
     effectiveScope,
     account,
     requiresAccountFloor,
   });
   const [searchQuery, setSearchQuery] = useState("");
 
-  const plugins = pluginsQuery.data?.plugins ?? EMPTY_PLUGINS;
   const filteredPlugins = useMemo(
     () => filterProviderPlugins(plugins, searchQuery),
     [plugins, searchQuery],
   );
   const searchActive = isProviderListSearchActive(searchQuery);
-  const showAddButton =
-    capabilityFlags.canAdd &&
-    accountReady &&
-    !isUnsupportedAccountError(pluginsQuery.error);
   // Hoisted out of JSX so `react/jsx-no-leaked-render` never widens booleans to `boolean | null`.
-  const listLoading =
-    accountReady && (pluginsQuery.isLoading || pluginsQuery.isPending);
-  const isReadOnly = !canEdit || capabilityFlags.isReadOnly;
+  const listLoading = accountReady && pluginsQuery.isPending;
 
   return (
     <div className="flex flex-col gap-3" data-testid="host-plugins-segment">
@@ -937,11 +948,8 @@ function HostPluginsOnlineBody(props: {
         pendingIds={controller.pendingIds}
         onToggleOpen={() => controller.setAddOpen((prev) => !prev)}
         onChangeDraft={controller.setSourceDraft}
-        onInstallSource={(trimmedSource, trackId) =>
-          controller.runMutation(
-            { action: "add", source: trimmedSource },
-            trackId,
-          )
+        onInstallSource={(source) =>
+          controller.runMutation({ action: "add", source })
         }
         onCloseDraft={() => {
           controller.setAddOpen(false);
@@ -971,13 +979,14 @@ function HostPluginsOnlineBody(props: {
         searchActive={searchActive}
         isReadOnly={isReadOnly}
         canEnableDisable={capabilityFlags.canEnableDisable}
-        canRemove={capabilityFlags.canRemove}
+        canRemove={canRemove}
         pendingIds={controller.pendingIds}
         onToggle={(plugin, enabled) =>
-          controller.runMutation(
-            { action: "setEnabled", id: plugin.id, enabled },
-            plugin.id,
-          )
+          controller.runMutation({
+            action: "setEnabled",
+            id: plugin.id,
+            enabled,
+          })
         }
         onRequestRemove={(plugin) => {
           controller.setLocalError(null);
@@ -986,12 +995,12 @@ function HostPluginsOnlineBody(props: {
       />
 
       <HostPluginRemoveConfirmDialog
-        canEdit={canEdit}
+        canEdit={canRemove}
         removeTarget={controller.removeTarget}
         pendingIds={controller.pendingIds}
         onClearTarget={() => controller.setRemoveTarget(null)}
         onConfirmRemove={(target) =>
-          controller.runMutation({ action: "remove", id: target.id }, target.id)
+          controller.runMutation({ action: "remove", id: target.id })
         }
       />
     </div>
@@ -1051,13 +1060,13 @@ export function HostPluginsSegment(props: {
   }
 
   const caps = liveState.nativeCapabilities.plugins;
-  if (caps === null) {
+  if (caps === null || !caps.actionScopes.list.includes("global")) {
     return <UnsupportedPluginsCard />;
   }
 
   return (
     <HostPluginsOnlineBody
-      key={`${props.hostId}\0${props.providerId}\0${antigravityAccountKey(props.antigravityContext)}`}
+      key={`${props.environmentId ?? ""}\0${props.hostId}\0${props.providerId}\0${antigravityAccountKey(props.antigravityContext)}`}
       client={readiness.client}
       isCloudHost={props.isCloudHost}
       environmentId={props.environmentId}

@@ -15,7 +15,10 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { hostQueryKeys, snapshotsMutationKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import {
+  useCanEditConfiguration,
+  useCanEditConfigurationNow,
+} from "@/components/settings/environment/configuration-source";
 
 const SNAPSHOTS_LOCAL_STORAGE_PARAMS = {};
 
@@ -60,6 +63,7 @@ function ClearFileEditSnapshotsRow(props: {
   // machine cannot survive to be retargeted at another.
   const [confirmOpen, setConfirmOpen] = useState(false);
   const canEdit = useCanEditConfiguration();
+  const canEditNow = useCanEditConfigurationNow();
   const queryClient = useQueryClient();
   const currentUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? state.profile?.userId ?? null,
@@ -124,6 +128,9 @@ function ClearFileEditSnapshotsRow(props: {
         toastFromHostError(error, "Couldn't clear file edit snapshots."),
     },
   });
+  if (confirmOpen && !canEdit && !clearSnapshotsMutation.isPending) {
+    setConfirmOpen(false);
+  }
 
   return (
     <>
@@ -180,7 +187,7 @@ function ClearFileEditSnapshotsRow(props: {
         // and the result still arrives as a toast.
         dismissableWhilePending
         onConfirm={() => {
-          if (!props.enabled || client === null) return;
+          if (!canEditNow() || !props.enabled || client === null) return;
           clearSnapshotsMutation.mutate(SNAPSHOTS_LOCAL_STORAGE_PARAMS);
         }}
       />

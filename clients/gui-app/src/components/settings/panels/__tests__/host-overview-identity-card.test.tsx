@@ -546,6 +546,7 @@ describe("<HostSettingsPanel /> Overview identity card actions", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({
           hostId: "host-sbx",

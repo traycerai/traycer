@@ -114,11 +114,13 @@ export type ProviderPackVersionManagerPanelProps = {
   readonly environmentPin: EnvironmentPackPinSelection | null;
 };
 
+export type EnvironmentPackAction = "updates" | "clear" | `pin:${string}`;
+
 /** The environment item's pin, written by the page that owns that item. */
 export type EnvironmentPackPinSelection = {
   readonly pinnedVersion: string | null;
   readonly onSelectVersion: (pinnedVersion: string | null) => void;
-  readonly pending: boolean;
+  readonly pending: EnvironmentPackAction | null;
 };
 
 type ScopedPinNotice = {
@@ -680,11 +682,8 @@ function ProviderPackVersionManagerPanelInner(
   // wrong trade. The check's own button still disables on `anyPending`, so the
   // exclusion is one-way.
   const anyPending =
-    install.isPending ||
-    remove.isPending ||
-    useVersion.isPending ||
-    setPolicy.isPending ||
-    environmentWritePending(environmentPin);
+    [install, remove, useVersion, setPolicy].some((write) => write.isPending) ||
+    (environmentPin !== null && environmentPin.pending !== null);
   const actionsDisabled = !canEdit || anyPending;
 
   // Both scoped to the identity that DISPATCHED the check, so a request still
@@ -723,7 +722,9 @@ function ProviderPackVersionManagerPanelInner(
         pinnedVersion={bannerPinnedVersion(managedVersions, environmentPin)}
         pinNotice={pinNoticeWithin(pinNotice, panelToken)}
         clearPinPending={
-          pendingVersion === CLEAR_PIN_PENDING_KEY && useVersion.isPending
+          environmentPin === null
+            ? pendingVersion === CLEAR_PIN_PENDING_KEY && useVersion.isPending
+            : environmentPin.pending === "clear"
         }
         actionsDisabled={actionsDisabled}
         onClearPin={onClearPin}
@@ -778,7 +779,11 @@ function ProviderPackVersionManagerPanelInner(
             downloadPending={
               pendingVersion === row.version && install.isPending
             }
-            usePending={pendingVersion === row.version && useVersion.isPending}
+            usePending={
+              environmentPin === null
+                ? pendingVersion === row.version && useVersion.isPending
+                : environmentPin.pending === `pin:${row.version}`
+            }
             deletePending={pendingVersion === row.version && remove.isPending}
             actionsDisabled={actionsDisabled}
             onDownload={onDownload}
@@ -1155,12 +1160,6 @@ function updateAvailableHere(
   environmentPin: EnvironmentPackPinSelection | null,
 ): ProviderManagedVersions["updateAvailable"] {
   return environmentPin === null ? managedVersions.updateAvailable : null;
-}
-
-function environmentWritePending(
-  environmentPin: EnvironmentPackPinSelection | null,
-): boolean {
-  return environmentPin !== null && environmentPin.pending;
 }
 
 /** The pin the banner names: the environment's on an environment page, else the computer's. */

@@ -242,6 +242,13 @@ function GeneralDesktopAppSection() {
                 void bridge.checkForUpdates("manual");
               }}
             >
+              {snapshot.status === "checking" ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId="settings-general-check-app-updates-spinner"
+                  variant={undefined}
+                />
+              ) : null}
               Check for updates
             </Button>
           }

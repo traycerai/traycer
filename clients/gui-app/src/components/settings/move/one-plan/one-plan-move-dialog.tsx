@@ -63,7 +63,6 @@ import {
   buildMoveReview,
   destinationLabel,
   plannedMoveCount,
-  type MoveReview,
   type MoveReviewDestination,
 } from "@/components/settings/move/one-plan/move-review-model";
 import { OnePlanMoveReviewView } from "@/components/settings/move/one-plan/one-plan-move-review";
@@ -276,7 +275,7 @@ function OpenOnePlanMoveDialog(props: {
     >
       <DialogContent
         layout="banded"
-        className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem)] flex-col overflow-hidden sm:max-w-none"
+        className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))]"
         data-testid="one-plan-move-dialog"
       >
         {destination === null || direction === null ? (
@@ -892,7 +891,6 @@ function PlannedRouteSession(props: {
   const nextAmbiguousPlacementId = useRef(0);
   const consumedAmbiguousPlacementId = useRef<number | null>(null);
   const [stalePlanReads, setStalePlanReads] = useState(0);
-  const [reloadingPlacement, setReloadingPlacement] = useState(false);
   const planPlaced = planQuery.error instanceof OnePlanMovePlacedElsewhereError;
   const asking = shouldReadPlacement(
     planPlaced,
@@ -907,7 +905,6 @@ function PlannedRouteSession(props: {
   );
   const placementNoted = useRef(false);
   const sameSideReload = useRef(false);
-  const placedReloadSettled = useRef(false);
   const staleReread = useRef(false);
   const confirmSlot = useWriteSlot<"confirm">();
   const openingLife = useRef(0);
@@ -971,7 +968,6 @@ function PlannedRouteSession(props: {
     if (sameSideReload.current) return;
     sameSideReload.current = true;
     setStaleNotice(true);
-    setReloadingPlacement(true);
     void planQuery.refetch();
   }, [
     ambiguousPlacement,
@@ -985,15 +981,6 @@ function PlannedRouteSession(props: {
   ]);
 
   useEffect(() => {
-    if (!reloadingPlacement || planQuery.isFetching || !planQuery.isError) {
-      return;
-    }
-    if (placedReloadSettled.current) return;
-    placedReloadSettled.current = true;
-    setReloadingPlacement(false);
-  }, [planQuery, reloadingPlacement]);
-
-  useEffect(() => {
     if (!(planQuery.error instanceof OnePlanMovePlanStaleError)) return;
     if (staleReread.current) return;
     staleReread.current = true;
@@ -1002,49 +989,45 @@ function PlannedRouteSession(props: {
     void planQuery.refetch();
   }, [planQuery]);
 
-  const review = useMemo(
-    () =>
-      planQuery.data === undefined
-        ? null
-        : buildMoveReview({
-            plan: planQuery.data.plan,
-            hostName,
-            destination: reviewDestination,
-          }),
-    [hostName, planQuery.data, reviewDestination],
-  );
+  const reviewed = useMemo(() => {
+    // A failed refetch retains the rejected plan in data. Only a settled
+    // successful read can supply the review and its Confirm handler.
+    if (!planQuery.isSuccess || planQuery.fetchStatus !== "idle") return null;
+    return {
+      reading: planQuery.data,
+      review: buildMoveReview({
+        plan: planQuery.data.plan,
+        hostName,
+        destination: reviewDestination,
+      }),
+    };
+  }, [
+    hostName,
+    planQuery.data,
+    planQuery.fetchStatus,
+    planQuery.isSuccess,
+    reviewDestination,
+  ]);
 
   const dn = destinationLabel(reviewDestination);
-  const unread = renderUnreadPlan({
-    title: `Move ${hostName} to ${dn}`,
-    pending: planQuery.isPending,
-    fetching: planQuery.isFetching,
-    error: planQuery.error,
-    review,
-    asking,
-    planPlaced,
-    reloadingPlacement,
-    stalePlanReads,
-    onRetry: () => {
-      redialHostForRetry(request.hostId);
-      void planQuery.refetch();
-    },
-    onBack,
-    onClose,
-  });
-  if (planQuery.data === undefined || review === null) {
-    return (
-      unread ?? (
-        <LoadingPlanView
-          title={`Move ${hostName} to ${dn}`}
-          onBack={onBack}
-          onClose={onClose}
-        />
-      )
-    );
+  if (reviewed === null) {
+    return renderUnreadPlan({
+      title: `Move ${hostName} to ${dn}`,
+      pending: planQuery.isPending,
+      fetching: planQuery.fetchStatus !== "idle",
+      error: planQuery.error,
+      asking,
+      stalePlanReads,
+      onRetry: () => {
+        redialHostForRetry(request.hostId);
+        void planQuery.refetch();
+      },
+      onBack,
+      onClose,
+    });
   }
 
-  const reading = planQuery.data;
+  const { reading, review } = reviewed;
   const providers = leave.leaveMetadata.list?.providers ?? [];
   const confirmPending = confirmSlot.holder !== null;
   const handleConfirm = (): void => {
@@ -1165,6 +1148,10 @@ function PlannedRouteSession(props: {
               });
               return;
             }
+            if (placementAttempted) {
+              setConfirmError(SETTINGS_REFUSED_MESSAGE);
+              return;
+            }
             setConfirmPlaced(true);
           },
           setConfirmError,
@@ -1199,9 +1186,7 @@ function PlannedRouteSession(props: {
         destination={reviewDestination}
         staleNotice={staleNotice}
         confirmPending={confirmPending}
-        confirmDisabled={
-          !leave.previewReady || planQuery.isFetching || asking || hasActiveMove
-        }
+        confirmDisabled={!leave.previewReady || asking || hasActiveMove}
         confirmError={confirmError}
         footerWarning={isIntoTeam(direction) ? <TeamTransferWarning /> : null}
         extraContent={
@@ -1338,23 +1323,18 @@ function renderUnreadPlan(input: {
   readonly pending: boolean;
   readonly fetching: boolean;
   readonly error: Error | null;
-  readonly review: MoveReview | null;
   readonly asking: boolean;
-  readonly planPlaced: boolean;
-  readonly reloadingPlacement: boolean;
   readonly stalePlanReads: number;
   readonly onRetry: () => void;
   readonly onBack: (() => void) | null;
   readonly onClose: () => void;
-}): ReactNode | null {
-  const rereadingStalePlan =
-    input.error instanceof OnePlanMovePlanStaleError &&
-    (input.stalePlanReads === 0 || input.fetching);
+}): ReactNode {
   if (
     input.pending ||
-    input.reloadingPlacement ||
-    (input.asking && input.planPlaced) ||
-    rereadingStalePlan
+    input.fetching ||
+    (input.asking && input.error instanceof OnePlanMovePlacedElsewhereError) ||
+    (input.error instanceof OnePlanMovePlanStaleError &&
+      input.stalePlanReads === 0)
   ) {
     return (
       <LoadingPlanView
@@ -1364,18 +1344,15 @@ function renderUnreadPlan(input: {
       />
     );
   }
-  if (input.error !== null || input.review === null) {
-    return (
-      <PlanErrorView
-        title={input.title}
-        message={planFailureMessage(input.error)}
-        onRetry={input.onRetry}
-        onBack={input.onBack}
-        onClose={input.onClose}
-      />
-    );
-  }
-  return null;
+  return (
+    <PlanErrorView
+      title={input.title}
+      message={planFailureMessage(input.error)}
+      onRetry={input.onRetry}
+      onBack={input.onBack}
+      onClose={input.onClose}
+    />
+  );
 }
 
 function useEnvironmentListQueryHash(viewerId: string): string {

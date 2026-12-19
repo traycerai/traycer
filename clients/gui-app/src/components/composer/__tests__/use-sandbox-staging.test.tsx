@@ -361,6 +361,7 @@ function sandboxHost(
     kind: "sandbox",
     item,
     sandbox: {
+      registryState: sandbox.state,
       frozen: false,
       summary: sandboxSummaryFixture({ id: `sbx-${hostId}`, hostId }),
       ownerKind: item === null ? "user" : "unknown",

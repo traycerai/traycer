@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,13 +10,18 @@ import {
 } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { z } from "zod";
-import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
+import type {
+  HostOverrideRow,
+  HostOverrideWriteAnswer,
+} from "@traycer-clients/shared/environment/host-overrides";
+import { isStrictSemVer } from "@traycer/protocol/framework/index";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import { packIdForProvider } from "@traycer/protocol/host/provider-pack-map";
 import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliCandidate,
   type ProviderCliState,
+  type ProvidersDetectVersionResponse,
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { Button } from "@/components/ui/button";
@@ -27,10 +33,14 @@ import {
   useDeleteHostOverrideMutation,
   usePutHostOverrideMutation,
 } from "@/hooks/environment/use-host-override-mutations";
+import { resolveCloudProviderEnabled } from "@/hooks/environment/use-provider-environment-items";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import type { HostRpcRegistry } from "@/lib/host";
 import { CloudProviderOptionsGroups } from "@/components/settings/environment/cloud-provider-options-groups";
+import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
 import { SaveAndNextButton } from "@/components/settings/hosts/save-and-next";
 import {
   ANTIGRAVITY_CLI_MIN_VERSION,
@@ -39,11 +49,16 @@ import {
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
 import { cn } from "@/lib/utils";
 import {
-  resetHostFormOnSwitch,
-  useHostFormScope,
-  writeLocksScope,
-} from "./use-host-form-scope";
-import type { HostLiveReadiness } from "./use-host-live-readiness";
+  HostOverrideWriteNotice,
+  HostCliSaveAndNextArrival,
+  type HostOverrideWriteFailure,
+} from "./host-env-segment";
+import { resetHostFormOnSwitch, useHostFormScope } from "./use-host-form-scope";
+import { useHostProviderExistingAuth } from "../host-provider-standing";
+import {
+  useHostLiveReadiness,
+  type HostLiveReadiness,
+} from "./use-host-live-readiness";
 
 interface HostProviderFocusContextValue {
   readonly focusKey: string | null;
@@ -228,7 +243,7 @@ function useInlinePanelEscape(
 function CustomPathVersionNotice(props: {
   readonly liveReadable: boolean;
   readonly isFetching: boolean;
-  readonly antigravityTooOld: boolean;
+  readonly refusal: string | null;
   readonly detectedVersion: string | null;
 }): ReactNode {
   if (!props.liveReadable) {
@@ -249,10 +264,10 @@ function CustomPathVersionNotice(props: {
       </p>
     );
   }
-  if (props.antigravityTooOld) {
+  if (props.refusal !== null) {
     return (
       <p role="alert" className="text-ui-xs text-destructive">
-        Needs agy {ANTIGRAVITY_CLI_MIN_VERSION} or later. Run `agy update`.
+        {props.refusal}
       </p>
     );
   }
@@ -274,7 +289,7 @@ function HostCliCandidateRow(props: {
   readonly isCustom: boolean;
   readonly versionLabel: string;
   readonly unavailable: boolean;
-  readonly showResetToDefault: boolean;
+  readonly requiresReplacement: boolean;
   readonly providerName: string;
   readonly hostDisplayName: string;
   readonly environmentName: string;
@@ -294,6 +309,7 @@ function HostCliCandidateRow(props: {
     pending,
   } = props;
   const showOverrideAccent = isOverriddenSelection || isCustom;
+  const showReset = isOverriddenSelection && canEdit;
   return (
     <div
       data-host-override-row={showOverrideAccent ? "" : undefined}
@@ -329,7 +345,7 @@ function HostCliCandidateRow(props: {
             size="icon-sm"
             variant="ghost"
             aria-label={`Remove ${path}`}
-            disabled={pending}
+            disabled={pending || props.requiresReplacement}
             onClick={props.onRemoveCustom}
           >
             <Trash2 className="size-3.5" aria-hidden />
@@ -343,7 +359,12 @@ function HostCliCandidateRow(props: {
           <span data-host-override-only-tag="">
             {props.providerName} on {props.hostDisplayName} only
           </span>
-          {props.showResetToDefault && canEdit ? (
+          {props.requiresReplacement ? (
+            <span className="text-ui-xs text-muted-foreground">
+              Select another path before removing this one.
+            </span>
+          ) : null}
+          {showReset ? (
             <Button
               type="button"
               size="sm"
@@ -360,10 +381,111 @@ function HostCliCandidateRow(props: {
   );
 }
 
+function customPathCheck(args: {
+  readonly providerId: ProviderId;
+  readonly checkingPath: boolean;
+  readonly readyToProbe: boolean;
+  readonly pending: boolean;
+  readonly result: ProvidersDetectVersionResponse | null;
+}) {
+  const requiresVersion = args.providerId === "antigravity";
+  if (!args.checkingPath) {
+    return { checking: false, version: null, refusal: null, blocked: false };
+  }
+  if (!args.readyToProbe || args.pending) {
+    return {
+      checking: true,
+      version: null,
+      refusal: null,
+      blocked: requiresVersion,
+    };
+  }
+  const { result } = args;
+  const version = result?.version ?? null;
+  let refusal = result?.refusal ?? null;
+  if (requiresVersion && refusal === null) {
+    if (
+      !result?.executable ||
+      version === null ||
+      !isStrictSemVer(version.trim().replace(/^v/u, ""))
+    ) {
+      refusal =
+        "Couldn’t verify the agy version. Check the path and try again.";
+    } else if (isBelowAntigravityCliMinVersion(version)) {
+      refusal = `Needs agy ${ANTIGRAVITY_CLI_MIN_VERSION} or later. Run \`agy update\`.`;
+    }
+  }
+  return { checking: false, refusal, version, blocked: refusal !== null };
+}
+
+interface NextCliHost {
+  readonly hostId: string;
+  readonly environmentId: string;
+  readonly items: readonly ConfigurationItem[];
+  readonly itemsReady: boolean;
+}
+
+function CliSaveAndNext(props: {
+  readonly target: NextCliHost;
+  readonly providerId: ProviderId;
+  readonly disabled: boolean;
+  readonly save: () => Promise<boolean>;
+}): ReactNode {
+  const { target, providerId } = props;
+  const { hostId, environmentId, items, itemsReady } = target;
+  const { liveReadable, client } = useHostLiveReadiness({
+    hostId,
+    environmentId,
+  });
+  // Observe the destination's existing provider list without dialing or waking it.
+  const providers = useProvidersListForClient(client, {
+    enabled: false,
+    subscribed: liveReadable,
+  });
+  const { hasExistingAuth } = useHostProviderExistingAuth({
+    environmentId,
+    items,
+    itemsReady,
+    liveReadable,
+    liveProviders: providers.isSuccess ? providers.data.providers : undefined,
+  });
+  const enabled =
+    itemsReady &&
+    resolveCloudProviderEnabled({
+      providerId,
+      items,
+      hasExistingAuth: hasExistingAuth(providerId),
+    });
+  const eligibleHostId = enabled ? hostId : null;
+  const latest = useRef(eligibleHostId);
+  useLayoutEffect(() => {
+    latest.current = eligibleHostId;
+  }, [eligibleHostId]);
+
+  return (
+    <SaveAndNextButton
+      field={{
+        kind: "cli_path",
+        providerId,
+        key: harnessIdOfProvider(providerId),
+      }}
+      hasField={(candidate) => candidate === eligibleHostId}
+      disabled={props.disabled}
+      save={async () => {
+        if (latest.current !== hostId) return false;
+        const saved = await props.save();
+        return saved && latest.current === hostId;
+      }}
+    />
+  );
+}
+
 function HostCliCustomPathForm(props: {
+  readonly nextHost: NextCliHost | null;
   readonly providerId: ProviderId;
   readonly readiness: HostLiveReadiness;
   readonly pending: boolean;
+  readonly canEdit: boolean;
   readonly onSavePath: (trimmedPath: string) => Promise<boolean>;
   readonly onClose: () => void;
   readonly onCancelAndRefocus: () => void;
@@ -382,8 +504,14 @@ function HostCliCustomPathForm(props: {
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
-  useInlinePanelEscape(containerRef, onCancelAndRefocus);
-  const debouncedDraft = useDebouncedValue(customDraft.trim(), 250);
+  useInlinePanelEscape(containerRef, () => {
+    if (!pending) onCancelAndRefocus();
+  });
+  const trimmed = customDraft.trim();
+  const debouncedDraft = useDebouncedValue(trimmed, 250);
+  const online = readiness.liveReadable && readiness.client !== null;
+  const checkingPath = online && trimmed.length > 0 && props.canEdit;
+  const readyToProbe = checkingPath && trimmed === debouncedDraft;
 
   // Only probe version when the host is already online/awake (never dial or wake).
   const detectQuery = useHostQuery<HostRpcRegistry, "providers.detectVersion">({
@@ -392,35 +520,38 @@ function HostCliCustomPathForm(props: {
     params: { providerId, candidatePath: debouncedDraft },
     cacheKeyIdentity: undefined,
     options: {
-      enabled:
-        readiness.liveReadable &&
-        readiness.client !== null &&
-        debouncedDraft.length > 0,
+      enabled: readyToProbe,
     },
   });
 
-  const detectedVersion = detectQuery.data?.version ?? null;
-  const antigravityTooOld =
-    providerId === "antigravity" &&
-    detectedVersion !== null &&
-    isBelowAntigravityCliMinVersion(detectedVersion);
+  const check = customPathCheck({
+    providerId,
+    checkingPath,
+    readyToProbe,
+    pending: detectQuery.isPending || detectQuery.isFetching,
+    result: detectQuery.isSuccess ? detectQuery.data : null,
+  });
   const saveDisabled =
-    pending || customDraft.trim().length === 0 || antigravityTooOld;
+    !props.canEdit || pending || trimmed.length === 0 || check.blocked;
 
   const handleSave = async (): Promise<boolean> => {
-    const trimmed = customDraft.trim();
-    if (trimmed.length === 0 || antigravityTooOld) return false;
+    if (saveDisabled) return false;
     const ok = await onSavePath(trimmed);
     if (ok) onClose();
     return ok;
   };
 
   return (
-    <div ref={containerRef} className="flex flex-col gap-2 px-3 py-2.5">
+    <div
+      ref={containerRef}
+      data-save-and-next-editor=""
+      className="flex flex-col gap-2 px-3 py-2.5"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <Input
           ref={inputRef}
           value={customDraft}
+          disabled={!props.canEdit || pending}
           onChange={(event) => setCustomDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") void handleSave();
@@ -445,25 +576,29 @@ function HostCliCustomPathForm(props: {
           {pending ? <MutedAgentSpinner /> : null}
           Save
         </Button>
-        <SaveAndNextButton
-          hasField={() => true}
-          disabled={saveDisabled}
-          save={handleSave}
-        />
+        {props.nextHost !== null ? (
+          <CliSaveAndNext
+            target={props.nextHost}
+            providerId={providerId}
+            disabled={saveDisabled}
+            save={handleSave}
+          />
+        ) : null}
         <Button
           type="button"
           size="sm"
           variant="ghost"
+          disabled={pending}
           onClick={onCancelAndRefocus}
         >
           Cancel
         </Button>
       </div>
       <CustomPathVersionNotice
-        liveReadable={readiness.liveReadable}
-        isFetching={detectQuery.isFetching}
-        antigravityTooOld={antigravityTooOld}
-        detectedVersion={detectedVersion}
+        liveReadable={online}
+        isFetching={check.checking}
+        refusal={check.refusal}
+        detectedVersion={check.version}
       />
     </div>
   );
@@ -472,7 +607,7 @@ function HostCliCustomPathForm(props: {
 function resolveHostCliPaths(args: {
   readonly liveReadable: boolean;
   readonly liveState: ProviderCliState | null;
-  readonly savedCustomPaths: readonly string[];
+  readonly savedCustomPaths: ReadonlySet<string>;
   readonly selectedPath: string | null;
   readonly supportsManaged: boolean;
 }): {
@@ -654,6 +789,7 @@ function useHostCliFocusEffect(args: {
 }
 
 function HostCliPathsTable(props: {
+  readonly nextHost: NextCliHost | null;
   readonly hostId: string;
   readonly providerId: ProviderId;
   readonly providerName: string;
@@ -667,7 +803,7 @@ function HostCliPathsTable(props: {
   readonly liveState: ProviderCliState | null;
   readonly selectedPath: string | null;
   readonly activeSelectionKind: "path" | "custom";
-  readonly savedCustomPaths: readonly string[];
+  readonly savedCustomPaths: ReadonlySet<string>;
   readonly detectedCandidates: readonly ProviderCliCandidate[];
   readonly allPaths: readonly string[];
   readonly defaultUnmanagedPath: string | null;
@@ -728,7 +864,12 @@ function HostCliPathsTable(props: {
           const isOverriddenSelection = props.selectedPath === path;
           const isChecked =
             isOverriddenSelection || props.defaultUnmanagedPath === path;
-          const isCustom = props.savedCustomPaths.includes(path);
+          const isCustom = props.savedCustomPaths.has(path);
+          const requiresReplacement =
+            props.canEdit &&
+            isOverriddenSelection &&
+            isCustom &&
+            props.savedCustomPaths.size > 1;
           const candidate = props.detectedCandidates.find(
             (entry) => entry.path === path,
           );
@@ -748,7 +889,7 @@ function HostCliPathsTable(props: {
               isCustom={isCustom}
               versionLabel={presentation.versionLabel}
               unavailable={presentation.unavailable}
-              showResetToDefault={isOverriddenSelection}
+              requiresReplacement={requiresReplacement}
               providerName={props.providerName}
               hostDisplayName={props.hostDisplayName}
               environmentName={props.environmentName}
@@ -762,18 +903,16 @@ function HostCliPathsTable(props: {
                   props.onResetToManaged();
                   return;
                 }
-                void props.onSelectPath(
-                  isCustom ? "custom" : "path",
-                  path,
-                  props.savedCustomPaths,
-                );
+                void props.onSelectPath(isCustom ? "custom" : "path", path, [
+                  ...props.savedCustomPaths,
+                ]);
               }}
               onRemoveCustom={() => {
-                const remaining = props.savedCustomPaths.filter(
+                const remaining = [...props.savedCustomPaths].filter(
                   (entry) => entry !== path,
                 );
                 if (isOverriddenSelection) {
-                  props.onResetToManaged();
+                  if (remaining.length === 0) props.onResetToManaged();
                 } else if (props.selectedPath !== null) {
                   void props.onSelectPath(
                     props.activeSelectionKind,
@@ -789,9 +928,11 @@ function HostCliPathsTable(props: {
 
         {props.addingCustom ? (
           <HostCliCustomPathForm
+            nextHost={props.nextHost}
             providerId={props.providerId}
             readiness={props.readiness}
             pending={props.pending}
+            canEdit={props.canEdit}
             onSavePath={(trimmed) =>
               props.onSelectPath("custom", trimmed, [
                 ...props.savedCustomPaths,
@@ -831,7 +972,10 @@ function resolveHostCliDerivedState(args: {
     ) ?? null;
   const activeOverride = parseCliOverride(cliOverride);
   const selectedPath = activeOverride?.path ?? null;
-  const savedCustomPaths = activeOverride?.customPaths ?? [];
+  // A custom selection is saved even on rows that omit the optional list.
+  const savedCustomPaths = new Set(activeOverride?.customPaths);
+  if (activeOverride?.selection === "custom")
+    savedCustomPaths.add(activeOverride.path);
   const activeSelectionKind = activeOverride?.selection ?? "path";
   const { detectedCandidates, allPaths, defaultUnmanagedPath } =
     resolveHostCliPaths({
@@ -895,17 +1039,18 @@ export function HostCliSegment(props: {
 
   const putOverride = usePutHostOverrideMutation();
   const deleteOverride = useDeleteHostOverrideMutation();
-  const pending = putOverride.isPending || deleteOverride.isPending;
+  const write = useWriteSlot<string>();
+  const [failure, setFailure] = useState<HostOverrideWriteFailure | null>(null);
   const [addingCustom, setAddingCustom] = useState(false);
   const addCustomButtonRef = useRef<HTMLButtonElement | null>(null);
   const pathsContainerRef = useRef<HTMLDivElement | null>(null);
   const optionsContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const scope = useHostFormScope(`${hostId}\0${providerId}`);
-  const [writeScope, setWriteScope] = useState<string | null>(null);
-  const locked = writeLocksScope(scope, pending, writeScope);
+  const scope = useHostFormScope(`${environmentId}\0${hostId}\0${providerId}`);
+  const pending = write.holder === scope.scopeKey;
   resetHostFormOnSwitch(scope, () => {
     setAddingCustom(false);
+    setFailure(null);
   });
 
   useHostCliFocusEffect({
@@ -921,42 +1066,45 @@ export function HostCliSegment(props: {
     optionsContainerRef,
   });
 
-  const selectPath = async (
-    selection: "path" | "custom",
-    path: string,
-    customPaths: readonly string[],
-  ): Promise<boolean> => {
-    if (!canEdit) return false;
-    const pressed = scope.capture();
-    setWriteScope(pressed);
-    try {
-      const answer = await putOverride.mutateAsync({
-        environmentId,
-        hostId,
-        kind: "cli_path",
-        key: harnessId,
-        value: {
-          selection,
-          path,
-          customPaths: [...new Set(customPaths)],
-        },
-        revision: derived.cliOverride?.revision ?? null,
-      });
-      return answer.outcome === "saved" && scope.matches(pressed);
-    } catch {
-      return false;
-    }
+  const navigation = useHostsListNavigation();
+  const nextHostId =
+    addingCustom && canEdit
+      ? (navigation?.readNextHostId(hostId) ?? null)
+      : null;
+  const nextHost =
+    nextHostId === null
+      ? null
+      : {
+          hostId: nextHostId,
+          environmentId,
+          items: envItems,
+          itemsReady: envItemsReady,
+        };
+  const target = {
+    environmentId,
+    hostId,
+    kind: "cli_path" as const,
+    key: harnessId,
   };
-
-  const resetToManaged = (): void => {
-    if (!canEdit || derived.cliOverride === null) return;
-    deleteOverride.mutate({
-      environmentId,
-      hostId,
-      kind: "cli_path",
-      key: harnessId,
-      revision: derived.cliOverride.revision,
-    });
+  const revision = derived.cliOverride?.revision ?? null;
+  const writePath = async (
+    send: () => Promise<HostOverrideWriteAnswer>,
+  ): Promise<boolean> => {
+    if (!canEdit || !scope.matches(scope.scopeKey)) return false;
+    const release = write.take(scope.scopeKey);
+    if (release === null) return false;
+    setFailure(null);
+    let issue: HostOverrideWriteFailure | null = null;
+    try {
+      const answer = await send();
+      if (answer.outcome !== "saved") issue = { kind: "answer", answer };
+    } catch (error) {
+      issue = { kind: "error", error };
+    }
+    release();
+    if (!scope.matches(scope.scopeKey)) return false;
+    setFailure(issue);
+    return issue === null;
   };
 
   return (
@@ -970,8 +1118,18 @@ export function HostCliSegment(props: {
         </p>
       ) : null}
 
+      <HostCliSaveAndNextArrival
+        environmentId={environmentId}
+        hostId={hostId}
+        providerId={providerId}
+        ready={addingCustom || (overridesReady && envItemsReady)}
+        onArrive={() => {
+          if (canEdit && !pending) setAddingCustom(true);
+        }}
+      />
       <div ref={pathsContainerRef} className="flex flex-col gap-2">
         <HostCliPathsTable
+          nextHost={nextHost}
           hostId={hostId}
           providerId={providerId}
           providerName={providerName}
@@ -990,8 +1148,26 @@ export function HostCliSegment(props: {
           allPaths={derived.allPaths}
           defaultUnmanagedPath={derived.defaultUnmanagedPath}
           addingCustom={addingCustom}
-          onSelectPath={selectPath}
-          onResetToManaged={resetToManaged}
+          onSelectPath={(selection, path, customPaths) =>
+            writePath(() =>
+              putOverride.mutateAsync({
+                ...target,
+                revision,
+                value: {
+                  selection,
+                  path,
+                  customPaths: [...new Set(customPaths)],
+                },
+              }),
+            )
+          }
+          onResetToManaged={() => {
+            if (revision !== null) {
+              void writePath(() =>
+                deleteOverride.mutateAsync({ ...target, revision }),
+              );
+            }
+          }}
           onCloseAddCustom={() => setAddingCustom(false)}
           onCancelAddCustomAndRefocus={() => {
             setAddingCustom(false);
@@ -999,6 +1175,8 @@ export function HostCliSegment(props: {
           }}
         />
 
+        {pending && !addingCustom ? <MutedAgentSpinner /> : null}
+        <HostOverrideWriteNotice failure={failure} />
         {!addingCustom ? (
           <div>
             <Button
@@ -1006,7 +1184,7 @@ export function HostCliSegment(props: {
               type="button"
               variant="outline"
               size="sm"
-              disabled={!canEdit || locked}
+              disabled={!canEdit || pending}
               onClick={() => setAddingCustom(true)}
             >
               <Plus className="size-3.5" aria-hidden />

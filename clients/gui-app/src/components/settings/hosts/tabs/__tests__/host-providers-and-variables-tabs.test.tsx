@@ -1053,6 +1053,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(shellInput.value).toBe("");
     expect(shellInput.placeholder).toBe("None");
     expect(shellInput.value).not.toBe("null");
+    expect(screen.getByTestId("host-shell-picker").textContent).toContain(
+      "None",
+    );
 
     // Existing variable name input is locked/disabled (M4), while Add a variable opens editable New variable name.
     const existingVarName = await screen.findByLabelText("Name for DB_HOST");
@@ -1086,6 +1089,330 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         within(shellCard).getByRole("button", { name: "Use Acme's value" }),
       ).toBeTruthy();
     });
+  });
+
+  it("inherits the effective shell, preserves its arguments on path edits, and keeps Shell focus distinct from a variable named shell", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "variable",
+        key: "shell",
+        os: "any",
+        value: { value: "variable value" },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "shell",
+        key: "shell",
+        os: "any",
+        value: { path: "/bin/bash", args: ["--noprofile"] },
+        revision: 2,
+      }),
+    ];
+    let currentOverrides: readonly HostOverrideRow[] = [
+      overrideRow({
+        hostId: localHostId,
+        kind: "shell",
+        key: "shell",
+        value: { path: "/bin/fish", args: ["-l"] },
+        revision: "3",
+      }),
+    ];
+    const heldOverrides = createDeferredAnswer<EnvironmentTransportAnswer>();
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.host.list": () => ({
+        hosts: [
+          { ...reachableHost, hostId: localHostId, hostLabel: "Local Mac" },
+        ],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    const overridesPath = "/api/v3/environments/env-a/host-overrides";
+    const shellPath = `${overridesPath}/${localHostId}/shell`;
+    harness.cloudResponses.set(
+      `GET ${overridesPath}`,
+      () => heldOverrides.promise,
+    );
+    harness.cloudResponses.set(`PUT ${shellPath}`, (req) => {
+      const { value } = z.object({ value: z.json() }).parse(req.body);
+      const saved = overrideRow({
+        hostId: localHostId,
+        kind: "shell",
+        key: "shell",
+        value,
+        revision: "4",
+      });
+      currentOverrides = [saved];
+      return jsonEnvironmentAnswer({ override: saved });
+    });
+    harness.cloudResponses.set(`DELETE ${shellPath}`, () => {
+      currentOverrides = [];
+      return jsonEnvironmentAnswer({});
+    });
+
+    const user = userEvent.setup();
+    const view = render(
+      <HostVariablesTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        focusKey="control:shell"
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const shellInput = await screen.findByLabelText("Shell path on Mock Mac");
+    const shellVariable = await screen.findByLabelText(
+      "Value for shell on Mock Mac",
+    );
+    expect(document.activeElement).not.toBe(shellInput);
+    harness.cloudResponses.set(`GET ${overridesPath}`, () =>
+      jsonEnvironmentAnswer({ overrides: currentOverrides }),
+    );
+    heldOverrides.resolve(
+      jsonEnvironmentAnswer({ overrides: currentOverrides }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(shellInput));
+    expect(shellVariable).toHaveProperty("value", "variable value");
+    expect(shellInput).toHaveProperty("value", "/bin/fish");
+    expect(screen.getByTestId("host-shell-picker").textContent).toContain(
+      "fish",
+    );
+
+    const card = within(screen.getByTestId("host-shell-card"));
+    const picker = card.getByTestId("host-shell-picker");
+    const savePath = async (path: string): Promise<void> => {
+      fireEvent.change(shellInput, { target: { value: path } });
+      await user.click(card.getByRole("button", { name: "Save" }));
+      await waitFor(() => {
+        expect(card.queryByRole("button", { name: "Save" })).toBeNull();
+        expect(shellInput).toHaveProperty("disabled", false);
+      });
+    };
+    await savePath("/usr/bin/zsh");
+    await user.click(picker);
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Inherit bash" }),
+    );
+    await waitFor(() =>
+      expect(shellInput).toHaveProperty("value", "/bin/bash"),
+    );
+    expect(picker.textContent).toBe("Inherit bash");
+    await savePath("/bin/fish");
+    expect(
+      harness.cloudRequests
+        .filter((request) => request.url.endsWith(shellPath))
+        .map(({ method, body }) => ({ method, body })),
+    ).toEqual([
+      {
+        method: "PUT",
+        body: {
+          key: "shell",
+          revision: "3",
+          value: { path: "/usr/bin/zsh", args: ["-l"] },
+        },
+      },
+      { method: "DELETE", body: { key: "shell", revision: "4" } },
+      {
+        method: "PUT",
+        body: {
+          key: "shell",
+          revision: null,
+          value: { path: "/bin/fish", args: ["--noprofile"] },
+        },
+      },
+    ]);
+    await savePath("");
+    expect(shellInput).toHaveProperty("value", "/bin/bash");
+
+    shellVariable.focus();
+    currentOverrides = [
+      overrideRow({
+        hostId: localHostId,
+        kind: "variable",
+        key: "shell",
+        value: { value: "refreshed variable" },
+        revision: "5",
+      }),
+    ];
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    await waitFor(() =>
+      expect(shellVariable).toHaveProperty("value", "refreshed variable"),
+    );
+    expect(document.activeElement).toBe(shellVariable);
+
+    shellInput.focus();
+    view.rerender(
+      <HostVariablesTab
+        environmentId="env-a"
+        hostId={localHostId}
+        canEdit
+        focusKey="shell"
+      />,
+    );
+    await waitFor(() => expect(document.activeElement).toBe(shellVariable));
+  });
+
+  it("drops only reset drafts after successful variable, shell, and provider Env removals", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "opencode",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "variable",
+        key: "DB_HOST",
+        os: "any",
+        value: { value: "db.internal" },
+        revision: 2,
+      }),
+      configurationItem({
+        kind: "shell",
+        key: "shell",
+        os: "any",
+        value: { path: "/bin/bash", args: [] },
+        revision: 3,
+      }),
+      configurationItem({
+        kind: "env_override",
+        key: "opencode:PORT",
+        os: "any",
+        value: { value: "3000" },
+        revision: 4,
+      }),
+    ];
+    const added = overrideRow({
+      hostId: localHostId,
+      kind: "host_env_override",
+      key: "opencode:EXTRA",
+      value: { value: "old" },
+      revision: "8",
+    });
+    let currentOverrides: readonly HostOverrideRow[] = [
+      added,
+      overrideRow({
+        hostId: localHostId,
+        kind: "variable",
+        key: "DB_HOST",
+        value: { value: "host-db" },
+        revision: "5",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "shell",
+        key: "shell",
+        value: { path: "/bin/fish", args: [] },
+        revision: "6",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "env_override",
+        key: "opencode:PORT",
+        value: { value: "5000" },
+        revision: "7",
+      }),
+    ];
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.host.list": () => ({
+        hosts: [
+          { ...reachableHost, hostId: localHostId, hostLabel: "Local Mac" },
+        ],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => currentOverrides);
+    let refuseReset = true;
+    for (const { kind } of currentOverrides) {
+      harness.cloudResponses.set(
+        `DELETE /api/v3/environments/env-a/host-overrides/${localHostId}/${kind}`,
+        (req) => {
+          if (kind === "variable" && refuseReset) {
+            return { status: 403, text: null };
+          }
+          const { key } = z.object({ key: z.string() }).parse(req.body);
+          currentOverrides = currentOverrides.filter(
+            (row) => row.kind !== kind || row.key !== key,
+          );
+          return jsonEnvironmentAnswer({});
+        },
+      );
+    }
+
+    const user = userEvent.setup();
+    render(
+      <>
+        <HostVariablesTab
+          environmentId="env-a"
+          hostId={localHostId}
+          canEdit
+          focusKey={null}
+        />
+        <HostProvidersTab
+          environmentId="env-a"
+          hostId={localHostId}
+          canEdit
+          providerId="opencode"
+          segment="env"
+          focusKey={null}
+          onSelect={() => undefined}
+        />
+      </>,
+      { wrapper: harness.Wrapper },
+    );
+
+    const dbInput = await screen.findByLabelText(
+      "Value for DB_HOST on Mock Mac",
+    );
+    await waitFor(() => expect(dbInput).toHaveProperty("value", "host-db"));
+    const shellInput = screen.getByLabelText("Shell path on Mock Mac");
+    fireEvent.change(shellInput, { target: { value: "/usr/bin/zsh" } });
+    fireEvent.change(dbInput, { target: { value: "draft" } });
+    const reset = { name: "Use Acme's value" };
+    const dbRow = dbInput.closest("li");
+    if (dbRow === null) throw new Error("expected DB_HOST list row");
+    await user.click(within(dbRow).getByRole("button", reset));
+    await within(dbRow).findByRole("status");
+    expect(dbInput).toHaveProperty("value", "draft");
+    refuseReset = false;
+    await user.click(within(dbRow).getByRole("button", reset));
+    await waitFor(() => expect(dbInput).toHaveProperty("value", "db.internal"));
+    expect(shellInput).toHaveProperty("value", "/usr/bin/zsh");
+    await user.click(
+      within(screen.getByTestId("host-shell-card")).getByRole("button", reset),
+    );
+    await waitFor(() =>
+      expect(shellInput).toHaveProperty("value", "/bin/bash"),
+    );
+
+    const env = within(await screen.findByTestId("host-env-segment"));
+    const envInput = await env.findByLabelText("Value for PORT on Mock Mac");
+    fireEvent.change(envInput, { target: { value: "7000" } });
+    await user.click(env.getByRole("button", reset));
+    await waitFor(() => expect(envInput).toHaveProperty("value", "3000"));
+
+    const extraLabel = "Value for EXTRA on Mock Mac";
+    fireEvent.change(env.getByLabelText(extraLabel), {
+      target: { value: "edited" },
+    });
+    await user.click(env.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(env.queryByLabelText(extraLabel)).toBeNull());
+    currentOverrides = [{ ...added, value: { value: "new" }, revision: "9" }];
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    expect(await env.findByLabelText(extraLabel)).toHaveProperty(
+      "value",
+      "new",
+    );
   });
 
   it("preserves transferred focus across a deferred setTimeout(0) macrotask on HostProvidersTab and SetForOneHostButton onCloseAutoFocus", async () => {
