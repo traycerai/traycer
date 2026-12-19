@@ -69,6 +69,7 @@ export function SkillHistoryTab(props: {
       owner={skill.owner}
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
       markerVersion={skill.builtIn?.settled ?? null}
+      builtInCopy={skill.builtIn !== null}
       openedAt={props.openedAt}
       restore={
         changeable === null
@@ -79,7 +80,8 @@ export function SkillHistoryTab(props: {
               waiting: skill.waiting.length > 0,
               confirmMovesToFrozen: skill.mode === "follows" && skill.reviewer,
               personal: skill.owner.kind === "user",
-              markerVersion: skill.builtIn?.settled ?? null,
+              markerVersion:
+                skill.builtIn?.settled ?? skill.source?.settled ?? null,
               onRestored: (restored) => {
                 if (skill.builtIn?.settled === restored) props.onClose();
                 else props.onRestoredChange?.(restored);
@@ -118,6 +120,7 @@ export function SkillHistory(props: {
   readonly owner: SkillOwner;
   readonly inUseVersion: string;
   readonly markerVersion: string | null;
+  readonly builtInCopy?: boolean;
   readonly openedAt: string | null;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -206,7 +209,7 @@ export function SkillHistory(props: {
             environmentId={props.environmentId}
             skillId={props.skillId}
             owner={props.owner}
-            builtInCopy={props.markerVersion !== null}
+            builtInCopy={props.builtInCopy ?? props.markerVersion !== null}
             entry={chosen}
             restore={chosen.version === currentVersion ? null : props.restore}
           />
@@ -327,7 +330,7 @@ function ChosenEntry(props: {
   const confirmMovesToFrozen =
     props.restore !== null &&
     props.restore.confirmMovesToFrozen &&
-    entry.version !== props.restore.markerVersion;
+    (entry.customized ?? entry.version !== props.restore.markerVersion);
   return (
     <EntryComparison
       environmentId={props.environmentId}

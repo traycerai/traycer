@@ -1,4 +1,5 @@
 import type {
+  ListedSkillSource,
   SkillDerivation,
   SkillMode,
   SkillSource,
@@ -154,11 +155,28 @@ export function acceptingFollowsNotice(personal: boolean): string {
 }
 
 /** Source chip beside a sourced skill's name (Built-in or From <repo>). */
-export function sourceMark(source: SkillSource): {
+export function sourceMark(source: SkillSource | ListedSkillSource): {
   readonly label: string;
   readonly tooltip: string;
 } {
   if (source.kind === "built_in") return BUILT_IN_MARK;
+  if ("refKind" in source && source.refKind === "pinned") {
+    const shortSha =
+      source.commitSha !== null
+        ? source.commitSha.slice(0, 7)
+        : (source.ref ?? "");
+    return {
+      label: `From ${source.label}`,
+      tooltip: `Taken at commit ${shortSha}. It will not update.`,
+    };
+  }
+  if ("ref" in source && source.ref !== null) {
+    const pathPart = source.subpath.length > 0 ? ` (${source.subpath})` : "";
+    return {
+      label: `From ${source.label}`,
+      tooltip: `From ${source.label}, ${source.ref}${pathPart}.`,
+    };
+  }
   return {
     label: `From ${source.label}`,
     tooltip: `Imported from ${source.label}.`,
@@ -172,9 +190,21 @@ const BUILT_IN_MARK = {
 } as const;
 export const CUSTOMIZED_MARK = {
   label: "Customized",
-  tooltip:
-    "This environment has its own version. Traycer's updates wait for approval.",
+  tooltip: "Edited here. Updates from Traycer wait for approval.",
 } as const;
+
+/** Tooltip for the `Customized` chip on a built-in or repository-imported skill. */
+export function customizedTooltipFor(
+  source: SkillSource | ListedSkillSource | null,
+): string {
+  if (source === null || source.kind === "built_in") {
+    return CUSTOMIZED_MARK.tooltip;
+  }
+  if ("refKind" in source && source.refKind === "pinned") {
+    return "Edited here.";
+  }
+  return `Updates from ${source.label} wait for approval.`;
+}
 export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
 export const READ_SKILL_FAILED = "Couldn't read this skill.";

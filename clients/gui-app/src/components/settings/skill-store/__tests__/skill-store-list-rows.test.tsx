@@ -199,7 +199,7 @@ describe("a row's chips", () => {
     expect(within(untouched).queryByText("Customized")).toBeNull();
     expect(within(untouched).queryByText(/^(All of|Only) /)).toBeNull();
     expect(await tooltipOf(within(customized).getByText("Customized"))).toBe(
-      "This environment has its own version. Traycer's updates wait for approval.",
+      "Edited here. Updates from Traycer wait for approval.",
     );
     expect(within(customized).getByText("Built-in")).toBeTruthy();
     expect(within(following).getByText("Built-in")).toBeTruthy();

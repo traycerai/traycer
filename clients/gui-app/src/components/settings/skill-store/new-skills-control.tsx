@@ -137,7 +137,7 @@ export function NewSkillsControl({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-[min(90vw,22rem)]">
             <DropdownMenuRadioGroup
-              value={newSkillsFrozen ? "frozen" : "self-evolving"}
+              value={newSkillsFrozen ? "frozen" : "self_evolving"}
               onValueChange={(value) => {
                 const nextFrozen = value === "frozen";
                 if (nextFrozen === newSkillsFrozen) return;
@@ -157,7 +157,7 @@ export function NewSkillsControl({
                 </span>
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem
-                value="self-evolving"
+                value="self_evolving"
                 disabled={disabled}
                 className="items-start"
               >

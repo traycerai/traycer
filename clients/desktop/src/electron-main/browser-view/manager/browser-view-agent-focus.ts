@@ -610,22 +610,11 @@ export class BrowserViewAgentFocus {
     if (!this.isLive(window, entry)) return notSent(command);
     const tab = this.tabFor(entry);
     const kind = inputKind(command);
-    // Resolved once the input has moved focus wherever it will, and moved it back.
-    const moved = Promise.withResolvers<void>();
-    let fieldInFlight = false;
-    let fieldHandBackScheduled = false;
-    const markFieldHandBack = (): void => {
-      fieldHandBackScheduled = true;
-    };
-    const releaseField = (): boolean => {
-      if (!fieldInFlight) return false;
-      fieldInFlight = false;
-      tab.fieldsInFlight -= 1;
-      return true;
-    };
+    let activeFieldsInFlight = 0;
     const checked = (): string | null =>
       beforeMove() ??
-      ((kind === "key" || fieldInFlight) && this.focusedTile(window) !== entry
+      ((kind === "key" || activeFieldsInFlight > 0) &&
+      this.focusedTile(window) !== entry
         ? NOT_SENT_MESSAGE
         : null);
     inheritInputDeadline(refusal, checked);
@@ -634,6 +623,22 @@ export class BrowserViewAgentFocus {
       command,
       issuedAt,
       async (send) => {
+        // Per-attempt completion: a retried send opens its own focus bracket so
+        // an earlier attempt's close cannot release the window turn or signal
+        // `end` before the retry's own hand-back settles.
+        const moved = Promise.withResolvers<void>();
+        let fieldInFlight = false;
+        let handBackScheduled = false;
+        const markHandBack = (): void => {
+          handBackScheduled = true;
+        };
+        const releaseField = (): boolean => {
+          if (!fieldInFlight) return false;
+          fieldInFlight = false;
+          activeFieldsInFlight -= 1;
+          tab.fieldsInFlight -= 1;
+          return true;
+        };
         const bracketId = randomUUID();
         // A person's focus move into a waiting tab is theirs. Neither
         // guard should attribute it to this input before its turn.
@@ -670,6 +675,7 @@ export class BrowserViewAgentFocus {
           if (refused !== null) throw new Error(refused);
           if (kind === "field") {
             tab.fieldsInFlight += 1;
+            activeFieldsInFlight += 1;
             fieldInFlight = true;
           }
           return await this.inject(
@@ -679,7 +685,7 @@ export class BrowserViewAgentFocus {
             moved.resolve,
             () => send(scale),
             releaseField,
-            markFieldHandBack,
+            markHandBack,
             beforeMove,
           );
         } finally {
@@ -691,7 +697,7 @@ export class BrowserViewAgentFocus {
           ) {
             tab.fieldHandBackDue = false;
             if (window.owner !== entry) {
-              markFieldHandBack();
+              markHandBack();
               this.handBackOrPark(window, entry, null, moved.resolve);
             }
           }
@@ -712,7 +718,7 @@ export class BrowserViewAgentFocus {
           }
           if (this.isStolen(window, entry)) window.parkedIn = entry;
           else if (window.parkedIn === entry) window.parkedIn = null;
-          if (!fieldHandBackScheduled) moved.resolve();
+          if (!handBackScheduled) moved.resolve();
           await closed;
         }
       },
@@ -1343,6 +1349,7 @@ export class BrowserViewAgentFocus {
       // The guard's own press is known to have moved it here, whatever
       // Chromium reads.
       if (movedIn || this.mayHold(window, entry)) {
+        markFieldHandBack();
         this.handBackOrPark(window, entry, null, moved);
       } else {
         moved();
@@ -1359,6 +1366,7 @@ export class BrowserViewAgentFocus {
     });
     if (marker === null) throw new Error(NOT_SENT_MESSAGE);
     const done = send();
+    markFieldHandBack();
     this.handBackOrPark(window, entry, entry, moved);
     return done;
   }

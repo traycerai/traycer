@@ -70,6 +70,7 @@ export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
  */
 export function authorName(author: Author): string {
   if (author.traycer) return "Traycer";
+  if (author.source !== null) return author.source;
   if (author.agent !== null) return author.agent.name ?? "A bot";
   if (author.bot !== null) return author.bot.name ?? "A bot";
   return author.person ?? "Someone";
@@ -100,7 +101,8 @@ export function authorWhere(author: Author): string | null {
   }
   if (author.bot !== null)
     return author.bot.name === null ? "In a chat you can't open." : null;
-  if (author.traycer || author.person !== null) return null;
+  if (author.traycer || author.source !== null || author.person !== null)
+    return null;
   return "A deleted account.";
 }
 
@@ -137,7 +139,7 @@ function requestWords(skill: ListedSkill, change: WaitingChange): RequestWords {
 }
 
 function requestAction(skill: ListedSkill, change: WaitingChange): string {
-  if (change.by.traycer) return "Update";
+  if (change.by.traycer || change.by.source !== null) return "Update";
   if (isNewSkill(skill)) return "New skill";
   if (change.gone) return "Removal";
   // Where it applies only when that is all it changes: a change of both, or
@@ -147,6 +149,17 @@ function requestAction(skill: ListedSkill, change: WaitingChange): string {
     : "Change";
 }
 
+/** Whether a waiting change is an upstream update from Traycer or a repository source. */
+export function isSourceUpdate(change: WaitingChange): boolean {
+  return change.by.traycer || change.by.source !== null;
+}
+
+/** Publisher label of an upstream update ("Traycer" or "owner/repo"), or null for local changes. */
+export function sourceUpdatePublisher(change: WaitingChange): string | null {
+  if (change.by.traycer) return "Traycer";
+  return change.by.source;
+}
+
 /** The bell's line under a waiting change's skill. */
 export function requestLine(skill: ListedSkill, change: WaitingChange): string {
   const { action, from } = requestWords(skill, change);
@@ -154,11 +167,12 @@ export function requestLine(skill: ListedSkill, change: WaitingChange): string {
 }
 
 /**
- * The source name of an upstream update (`Traycer` for a built-in update), or
- * null for an agent's or person's change.
+ * The source name of an upstream update (`Traycer` for a built-in update or
+ * `owner/repo` for a repository source update), or null for an agent's or
+ * person's change.
  */
 export function sourceUpdateName(change: WaitingChange): string | null {
-  return change.by.traycer ? "Traycer" : null;
+  return sourceUpdatePublisher(change);
 }
 
 /** Possessive form used on review tabs, Accept buttons, and bulk warnings. */

@@ -6,7 +6,6 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronLeft, ChevronRight, Sparkles, XIcon } from "lucide-react";
-import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import {
   SKILL_ENTRY_FILE,
@@ -37,9 +36,11 @@ import {
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   isNewSkill,
+  skillDisplaySourceOf,
   skillName,
   skillSourceOf,
   type ListedSkill,
+  type SkillMode,
   type SkillPlace,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -53,22 +54,18 @@ import {
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import { AuthorChatMark } from "./author-chat-mark";
-import { InfoTip } from "./info-tip";
 import {
   ACCEPTING_RESTORES,
   APPLIES_TO,
   CUSTOMIZED_MARK,
-  FROZEN,
-  LOCK_TOOLTIP_ADMIN,
-  LOCK_TOOLTIP_MEMBER,
   ONCE_ACCEPTED,
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
-  SELF_EVOLVING,
   acceptingFollowsNotice,
   alreadyInUseLine,
   alreadyRemovedLine,
   changeFrom,
+  customizedTooltipFor,
   sourceMark,
   whyLine,
 } from "./skill-dialog-words";
@@ -78,6 +75,7 @@ import {
   isCustomizedSourcedSkill,
   orderedWaitingChanges,
 } from "./skill-list-model";
+import { SkillModeSelect } from "./skill-mode-select";
 import { SkillPlaceChip } from "./skill-place-chip";
 import {
   movesOnly,
@@ -205,7 +203,7 @@ function ReviewDialogHeader(props: {
   const closeButton = useRef<HTMLButtonElement>(null);
   const focusClose = useCallback(() => closeButton.current?.focus(), []);
   const competing = props.waitingCount > 1;
-  const skillSource = skillSourceOf(props.skill);
+  const displaySource = skillDisplaySourceOf(props.skill);
   const customized = isCustomizedSourcedSkill(props.skill);
   const singleSource = competing ? null : sourceUpdateName(props.change);
   const showSourceChips = competing || (singleSource !== null && customized);
@@ -229,15 +227,30 @@ function ReviewDialogHeader(props: {
         <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
           {skillName(props.skill)}
         </DialogTitle>
-        {showSourceChips && skillSource !== null ? (
-          <Badge variant="muted" className="shrink-0">
-            {sourceMark(skillSource).label}
-          </Badge>
+        {displaySource !== null &&
+        (props.skill.source !== null || showSourceChips) ? (
+          <TooltipWrapper
+            label={sourceMark(displaySource).tooltip}
+            side="bottom"
+            sideOffset={undefined}
+            align="center"
+          >
+            <Badge variant="muted" className="shrink-0">
+              {sourceMark(displaySource).label}
+            </Badge>
+          </TooltipWrapper>
         ) : null}
         {showSourceChips && customized ? (
-          <Badge variant="muted" className="shrink-0">
-            {CUSTOMIZED_MARK.label}
-          </Badge>
+          <TooltipWrapper
+            label={customizedTooltipFor(displaySource)}
+            side="bottom"
+            sideOffset={undefined}
+            align="center"
+          >
+            <Badge variant="muted" className="shrink-0">
+              {CUSTOMIZED_MARK.label}
+            </Badge>
+          </TooltipWrapper>
         ) : null}
         <span className="flex min-w-0 items-center overflow-hidden text-muted-foreground">
           <span className="min-w-0 truncate">{headerLead}</span>
@@ -469,7 +482,7 @@ function CompetingTabLabel(props: {
   return (
     <span className="inline-flex items-center gap-1">
       <AuthorChatMark author={props.change.by} />
-      <span>{authorName(props.change.by)}</span>
+      <span className="max-w-60 truncate">{authorName(props.change.by)}</span>
       <span className="text-ui-xs font-normal text-muted-foreground tabular-nums">
         · {age}
       </span>
@@ -563,7 +576,7 @@ function CompetingDiffReview(props: {
         writing={props.writing}
         shown={shown}
         acceptReady={acceptReady}
-        frozen={null}
+        mode={null}
         onDecided={props.onDecided}
         onClose={props.onClose}
       />
@@ -582,7 +595,7 @@ function CompetingNewSkillReview(props: {
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [frozen, setFrozen] = useState(true);
+  const [mode, setMode] = useState<SkillMode>("frozen");
   const version = useSkillVersionQuery(
     props.environmentId,
     props.skill.skillId,
@@ -639,24 +652,15 @@ function CompetingNewSkillReview(props: {
             )}
             <span className="flex items-center gap-1.5">
               <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
-              <SettingsSegmentedControl
-                value={frozen ? "frozen" : "self-evolving"}
-                options={[
-                  { value: "self-evolving", label: SELF_EVOLVING },
-                  { value: "frozen", label: FROZEN },
-                ]}
-                onChange={(next) => setFrozen(next === "frozen")}
+              <SkillModeSelect
+                value={mode}
+                source={skillSourceOf(props.skill)}
+                personal={props.skill.owner.kind === "user"}
+                disabled={props.writing}
+                memberReadOnly={!props.skill.reviewer}
+                pending={false}
                 ariaLabel={ONCE_ACCEPTED}
-                disabled={!props.skill.reviewer || props.writing}
-              />
-              <InfoTip
-                label={
-                  props.skill.reviewer
-                    ? LOCK_TOOLTIP_ADMIN
-                    : LOCK_TOOLTIP_MEMBER
-                }
-                mark="info"
-                side="bottom"
+                onChange={setMode}
               />
             </span>
           </div>
@@ -680,7 +684,7 @@ function CompetingNewSkillReview(props: {
         writing={props.writing}
         shown={shown}
         acceptReady
-        frozen={frozen}
+        mode={mode}
         onDecided={props.onDecided}
         onClose={props.onClose}
       />
@@ -698,7 +702,7 @@ function CompetingFooter(props: {
   readonly writing: boolean;
   readonly shown: boolean;
   readonly acceptReady: boolean;
-  readonly frozen: boolean | null;
+  readonly mode: SkillMode | null;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -748,16 +752,18 @@ function CompetingFooter(props: {
       <Button
         type="button"
         disabled={acceptUnavailable}
+        className="max-w-full min-w-0"
         onClick={() =>
           choose({
             choice: "accept",
             change: props.change,
-            frozen: props.frozen,
+            frozen: props.mode === null ? null : props.mode !== "self_evolving",
+            mode: props.mode,
           })
         }
       >
         {pending === "accept" ? <MutedAgentSpinner /> : null}
-        {acceptLabel}
+        <span className="max-w-xs truncate">{acceptLabel}</span>
       </Button>
     </DialogFooter>
   );
@@ -775,6 +781,41 @@ function changeReviewHeadings(
   return { before: "Yours", after };
 }
 
+function changeReviewCompareContext(
+  skill: ListedSkill,
+  change: WaitingChange,
+  sourceChanges: boolean,
+): {
+  readonly source: string | null;
+  readonly customizedSourceUpdate: boolean;
+  readonly toggleSource: string | null;
+  readonly effectiveSourceChanges: boolean;
+  readonly beforeVersion: string | null;
+  readonly headings: { readonly before: string; readonly after: string };
+} {
+  const source = sourceUpdateName(change);
+  const customizedSourceUpdate =
+    source !== null && isCustomizedSourcedSkill(skill);
+  const settledMarker = skill.builtIn?.settled ?? skill.source?.settled ?? null;
+  const toggleSource =
+    customizedSourceUpdate && settledMarker !== null ? source : null;
+  const effectiveSourceChanges = toggleSource !== null && sourceChanges;
+  const beforeVersion = effectiveSourceChanges ? settledMarker : skill.shared;
+  const headings = changeReviewHeadings(
+    source,
+    customizedSourceUpdate,
+    effectiveSourceChanges,
+  );
+  return {
+    source,
+    customizedSourceUpdate,
+    toggleSource,
+    effectiveSourceChanges,
+    beforeVersion,
+    headings,
+  };
+}
+
 /** A change against the skill's shared copy: Now on the left, Proposed on the right. */
 function ChangeReview(props: {
   readonly environmentId: string;
@@ -784,18 +825,15 @@ function ChangeReview(props: {
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [traycerChanges, setTraycerChanges] = useState(false);
-  const source = sourceUpdateName(props.change);
-  const customizedSourceUpdate =
-    source !== null && isCustomizedSourcedSkill(props.skill);
-  const showTraycerToggle =
-    customizedSourceUpdate &&
-    props.change.by.traycer &&
-    props.skill.builtIn !== null;
-  const effectiveTraycerChanges = showTraycerToggle && traycerChanges;
-  const beforeVersion = effectiveTraycerChanges
-    ? (props.skill.builtIn?.settled ?? null)
-    : props.skill.shared;
+  const [sourceChanges, setSourceChanges] = useState(false);
+  const {
+    source,
+    customizedSourceUpdate,
+    toggleSource,
+    effectiveSourceChanges,
+    beforeVersion,
+    headings,
+  } = changeReviewCompareContext(props.skill, props.change, sourceChanges);
   const versions = useComparedChange({
     environmentId: props.environmentId,
     skillId: props.skill.skillId,
@@ -804,7 +842,7 @@ function ChangeReview(props: {
     keepPlaces: source !== null,
     builtInCopy: props.skill.builtIn !== null,
   });
-  const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(effectiveTraycerChanges)}`;
+  const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(effectiveSourceChanges)}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);
   const failedRead = versions.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
@@ -831,11 +869,6 @@ function ChangeReview(props: {
   const classificationFailed =
     needsBuiltInClassification(props.skill, props.change) &&
     classification.failed;
-  const headings = changeReviewHeadings(
-    source,
-    customizedSourceUpdate,
-    effectiveTraycerChanges,
-  );
   return (
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
@@ -849,12 +882,13 @@ function ChangeReview(props: {
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-        {showTraycerToggle ? (
-          <TraycerCompare
-            traycerChanges={effectiveTraycerChanges}
+        {toggleSource !== null ? (
+          <SourceCompare
+            source={toggleSource}
+            sourceChanges={effectiveSourceChanges}
             onChange={(next) => {
               setDrawnPair(null);
-              setTraycerChanges(next);
+              setSourceChanges(next);
             }}
           />
         ) : null}
@@ -880,7 +914,7 @@ function ChangeReview(props: {
           customizedSourceUpdate={customizedSourceUpdate}
           shown={shown}
           acceptReady={acceptReady}
-          frozen={null}
+          mode={null}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -989,7 +1023,7 @@ function isFollowsTextProposal(
 ): boolean {
   return (
     skill.mode === "follows" &&
-    !change.by.traycer &&
+    sourceUpdateName(change) === null &&
     change.changes.text &&
     !change.gone
   );
@@ -1053,10 +1087,11 @@ function ChangeSummary(props: {
   );
 }
 
-/** Traycer's update against this environment's copy, or against the Traycer version that copy last settled. */
-function TraycerCompare(props: {
-  readonly traycerChanges: boolean;
-  readonly onChange: (traycerChanges: boolean) => void;
+/** Upstream update against this copy, or against the upstream version last settled. */
+function SourceCompare(props: {
+  readonly source: string;
+  readonly sourceChanges: boolean;
+  readonly onChange: (sourceChanges: boolean) => void;
 }): ReactNode {
   return (
     <div role="group" aria-label="Compare" className="flex gap-2 pb-2">
@@ -1064,9 +1099,9 @@ function TraycerCompare(props: {
         type="button"
         variant="ghost"
         size="sm"
-        aria-pressed={!props.traycerChanges}
+        aria-pressed={!props.sourceChanges}
         onClick={() => {
-          if (props.traycerChanges) props.onChange(false);
+          if (props.sourceChanges) props.onChange(false);
         }}
       >
         Against yours
@@ -1075,12 +1110,12 @@ function TraycerCompare(props: {
         type="button"
         variant="ghost"
         size="sm"
-        aria-pressed={props.traycerChanges}
+        aria-pressed={props.sourceChanges}
         onClick={() => {
-          if (!props.traycerChanges) props.onChange(true);
+          if (!props.sourceChanges) props.onChange(true);
         }}
       >
-        Traycer's changes
+        {props.source === "Traycer" ? "Traycer's changes" : "Their changes"}
       </Button>
     </div>
   );
@@ -1100,7 +1135,7 @@ function NewSkillReview(props: {
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [frozen, setFrozen] = useState(true);
+  const [mode, setMode] = useState<SkillMode>("frozen");
   const version = useSkillVersionQuery(
     props.environmentId,
     props.skill.skillId,
@@ -1146,8 +1181,8 @@ function NewSkillReview(props: {
               change={props.change}
               description={description}
               places={places}
-              frozen={frozen}
-              onFrozenChange={setFrozen}
+              mode={mode}
+              onModeChange={setMode}
             />
             <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
               <SkillFilesTab
@@ -1168,7 +1203,7 @@ function NewSkillReview(props: {
           customizedSourceUpdate={false}
           shown={shown}
           acceptReady
-          frozen={frozen}
+          mode={mode}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -1184,8 +1219,8 @@ function NewSkillReviewSummary(props: {
   readonly change: WaitingChange;
   readonly description: string | null;
   readonly places: readonly SkillPlace[];
-  readonly frozen: boolean;
-  readonly onFrozenChange: (frozen: boolean) => void;
+  readonly mode: SkillMode;
+  readonly onModeChange: (mode: SkillMode) => void;
 }): ReactNode {
   return (
     <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-4 pb-3">
@@ -1218,22 +1253,15 @@ function NewSkillReviewSummary(props: {
         )}
         <span className="flex items-center gap-1.5">
           <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
-          <SettingsSegmentedControl
-            value={props.frozen ? "frozen" : "self-evolving"}
-            options={[
-              { value: "self-evolving", label: SELF_EVOLVING },
-              { value: "frozen", label: FROZEN },
-            ]}
-            onChange={(next) => props.onFrozenChange(next === "frozen")}
+          <SkillModeSelect
+            value={props.mode}
+            source={skillSourceOf(props.skill)}
+            personal={props.skill.owner.kind === "user"}
+            disabled={false}
+            memberReadOnly={!props.skill.reviewer}
+            pending={false}
             ariaLabel={ONCE_ACCEPTED}
-            disabled={!props.skill.reviewer}
-          />
-          <InfoTip
-            label={
-              props.skill.reviewer ? LOCK_TOOLTIP_ADMIN : LOCK_TOOLTIP_MEMBER
-            }
-            mark="info"
-            side="bottom"
+            onChange={props.onModeChange}
           />
         </span>
       </div>
@@ -1301,8 +1329,8 @@ function ReviewerFooter(props: {
   readonly shown: boolean;
   /** Extra readiness required before Accept (Decline remains available once shown). */
   readonly acceptReady: boolean;
-  /** The lock Accept leaves the skill with; null keeps the one it has. */
-  readonly frozen: boolean | null;
+  /** The setting Accept leaves the skill with; null keeps the one it has. */
+  readonly mode: SkillMode | null;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -1383,7 +1411,9 @@ function ReviewerFooter(props: {
             choose({
               choice: "accept",
               change: props.change,
-              frozen: props.frozen,
+              frozen:
+                props.mode === null ? null : props.mode !== "self_evolving",
+              mode: props.mode,
             })
           }
         >
@@ -1405,9 +1435,11 @@ function ReviewerFooter(props: {
  */
 function mergeRequest(skill: ListedSkill, change: WaitingChange): string {
   const name = change.name;
-  return skill.followsBuiltIn === null
-    ? `Traycer updated ${name}, which we changed. Merge Traycer's update into ours and show me the result before you save it.`
-    : `Traycer updated ${skill.followsBuiltIn}, which ${name} was made from. Merge Traycer's update into ${name} and show me the result before you save it.`;
+  const publisher = sourceUpdateName(change) ?? "Traycer";
+  if (publisher === "Traycer" && skill.followsBuiltIn !== null) {
+    return `Traycer updated ${skill.followsBuiltIn}, which ${name} was made from. Merge Traycer's update into ${name} and show me the result before you save it.`;
+  }
+  return `${publisher} updated ${name}, which we changed. Merge ${possessive(publisher)} update into ours and show me the result before you save it.`;
 }
 
 function AgentReviewAction(props: {

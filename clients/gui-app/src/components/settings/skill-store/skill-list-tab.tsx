@@ -27,6 +27,7 @@ import {
   authorWhere,
   frozenLockTooltip,
   reachesWholeEnvironment,
+  sourceUpdatePublisher,
 } from "@/lib/skill-store/skill-store-words";
 import {
   skillsPickKey,
@@ -39,6 +40,7 @@ import type { OpenOverList } from "./skill-open-selection";
 import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
 import { NeedsApproval } from "./needs-approval";
+import { customizedTooltipFor, sourceMark } from "./skill-dialog-words";
 import {
   FROM_TRAYCER,
   listedRows,
@@ -376,8 +378,12 @@ function SkillListEntry(props: {
 }): ReactNode {
   const { row } = props;
   const justAdded = useJustAddedSkillStore(
-    (state) => row.skill !== null && state.skillId === row.skill.skillId,
+    (state) => row.skill !== null && state.skillIds.has(row.skill.skillId),
   );
+  const sourceUpdate = row.waiting
+    .map(sourceUpdatePublisher)
+    .find((publisher): publisher is string => publisher !== null);
+  const mark = row.source === null ? null : sourceMark(row.source);
   return (
     <button
       type="button"
@@ -389,9 +395,7 @@ function SkillListEntry(props: {
     >
       <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
         {row.waiting.length === 0 ? null : (
-          <SkillWaitingDot
-            fromTraycer={row.waiting.some((change) => change.by.traycer)}
-          />
+          <SkillWaitingDot sourcePublisher={sourceUpdate ?? null} />
         )}
         <span
           className={cn(
@@ -423,29 +427,17 @@ function SkillListEntry(props: {
         {row.notInUse === null ? null : (
           <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
         )}
-        {row.source === null ? null : (
+        {mark === null ? null : (
           <>
-            {row.source.kind === "built_in" ? (
-              <TextChip
-                text="Built-in"
-                tooltip="Shipped with the app."
-                truncate={false}
-              />
-            ) : (
-              <TextChip
-                text={`From ${row.source.label}`}
-                tooltip={`Imported from ${row.source.label}.`}
-                truncate
-              />
-            )}
+            <TextChip
+              text={mark.label}
+              tooltip={mark.tooltip}
+              truncate={row.source?.kind !== "built_in"}
+            />
             {row.customized ? (
               <TextChip
                 text="Customized"
-                tooltip={
-                  row.source.kind === "built_in"
-                    ? "This environment has its own version. Traycer's updates wait for approval."
-                    : `Updates from ${row.source.label} wait for approval.`
-                }
+                tooltip={customizedTooltipFor(row.source)}
                 truncate={false}
               />
             ) : null}
