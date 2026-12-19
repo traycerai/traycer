@@ -23,6 +23,7 @@ import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/brow
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 
 import {
+  connectionChatAccessVerdict,
   createChatSessionStore,
   POST_DISPATCH_NOTICE_SUPPRESSION_MS,
   type ChatSessionState,
@@ -109,8 +110,7 @@ vi.mock("@/lib/drafts/draft-mirror-coordinator", () => ({
 // RR7: a controllable stand-in for the LOCAL image-bytes leg
 // (`resolveDraftImageBytes`'s first, cheapest leg - see
 // `resolve-draft-image-bytes.ts`). Forwards to the real implementation by
-// default, so every other test in this file is unaffected; only the RR7 test
-// below installs a stalling implementation.
+// default. Tests can hold recovery at this read while the session changes.
 const localImageMocks = vi.hoisted(() => ({
   getImageBytes: vi.fn<(hash: string) => Promise<Uint8Array | undefined>>(),
   realGetImageBytes: null as
@@ -387,6 +387,12 @@ function emitOwnerSnapshot(
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      // Stated, so the connection's own verdict is `allowed`: a snapshot that
+      // leaves them out reads as "missing chat facts", which a retry may not
+      // send on.
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: {
         status: queueItems.length > 0 ? "running" : "idle",
         items: [...queueItems],
@@ -946,6 +952,81 @@ describe("chat session store - hash-only refusal (T5)", () => {
     // before calling into the stream client.
     expect(harness.sent).toHaveLength(1);
   });
+
+  it.each([
+    {
+      cause: "the new connection's verdict is still pending",
+      refused: false,
+    },
+    {
+      cause: "a not-owner refusal arrives before the new snapshot",
+      refused: true,
+    },
+  ])(
+    "F1 (2b): a retry whose bytes resolve after a reconnect where $cause hands the prompt back and sends nothing more",
+    async ({ refused }) => {
+      const hash = await seedConfirmedImage();
+      const realGetImageBytes = localImageMocks.realGetImageBytes;
+      if (realGetImageBytes === null) throw new Error("expected the real read");
+      const resolution = Promise.withResolvers<void>();
+      localImageMocks.getImageBytes.mockImplementation(async (imageHash) => {
+        await resolution.promise;
+        return realGetImageBytes(imageHash);
+      });
+
+      harness = createHarness();
+      emitOwnerSnapshot(harness.callbacks(), []);
+      const { clientActionId } = sendHashOnlyMessage(harness, hash);
+      rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
+      expect(
+        Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
+      ).toHaveLength(1);
+
+      // The connection reopens while the bytes are still being read, and its
+      // snapshot has not arrived: the last access still says `canAct`.
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+      if (refused) {
+        harness.callbacks().onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "refused", code: "not-owner" },
+          publication: { kind: "published" },
+        });
+      }
+      const reopened = harness.handle.store.getState();
+      expect(reopened.access?.canAct).toBe(true);
+      expect(reopened.accessVerdict).toEqual(
+        refused ? { kind: "refused", code: "not-owner" } : { kind: "allowed" },
+      );
+      expect(connectionChatAccessVerdict(reopened).kind).toBe("pending");
+      resolution.resolve();
+
+      await vi.waitFor(() => {
+        expect(
+          Object.keys(
+            harness?.handle.store.getState().hashOnlyRecoveries ?? {},
+          ),
+        ).toHaveLength(0);
+      });
+      expect(harness.sent).toHaveLength(1);
+      const handedBack = harness.handle.store.getState().failedSendRestoration;
+      expect(handedBack?.content).toEqual(hashOnlyContent(hash));
+      expect(handedBack?.reason).toBe("Host does not hold this digest.");
+      expect(harness.handle.store.getState().pendingUserMessages).toHaveLength(
+        0,
+      );
+
+      emitOwnerSnapshot(harness.callbacks(), []);
+      expect(harness.sent).toHaveLength(1);
+      expect(harness.handle.store.getState().failedSendRestoration).toBe(
+        handedBack,
+      );
+    },
+  );
 
   it("R2: two concurrent refusals BOTH recover, each with its own custody", async () => {
     // The single slot forced a choice with no good side. Keeping the first

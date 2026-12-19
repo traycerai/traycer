@@ -11664,7 +11664,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         get,
         frame,
         retriesActionId: recovery.clientActionId,
-        dispatchIsCurrent: () => draftWriteStillCurrent(recovery.lifetime),
+        // The rejection settled the original action. The retry needs a grant
+        // from the connection that would send it.
+        dispatchIsCurrent: () =>
+          draftWriteStillCurrent(recovery.lifetime) &&
+          connectionChatAccessVerdict(get()).kind === "allowed",
         pending: {
           clientActionId,
           action: "send",
