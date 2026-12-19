@@ -37,6 +37,7 @@ import {
   type TouchUiPlatform,
 } from "./browser-touch-labels";
 import {
+  androidHandlePlacement,
   boxAt,
   floatPlacement,
   placeAt,
@@ -112,14 +113,15 @@ export function BrowserTouchLayer(props: {
   const size = useLayerSize(root);
   const held = useHeldHandle(props);
   const barPutAway = useBarPutAway(gestures);
+  const presented = interactive && frameSize !== null;
   useLongPressTick(gestures, interactive);
   useSelectionBackClaim(
-    interactive && gestures.selection !== null,
+    presented && gestures.selection !== null,
     props.onDismissSelection,
   );
   const atRest = useSelectionAtRest(gestures.selection);
   const pressedImage = usePressedImage(gestures.menu);
-  if (frameSize === null || !interactive) return null;
+  if (!presented) return null;
   const { selection, drag } = gestures;
   const pageMenu = pageMenuOf(gestures.menu);
   const bar =
@@ -141,6 +143,7 @@ export function BrowserTouchLayer(props: {
                 which={which}
                 rect={selection[which]}
                 frameSize={frameSize}
+                layer={size}
                 platform={platform}
                 held={held}
               />
@@ -159,6 +162,7 @@ export function BrowserTouchLayer(props: {
             frameSize={frameSize}
             boundary={root}
             platform={platform}
+            forSelection={selection !== null}
             actions={bar.actions}
             onAction={(action) => {
               chooseBarAction(action, platform, barPutAway.putAway, props);
@@ -484,10 +488,11 @@ function SelectionHandle(props: {
   readonly which: ScreencastSelectionHandle;
   readonly rect: FrameRegion;
   readonly frameSize: ScreencastFrameSize;
+  readonly layer: LayerSize | null;
   readonly platform: TouchUiPlatform;
   readonly held: HeldHandle;
 }): ReactElement {
-  const { rect, frameSize, which, held } = props;
+  const { rect, frameSize, layer, which, held } = props;
   const start = which === "start";
   useEffect(() => held.release, [held.release]);
   const point = (
@@ -503,7 +508,8 @@ function SelectionHandle(props: {
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
-        // The pointer is already gone; its cancel still ends the drag.
+        // The pointer is not active, so no lift or cancel will follow.
+        held.release();
       }
     },
     onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -547,6 +553,29 @@ function SelectionHandle(props: {
       </div>
     );
   }
+  const placed = androidHandlePlacement({ which, rect, frameSize, layer });
+  if (placed !== null) {
+    return (
+      <div
+        aria-hidden
+        data-selection-handle={which}
+        data-text-entry-popup=""
+        className="pointer-events-auto absolute size-11 touch-none"
+        style={{ left: placed.box.left, top: placed.box.top }}
+        {...handlers}
+      >
+        <div
+          className={cn(
+            "absolute size-5 rounded-full bg-primary",
+            placed.pointSide === "right"
+              ? "rounded-tr-none"
+              : "rounded-tl-none",
+          )}
+          style={{ left: placed.drop.left, top: placed.drop.top }}
+        />
+      </div>
+    );
+  }
   return (
     <div
       aria-hidden
@@ -584,6 +613,8 @@ function SelectionBar(props: {
   readonly frameSize: ScreencastFrameSize;
   readonly boundary: HTMLDivElement | null;
   readonly platform: TouchUiPlatform;
+  /** True when anchored to a selection (Back clears the selection, not just the bar). */
+  readonly forSelection: boolean;
   readonly actions: readonly ShownTouchAction[];
   readonly onAction: (action: ShownTouchAction) => void;
   readonly onEscape: () => void;
@@ -607,12 +638,12 @@ function SelectionBar(props: {
         role="toolbar"
         aria-label="Text selection"
         data-text-entry-popup=""
-        data-touch-selection-bar=""
+        data-touch-selection-bar={props.forSelection ? "" : undefined}
         layout="strip"
         appearance={ios ? "callout" : "popover"}
         side={placement.side}
         sideOffset={placement.sideOffset}
-        avoidCollisions={placement.avoidCollisions}
+        sticky="always"
         collisionBoundary={props.boundary}
         onOpenAutoFocus={(event) => {
           event.preventDefault();

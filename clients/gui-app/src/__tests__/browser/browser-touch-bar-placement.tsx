@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserTouchLayer } from "@/components/browser-tile/browser-touch-selection";
 import type { TouchUiPlatform } from "@/components/browser-tile/browser-touch-labels";
-import type { ScreencastTouchGestures } from "@/lib/browser-view/sessions/screencast-controller";
+import type {
+  ScreencastClientPoint,
+  ScreencastSelectionHandle,
+  ScreencastTouchGestures,
+} from "@/lib/browser-view/sessions/screencast-controller";
 import type { FrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -21,10 +25,18 @@ interface TouchBarScene {
   readonly fieldCaret: FrameRegion | null;
 }
 
+interface HandleBeginRecord {
+  readonly which: ScreencastSelectionHandle;
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
 declare global {
   interface Window {
     /** Draws `scene` in the tile, replacing the last one. */
     __touchBarScene?: (scene: TouchBarScene | null) => void;
+    /** Recorded `onBeginHandle` calls for the active scene. */
+    __touchBarHandleBegins?: HandleBeginRecord[];
   }
 }
 
@@ -33,9 +45,14 @@ const noop = (): void => undefined;
 export function TouchBarFixture() {
   const [scene, setScene] = useState<TouchBarScene | null>(null);
   useEffect(() => {
-    window.__touchBarScene = setScene;
+    window.__touchBarHandleBegins = [];
+    window.__touchBarScene = (next) => {
+      window.__touchBarHandleBegins = [];
+      setScene(next);
+    };
     return () => {
       window.__touchBarScene = undefined;
+      window.__touchBarHandleBegins = undefined;
     };
   }, []);
   return (
@@ -52,7 +69,17 @@ export function TouchBarFixture() {
           platform={scene.platform}
           interactive
           fieldCaret={scene.fieldCaret}
-          onBeginHandle={noop}
+          onBeginHandle={(
+            which: ScreencastSelectionHandle,
+            _pointerId: number,
+            point: ScreencastClientPoint,
+          ) => {
+            window.__touchBarHandleBegins?.push({
+              which,
+              clientX: point.clientX,
+              clientY: point.clientY,
+            });
+          }}
           onMoveHandle={noop}
           onEndHandle={noop}
           onAction={noop}

@@ -46,6 +46,7 @@ import {
   NO_TOUCH_GESTURES,
   type ScreencastTouchGestures,
 } from "@/lib/browser-view/sessions/screencast-controller";
+import type { ScreencastFrameSize } from "@/lib/browser-view/sessions/screencast-input-encoding";
 
 // Same stand-in the coachmark suites use: jsdom has no layout, so only the
 // element the card anchors to is real.
@@ -411,6 +412,13 @@ describe("useSystemBack", () => {
       src: null,
       rect: { x: 100, y: 300, width: 80, height: 20 },
     };
+    const FIELD_MENU: ScreencastTouchGestures["menu"] = {
+      target: "editable",
+      href: null,
+      linkText: null,
+      src: null,
+      rect: { x: 200, y: 400, width: 100, height: 40 },
+    };
     const SELECTION: ScreencastTouchGestures["selection"] = {
       start: { x: 40, y: 200, width: 2, height: 20 },
       end: { x: 120, y: 240, width: 4, height: 24 },
@@ -419,10 +427,12 @@ describe("useSystemBack", () => {
 
     /** An Android phone's tile beside the shell's Back, its touch state the test's. */
     const PANE_IN_FRONT: PaneSurfaceActivity = { visible: true, focused: true };
+    const FRAME: ScreencastFrameSize = { width: 400, height: 800 };
 
     function mountTile(
       gestures: ScreencastTouchGestures,
       pane: PaneSurfaceActivity,
+      initialFrameSize: ScreencastFrameSize | null,
     ) {
       const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
       const backSpy = vi.spyOn(history, "back");
@@ -430,12 +440,15 @@ describe("useSystemBack", () => {
       const router = makeRouter(history);
       const onDismissMenu = vi.fn<() => void>();
       const onDismissSelection = vi.fn<() => void>();
-      function Tile(props: { readonly gestures: ScreencastTouchGestures }) {
+      function Tile(props: {
+        readonly gestures: ScreencastTouchGestures;
+        readonly frameSize: ScreencastFrameSize | null;
+      }) {
         useSystemBack();
         return (
           <BrowserTouchLayer
             gestures={props.gestures}
-            frameSize={{ width: 400, height: 800 }}
+            frameSize={props.frameSize}
             platform="android"
             interactive
             fieldCaret={null}
@@ -452,17 +465,19 @@ describe("useSystemBack", () => {
       const tree = (
         next: ScreencastTouchGestures,
         activity: PaneSurfaceActivity,
+        frameSize: ScreencastFrameSize | null,
       ) => (
         <RunnerHostProvider runnerHost={createFakeRunnerHost({ systemBack })}>
           <RouterContextProvider router={router}>
             <PaneSurfaceActivityContext.Provider value={activity}>
-              <Tile gestures={next} />
+              <Tile gestures={next} frameSize={frameSize} />
             </PaneSurfaceActivityContext.Provider>
           </RouterContextProvider>
         </RunnerHostProvider>
       );
-      const view = render(tree(gestures, pane));
+      const view = render(tree(gestures, pane, initialFrameSize));
       return {
+        view,
         backSpy,
         systemBack,
         onDismissMenu,
@@ -470,8 +485,9 @@ describe("useSystemBack", () => {
         rerender: (
           next: ScreencastTouchGestures,
           activity: PaneSurfaceActivity,
+          frameSize: ScreencastFrameSize | null,
         ) => {
-          view.rerender(tree(next, activity));
+          view.rerender(tree(next, activity, frameSize));
         },
       };
     }
@@ -486,6 +502,7 @@ describe("useSystemBack", () => {
       const tile = mountTile(
         { ...NO_TOUCH_GESTURES, menu: LINK_MENU },
         PANE_IN_FRONT,
+        FRAME,
       );
       await sheetCoversApp();
 
@@ -500,6 +517,7 @@ describe("useSystemBack", () => {
       const tile = mountTile(
         { ...NO_TOUCH_GESTURES, selection: SELECTION },
         PANE_IN_FRONT,
+        FRAME,
       );
 
       act(() => tile.systemBack.press());
@@ -517,6 +535,7 @@ describe("useSystemBack", () => {
           selection: SELECTION,
         },
         PANE_IN_FRONT,
+        FRAME,
       );
       await sheetCoversApp();
 
@@ -528,6 +547,7 @@ describe("useSystemBack", () => {
       tile.rerender(
         { ...NO_TOUCH_GESTURES, selection: SELECTION },
         PANE_IN_FRONT,
+        FRAME,
       );
       await waitFor(() => {
         expect(document.body.style.pointerEvents).toBe("");
@@ -543,6 +563,7 @@ describe("useSystemBack", () => {
       const tile = mountTile(
         { ...NO_TOUCH_GESTURES, selection: SELECTION },
         { visible: false, focused: false },
+        FRAME,
       );
 
       act(() => tile.systemBack.press());
@@ -553,6 +574,52 @@ describe("useSystemBack", () => {
       tile.rerender(
         { ...NO_TOUCH_GESTURES, selection: SELECTION },
         PANE_IN_FRONT,
+        FRAME,
+      );
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissSelection).toHaveBeenCalledTimes(1);
+      expect(tile.backSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("dismisses an open editable-only Paste bar instead of navigating, then steps history back", async () => {
+      const tile = mountTile(
+        { ...NO_TOUCH_GESTURES, gesture: 1, menu: FIELD_MENU },
+        PANE_IN_FRONT,
+        FRAME,
+      );
+      expect(tile.view.getByRole("toolbar")).toBeTruthy();
+
+      act(() => tile.systemBack.press());
+
+      await waitFor(() => {
+        expect(tile.view.queryByRole("toolbar")).toBeNull();
+      });
+      expect(tile.onDismissSelection).not.toHaveBeenCalled();
+      expect(tile.backSpy).not.toHaveBeenCalled();
+      expect(tile.systemBack.minimize).not.toHaveBeenCalled();
+
+      act(() => tile.systemBack.press());
+
+      expect(tile.backSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not claim Back while frameSize is null and nothing is rendered", () => {
+      const tile = mountTile(
+        { ...NO_TOUCH_GESTURES, selection: SELECTION },
+        PANE_IN_FRONT,
+        null,
+      );
+
+      act(() => tile.systemBack.press());
+
+      expect(tile.onDismissSelection).not.toHaveBeenCalled();
+      expect(tile.backSpy).toHaveBeenCalledTimes(1);
+
+      tile.rerender(
+        { ...NO_TOUCH_GESTURES, selection: SELECTION },
+        PANE_IN_FRONT,
+        FRAME,
       );
       act(() => tile.systemBack.press());
 
@@ -564,9 +631,10 @@ describe("useSystemBack", () => {
       const tile = mountTile(
         { ...NO_TOUCH_GESTURES, selection: SELECTION },
         PANE_IN_FRONT,
+        FRAME,
       );
 
-      tile.rerender(NO_TOUCH_GESTURES, PANE_IN_FRONT);
+      tile.rerender(NO_TOUCH_GESTURES, PANE_IN_FRONT, FRAME);
       act(() => tile.systemBack.press());
 
       expect(tile.onDismissSelection).not.toHaveBeenCalled();

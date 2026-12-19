@@ -11,6 +11,7 @@ import {
 import type { ReactElement } from "react";
 import type { IHapticsHost } from "@traycer-clients/shared/platform/runner-host";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { floatPlacement } from "@/components/browser-tile/browser-touch-placement";
 import { BrowserTouchLayer } from "@/components/browser-tile/browser-touch-selection";
 import {
   touchUiPlatform,
@@ -257,6 +258,91 @@ describe("BrowserTouchLayer handles", () => {
     );
   });
 
+  it("clamps Android handles and teardrops inside the frame at left, right and bottom edges without altering pointer coordinates", () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(390);
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockReturnValue(600);
+    onTestFinished(() => {
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+    });
+    const frame: ScreencastFrameSize = { width: 520, height: 800 };
+    const { calls, container } = mountWith(
+      selected({
+        start: { x: 0, y: 780, width: 2, height: 20 },
+        end: { x: 518, y: 780, width: 2, height: 20 },
+        editable: false,
+      }),
+      {
+        platform: "android",
+        frameSize: frame,
+        interactive: true,
+        fieldCaret: null,
+      },
+    );
+    const startHandle = handle(container, "start");
+    const endHandle = handle(container, "end");
+    const startDrop = startHandle.firstElementChild;
+    const endDrop = endHandle.firstElementChild;
+    if (
+      !(startDrop instanceof HTMLElement) ||
+      !(endDrop instanceof HTMLElement)
+    ) {
+      throw new Error("expected handle teardrops");
+    }
+
+    expect(Number.parseFloat(startHandle.style.left)).toBe(0);
+    expect(Number.parseFloat(startHandle.style.top)).toBe(600 - 44);
+    expect(Number.parseFloat(startDrop.style.left)).toBe(0);
+    expect(Number.parseFloat(startDrop.style.top)).toBe(44 - 20);
+    expect(startDrop.classList.contains("rounded-tl-none")).toBe(true);
+
+    expect(Number.parseFloat(endHandle.style.left)).toBe(390 - 44);
+    expect(Number.parseFloat(endHandle.style.top)).toBe(600 - 44);
+    expect(Number.parseFloat(endDrop.style.left)).toBe(44 - 20);
+    expect(Number.parseFloat(endDrop.style.top)).toBe(44 - 20);
+    expect(endDrop.classList.contains("rounded-tr-none")).toBe(true);
+
+    fireEvent.pointerDown(startHandle, {
+      pointerId: 11,
+      clientX: 12,
+      clientY: 590,
+    });
+    fireEvent.pointerMove(startHandle, {
+      pointerId: 11,
+      clientX: 18,
+      clientY: 585,
+    });
+    expect(calls.onBeginHandle).toHaveBeenCalledExactlyOnceWith("start", 11, {
+      clientX: 12,
+      clientY: 590,
+    });
+    expect(calls.onMoveHandle).toHaveBeenCalledExactlyOnceWith(11, {
+      clientX: 18,
+      clientY: 585,
+    });
+  });
+
+  it("keeps the vertical fallback anchor inside a short tile on iOS so a menu does not overflow vertically", () => {
+    const placement = floatPlacement({
+      anchor: { x: 500, y: 0, width: 20, height: 100 },
+      frameSize: { width: 520, height: 220 },
+      layer: { width: 390, height: 220 },
+      floatHeight: 140,
+      clearBelow: 0,
+      platform: "ios",
+    });
+
+    // At scale 0.75 (frameTop = 27.5), the 140px menu centered at `anchor.y`
+    // must keep its top >= 0: `frameTop + anchor.y * 0.75 + sideOffset >= 0`.
+    const menuTop = 27.5 + placement.anchor.y * 0.75 + placement.sideOffset;
+    expect(menuTop).toBeGreaterThanOrEqual(0);
+    expect(menuTop + 140).toBeLessThanOrEqual(220);
+  });
+
   it.each(["android", "ios"] as const)(
     "draws no handles on %s without a selection",
     (platform) => {
@@ -394,6 +480,42 @@ describe("BrowserTouchLayer handle drag", () => {
       expect(calls.onEndHandle).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("releases the local hold immediately if setPointerCapture throws", () => {
+    const { calls, container } = mount(selected(SELECTION), "android");
+    const startHandle = handle(container, "start");
+    const captureSpy = vi
+      .spyOn(startHandle, "setPointerCapture")
+      .mockImplementationOnce(() => {
+        throw new DOMException("No active pointer", "NotFoundError");
+      });
+
+    fireEvent.pointerDown(startHandle, {
+      pointerId: 9,
+      clientX: 10,
+      clientY: 20,
+    });
+
+    expect(captureSpy).toHaveBeenCalledWith(9);
+    expect(calls.onBeginHandle).toHaveBeenCalledExactlyOnceWith("start", 9, {
+      clientX: 10,
+      clientY: 20,
+    });
+    expect(calls.onEndHandle).toHaveBeenCalledExactlyOnceWith(9);
+    expect(screen.getByRole("toolbar")).not.toBeNull();
+
+    // The layer is not stuck: the next press takes a fresh hold.
+    fireEvent.pointerDown(startHandle, {
+      pointerId: 10,
+      clientX: 14,
+      clientY: 24,
+    });
+    expect(calls.onBeginHandle).toHaveBeenCalledTimes(2);
+    expect(calls.onBeginHandle).toHaveBeenLastCalledWith("start", 10, {
+      clientX: 14,
+      clientY: 24,
+    });
+  });
 
   it("shows the bar for the next selection when the held handle's selection went before its lift", () => {
     const { rerender, container } = mount(selected(SELECTION), "android");

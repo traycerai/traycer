@@ -133,7 +133,7 @@ export function BrowserTouchMenu(props: {
         aria-labelledby={undefined}
         side={placement.side}
         sideOffset={placement.sideOffset}
-        avoidCollisions={placement.avoidCollisions}
+        sticky="always"
         collisionBoundary={props.boundary}
         className="w-auto"
       >

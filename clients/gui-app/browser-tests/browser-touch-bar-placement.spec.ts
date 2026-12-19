@@ -38,6 +38,11 @@ interface Scene {
 declare global {
   interface Window {
     __touchBarScene?: (scene: Scene | null) => void;
+    __touchBarHandleBegins?: {
+      readonly which: "start" | "end";
+      readonly clientX: number;
+      readonly clientY: number;
+    }[];
   }
 }
 
@@ -233,5 +238,141 @@ test("iOS's menu for a link card taller than the tile keeps every row in the til
   expect(rows).toHaveLength(3);
   for (const row of rows) {
     expectInside(await boxOf(row), layer, `row ${await row.innerText()}`);
+  }
+});
+
+test("Android's handles at left, right and bottom frame edges stay inside the tile and take pointer hits", async ({
+  page,
+}) => {
+  await show(
+    page,
+    selectionScene(
+      "android",
+      { x: 0, y: 200, width: 2, height: 20 },
+      { x: 518, y: 200, width: 2, height: 20 },
+    ),
+  );
+  const layer = await placed(page, page.getByRole("toolbar"));
+
+  for (const which of ["start", "end"] as const) {
+    const handle = page.locator(`[data-selection-handle="${which}"]`);
+    const drop = handle.locator("> div");
+    const handleBox = await boxOf(handle);
+    expectInside(handleBox, layer, `${which} handle`);
+    expectInside(await boxOf(drop), layer, `${which} drop`);
+    const cx = handleBox.x + handleBox.width / 2;
+    const cy = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.up();
+    const begins = await page.evaluate(
+      () => window.__touchBarHandleBegins ?? [],
+    );
+    const last = begins.at(-1);
+    expect(last?.which).toBe(which);
+    expect(Math.abs((last?.clientX ?? -999) - cx)).toBeLessThanOrEqual(1);
+    expect(Math.abs((last?.clientY ?? -999) - cy)).toBeLessThanOrEqual(1);
+  }
+
+  await show(
+    page,
+    selectionScene(
+      "android",
+      { x: 120, y: 780, width: 2, height: 20 },
+      { x: 300, y: 780, width: 2, height: 20 },
+    ),
+  );
+  const bottomLayer = await placed(page, page.getByRole("toolbar"));
+
+  for (const which of ["start", "end"] as const) {
+    const handle = page.locator(`[data-selection-handle="${which}"]`);
+    const drop = handle.locator("> div");
+    const handleBox = await boxOf(handle);
+    expectInside(handleBox, bottomLayer, `bottom ${which} handle`);
+    expectInside(await boxOf(drop), bottomLayer, `bottom ${which} drop`);
+    const cx = handleBox.x + handleBox.width / 2;
+    const cy = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.up();
+    const begins = await page.evaluate(
+      () => window.__touchBarHandleBegins ?? [],
+    );
+    const last = begins.at(-1);
+    expect(last?.which).toBe(which);
+    expect(Math.abs((last?.clientX ?? -999) - cx)).toBeLessThanOrEqual(1);
+    expect(Math.abs((last?.clientY ?? -999) - cy)).toBeLessThanOrEqual(1);
+  }
+});
+
+for (const platform of ["android", "ios"] as const) {
+  test(`${platform}'s bar for a tall, narrow selection at the left or right edge keeps every action inside the tile`, async ({
+    page,
+  }) => {
+    for (const edge of [
+      {
+        name: "left",
+        start: { x: 0, y: -2000, width: 2, height: 20 },
+        end: { x: 20, y: 3980, width: 2, height: 20 },
+      },
+      {
+        name: "right",
+        start: { x: 500, y: -2000, width: 2, height: 20 },
+        end: { x: 518, y: 3980, width: 2, height: 20 },
+      },
+    ] as const) {
+      await show(page, selectionScene(platform, edge.start, edge.end));
+      const bar = page.getByRole("toolbar");
+      const layer = await placed(page, bar);
+      expectInside(await boxOf(bar), layer, `${edge.name} bar`);
+      const buttons = await bar.getByRole("button").all();
+      expect(buttons.length).toBeGreaterThanOrEqual(2);
+      for (const button of buttons) {
+        expectInside(
+          await boxOf(button),
+          layer,
+          `${edge.name} ${await button.innerText()}`,
+        );
+      }
+    }
+  });
+}
+
+test("iOS's menu for a tall, narrow link at the right or left edge keeps every row in the tile", async ({
+  page,
+}) => {
+  for (const edge of [
+    { name: "right", x: 500 },
+    { name: "left", x: 0 },
+  ] as const) {
+    await show(page, {
+      platform: "ios",
+      gestures: {
+        gesture: 1,
+        menu: {
+          target: "link",
+          href: "https://example.com/edge",
+          linkText: "Edge",
+          src: null,
+          rect: { x: edge.x, y: -100, width: 20, height: 1100 },
+        },
+        selection: null,
+        drag: null,
+      },
+      fieldCaret: null,
+    });
+    const menu = page.getByRole("menu");
+    const layer = await placed(page, menu);
+
+    expectInside(await boxOf(menu), layer, `${edge.name} menu`);
+    const rows = await page.getByRole("menuitem").all();
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      expectInside(
+        await boxOf(row),
+        layer,
+        `${edge.name} row ${await row.innerText()}`,
+      );
+    }
   }
 });
