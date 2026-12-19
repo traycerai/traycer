@@ -81,7 +81,10 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   nextListRead,
+  observeHostRegistration,
+  readHostRegistrationEpoch,
   recordSetupRead,
+  useHostRegistrationEpoch,
   useSetupAfter,
 } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
@@ -333,6 +336,7 @@ export const READY_SETTINGS_STATUS = {
   appliedRevision: 1,
   receiptAgeMs: 0,
   remoteAccess: "on",
+  planes: { records: "moved", broker: "moved", room: "moved" },
   pendingUploads: [],
   setup: { stage: "done", state: "done" },
   items: [],
@@ -635,20 +639,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
   resolveNamedHostClient: () => ({
-    request: () =>
-      Promise.resolve({
-        principal: { kind: "personal" },
-        reachability: "connected",
-        bindingGeneration: 1,
-        desiredRevision: 1,
-        receivedRevision: 1,
-        appliedRevision: 1,
-        receiptAgeMs: 0,
-        remoteAccess: "on",
-        pendingUploads: [],
-        setup: { stage: "done", state: "done" },
-        items: [],
-      }),
+    request: () => Promise.resolve(READY_SETTINGS_STATUS),
   }),
 }));
 
@@ -1150,6 +1141,62 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/sandboxes/use-sandbox-settings-status")
       >();
+    const userIdFor = (row: SandboxSummary | null): string | null => {
+      if (row === null || mocks.nullClientHosts.has(row.hostId)) return null;
+      return (
+        mocks.requestContextUserId ??
+        useAuthStore.getState().contextMetadata?.userId ??
+        null
+      );
+    };
+    const readLiveHost = (
+      hostId: string | null,
+      registrationEpoch: number,
+    ): {
+      readonly liveHost: HostDirectoryEntry | null;
+      readonly liveEpoch: number;
+    } => {
+      if (hostId === null) return { liveHost: null, liveEpoch: 0 };
+      const beforeEpoch = readHostRegistrationEpoch(hostId);
+      const liveHost = mocks.findById(hostId);
+      if (beforeEpoch !== registrationEpoch && liveHost === null) {
+        return { liveHost: null, liveEpoch: beforeEpoch };
+      }
+      return {
+        liveHost,
+        liveEpoch: observeHostRegistration(hostId, liveHost).epoch,
+      };
+    };
+    const computeMockStatusNow = (
+      hostId: string | null,
+      renderedStamp: number | undefined,
+      registrationEpoch: number,
+    ): "ready" | "unready" | "pending" => {
+      if (
+        hostId !== null &&
+        useSetupAfter.getState().get(hostId)?.stamp !== renderedStamp
+      ) {
+        return "pending";
+      }
+      if (
+        readLiveHost(hostId, registrationEpoch).liveEpoch !== registrationEpoch
+      ) {
+        return "pending";
+      }
+      if (mocks.settingsUnsupported) return "ready";
+      if (mocks.settingsStatus === undefined) return "pending";
+      return mocks.settingsReady &&
+        sandboxSettingsReady(mocks.settingsStatus.items)
+        ? "ready"
+        : "unready";
+    };
+    const computeMockFailure = (row: SandboxSummary | null) => {
+      const items = mocks.settingsStatus?.items ?? [];
+      if (row?.guestConfigured !== false && !sandboxSettingsFailed(items)) {
+        return null;
+      }
+      return sandboxSettingsEvidence(items, row?.guestConfigured ?? null);
+    };
     return {
       ...actual,
       useSandboxSettingsStatus: (row: SandboxSummary | null) => {
@@ -1158,28 +1205,35 @@ vi.mock(
           mocks.afterSettingsRender = null;
           run?.();
         });
-        const episode = () => {
-          const host = row === null ? null : mocks.findById(row.hostId);
-          const userId =
-            row === null || mocks.nullClientHosts.has(row.hostId)
-              ? null
-              : (mocks.requestContextUserId ??
-                useAuthStore.getState().contextMetadata?.userId ??
-                null);
-          return actual.sandboxSettingsEpisode(
-            row,
-            host,
-            userId,
-            useSetupAfter.getState().get(row?.hostId ?? "")?.stamp,
+        const hostId = row?.hostId ?? null;
+        const renderHost = hostId === null ? null : mocks.findById(hostId);
+        const registrationEpoch = useHostRegistrationEpoch(
+          hostId,
+          hostBinding.directory,
+          renderHost,
+        );
+        const renderedStamp =
+          hostId === null
+            ? undefined
+            : useSetupAfter.getState().get(hostId)?.stamp;
+        const renderEpisode = actual.sandboxSettingsEpisode(
+          row,
+          renderHost,
+          userIdFor(row),
+          { stamp: renderedStamp, registrationEpoch },
+        );
+        const statusNow = () =>
+          computeMockStatusNow(hostId, renderedStamp, registrationEpoch);
+        const episodeNow = () => {
+          if (hostId === null) return renderEpisode;
+          const { liveHost, liveEpoch } = readLiveHost(
+            hostId,
+            registrationEpoch,
           );
-        };
-        const statusNow = (): "ready" | "unready" | "pending" => {
-          if (mocks.settingsUnsupported) return "ready";
-          if (mocks.settingsStatus === undefined) return "pending";
-          return mocks.settingsReady &&
-            sandboxSettingsReady(mocks.settingsStatus.items)
-            ? "ready"
-            : "unready";
+          return actual.sandboxSettingsEpisode(row, liveHost, userIdFor(row), {
+            stamp: useSetupAfter.getState().get(hostId)?.stamp,
+            registrationEpoch: liveEpoch,
+          });
         };
         return {
           // A failed item keeps the host's settings unready, as the real read does.
@@ -1191,15 +1245,9 @@ vi.mock(
           statusNow,
           legacyReady: mocks.settingsUnsupported,
           data: mocks.settingsStatus,
-          episode: episode(),
-          failure:
-            row?.guestConfigured === false ||
-            sandboxSettingsFailed(mocks.settingsStatus?.items ?? [])
-              ? sandboxSettingsEvidence(
-                  mocks.settingsStatus?.items ?? [],
-                  row?.guestConfigured ?? null,
-                )
-              : null,
+          episode: renderEpisode,
+          episodeNow,
+          failure: computeMockFailure(row),
         };
       },
     };

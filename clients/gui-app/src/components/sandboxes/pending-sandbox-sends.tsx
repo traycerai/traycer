@@ -1736,6 +1736,7 @@ function liveClaimSettingsReady(
   settings: {
     readonly statusNow: () => SandboxSettingsStatusNow;
     readonly episode: string;
+    readonly episodeNow?: () => string;
   },
   dispatch: PendingSandboxSendDispatch,
   row: SandboxSummary | null,
@@ -1743,9 +1744,13 @@ function liveClaimSettingsReady(
   if (row?.guestConfigured === false) return false;
   const status = settings.statusNow();
   if (status === "ready") return true;
+  const liveEpisode =
+    settings.episodeNow === undefined
+      ? settings.episode
+      : settings.episodeNow();
   return (
     status === "pending" &&
-    claimedStartCurrent(sendId, settings.episode, dispatch, row)
+    claimedStartCurrent(sendId, liveEpisode, dispatch, row)
   );
 }
 

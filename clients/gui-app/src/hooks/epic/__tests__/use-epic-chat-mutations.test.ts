@@ -1127,7 +1127,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(redispatch).not.toHaveBeenCalled();
   });
 
-  it("holds the redispatched create at the transport when the claimed send stops being current during the re-upload", async () => {
+  it("gives the redispatched create a dispatch signal that is no longer current when the claimed send stops being current during the re-upload", async () => {
     const mutation = getCapturedMutationAfter(() =>
       mountPendingCreate("user-1", "user-1"),
     );

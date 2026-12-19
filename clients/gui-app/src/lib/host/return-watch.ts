@@ -234,6 +234,7 @@ export function observeSandboxSetup(
   for (const host of dead)
     if (!hasReadyRemoteSession(host)) next.set(host, { since, proof: null });
   for (const entry of entries) {
+    setup.observeHostRegistration(entry.hostId, entry);
     if (!isRemoteHostDirectoryEntry(entry) || !entry.sandbox) continue;
     const { hostId } = entry;
     const old = next.get(hostId);

@@ -63,6 +63,7 @@ import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environm
 import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
@@ -1552,33 +1553,89 @@ async function settleRow(
   }
   report(surfaceKey, "applying", deps.now());
   void deps.directory.refresh();
-  if (dialableHostEndpoint(deps.directory.findById(started.hostId)) === null) {
+  const initialEntry = deps.directory.findById(started.hostId);
+  if (dialableHostEndpoint(initialEntry) === null) {
     return "waiting";
   }
-  return settleSettings(input);
+  return settleSettings(input, initialEntry);
+}
+
+const MAX_IMMEDIATE_SETTINGS_REREADS = 3;
+
+type VerifiedSettingsRead =
+  | { readonly kind: "waiting" }
+  | { readonly kind: "cancelled" }
+  | {
+      readonly kind: "settled";
+      readonly settings: EnvironmentStatusResponseV11 | "unsupported";
+      readonly proof: WeakSet<object> | null | undefined;
+    };
+
+async function readSettingsOnStableRegistration(
+  input: SandboxSettlement,
+  initialEntry: HostDirectoryEntry | null,
+): Promise<VerifiedSettingsRead> {
+  const { surfaceKey, clientRequestId, started, deps } = input;
+  setup.observeHostDirectory(deps.directory);
+  let entry = initialEntry;
+  for (
+    let attempt = 0;
+    attempt <= MAX_IMMEDIATE_SETTINGS_REREADS;
+    attempt += 1
+  ) {
+    const after = setup.setupFor(started.hostId);
+    if (!after?.stamp || after.report?.id !== started.sandboxId)
+      return { kind: "waiting" };
+    if (dialableHostEndpoint(entry) === null) return { kind: "waiting" };
+    const startedRegistration = setup.observeHostRegistration(
+      started.hostId,
+      entry,
+    );
+    const settings = await deps.readSettings(started.hostId);
+    if (!stillCurrent(surfaceKey, clientRequestId))
+      return { kind: "cancelled" };
+    const nextEntry = deps.directory.findById(started.hostId);
+    const nextRegistration = setup.observeHostRegistration(
+      started.hostId,
+      nextEntry,
+    );
+    if (
+      setup.setupFor(started.hostId)?.stamp !== after.stamp ||
+      dialableHostEndpoint(nextEntry) === null
+    )
+      return { kind: "waiting" };
+    if (
+      nextRegistration.epoch !== startedRegistration.epoch ||
+      nextRegistration.signature !== startedRegistration.signature
+    ) {
+      entry = nextEntry;
+      continue;
+    }
+    return settings === null
+      ? { kind: "waiting" }
+      : { kind: "settled", settings, proof: after.proof };
+  }
+  return { kind: "waiting" };
 }
 
 /** A connected host must prove configuration delivery before its message is handed off. */
 async function settleSettings(
   input: SandboxSettlement,
+  initialEntry: HostDirectoryEntry | null,
 ): Promise<"waiting" | "finished"> {
-  const { surfaceKey, clientRequestId, started, deps } = input;
-  const after = setup.setupFor(started.hostId);
-  const proof = after?.proof;
-  if (!after?.stamp || after.report?.id !== started.sandboxId) return "waiting";
-  const settings = await deps.readSettings(started.hostId);
-  if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
-  if (settings === null) return "waiting";
-  if (setup.setupFor(started.hostId)?.stamp !== after.stamp) return "waiting";
-  if (settings !== "unsupported") {
-    const { ready, failure } = sandboxSettingsReadiness(settings);
+  const { surfaceKey, started, deps } = input;
+  const outcome = await readSettingsOnStableRegistration(input, initialEntry);
+  if (outcome.kind === "waiting") return "waiting";
+  if (outcome.kind === "cancelled") return "finished";
+  if (outcome.settings !== "unsupported") {
+    const { ready, failure } = sandboxSettingsReadiness(outcome.settings);
     if (failure !== null) {
       const problem: StagedSandboxFailure = {
         kind: "settings",
         code: "SBX-0520",
         steps: failure,
       };
-      proof?.add(problem);
+      outcome.proof?.add(problem);
       fail(surfaceKey, problem);
       return "finished";
     }

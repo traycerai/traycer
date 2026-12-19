@@ -8,6 +8,7 @@ import {
   vi,
 } from "vitest";
 import {
+  defaultScheduler,
   notifyManager,
   QueryClient,
   QueryClientProvider,
@@ -26,6 +27,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
+import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
@@ -40,9 +42,11 @@ const state = vi.hoisted(() => ({
   client: null as HostRequester<HostRpcRegistry> | null,
   support: true as boolean | null,
   entry: null as {
-    websocketUrl: string;
+    websocketUrl: string | null;
     version?: string | null;
     transportDialability: string;
+    publicKey?: string | null;
+    pqPublicKey?: string | null;
   } | null,
 }));
 
@@ -280,7 +284,7 @@ describe("useSandboxSettingsStatus readiness", () => {
       // Query notifications land inside act, so each step awaits an event, not time.
       notifyManager.setScheduler((callback) => callback());
       onTestFinished(() => {
-        notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+        notifyManager.setScheduler(defaultScheduler);
       });
       const first = gate();
       const second = gate();
@@ -887,3 +891,59 @@ it("never reuses a settings episode token when host registration returns A -> B 
   expect(returnedRemounted.result.current.episode).not.toBe(returnedMounted);
   expect(returnedRemounted.result.current.episode).not.toBe(secondB);
 });
+
+it.each(["websocketUrl", "publicKey"] as const)(
+  "starts a new settings episode when host registration flaps A -> B -> A on %s between observations, while mounted and across unmount",
+  async (field) => {
+    const baseEntry = sandboxHostEntry(HOST_ID, null);
+    const entryA = { ...baseEntry };
+    const entryB =
+      field === "websocketUrl"
+        ? { ...baseEntry, websocketUrl: "wss://relay-b.invalid/attach" }
+        : { ...baseEntry, publicKey: `pubkey-rotated-${HOST_ID}` };
+    state.entry = entryA;
+    const row = sandboxSummaryFixture({
+      hostId: HOST_ID,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      lastTransitionAt: 1,
+    });
+    recordSetupRead([row], nextListRead());
+    const view = mountOwnedRow(row);
+    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    const firstA = view.result.current.episode;
+    const { statusNow, readyNow, episodeNow } = view.result.current;
+    expect(statusNow()).toBe("ready");
+    if (typeof episodeNow === "function") {
+      expect(episodeNow()).toBe(firstA);
+    }
+
+    // Two synchronous registration changes return to A before React renders.
+    observeSandboxSetup([entryB], new Set());
+    observeSandboxSetup([entryA], new Set());
+    expect(statusNow(), "pre-render callback kept prior receipt").toBe(
+      "pending",
+    );
+    expect(readyNow()).toBe(false);
+    expect(episodeNow(), "pre-render episode reused prior A token").not.toBe(
+      firstA,
+    );
+
+    await waitFor(() => {
+      expect(view.result.current.episode).not.toBe(firstA);
+      expect(view.result.current.ready).toBe(true);
+    });
+    expect(view.reads()).toBe(2);
+    const secondA = view.result.current.episode;
+
+    // Unmount at A, flap A -> B -> A while unmounted, and remount at A.
+    view.unmount();
+    observeSandboxSetup([entryB], new Set());
+    observeSandboxSetup([entryA], new Set());
+    const remounted = mountOwnedRow(row);
+    await waitFor(() => expect(remounted.result.current.ready).toBe(true));
+    expect(remounted.result.current.episode).not.toBe(firstA);
+    expect(remounted.result.current.episode).not.toBe(secondA);
+  },
+);

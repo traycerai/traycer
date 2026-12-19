@@ -582,6 +582,35 @@ describe("useStagedSandboxSend's setup line", () => {
       expect(await deps.readSettings(NEW_HOST)).toBe("unsupported");
       expect(mocks.environmentStatus).toHaveBeenCalledTimes(2);
     });
+
+    it.each(["E1 -> E2", "E1 -> E2 -> E1"] as const)(
+      "discards an in-flight settings answer when host registration moves %s during the read",
+      async (transition) => {
+        const deps = runDeps();
+        const entryE1 = sandboxHostEntry(NEW_HOST, null);
+        const entryE2 = {
+          ...entryE1,
+          websocketUrl: "wss://relay-e2.invalid/attach",
+        };
+        let liveEntry = entryE1;
+        mocks.findById.mockImplementation((hostId) =>
+          hostId === NEW_HOST ? liveEntry : null,
+        );
+        mocks.environmentStatus.mockImplementationOnce(() => {
+          if (transition === "E1 -> E2") {
+            liveEntry = entryE2;
+            observeSandboxSetup([entryE2], new Set());
+          } else {
+            observeSandboxSetup([entryE2], new Set());
+            observeSandboxSetup([entryE1], new Set());
+          }
+          return Promise.reject(unsupportedEnvironmentStatus());
+        });
+
+        expect(await deps.readSettings(NEW_HOST)).toBeNull();
+        expect(await deps.readSettings(NEW_HOST)).toBe("unsupported");
+      },
+    );
   });
 
   it("does not resume the wait when the guest is configured but the settings did not apply", () => {
@@ -2268,6 +2297,7 @@ function answerAppliedSettings() {
     appliedRevision: 1,
     receiptAgeMs: 0,
     remoteAccess: "on",
+    planes: { records: "moved", broker: "moved", room: "moved" },
     pendingUploads: [],
     setup: null,
     items: [],

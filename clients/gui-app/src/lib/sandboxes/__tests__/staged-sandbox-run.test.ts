@@ -1795,7 +1795,7 @@ describe("runStagedSandbox settling", () => {
     await run(false, deps);
 
     expect(clock.sleeps).toBe(2);
-    expect(directory.lookups).toBe(3);
+    expect(directory.lookups).toBe(4);
     expect(stageOf().phase).toBe("handoff");
   });
 
@@ -2069,6 +2069,110 @@ describe("runStagedSandbox settling", () => {
       expect(readSettings).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+      { transition: "E1 -> E2" as const, answerKind: "ready" as const },
+      { transition: "E1 -> E2" as const, answerKind: "unsupported" as const },
+      { transition: "E1 -> E2 -> E1" as const, answerKind: "ready" as const },
+      {
+        transition: "E1 -> E2 -> E1" as const,
+        answerKind: "unsupported" as const,
+      },
+    ])(
+      "discards an in-flight $answerKind settings answer when host registration moves $transition and waits for a fresh read on the current registration",
+      async ({ transition, answerKind }) => {
+        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+        const entryE1 = sandboxHostEntry(NEW_HOST_ID, null);
+        const entryE2 = {
+          ...entryE1,
+          websocketUrl: "wss://relay-e2.invalid/attach",
+        };
+        let liveEntry = entryE1;
+        const { directory, deps, clock } = harness(
+          { entries: [entryE1] },
+          true,
+        );
+        vi.spyOn(directory, "findById").mockImplementation(() => liveEntry);
+        const answerValue =
+          answerKind === "ready"
+            ? LEGACY_READY_SETTINGS
+            : ("unsupported" as const);
+        const secondStarted = Promise.withResolvers<void>();
+        const secondAnswer = Promise.withResolvers<typeof answerValue>();
+        let calls = 0;
+        const readSettings = vi.fn(() => {
+          calls += 1;
+          if (calls === 1) {
+            if (transition === "E1 -> E2") {
+              liveEntry = entryE2;
+              observeSandboxSetup([entryE2], new Set());
+            } else {
+              observeSandboxSetup([entryE2], new Set());
+              observeSandboxSetup([entryE1], new Set());
+            }
+            return Promise.resolve(answerValue);
+          }
+          secondStarted.resolve();
+          return secondAnswer.promise;
+        });
+
+        const running = run(false, { ...deps, readSettings });
+        const outcome = await Promise.race([
+          secondStarted.promise.then(() => "reread-started" as const),
+          running.then(() => "run-settled-without-reread" as const),
+        ]);
+        expect(
+          outcome,
+          "handed off on replaced registration without re-reading",
+        ).toBe("reread-started");
+
+        expect(readSettings).toHaveBeenCalledTimes(2);
+        expect(clock.sleeps).toBe(0);
+        expect(stageOf().phase).not.toBe("handoff");
+        expect(
+          useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+        ).toBeUndefined();
+
+        secondAnswer.resolve(answerValue);
+        await running;
+
+        expect(stageOf().phase).toBe("handoff");
+        expect(
+          useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+        ).toBe(NEW_HOST_ID);
+        expect(readSettings).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it("does not fail the stage on an in-flight failed settings receipt from a replaced registration", async () => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const entryE1 = sandboxHostEntry(NEW_HOST_ID, null);
+      const entryE2 = {
+        ...entryE1,
+        websocketUrl: "wss://relay-e2.invalid/attach",
+      };
+      let liveEntry = entryE1;
+      const { directory, deps } = harness({ entries: [entryE1] }, true);
+      vi.spyOn(directory, "findById").mockImplementation(() => liveEntry);
+      let calls = 0;
+      const readSettings = vi.fn(() => {
+        calls += 1;
+        if (calls === 1) {
+          liveEntry = entryE2;
+          observeSandboxSetup([entryE2], new Set());
+          return Promise.resolve(
+            statusOf(5, [item("mcp_server", "github", "failed")]),
+          );
+        }
+        return Promise.resolve(LEGACY_READY_SETTINGS);
+      });
+
+      await run(false, { ...deps, readSettings });
+
+      expect(readSettings).toHaveBeenCalledTimes(2);
+      expect(stageOf().failure).toBeNull();
+      expect(stageOf().phase).toBe("handoff");
+    });
+
     const invalidatingLists: ReadonlyArray<
       readonly [string, SandboxSummary[][]]
     > = [
@@ -2307,6 +2411,7 @@ describe("runStagedSandbox settling", () => {
                 hostId: "host-resting",
                 state: "awake",
                 guestConfigured: true,
+                phase: "ready",
               }),
             ),
           ],

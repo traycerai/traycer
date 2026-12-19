@@ -3420,6 +3420,75 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     ]);
   });
 
+  it("holds a claiming-page claim when host registration flaps A -> B -> A synchronously between observations before dispatch renders", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const findHost = mocks.findById.getMockImplementation();
+    const entryA = sandboxHostEntry(SANDBOX_HOST, null);
+    const entryB = {
+      ...entryA,
+      websocketUrl: "wss://relay-b.invalid/attach",
+    };
+    mocks.findById.mockImplementation((hostId) =>
+      hostId === SANDBOX_HOST ? entryA : (findHost?.(hostId) ?? null),
+    );
+    const claims = spyClaim(() => {
+      settingsNeverAnswer();
+      observeSandboxSetup([entryB], new Set());
+      observeSandboxSetup([entryA], new Set());
+    });
+    mount();
+
+    await waitFor(() => {
+      expect(claims).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
+    await settleAsyncWork();
+    expect(createChatCalls()).toEqual([]);
+
+    answerReadySettings();
+    answerSandboxRows([rowIn("awake")], FRESH + 1);
+    await waitForCreateChats(1);
+    expect(createChatCalls().map((call) => call.input)).toEqual([
+      claims.mock.calls[0]?.[1].input,
+    ]);
+  });
+
+  it("aborts a claiming-page missing-attachment-bytes redispatch when host registration flaps A -> B -> A without an intermediate render", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const upload = deferred<void>();
+    mocks.createChatMissingAttachmentRetry = upload.promise;
+    const findHost = mocks.findById.getMockImplementation();
+    const entryA = sandboxHostEntry(SANDBOX_HOST, null);
+    const entryB = {
+      ...entryA,
+      websocketUrl: "wss://relay-b.invalid/attach",
+    };
+    mocks.findById.mockImplementation((hostId) =>
+      hostId === SANDBOX_HOST ? entryA : (findHost?.(hostId) ?? null),
+    );
+    spyClaim(() => {
+      settingsNeverAnswer();
+    });
+    mount();
+
+    await waitForCreateChats(1);
+
+    // Registration flaps A -> B -> A immediately before the re-upload settles (no rerender first).
+    observeSandboxSetup([entryB], new Set());
+    observeSandboxSetup([entryA], new Set());
+    upload.resolve();
+    await settleAsyncWork();
+
+    expect(createChatCalls()).toHaveLength(1);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toMatchObject({ status: "uncertain" });
+  });
+
   it("does not issue a legacy claimed create when a live negative settings receipt arrives while awaiting ownership.ready", async () => {
     const input = await seedClaim("chat", "sending", SANDBOX_ID);
     answerSandboxRows([rowIn("awake")], FRESH);

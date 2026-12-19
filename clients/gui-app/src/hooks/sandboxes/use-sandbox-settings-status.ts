@@ -1,26 +1,65 @@
-import { setupFor, useSetupAfter } from "./use-sandbox-setup-held";
+import {
+  hostRegistrationSignature,
+  observeHostRegistration,
+  readHostRegistrationEpoch,
+  setupFor,
+  useHostRegistrationEpoch,
+  useSetupAfter,
+  type HostRegistrationDirectory,
+  type HostRegistrationFields,
+} from "./use-sandbox-setup-held";
 import { useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
-import type { HostRpcRegistry } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { sandboxSettingsEvidence } from "@traycer/protocol/host/sandbox-settings";
 import { sandboxSettingsReadiness } from "@/lib/sandboxes/sandbox-readiness";
+
+function readLiveHostAndEpoch(
+  hostId: string | null,
+  directory: HostRegistrationDirectory | null,
+  fallbackHost: HostRegistrationFields | null,
+): {
+  readonly liveHost: HostRegistrationFields | null;
+  readonly liveEpoch: number;
+} {
+  if (hostId === null) return { liveHost: null, liveEpoch: 0 };
+  if (directory !== null) {
+    const liveHost = directory.findById(hostId) ?? null;
+    return {
+      liveHost,
+      liveEpoch: observeHostRegistration(hostId, liveHost).epoch,
+    };
+  }
+  return {
+    liveHost: fallbackHost,
+    liveEpoch: readHostRegistrationEpoch(hostId),
+  };
+}
 
 /** A wake or connection change needs its own receipt; background polls keep that receipt valid. */
 export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
   const hostId = sandbox?.hostId ?? null;
+  const directory = useHostBinding()?.directory ?? null;
+  const host = useHostDirectoryEntry(hostId);
   const client = useHostClientForHostId(hostId);
+  const userId = useRequestContextUserId(client);
   const cache = useQueryClient().getQueryCache();
   const stamp = useSetupAfter((setup) => setup.get(hostId ?? "")?.stamp);
-  const episode = useSettingsEpisode(sandbox, client, stamp);
+  const registrationEpoch = useHostRegistrationEpoch(hostId, directory, host);
+  const episode = useSettingsEpisode({
+    sandbox,
+    host,
+    userId,
+    stamp,
+    registrationEpoch,
+  });
   const supported = useHostMethodSupport(hostId, "environment.status");
   const capability = useHostCapabilityProbe({
     client,
@@ -49,9 +88,14 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
       ? sandboxSettingsEvidence(query.data?.items ?? [], false)
       : readiness.failure;
   // A receipt can change in the cache before React renders the next poll, and a
-  // setup change since this render begins an episode this receipt does not answer.
+  // setup or registration change since this render begins an episode this receipt does not answer.
   function statusNow(): SandboxSettingsStatusNow {
     if (setupFor(hostId ?? "")?.stamp !== stamp) return "pending";
+    if (
+      readLiveHostAndEpoch(hostId, directory, host).liveEpoch !==
+      registrationEpoch
+    )
+      return "pending";
     if (supported !== true) return legacyReady ? "ready" : "pending";
     const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
     if (current === undefined) return "pending";
@@ -59,6 +103,18 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
   }
   function readyNow(): boolean {
     return statusNow() === "ready";
+  }
+  function episodeNow(): string {
+    const { liveHost, liveEpoch } = readLiveHostAndEpoch(
+      hostId,
+      directory,
+      host,
+    );
+    const liveUserId = client?.getRequestContextUserId() ?? userId;
+    return sandboxSettingsEpisode(sandbox, liveHost, liveUserId, {
+      stamp: setupFor(hostId ?? "")?.stamp,
+      registrationEpoch: liveEpoch,
+    });
   }
   return {
     ...query,
@@ -68,10 +124,16 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     statusNow,
     legacyReady,
     episode: episode.identity,
+    episodeNow,
   };
 }
 
 export type SandboxSettingsStatusNow = "ready" | "unready" | "pending";
+
+export interface SandboxSettingsEpisodeFences {
+  readonly stamp: number | undefined;
+  readonly registrationEpoch: number;
+}
 
 let nextSettingsEpisodeToken = 0;
 const settingsEpisodeByHost = new Map<
@@ -82,21 +144,17 @@ const settingsEpisodeByHost = new Map<
 /** Monotonic per-host settings episode token across host registration, wake start, admission stamp and account changes. */
 export function sandboxSettingsEpisode(
   sandbox: SandboxSummary | null,
-  host: Pick<
-    HostDirectoryEntry,
-    "websocketUrl" | "version" | "transportDialability"
-  > | null,
+  host: HostRegistrationFields | null,
   userId: string | null,
-  stamp: number | undefined,
+  fences: SandboxSettingsEpisodeFences,
 ): string {
   const identity = JSON.stringify([
     sandbox?.hostId,
     sandbox?.state === "awake",
     sandbox?.lastTransitionAt,
-    stamp,
-    host?.websocketUrl,
-    host?.version,
-    host?.transportDialability,
+    fences.stamp,
+    fences.registrationEpoch,
+    hostRegistrationSignature(host),
     userId,
   ]);
   const hostId = sandbox?.hostId;
@@ -109,15 +167,20 @@ export function sandboxSettingsEpisode(
 }
 
 /** Cache identity fences both a prior mount's evidence and requests from an earlier wake. */
-function useSettingsEpisode(
-  sandbox: SandboxSummary | null,
-  client: HostClient<HostRpcRegistry> | null,
-  stamp: number | undefined,
-) {
-  const host = useHostDirectoryEntry(sandbox?.hostId ?? null);
-  const userId = useRequestContextUserId(client);
-  const awake = sandbox?.state === "awake";
-  const identity = sandboxSettingsEpisode(sandbox, host, userId, stamp);
+function useSettingsEpisode(input: {
+  readonly sandbox: SandboxSummary | null;
+  readonly host: HostRegistrationFields | null;
+  readonly userId: string | null;
+  readonly stamp: number | undefined;
+  readonly registrationEpoch: number;
+}) {
+  const awake = input.sandbox?.state === "awake";
+  const identity = sandboxSettingsEpisode(
+    input.sandbox,
+    input.host,
+    input.userId,
+    { stamp: input.stamp, registrationEpoch: input.registrationEpoch },
+  );
   const mountId = useId();
   const [episode, setEpisode] = useState(() => ({ identity, generation: 0 }));
   let current = episode;

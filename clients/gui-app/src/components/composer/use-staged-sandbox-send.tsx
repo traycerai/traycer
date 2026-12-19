@@ -1,4 +1,8 @@
-import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  observeHostDirectory,
+  observeHostRegistration,
+  useSandboxSetupHeld,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
@@ -35,6 +39,7 @@ import {
   useSandboxRepairGuestSetupOnHost,
 } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { v4 as uuidv4 } from "uuid";
@@ -193,12 +198,37 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
             queryClient,
             userId,
             readSettings: async (hostId: string) => {
+              observeHostDirectory(binding.directory);
+              const entryBefore = binding.directory.findById(hostId) ?? null;
+              if (
+                entryBefore !== null &&
+                dialableHostEndpoint(entryBefore) === null
+              ) {
+                return null;
+              }
+              const startedRegistration = observeHostRegistration(
+                hostId,
+                entryBefore,
+              );
               const requestSettings = async () => {
+                const entryAtSend = binding.directory.findById(hostId) ?? null;
+                const sendRegistration = observeHostRegistration(
+                  hostId,
+                  entryAtSend,
+                );
+                if (
+                  (entryAtSend !== null &&
+                    dialableHostEndpoint(entryAtSend) === null) ||
+                  sendRegistration.epoch !== startedRegistration.epoch ||
+                  sendRegistration.signature !== startedRegistration.signature
+                ) {
+                  throw new Error("Host registration changed");
+                }
                 const client = resolveNamedHostClient(binding, hostId);
                 if (client === null) throw new Error("Host unavailable");
                 return client.request("environment.status", {});
               };
-              return queryClient
+              const answer = await queryClient
                 .fetchQuery(
                   queryOptions({
                     // A staged wake must not join a status read begun before it.
@@ -223,6 +253,24 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                     ? ("unsupported" as const)
                     : null,
                 );
+              const entryAfter = binding.directory.findById(hostId) ?? null;
+              const currentRegistration = observeHostRegistration(
+                hostId,
+                entryAfter,
+              );
+              if (
+                entryBefore !== null &&
+                dialableHostEndpoint(entryAfter) === null
+              ) {
+                return null;
+              }
+              if (
+                currentRegistration.epoch !== startedRegistration.epoch ||
+                currentRegistration.signature !== startedRegistration.signature
+              ) {
+                return null;
+              }
+              return answer;
             },
             wake: (hostId: string, gesture: SandboxVerbGesture) =>
               startSandboxWake(queryClient, binding, hostId, gesture),
