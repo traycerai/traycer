@@ -482,12 +482,15 @@ afterEach(() => {
 });
 
 describe("CourierWorkerList windowing and count-boundary focus", () => {
-  it("renders <= 64 directly and retains focus on 64 -> 65", () => {
-    const w64 = courierWorkerLists({
-      working: THRESHOLD,
-      waiting: 0,
-      failed: 0,
-    });
+  it("renders <= 64 directly and retains scroll and focus across 64 <-> 65 and scope resets", () => {
+    const w64 = {
+      working: courierWorkerLists({
+        working: THRESHOLD,
+        waiting: 0,
+        failed: 0,
+      }).working,
+      failed: makeWorkers("f", 70, { failed: true, activity: null }),
+    };
     const h = createHarness([HOST_A], () => null);
     h.renderLine(w64, "working");
     const chip = screen.getByRole("button", { name: "Workers, 64 working" });
@@ -502,29 +505,42 @@ describe("CourierWorkerList windowing and count-boundary focus", () => {
     act(() => {
       row59.focus();
     });
+    scrollList(list, 1280);
+    expect(list.scrollTop).toBe(1280);
     expect(document.activeElement).toBe(row59);
 
-    h.renderLine(
-      {
-        working: [
-          ...w64.working,
-          courierWorker("turn-64", { pendingMove: true }),
-        ],
-        failed: [],
-      },
-      "working",
-    );
+    const w65 = {
+      working: [
+        ...w64.working,
+        courierWorker("turn-64", { pendingMove: true }),
+      ],
+      failed: w64.failed,
+    };
+    h.renderLine(w65, "working");
     expect(listEl("working")).toBe(list);
+    expect(list.scrollTop).toBe(1280);
     expect(
       list.querySelectorAll('[data-testid="courier-worker-row"]').length,
     ).toBeLessThan(65);
     expect(spacerHeights(list).length).toBeGreaterThan(0);
     expect(document.activeElement).toBe(row59);
-    expectRows(list, ["turn-58", "turn-60"], ["turn-50"]);
+    expectRows(list, ["turn-40", "turn-58", "turn-60"], ["turn-0"]);
 
     h.renderLine(w64, "working");
     expect(listEl("working")).toBe(list);
+    expect(list.scrollTop).toBe(1280);
     expect(document.activeElement).toBe(row59);
+
+    scrollList(list, 800);
+    expect(list.scrollTop).toBe(800);
+    h.renderLine(w65, "working");
+    expect(listEl("working")).toBe(list);
+    expect(list.scrollTop).toBe(800);
+    expect(document.activeElement).toBe(row59);
+    expectRows(list, ["turn-25", "turn-58", "turn-60"], ["turn-0", "turn-48"]);
+
+    h.renderLine(w65, "failed");
+    expect(listEl("failed").scrollTop).toBe(0);
   });
 
   it("bounds 520 workers and updates spacers top -> mid -> end", async () => {

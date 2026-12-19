@@ -273,8 +273,9 @@ function installScrollAnchorRects(
       );
       if (scroller === null) return createDomRect(0, 0);
       if (
-        this.parentElement?.dataset.testid === "needs-you-group" &&
-        this.previousElementSibling !== null
+        this.tagName === "UL" ||
+        (this.parentElement?.dataset.testid === "needs-you-group" &&
+          this.previousElementSibling !== null)
       ) {
         return createDomRect(-scroller.scrollTop, 0);
       }
@@ -738,14 +739,18 @@ describe('NotificationsPopover desktop bell (variant="center")', () => {
 });
 
 describe('NotificationsPopover narrow drawer (variant="inbox")', () => {
-  it("switches NeedsYouGroup at threshold 32 while preserving focused button DOM identity", async () => {
+  it("switches NeedsYouGroup across 32 <-> 33 and sibling sections without resetting nonzero scroll", async () => {
     expect(NEEDS_YOU_WINDOW_THRESHOLD).toBe(32);
     const prompts32 = buildRange(NEEDS_YOU_WINDOW_THRESHOLD, (i) =>
       hostEntry("prompt", `prompt-${padded(i)}`, NOW + 10_000 - i, null),
     );
+    const positionByFeedId = new Map(
+      prompts32.map((entry, index) => [hostFeedId(entry.id), index] as const),
+    );
     applyHostSnapshot(prompts32);
+    restoreRects = installScrollAnchorRects(positionByFeedId);
 
-    const { shell } = await renderPopover("inbox", vi.fn());
+    const { shell, scrollport } = await renderPopover("inbox", vi.fn());
     const group = within(shell).getByTestId("needs-you-group");
     expect(
       within(group).getByText("Needs you · 32", { exact: true }),
@@ -753,19 +758,24 @@ describe('NotificationsPopover narrow drawer (variant="inbox")', () => {
     expect(within(group).getAllByTestId("needs-you-item")).toHaveLength(32);
     expect(group.querySelectorAll('div[aria-hidden="true"]')).toHaveLength(0);
 
-    const btn = requireByFeedId(group, hostFeedId("prompt-0029"));
+    const btn = requireByFeedId(group, hostFeedId("prompt-0002"));
     focusElement(btn);
+    scrollFeed(scrollport, 1400);
+    expect(scrollport.scrollTop).toBe(1400);
     expect(document.activeElement).toBe(btn);
 
-    updateHostSnapshot([
+    const prompts33 = [
       ...prompts32,
       hostEntry("prompt", "prompt-0032", NOW + 10_000 - 32, null),
-    ]);
+    ];
+    updateHostSnapshot(prompts33);
     expect(
       within(group).getByText("Needs you · 33", { exact: true }),
     ).not.toBeNull();
+    expect(scrollport.scrollTop).toBe(1400);
     expect(document.activeElement).toBe(btn);
-    expect(queryByFeedId(group, hostFeedId("prompt-0020"))).toBeNull();
+    expect(queryByFeedId(group, hostFeedId("prompt-0025"))).not.toBeNull();
+    expect(queryByFeedId(group, hostFeedId("prompt-0008"))).toBeNull();
     expect(
       group.querySelectorAll('div[aria-hidden="true"]').length,
     ).toBeGreaterThan(0);
@@ -774,9 +784,33 @@ describe('NotificationsPopover narrow drawer (variant="inbox")', () => {
     expect(
       within(group).getByText("Needs you · 32", { exact: true }),
     ).not.toBeNull();
+    expect(scrollport.scrollTop).toBe(1400);
     expect(document.activeElement).toBe(btn);
-    expect(queryByFeedId(group, hostFeedId("prompt-0020"))).not.toBeNull();
+    expect(queryByFeedId(group, hostFeedId("prompt-0008"))).not.toBeNull();
     expect(group.querySelectorAll('div[aria-hidden="true"]')).toHaveLength(0);
+
+    scrollFeed(scrollport, 950);
+    expect(scrollport.scrollTop).toBe(950);
+    updateHostSnapshot(prompts33);
+    expect(scrollport.scrollTop).toBe(950);
+    expect(document.activeElement).toBe(btn);
+    expect(queryByFeedId(group, hostFeedId("prompt-0017"))).not.toBeNull();
+    expect(queryByFeedId(group, hostFeedId("prompt-0000"))).toBeNull();
+
+    updateHostSnapshot([
+      ...prompts33,
+      hostEntry("failure", "fail-first", NOW + 1, null),
+    ]);
+    requireByFeedId(
+      sectionByHeading(shell, "Updates"),
+      hostFeedId("fail-first"),
+    );
+    expect(scrollport.scrollTop).toBe(950);
+    expect(document.activeElement).toBe(btn);
+
+    cleanup();
+    const reopened = await renderPopover("inbox", vi.fn());
+    expect(reopened.scrollport.scrollTop).toBe(0);
   });
 
   it("windows 160 prompts in Needs you, pins scrolled focus, and walks into Updates", async () => {

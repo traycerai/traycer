@@ -999,6 +999,10 @@ function useWorkerListWindow(input: {
     [focusContext, focusedIndex],
   );
   const getScrollElement = useCallback(() => listRef.current, [listRef]);
+  const getInitialScrollOffset = useCallback(
+    () => listRef.current?.scrollTop ?? 0,
+    [listRef],
+  );
   const [rowEstimatePx] = useState(defaultWorkerRowEstimatePx);
   const estimateRowSize = useCallback(() => rowEstimatePx, [rowEstimatePx]);
   const getRowKey = useCallback(
@@ -1012,6 +1016,7 @@ function useWorkerListWindow(input: {
     count: windowed ? workers.length : 0,
     enabled: windowed,
     getScrollElement,
+    initialOffset: getInitialScrollOffset,
     estimateSize: estimateRowSize,
     getItemKey: getRowKey,
     overscan: WORKER_ROW_OVERSCAN,

@@ -596,6 +596,7 @@ function useNeedsYouVirtualizer(input: {
     count: windowed ? items.length : 0,
     enabled: windowed,
     getScrollElement: () => scrollElement,
+    initialOffset: () => scrollElement?.scrollTop ?? 0,
     estimateSize: () => NEEDS_YOU_ROW_ESTIMATE_PX,
     overscan: NOTIFICATION_FEED_ROW_OVERSCAN,
     scrollMargin,
@@ -858,6 +859,7 @@ export function NotificationFeedWindow(
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLLIElement>({
     count: presented.length,
     getScrollElement: () => scrollElement,
+    initialOffset: () => scrollElement?.scrollTop ?? 0,
     estimateSize: (index) => {
       const item = presented.at(index);
       return item?.kind === "separator"
