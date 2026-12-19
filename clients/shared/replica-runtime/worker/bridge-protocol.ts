@@ -194,8 +194,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
  * v27 worker throws on the unknown command, which is fatal for the runtime.
  * (It was 26 until main took 26 and 27.)
+ *
+ * Version 29 adds `apply-looked-up-chat-rows`. A v28 worker throws on the
+ * unknown command, which is fatal for the runtime.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 28;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 29;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -646,6 +649,18 @@ export interface RuntimeCommandMap {
   };
   "apply-chat-record-delta": { readonly delta: ChatRecordDelta };
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
+  /**
+   * Rows a read by id answered, each its id's current visible winner, archived
+   * ones included. Applied as point reads: they neither answer the list nor
+   * retract what they omit. Dropped unless the worker's viewer is still the
+   * one the read was answered for. `issuedAtSeq` is the chat ingest counter
+   * when the read left: a row the table wrote after it is newer than the read.
+   */
+  "apply-looked-up-chat-rows": {
+    readonly records: readonly CompatibleChatRecordSummary[];
+    readonly answeredForViewer: string;
+    readonly issuedAtSeq: number;
+  };
   "mark-chat-records-authoritative": Record<string, never>;
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
@@ -731,6 +746,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "apply-chat-record-touches": true,
   "apply-chat-record-delta": true,
   "apply-confirmed-chat-mutation": true,
+  "apply-looked-up-chat-rows": true,
   "mark-chat-records-authoritative": true,
   "mark-chat-records-not-authoritative": true,
   "begin-pending-chat-creation": true,

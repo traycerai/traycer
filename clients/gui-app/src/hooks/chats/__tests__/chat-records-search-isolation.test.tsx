@@ -137,6 +137,21 @@ function seedSelectedRead(): readonly unknown[] {
   return key;
 }
 
+/** A read by id cached under the key of a whole read, fence and all. */
+function seedIdsRead(): readonly unknown[] {
+  const key = [
+    ...hostQueryKeys.method<HostRpcRegistry, "epic.listChatRecords">(
+      TITLE_SEARCH_HOST_ID,
+      "epic.listChatRecords",
+      { ...WHOLE_PARAMS, select: { kind: "ids", ids: ["archived-chat"] } },
+    ),
+    TITLE_SEARCH_VIEWER_ID,
+    FENCE,
+  ];
+  host.queryClient.setQueryData(key, { kind: "rows" });
+  return key;
+}
+
 function wholeKeys(): readonly (readonly unknown[])[] {
   return host.queryClient
     .getQueryCache()
@@ -209,6 +224,21 @@ describe("list-wide chat record invalidation", () => {
     expect(host.queryClient.getQueryState(selectedKey)?.isInvalidated).toBe(
       false,
     );
+  });
+
+  it("tells a read by id from a whole read, and leaves it alone when a task's or a host's lists are invalidated", () => {
+    const wholeKey = seedWholeRead();
+    const idsKey = seedIdsRead();
+    expect(isWholeChatRecordsRead(wholeKey)).toBe(true);
+    expect(isWholeChatRecordsRead(idsKey)).toBe(false);
+
+    act(() => {
+      invalidateTaskChatRecords(host.queryClient, TITLE_SEARCH_HOST_ID, FENCE);
+      invalidateEpicChatRecords(host.queryClient, TITLE_SEARCH_HOST_ID);
+    });
+
+    expect(host.queryClient.getQueryState(wholeKey)?.isInvalidated).toBe(true);
+    expect(host.queryClient.getQueryState(idsKey)?.isInvalidated).toBe(false);
   });
 
   it("leaves a selected read alone when a host's lists are invalidated", () => {

@@ -619,6 +619,12 @@ export interface OpenEpicState {
   readonly chatPublicationTargetCoverage: readonly string[];
   /** Monotonic successful answer identity, or zero since the last viewer reset. */
   readonly chatRecordListAnswerSequence: number;
+  /**
+   * {@link OpenEpicState.chatRecordListAnswerSequence} of the last answer that
+   * restated the list's rows (a snapshot, not `unchanged`), or zero since the
+   * last viewer reset.
+   */
+  readonly chatRecordSnapshotSequence: number;
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
@@ -680,6 +686,20 @@ export interface OpenEpicState {
    * handle's for life, so a re-point starts empty.
    */
   readonly absentIds: ReadonlySet<string>;
+  /**
+   * Counts {@link OpenEpicState.forgetAbsentChatIds} calls. A read by id
+   * records absence only under the count it was sent at, so an answer to a
+   * request sent before a reset records nothing after it.
+   */
+  readonly absentIdsGeneration: number;
+  /**
+   * Records `ids` a read by id sent at `generation` answered `absent`, leaving
+   * out any id now held. Nothing when the generation has moved on.
+   */
+  readonly recordAbsentChatIds: (
+    ids: readonly string[],
+    generation: number,
+  ) => void;
   /**
    * Deletes this app made and the owning host confirmed, by record identity.
    * Main-thread: recorded where the confirmation is handed to the worker,
@@ -1072,6 +1092,18 @@ export interface OpenEpicState {
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
+  /**
+   * Hold the rows a read by id answered for `answeredForViewer`, each its id's
+   * current visible winner, archived ones included. They do not answer the
+   * list, and the worker drops them once the viewer has changed.
+   * `issuedAtSeq` is where {@link OpenEpicState.peekChatIngestSeq} stood when
+   * the read left: a row written after it is not replaced.
+   */
+  applyLookedUpChatRows: (
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
+    issuedAtSeq: number,
+  ) => void;
   /**
    * Which STORE GENERATION the ingest counter above belongs to. The
    * counters are per-store and restart at zero when an epic session is
@@ -1887,6 +1919,23 @@ function projectedNodeTitle(
     return state.chats.byId[nodeId].title;
   }
   return null;
+}
+
+/**
+ * Whether `value` is a slice whose `byId` holds an entry keyed `__proto__`.
+ * `replaceEqualDeep` copies entries by assignment, which would set the
+ * copy's prototype instead of keeping that entry.
+ */
+function holdsProtoEntry(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || !("byId" in value)) {
+    return false;
+  }
+  const { byId } = value;
+  return (
+    typeof byId === "object" &&
+    byId !== null &&
+    Object.hasOwn(byId, "__proto__")
+  );
 }
 
 /**
@@ -2843,7 +2892,7 @@ export function createOpenEpicStore(
     key: K,
   ): void {
     const incoming = projected[key];
-    if (incoming === undefined) return;
+    if (incoming === undefined || holdsProtoEntry(incoming)) return;
     projected[key] = replaceEqualDeep(current[key], incoming);
   }
 
@@ -6087,10 +6136,24 @@ export function createOpenEpicStore(
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatListCoverage: "whole",
           absentIds: EMPTY_ABSENT_CHAT_IDS,
+          absentIdsGeneration: 0,
+          recordAbsentChatIds: (ids, generation) => {
+            const current = get();
+            if (generation !== current.absentIdsGeneration) return;
+            const added = ids.filter(
+              (id) =>
+                !current.absentIds.has(id) &&
+                !Object.hasOwn(current.chats.byId, id),
+            );
+            if (added.length === 0) return;
+            set({ absentIds: new Set([...current.absentIds, ...added]) });
+          },
           confirmedChatDeletions: NO_CONFIRMED_CHAT_DELETIONS,
           forgetAbsentChatIds: () => {
-            if (get().absentIds.size === 0) return;
-            set({ absentIds: EMPTY_ABSENT_CHAT_IDS });
+            set({
+              absentIds: EMPTY_ABSENT_CHAT_IDS,
+              absentIdsGeneration: get().absentIdsGeneration + 1,
+            });
           },
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
@@ -6098,6 +6161,7 @@ export function createOpenEpicStore(
           chatPublicationRedirectRevisionSupported: null,
           chatPublicationTargetCoverage: [],
           chatRecordListAnswerSequence: 0,
+          chatRecordSnapshotSequence: 0,
           ingestFenceIdentity: mintedIngestFenceIdentity,
           lastFocusedArtifactId: null,
           lastFocusedThreadId: null,
@@ -6496,6 +6560,7 @@ export function createOpenEpicStore(
               ...(snapshotChatIds === null
                 ? {}
                 : {
+                    chatRecordSnapshotSequence: answerSequence,
                     // A provisional row is display, not a chat this session
                     // answered for, so it never widens the coverage.
                     chatPublicationTargetCoverage: [
@@ -6537,6 +6602,13 @@ export function createOpenEpicStore(
             runtime.command({
               kind: "apply-confirmed-chat-mutation",
               payload: { mutation },
+            });
+          },
+          applyLookedUpChatRows: (records, answeredForViewer, issuedAtSeq) => {
+            if (records.length === 0) return;
+            runtime.command({
+              kind: "apply-looked-up-chat-rows",
+              payload: { records, answeredForViewer, issuedAtSeq },
             });
           },
           applyChatRecordRefDelta: (delta, answeredForViewer) => {
@@ -7104,6 +7176,7 @@ export function createOpenEpicStore(
       chatPublicationRedirectRevisionSupported: null,
       chatPublicationTargetCoverage: [],
       chatRecordListAnswerSequence: 0,
+      chatRecordSnapshotSequence: 0,
       // Every row the previous viewer's list served, and its public id, goes
       // now: the next viewer's chips match only what its own list serves.
       chatRecordRefs: chatRecordRefsForNewViewer(

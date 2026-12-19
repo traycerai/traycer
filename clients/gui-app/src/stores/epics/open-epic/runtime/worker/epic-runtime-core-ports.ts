@@ -219,6 +219,11 @@ export interface EpicRuntimeCorePortSource {
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyLookedUpChatRows(
+    records: readonly ChatRecordSummaryV17[],
+    answeredForViewer: string,
+    issuedAtSeq: number,
+  ): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
@@ -1181,6 +1186,7 @@ type RecordPlaneCommand = Extract<
       | "apply-chat-record-touches"
       | "apply-chat-record-delta"
       | "apply-confirmed-chat-mutation"
+      | "apply-looked-up-chat-rows"
       | "mark-chat-records-authoritative"
       | "mark-chat-records-not-authoritative";
   }
@@ -1221,6 +1227,7 @@ function isRecordPlaneCommand(
     case "apply-chat-records":
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
+    case "apply-looked-up-chat-rows":
     case "apply-chat-record-delta":
     case "mark-chat-records-authoritative":
     case "mark-chat-records-not-authoritative":
@@ -1259,6 +1266,13 @@ function applyRecordPlaneCommand(
       return;
     case "apply-confirmed-chat-mutation":
       source.applyConfirmedChatMutation(command.payload.mutation);
+      return;
+    case "apply-looked-up-chat-rows":
+      source.applyLookedUpChatRows(
+        command.payload.records,
+        command.payload.answeredForViewer,
+        command.payload.issuedAtSeq,
+      );
       return;
     case "apply-chat-record-delta":
       source.applyChatRecordDelta(command.payload.delta);
