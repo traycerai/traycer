@@ -556,65 +556,61 @@ export class BrowserDebugSession {
         };
         return result;
       }
-      const result = await dispatchCuratedCdp(
-        (method, params) =>
-          around(async (guestScale) => {
-            // `around` may wait first, and the route can change meanwhile.
-            this.frameRoutes.requireCurrentTargetRoute(route, false);
-            if (issuedAt !== this.inputResets) {
-              throw new Error(INPUT_RESET_MESSAGE);
-            }
-            const refused = refusal();
-            if (refused !== null) throw new Error(refused);
-            // Never `Page.reload`: Chromium reloads the outermost page around
-            // the target, which for a `<webview>` guest is the app window. The
-            // guest's own contents reload it, from whichever frame route the
-            // command took.
-            if (command.kind === "cdpReload") {
-              await this.reloadGuest(command.ignoreCache);
-              return {};
-            }
-            const issued =
-              method === SET_DEVICE_METRICS && route.sessionId === null
-                ? (this.deviceMetricsSetsIssued += 1)
-                : null;
-            // Chromium divides scroll travel by the webview's display scale.
-            // Agent and remote wheels are already in the guest's coordinates.
-            if (
-              (command.kind === "cdpDispatchPointerEvent" ||
-                command.kind === "cdpDispatchMouseEvent") &&
-              command.type === "mouseWheel" &&
-              Number.isFinite(guestScale) &&
-              guestScale > 0 &&
-              guestScale !== 1
-            ) {
-              if (command.deltaX !== null)
-                params.deltaX = command.deltaX * guestScale;
-              if (command.deltaY !== null)
-                params.deltaY = command.deltaY * guestScale;
-            }
-            const sent = await this.sendAimed(
-              command,
-              method,
-              params,
-              route.sessionId,
-              () => {
-                this.frameRoutes.requireCurrentTargetRoute(route, false);
-                if (issuedAt !== this.inputResets) {
-                  throw new Error(INPUT_RESET_MESSAGE);
-                }
-                const late = refusal();
-                if (late !== null) throw new Error(late);
-              },
-            );
-            if (issued !== null && issued > this.deviceMetricsRecordAfter) {
-              this.deviceMetricsOverride = params;
-              this.deviceMetricsRecordAfter = issued;
-            }
-            return sent;
-          }),
-        command,
-      );
+      const result = await dispatchCuratedCdp((method, params) => {
+        const aimed =
+          target.kind === "root" ? aimedPointerInput(command) : null;
+        if (aimed !== null) {
+          return this.dispatchAimedPointer(
+            route,
+            command,
+            aimed,
+            method,
+            params,
+            issuedAt,
+            around,
+            refusal,
+          );
+        }
+        return around(async (guestScale) => {
+          // `around` may wait first, and the route can change meanwhile.
+          this.frameRoutes.requireCurrentTargetRoute(route, false);
+          if (issuedAt !== this.inputResets) {
+            throw new Error(INPUT_RESET_MESSAGE);
+          }
+          const refused = refusal();
+          if (refused !== null) throw new Error(refused);
+          // Never `Page.reload`: Chromium reloads the outermost page around
+          // the target, which for a `<webview>` guest is the app window. The
+          // guest's own contents reload it, from whichever frame route the
+          // command took.
+          if (command.kind === "cdpReload") {
+            await this.reloadGuest(command.ignoreCache);
+            return {};
+          }
+          const issued =
+            method === SET_DEVICE_METRICS && route.sessionId === null
+              ? (this.deviceMetricsSetsIssued += 1)
+              : null;
+          // Chromium divides scroll travel by the webview's display scale.
+          // Agent and remote wheels are already in the guest's coordinates.
+          const dispatchParams =
+            (command.kind === "cdpDispatchPointerEvent" ||
+              command.kind === "cdpDispatchMouseEvent") &&
+            command.type === "mouseWheel"
+              ? scaleWheelParams(command, params, guestScale)
+              : params;
+          const sent = await this.webContents.debugger.sendCommand(
+            method,
+            dispatchParams,
+            route.sessionId ?? undefined,
+          );
+          if (issued !== null && issued > this.deviceMetricsRecordAfter) {
+            this.deviceMetricsOverride = dispatchParams;
+            this.deviceMetricsRecordAfter = issued;
+          }
+          return sent;
+        });
+      }, command);
       if (result.ok && result.kind === "cdpGetFrameTree") {
         this.frameRoutes.requireCurrentTargetRoute(route, true);
         this.frameRoutes.recordFrameTreeRoute(route, result.frames);
@@ -634,69 +630,113 @@ export class BrowserDebugSession {
   }
 
   /**
-   * Sends `method`, with a pointer input aimed at the guest's root going to
-   * the frame under its point (`BrowserPointerFrames`). An input that lands on
-   * the root goes with its params as they came. `sendable` throws when the
-   * input may no longer go: it runs again after the frame lookup's reads.
+   * Resolves a root-targeted pointer input's frame target and hover moves
+   * BEFORE entering `around`, then re-checks sendability and child session
+   * liveness synchronously inside `around` before issuing the CDP command.
    *
-   * An input whose frame's session ended in flight is sent once more, aimed
-   * again at what is under its point now: Chromium dropped it with the
-   * session, or delivered it to a frame that is gone.
+   * Keeping all awaited frame lookups and hover moves outside `around` ensures
+   * the focus guard's synchronous `marker -> send() -> hand-back` queue runs
+   * in one turn without hand-back overtaking an awaited press.
+   *
+   * If the resolved child session detaches while hover moves, `around`, or the
+   * CDP send are in flight, resets pointer state and retries once.
    */
-  private async sendAimed(
+  private async dispatchAimedPointer(
+    route: ResolvedTargetRoute,
     command: BrowserCdpCommand,
+    aimed: PointerFrameInput,
     method: string,
     params: Record<string, unknown>,
-    sessionId: string | null,
-    sendable: () => void,
+    issuedAt: number,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
+    refusal: () => string | null,
   ): Promise<unknown> {
-    const aimed = sessionId === null ? aimedPointerInput(command) : null;
-    if (aimed === null) {
-      return this.webContents.debugger.sendCommand(
-        method,
-        params,
-        sessionId ?? undefined,
-      );
-    }
+    const ensureSendable = (): void => {
+      this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (issuedAt !== this.inputResets) {
+        throw new Error(INPUT_RESET_MESSAGE);
+      }
+      const refused = refusal();
+      if (refused !== null) throw new Error(refused);
+    };
+
     for (let attempt = 0; ; attempt += 1) {
       const plan = await this.pointerFrames.plan(aimed);
-      sendable();
-      plan.commit();
-      for (const move of plan.hoverMoves) {
-        // Hover only: a frame that went away in between has no hover to end.
-        await this.webContents.debugger
-          .sendCommand(
-            method,
-            { ...params, x: move.x, y: move.y },
-            move.sessionId,
-          )
-          .catch(() => undefined);
+      ensureSendable();
+      if (plan.inputSession !== null && !plan.inputSession.isLive()) {
+        if (attempt > 0) {
+          throw new Error("Target frame session detached before dispatch.");
+        }
+        this.pointerFrames.reset();
+        continue;
       }
-      const target = plan.input;
-      if (target.sessionId === undefined) {
-        try {
-          return await this.webContents.debugger.sendCommand(
-            method,
-            params,
-            undefined,
-          );
-        } catch (error) {
-          if (aimed.type === "mousePressed") this.pointerFrames.clearPress();
-          throw error;
+      if (plan.hoverMoves.length > 0) {
+        for (const move of plan.hoverMoves) {
+          // Hover only: a frame that went away in between has no hover to end.
+          await this.webContents.debugger
+            .sendCommand(
+              method,
+              { ...params, x: move.x, y: move.y },
+              move.sessionId,
+            )
+            .catch(() => undefined);
+        }
+        ensureSendable();
+        if (plan.inputSession !== null && !plan.inputSession.isLive()) {
+          if (attempt > 0) {
+            throw new Error("Target frame session detached before dispatch.");
+          }
+          this.pointerFrames.reset();
+          continue;
         }
       }
       try {
-        return await this.webContents.debugger.sendCommand(
-          method,
-          { ...params, x: target.x, y: target.y },
-          target.sessionId,
-        );
+        return await around((guestScale) => {
+          try {
+            ensureSendable();
+            if (plan.inputSession !== null && !plan.inputSession.isLive()) {
+              throw new StalePointerSessionError();
+            }
+            const dispatchParams =
+              (command.kind === "cdpDispatchPointerEvent" ||
+                command.kind === "cdpDispatchMouseEvent") &&
+              command.type === "mouseWheel"
+                ? scaleWheelParams(command, params, guestScale)
+                : params;
+            const targetPoint = plan.input;
+            plan.commit();
+            const sent =
+              targetPoint.sessionId === undefined
+                ? this.webContents.debugger.sendCommand(
+                    method,
+                    dispatchParams,
+                    undefined,
+                  )
+                : this.webContents.debugger.sendCommand(
+                    method,
+                    { ...dispatchParams, x: targetPoint.x, y: targetPoint.y },
+                    targetPoint.sessionId,
+                  );
+            return sent.catch((error: unknown) => {
+              if (aimed.type === "mousePressed") {
+                this.pointerFrames.rollbackPress(aimed.button);
+              }
+              throw error;
+            });
+          } catch (error) {
+            return Promise.reject(error);
+          }
+        });
       } catch (error) {
-        if (attempt > 0 || plan.inputSession?.isLive() !== false) {
-          if (aimed.type === "mousePressed") this.pointerFrames.clearPress();
-          throw error;
+        if (
+          attempt === 0 &&
+          (error instanceof StalePointerSessionError ||
+            plan.inputSession?.isLive() === false)
+        ) {
+          this.pointerFrames.reset();
+          continue;
         }
-        this.pointerFrames.reset();
+        throw error;
       }
     }
   }
@@ -1443,6 +1483,31 @@ function withoutFragment(url: string): string | null {
   return parsed.href;
 }
 
+/** Signals a child frame session died while `around` waited to dispatch. */
+class StalePointerSessionError extends Error {
+  constructor() {
+    super("Target frame session detached before dispatch.");
+  }
+}
+
+/** Scales wheel deltas by `guestScale` without mutating `params`. */
+function scaleWheelParams(
+  command: Extract<
+    BrowserCdpCommand,
+    { kind: "cdpDispatchPointerEvent" | "cdpDispatchMouseEvent" }
+  >,
+  params: Record<string, unknown>,
+  guestScale: number,
+): Record<string, unknown> {
+  if (!Number.isFinite(guestScale) || guestScale <= 0 || guestScale === 1) {
+    return params;
+  }
+  const scaled = { ...params };
+  if (command.deltaX !== null) scaled.deltaX = command.deltaX * guestScale;
+  if (command.deltaY !== null) scaled.deltaY = command.deltaY * guestScale;
+  return scaled;
+}
+
 /** A pointer input that names a point, as the frame lookup reads it. */
 function aimedPointerInput(
   command: BrowserCdpCommand,
@@ -1452,7 +1517,12 @@ function aimedPointerInput(
     command.kind !== "cdpDispatchMouseEvent"
   )
     return null;
-  return { type: command.type, x: command.x, y: command.y };
+  return {
+    type: command.type,
+    x: command.x,
+    y: command.y,
+    button: command.button,
+  };
 }
 
 function cdpFailure(

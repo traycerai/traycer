@@ -493,6 +493,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "cross",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 1,
     },
     {
       label: "AFTER parked cross",
@@ -501,6 +505,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "cross",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 1,
     },
     {
       label: "AFTER presented cross",
@@ -509,6 +517,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "cross",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 1,
     },
     {
       label: "AFTER drawheld same-site-oopif",
@@ -517,6 +529,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "same",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 1,
     },
     {
       label: "AFTER drawheld nested-2deep",
@@ -525,6 +541,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "nested",
+      wantTarget: "b",
+      wantX: 130,
+      wantY: 40,
+      tol: 1,
     },
     {
       label: "AFTER parked nested-2deep",
@@ -533,6 +553,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "nested",
+      wantTarget: "b",
+      wantX: 130,
+      wantY: 40,
+      tol: 1,
     },
     {
       label: "AFTER drawheld shadow-oopif",
@@ -541,6 +565,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "shadow",
+      wantTarget: "b",
+      wantX: 148,
+      wantY: 36,
+      tol: 2,
     },
     {
       label: "AFTER drawheld scrolled",
@@ -549,6 +577,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "scrolled",
+      wantTarget: "b",
+      wantX: 163,
+      wantY: 200,
+      tol: 2,
     },
     {
       label: "AFTER drawheld in-process",
@@ -557,6 +589,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "inproc",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 1,
     },
     {
       label: "AFTER drawheld transformed",
@@ -565,6 +601,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "transformed",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 2,
     },
     {
       label: "AFTER drawheld zoom-1.5",
@@ -573,6 +613,10 @@ async function run() {
       point: "button",
       zoom: 1.5,
       wantDoc: "cross",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 1,
     },
     {
       label: "AFTER drawheld overlay-hit-parent",
@@ -581,6 +625,10 @@ async function run() {
       point: "overlayPoint",
       zoom: null,
       wantDoc: "top",
+      wantTarget: "overlay",
+      wantX: 100,
+      wantY: 230,
+      tol: 1,
     },
     {
       label: "AFTER drawheld overlay-hit-frame",
@@ -589,6 +637,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "overlay",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 1,
     },
     {
       label: "AFTER drawheld pointer-events-none",
@@ -597,6 +649,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "top",
+      wantTarget: "host",
+      wantX: 210,
+      wantY: 250,
+      tol: 1,
     },
     {
       label: "AFTER drawheld border-hit-parent",
@@ -605,6 +661,10 @@ async function run() {
       point: "borderPoint",
       zoom: null,
       wantDoc: "top",
+      wantTarget: "frame",
+      wantX: 45,
+      wantY: 260,
+      tol: 1,
     },
     {
       label: "AFTER drawheld border-hit-content",
@@ -613,6 +673,10 @@ async function run() {
       point: "button",
       zoom: null,
       wantDoc: "border",
+      wantTarget: "b",
+      wantX: 170,
+      wantY: 50,
+      tol: 1,
     },
     {
       label: "AFTER drawheld top-own-button",
@@ -621,6 +685,10 @@ async function run() {
       point: "own",
       zoom: null,
       wantDoc: "top",
+      wantTarget: "own",
+      wantX: 140,
+      wantY: 70,
+      tol: 1,
     },
   ];
 
@@ -645,12 +713,18 @@ async function run() {
     const elapsedMs = Date.now() - t0;
     await settle(100);
     const clicks = events.slice(start).filter((e) => e.type === "click");
-    const docs = Array.from(new Set(clicks.map((e) => e.doc)));
-    const ok = docs.length === 1 && docs[0] === row.wantDoc;
+    const click = clicks[0];
+    const ok =
+      clicks.length === 1 &&
+      click !== undefined &&
+      click.doc === row.wantDoc &&
+      click.target === row.wantTarget &&
+      Math.abs(click.x - row.wantX) <= row.tol &&
+      Math.abs(click.y - row.wantY) <= row.tol;
     assertCase(
       row.label,
       ok,
-      `want=${row.wantDoc} got=${docs.join("+") || "none"}@${clicks[0]?.x ?? "-"},${clicks[0]?.y ?? "-"}[${clicks[0]?.target ?? "-"}] (${elapsedMs}ms)`,
+      `want=1x ${row.wantDoc}@${row.wantX},${row.wantY}[${row.wantTarget}] got=${clicks.length}x ${click?.doc ?? "none"}@${click?.x ?? "-"},${click?.y ?? "-"}[${click?.target ?? "-"}] (${elapsedMs}ms)`,
     );
   }
 

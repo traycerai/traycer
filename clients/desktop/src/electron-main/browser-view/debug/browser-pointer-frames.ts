@@ -16,13 +16,15 @@ import { recordValue, stringValue } from "../guards";
  * coordinates. Frames in the same process need nothing: Blink's own hit test
  * crosses them.
  *
- * Every press resolves fresh at its point and keeps subsequent moves and the
- * matching release on that press's frame until release, so dragging past an
- * iframe edge never leaves the press held. If that frame's session ends
- * between press and release (removal, navigation, or process swap), the
- * release goes once to the root instead of into a replacement frame, and the
- * next press resolves fresh. Unpressed moves tell any left frame so with a
- * move outside it.
+ * A fresh press resolves at its point and keeps subsequent moves, chorded
+ * button presses, and releases on that press's frame until the last held
+ * button releases. Off-page release sentinels (`x < 0 && y < 0`, e.g.
+ * `(-1, -1)`) pass unchanged to the live owning session so they are never
+ * remapped inside a scrolled frame, and a failed box read on a still-live
+ * owner releases at `(-1, -1)` on that owner rather than dropping to the root.
+ * If the owning frame's session ends mid-press (removal, navigation, or
+ * process swap), the release goes once to the root instead of into a
+ * replacement frame, and the next press resolves fresh.
  */
 
 /** The `Input.dispatchMouseEvent` types aimed at a point. */
@@ -37,6 +39,8 @@ export interface PointerFrameInput {
   /** CSS pixels in the guest's top-level viewport, as the root session reads them. */
   readonly x: number;
   readonly y: number;
+  /** Button named by the command (`"left"`, `"right"`, `"none"`, etc.), or null. */
+  readonly button: string | null;
 }
 
 /** A live debugger session of one out-of-process frame. */
@@ -102,6 +106,9 @@ interface Point {
 /** Deeper than any page nests frames; a cycle cannot hold the input. */
 const MAX_FRAME_DEPTH = 16;
 
+/** Off-page release point guaranteed to land outside any frame's content. */
+const OFF_PAGE_RELEASE: Point = { x: -1, y: -1 };
+
 export class BrowserPointerFrames {
   private readonly port: PointerFramesPort;
   /** The hops down to the frame the pointer was last over; `[]` is the root. */
@@ -111,6 +118,8 @@ export class BrowserPointerFrames {
    * or null when no press is active.
    */
   private pressed: readonly FrameHop[] | null = null;
+  /** Buttons currently held under `pressed` (e.g. `"left"`, `"right"`). */
+  private readonly heldButtons = new Set<string>();
 
   constructor(port: PointerFramesPort) {
     this.port = port;
@@ -120,14 +129,10 @@ export class BrowserPointerFrames {
   async plan(input: PointerFrameInput): Promise<PointerFramePlan> {
     const point = { x: input.x, y: input.y };
     if (input.type === "mousePressed") {
-      const resolved = await this.resolve(point);
-      return planFor(resolved.hops, resolved.points, [], () => {
-        this.pressed = resolved.hops;
-        this.hover = resolved.hops;
-      });
+      return this.planPress(point, pressButtonKey(input.button));
     }
     if (input.type === "mouseReleased") {
-      return this.planRelease(point);
+      return this.planRelease(point, pressButtonKey(input.button));
     }
     if (input.type === "mouseMoved") {
       return this.planMove(point);
@@ -136,15 +141,55 @@ export class BrowserPointerFrames {
     return planFor(resolved.hops, resolved.points, [], () => undefined);
   }
 
-  /** Drops an active press whose dispatch did not succeed. */
-  clearPress(): void {
-    this.pressed = null;
+  /** Rolls back a button press whose CDP dispatch failed after commit. */
+  rollbackPress(button: string | null): void {
+    const key = pressButtonKey(button);
+    if (key === null) {
+      this.heldButtons.clear();
+      this.pressed = null;
+      return;
+    }
+    this.heldButtons.delete(key);
+    if (this.heldButtons.size === 0) {
+      this.pressed = null;
+    }
   }
 
   /** Forgets hover and press state: the next input starts fresh. */
   reset(): void {
     this.hover = [];
     this.pressed = null;
+    this.heldButtons.clear();
+  }
+
+  private async planPress(
+    point: Point,
+    buttonKey: string | null,
+  ): Promise<PointerFramePlan> {
+    // Chorded press of a second button while another button already owns a live
+    // press keeps that owner so releasing the chorded button does not drop it.
+    if (
+      this.pressed !== null &&
+      this.heldButtons.size > 0 &&
+      buttonKey !== null &&
+      !this.heldButtons.has(buttonKey)
+    ) {
+      const owner = this.pressed;
+      const followed = await this.follow(owner, point);
+      if (followed !== null) {
+        return planFor(owner, followed, [], () => {
+          this.heldButtons.add(buttonKey);
+          this.hover = owner;
+        });
+      }
+    }
+    const resolved = await this.resolve(point);
+    return planFor(resolved.hops, resolved.points, [], () => {
+      this.pressed = resolved.hops;
+      this.heldButtons.clear();
+      if (buttonKey !== null) this.heldButtons.add(buttonKey);
+      this.hover = resolved.hops;
+    });
   }
 
   private async planMove(point: Point): Promise<PointerFramePlan> {
@@ -156,6 +201,16 @@ export class BrowserPointerFrames {
           this.hover = owner;
         });
       }
+      if (isChainLive(owner)) {
+        // Owner is still live, only its box read failed transiently: keep
+        // press ownership intact so the eventual release still hits the owner.
+        return {
+          hoverMoves: [],
+          input: { sessionId: undefined, ...point },
+          inputSession: null,
+          commit: () => undefined,
+        };
+      }
     }
     const resolved = await this.resolve(point);
     const hoverMoves = await this.hoverMovesTo(
@@ -165,21 +220,68 @@ export class BrowserPointerFrames {
     );
     return planFor(resolved.hops, resolved.points, hoverMoves, () => {
       this.pressed = null;
+      this.heldButtons.clear();
       this.hover = resolved.hops;
     });
   }
 
-  private async planRelease(point: Point): Promise<PointerFramePlan> {
+  private async planRelease(
+    point: Point,
+    buttonKey: string | null,
+  ): Promise<PointerFramePlan> {
     const owner = this.pressed;
-    if (owner !== null) {
+    const commitOwnerRelease = (): void => {
+      if (buttonKey === null) {
+        this.heldButtons.clear();
+      } else {
+        this.heldButtons.delete(buttonKey);
+      }
+      if (this.heldButtons.size === 0) {
+        this.pressed = null;
+      }
+      if (owner !== null) {
+        this.hover = owner;
+      }
+    };
+
+    if (owner !== null && owner.length === 0) {
+      return {
+        hoverMoves: [],
+        input: { sessionId: undefined, ...point },
+        inputSession: null,
+        commit: commitOwnerRelease,
+      };
+    }
+
+    if (owner !== null && owner.length > 0 && isChainLive(owner)) {
+      const ownerSession = owner[owner.length - 1].session;
+      // Preserve off-page release sentinels (e.g. (-1, -1)) verbatim so a
+      // scrolled frame starting at negative coordinates never remaps them into
+      // clickable content.
+      if (isOffPageSentinel(point)) {
+        return {
+          hoverMoves: [],
+          input: { sessionId: ownerSession.sessionId, ...point },
+          inputSession: ownerSession,
+          commit: commitOwnerRelease,
+        };
+      }
       const followed = await this.follow(owner, point);
       if (followed !== null) {
-        return planFor(owner, followed, [], () => {
-          this.pressed = null;
-          this.hover = owner;
-        });
+        return planFor(owner, followed, [], commitOwnerRelease);
+      }
+      // If the owner is still live and only the box read failed, release
+      // off-page on the live owner rather than dropping the release to root.
+      if (isChainLive(owner)) {
+        return {
+          hoverMoves: [],
+          input: { sessionId: ownerSession.sessionId, ...OFF_PAGE_RELEASE },
+          inputSession: ownerSession,
+          commit: commitOwnerRelease,
+        };
       }
     }
+
     // No press owner, or its frame session ended mid-press: release once on
     // the root rather than into a replacement frame that never saw the press.
     return {
@@ -188,6 +290,7 @@ export class BrowserPointerFrames {
       inputSession: null,
       commit: () => {
         this.pressed = null;
+        this.heldButtons.clear();
         this.hover = [];
       },
     };
@@ -411,6 +514,21 @@ export class BrowserPointerFrames {
     if (shared < hops.length) moves.push(points[shared]);
     return moves;
   }
+}
+
+function isChainLive(hops: readonly FrameHop[]): boolean {
+  for (const hop of hops) {
+    if (!hop.session.isLive()) return false;
+  }
+  return true;
+}
+
+function isOffPageSentinel(point: Point): boolean {
+  return point.x < 0 && point.y < 0;
+}
+
+function pressButtonKey(button: string | null): string | null {
+  return button !== null && button !== "none" ? button : null;
 }
 
 function planFor(

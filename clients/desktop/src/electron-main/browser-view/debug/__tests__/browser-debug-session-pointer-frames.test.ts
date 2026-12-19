@@ -131,7 +131,10 @@ class FrameTreeHarness {
   readonly frameIdBySessionId = new Map<string, string>();
   private nextSessionSeq = 0;
   private failNextDispatchSession: string | null = null;
+  private failBoxModel = false;
   private onBeforeHitTest: (() => void) | null = null;
+  private hitTestGate: Promise<void> | null = null;
+  private onNextHoverMove: (() => Promise<void>) | null = null;
 
   constructor(scenes: readonly DocumentScene[]) {
     for (const scene of scenes) {
@@ -158,6 +161,25 @@ class FrameTreeHarness {
 
   setBeforeHitTest(callback: (() => void) | null): void {
     this.onBeforeHitTest = callback;
+  }
+
+  setFailBoxModel(fail: boolean): void {
+    this.failBoxModel = fail;
+  }
+
+  deferNextHitTest(): () => void {
+    let release!: () => void;
+    this.hitTestGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return () => {
+      this.hitTestGate = null;
+      release();
+    };
+  }
+
+  setOnNextHoverMove(handler: (() => Promise<void>) | null): void {
+    this.onNextHoverMove = handler;
   }
 
   failNextDispatchAndDetach(frameId: string): void {
@@ -288,6 +310,11 @@ class FrameTreeHarness {
       if (sessionId !== undefined && !this.frameIdBySessionId.has(sessionId)) {
         return Promise.reject(new Error(`Session ${sessionId} is detached`));
       }
+      if (params["type"] === "mouseMoved" && this.onNextHoverMove !== null) {
+        const handler = this.onNextHoverMove;
+        this.onNextHoverMove = null;
+        return handler().then(() => ({}));
+      }
       return Promise.resolve({});
     }
 
@@ -365,53 +392,11 @@ class FrameTreeHarness {
     }
 
     if (method === "DOM.getNodeForLocation") {
-      this.onBeforeHitTest?.();
-      const doc = this.documentForSession(sessionId);
-      const docX = Number(params["x"]);
-      const docY = Number(params["y"]);
-      const includeShadow = params["includeUserAgentShadowDOM"] === true;
-      const viewX = docX - doc.scrollX;
-      const viewY = docY - doc.scrollY;
-      // Paint order: last node in `nodes` is drawn on top.
-      for (let i = doc.nodes.length - 1; i >= 0; i -= 1) {
-        const node = doc.nodes[i];
-        if (node === undefined || node.pointerEventsNone) continue;
-        if (node.kind === "iframe") {
-          if (node.shadowHosted && !includeShadow) continue;
-          const borderQuad = boxQuad(
-            {
-              x: node.borderBox.left - doc.scrollX,
-              y: node.borderBox.top - doc.scrollY,
-            },
-            0,
-            0,
-            node.borderBox.width,
-            node.borderBox.height,
-            node.transform,
-          );
-          if (pointInQuad(borderQuad, viewX, viewY)) {
-            return Promise.resolve({
-              backendNodeId: node.backendNodeId,
-              frameId: doc.frameId,
-            });
-          }
-        } else {
-          const left = node.rect.left - doc.scrollX;
-          const top = node.rect.top - doc.scrollY;
-          if (
-            viewX >= left &&
-            viewX < left + node.rect.width &&
-            viewY >= top &&
-            viewY < top + node.rect.height
-          ) {
-            return Promise.resolve({
-              backendNodeId: node.backendNodeId,
-              frameId: doc.frameId,
-            });
-          }
-        }
+      const gate = this.hitTestGate;
+      if (gate !== null) {
+        return gate.then(() => this.resolveHitTest(params, sessionId));
       }
-      return Promise.reject(new Error("No node found at given location"));
+      return this.resolveHitTest(params, sessionId);
     }
 
     if (method === "DOM.describeNode") {
@@ -432,6 +417,9 @@ class FrameTreeHarness {
     }
 
     if (method === "DOM.getBoxModel") {
+      if (this.failBoxModel) {
+        return Promise.reject(new Error("Could not compute box model."));
+      }
       const doc = this.documentForSession(sessionId);
       const backendNodeId = Number(params["backendNodeId"]);
       const node = doc.nodes.find(
@@ -472,6 +460,59 @@ class FrameTreeHarness {
 
     return Promise.resolve({});
   }
+
+  private resolveHitTest(
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    this.onBeforeHitTest?.();
+    const doc = this.documentForSession(sessionId);
+    const docX = Number(params["x"]);
+    const docY = Number(params["y"]);
+    const includeShadow = params["includeUserAgentShadowDOM"] === true;
+    const viewX = docX - doc.scrollX;
+    const viewY = docY - doc.scrollY;
+    // Paint order: last node in `nodes` is drawn on top.
+    for (let i = doc.nodes.length - 1; i >= 0; i -= 1) {
+      const node = doc.nodes[i];
+      if (node === undefined || node.pointerEventsNone) continue;
+      if (node.kind === "iframe") {
+        if (node.shadowHosted && !includeShadow) continue;
+        const borderQuad = boxQuad(
+          {
+            x: node.borderBox.left - doc.scrollX,
+            y: node.borderBox.top - doc.scrollY,
+          },
+          0,
+          0,
+          node.borderBox.width,
+          node.borderBox.height,
+          node.transform,
+        );
+        if (pointInQuad(borderQuad, viewX, viewY)) {
+          return Promise.resolve({
+            backendNodeId: node.backendNodeId,
+            frameId: doc.frameId,
+          });
+        }
+      } else {
+        const left = node.rect.left - doc.scrollX;
+        const top = node.rect.top - doc.scrollY;
+        if (
+          viewX >= left &&
+          viewX < left + node.rect.width &&
+          viewY >= top &&
+          viewY < top + node.rect.height
+        ) {
+          return Promise.resolve({
+            backendNodeId: node.backendNodeId,
+            frameId: doc.frameId,
+          });
+        }
+      }
+    }
+    return Promise.reject(new Error("No node found at given location"));
+  }
 }
 
 function pointerCommand(
@@ -479,7 +520,7 @@ function pointerCommand(
   x: number,
   y: number,
   extra: {
-    readonly button: "none" | "left";
+    readonly button: "none" | "left" | "right" | "middle";
     readonly buttons: number;
     readonly clickCount: number | null;
     readonly deltaX: number | null;
@@ -1291,6 +1332,554 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
         y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
       })),
     ).toEqual([{ sessionId: undefined, type: "mouseMoved", x: 140, y: 70 }]);
+
+    releaseLease();
+  });
+
+  it("issues the CDP pointer command synchronously inside around's focus bracket after awaiting frame resolution", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+    const releaseHitTest = harness.deferNextHitTest();
+    const timeline: string[] = [];
+
+    harness.webContents.debugger.onSendCommand = (command) => {
+      if (command.method === "Input.dispatchMouseEvent") {
+        timeline.push(`send:${command.sessionId ?? "root"}`);
+      }
+    };
+
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+      harness.session.inputResetCount(),
+      (send) => {
+        // Mirrors BrowserViewAgentFocus's synchronous marker -> send() -> hand-back queue.
+        timeline.push("marker");
+        const done = send(1);
+        timeline.push("hand-back");
+        return done;
+      },
+      () => null,
+    );
+
+    // Hit test is still pending: around must not have entered yet.
+    await Promise.resolve();
+    expect(timeline).toEqual([]);
+
+    releaseHitTest();
+    const result = await pending;
+    expect(result).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+    expect(timeline).toEqual(["marker", `send:${oopifSession}`, "hand-back"]);
+
+    releaseLease();
+  });
+
+  it("preserves off-page release sentinel (-1, -1) unchanged on a live OOPIF whose origin is negative", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-neg",
+            borderBox: { left: -40, top: -20, width: 340, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "oopif-neg",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "element",
+            backendNodeId: 101,
+            rect: { left: 0, top: 0, width: 340, height: 200 },
+            pointerEventsNone: false,
+          },
+        ],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Press inside the visible portion of the negatively-offset OOPIF: (50, 50) -> local (90, 70).
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 50, 50),
+    );
+    // Host sends off-page release sentinel (-1, -1): must stay (-1, -1), never remapped to (39, 19).
+    const released = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", -1, -1),
+    );
+    expect(released).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-neg");
+    expect(oopifSession).toBeTruthy();
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: oopifSession, type: "mousePressed", x: 90, y: 70 },
+      { sessionId: oopifSession, type: "mouseReleased", x: -1, y: -1 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("releases off-page (-1, -1) on a still-live OOPIF when DOM.getBoxModel fails during release", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    // Box read fails transiently while the OOPIF session is still live.
+    harness.setFailBoxModel(true);
+    const released = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+    expect(released).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mouseReleased", x: -1, y: -1 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("does not redirect an explicit same-process frame target into an overlapping OOPIF", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-a",
+            borderBox: { left: 40, top: 200, width: 340, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "same-proc",
+        parentFrameId: "root",
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+      {
+        frameId: "oopif-a",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Record the root frame tree (which includes `same-proc`).
+    const tree = await harness.session.dispatch(ROOT_TARGET, {
+      kind: "cdpGetFrameTree",
+    });
+    expect(tree.ok).toBe(true);
+
+    const sameProcTarget: BrowserCdpTarget = {
+      kind: "frame",
+      frameId: "same-proc",
+      parentFrameId: "root",
+    };
+    const press = await harness.session.dispatch(
+      sameProcTarget,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const release = await harness.session.dispatch(
+      sameProcTarget,
+      mouseCommand("mouseReleased", 210, 250),
+    );
+    expect(press).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+    expect(release).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    // `same-proc` inherits sessionId: null, but target.kind !== "root", so oopif-a is never attached or targeted.
+    expect(harness.sessionByFrameId.size).toBe(0);
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: cmd.params["x"],
+        y: cmd.params["y"],
+      })),
+    ).toEqual([
+      { sessionId: undefined, type: "mousePressed", x: 210, y: 250 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+    ]);
+
+    releaseLease();
+  });
+
+  it("retains OOPIF press ownership across multi-button chords until the last held button releases", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    // Left down in OOPIF, right down in OOPIF, right up outside, move outside, then left up outside.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 210, 250, {
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 210, 250, {
+        button: "right",
+        buttons: 3,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 140, 70, {
+        button: "right",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 150, 80, {
+        button: "none",
+        buttons: 1,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseReleased", 150, 80, {
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    // Unpressed move after the last button released sends leave move to OOPIF, then moves on root.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 155, 85, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        button: cmd.params["button"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      {
+        sessionId: oopifSession,
+        type: "mousePressed",
+        button: "left",
+        x: 170,
+        y: 50,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mousePressed",
+        button: "right",
+        x: 170,
+        y: 50,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseReleased",
+        button: "right",
+        x: 100,
+        y: -130,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseMoved",
+        button: "none",
+        x: 110,
+        y: -120,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseReleased",
+        button: "left",
+        x: 110,
+        y: -120,
+      },
+      {
+        sessionId: oopifSession,
+        type: "mouseMoved",
+        button: "none",
+        x: 115,
+        y: -115,
+      },
+      {
+        sessionId: undefined,
+        type: "mouseMoved",
+        button: "none",
+        x: 155,
+        y: 85,
+      },
+    ]);
+
+    releaseLease();
+  });
+
+  it("re-checks child session liveness after around waits and sendability after awaited hover moves", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    // Case 1: OOPIF detaches while `around` waits for its turn before calling `send()`.
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mousePressed", 210, 250),
+    );
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    let detachedOnce = false;
+    const releaseAfterDetach = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      mouseCommand("mouseReleased", 210, 250),
+      harness.session.inputResetCount(),
+      async (send) => {
+        if (!detachedOnce) {
+          detachedOnce = true;
+          harness.removeFrame("oopif-a", "root");
+        }
+        return send(1);
+      },
+      () => null,
+    );
+    expect(releaseAfterDetach).toEqual({
+      kind: "cdpDispatchMouseEvent",
+      ok: true,
+    });
+    // The detached child session must never receive `mouseReleased`; the retry falls back once to root.
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+        y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+      })),
+    ).toEqual([
+      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+      { sessionId: undefined, type: "mouseReleased", x: 210, y: 250 },
+    ]);
+
+    releaseLease();
+
+    // Case 2: Refusal turns non-null while a hover move awaits before entering `around`.
+    const hoverHarness = simpleCrossOriginHarness();
+    const releaseHoverLease = await hoverHarness.ready();
+    await hoverHarness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 210, 250),
+    );
+    const beforeCount = hoverHarness.dispatchedMouseCommands().length;
+
+    let refusal: string | null = null;
+    hoverHarness.setOnNextHoverMove(async () => {
+      await Promise.resolve();
+      refusal = "page navigated during hover leave";
+    });
+    const refusedMove = await hoverHarness.session.dispatchAround(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 140, 70),
+      hoverHarness.session.inputResetCount(),
+      (send) => send(1),
+      () => refusal,
+    );
+    expect(refusedMove).toEqual({
+      kind: "cdpDispatchMouseEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "page navigated during hover leave",
+        code: null,
+      },
+    });
+    // Only the leave hover move ran; the main root move at (140, 70) was refused unsent.
+    expect(
+      hoverHarness
+        .dispatchedMouseCommands()
+        .slice(beforeCount)
+        .map((cmd) => ({
+          sessionId: cmd.sessionId,
+          type: cmd.params["type"],
+          x: Math.round(Number(cmd.params["x"]) * 1000) / 1000,
+          y: Math.round(Number(cmd.params["y"]) * 1000) / 1000,
+        })),
+    ).toEqual([
+      {
+        sessionId: hoverHarness.sessionByFrameId.get("oopif-a"),
+        type: "mouseMoved",
+        x: 100,
+        y: -130,
+      },
+    ]);
+
+    releaseHoverLease();
+  });
+
+  it("applies non-1 visual viewport scale to hit-test lookups and scales wheel deltas without mutating across retries", async () => {
+    const harness = new FrameTreeHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 20,
+        scrollY: 100,
+        scale: 1.5,
+        nodes: [
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-scaled",
+            borderBox: { left: 40, top: 200, width: 340, height: 200 },
+            inset: 0,
+            transform: null,
+            pointerEventsNone: false,
+            shadowHosted: false,
+          },
+        ],
+      },
+      {
+        frameId: "oopif-scaled",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [],
+      },
+    ]);
+    const releaseLease = await harness.ready();
+
+    // Point (210, 270) at visual scale 1.5:
+    // DOM.getNodeForLocation receives (20 + 210/1.5, 100 + 270/1.5) = (160, 280),
+    // which maps to view (140, 180) inside borderBox view [20..360] x [100..300].
+    // content quad starts at (40 - 20, 200 - 100) = (20, 100), so local is (190, 170).
+    const wheel = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 210, 270, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: 10,
+        deltaY: 80,
+      }),
+      harness.session.inputResetCount(),
+      (send) => send(1.5),
+      () => null,
+    );
+    expect(wheel).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    const hitTestCalls = harness.webContents.debugger.commands.filter(
+      (cmd) =>
+        cmd.method === "DOM.getNodeForLocation" && cmd.sessionId === undefined,
+    );
+    expect(hitTestCalls[0]?.params["x"]).toBe(160);
+    expect(hitTestCalls[0]?.params["y"]).toBe(280);
+
+    // Trigger an in-flight detach retry on a second wheel at guestScale = 2:
+    // the retried root fallback must carry single-scaled deltas (20, 160), never double-scaled (40, 320).
+    harness.failNextDispatchAndDetach("oopif-scaled");
+    const retriedWheel = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 210, 270, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: 10,
+        deltaY: 80,
+      }),
+      harness.session.inputResetCount(),
+      (send) => send(2),
+      () => null,
+    );
+    expect(retriedWheel).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    const dispatched = harness.dispatchedMouseCommands();
+    expect(dispatched[0]?.params["deltaX"]).toBe(15);
+    expect(dispatched[0]?.params["deltaY"]).toBe(120);
+    // Final retried fallback on root has single-scaled deltas (20, 160).
+    const last = dispatched[dispatched.length - 1];
+    expect(last?.sessionId).toBeUndefined();
+    expect(last?.params["deltaX"]).toBe(20);
+    expect(last?.params["deltaY"]).toBe(160);
 
     releaseLease();
   });
