@@ -5663,10 +5663,12 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} keeps a no-write hold on the live range and publishes final sticky geometry`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const start = source.indexOf("const liveRangeAfterLayout =");
+      const start = source.indexOf("const pendingHold =");
+      const liveStart = source.indexOf("const liveRangeAfterLayout =", start);
       const end = source.indexOf("let startBuffered = null;", start);
       expect(start).toBeGreaterThanOrEqual(0);
-      expect(end).toBeGreaterThan(start);
+      expect(liveStart).toBeGreaterThan(start);
+      expect(end).toBeGreaterThan(liveStart);
       const lookup = source.indexOf("const resolveStickyState =");
       const cachedRange = source.indexOf(
         "if (!isInMVCPActiveMode(state))",
@@ -5689,6 +5691,7 @@ recheckReaderAnchor(ctx);`,
         const resolveStickyState = vi.fn();
         runInNewContext(source.slice(start, end), {
           ...scenario,
+          readerPassOwner: undefined,
           state: { scroll: 540 },
           nativeScrollState: 940,
           liveRangeAtStart: 940,
@@ -5700,6 +5703,256 @@ recheckReaderAnchor(ctx);`,
         });
         expect(updateScroll2).toHaveBeenCalledWith(scenario.expected);
         expect(resolveStickyState).toHaveBeenCalledOnce();
+      }
+    });
+
+    it(`${file} projects an active pending hold onto the live range only while ownership, hold identity, and reach hold`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const pendingHold =");
+      const end = source.indexOf("let startBuffered = null;", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const hold = {
+        candidate: 0,
+        generation: 1,
+        key: "row-51",
+        wanted: 42715,
+      };
+      const anchor = { generation: 1, candidates: [] };
+      const slice = source.slice(start, end);
+      const base = {
+        readerTookPass: true,
+        sameHold: true,
+        sameOwner: true,
+        sameAnchor: true,
+        clampLimit: 50000,
+        scrollAdjustPending: 538,
+        expectedScroll: 42177,
+        expectedExtendBottom: 43565 as number | undefined,
+      };
+      for (const delta of [
+        {},
+        // reach (32144) < clampLimit (40000) < wanted (42715) with pending 538:
+        // requires clamp(wanted) - pending (39462), not clamp(wanted - pending).
+        {
+          clampLimit: 40000,
+          expectedScroll: 39462,
+          expectedExtendBottom: 40850,
+        },
+        {
+          readerTookPass: false,
+          expectedScroll: 32144,
+          expectedExtendBottom: undefined,
+        },
+        {
+          sameHold: false,
+          expectedScroll: 32144,
+          expectedExtendBottom: undefined,
+        },
+        {
+          sameOwner: false,
+          expectedScroll: 32144,
+          expectedExtendBottom: undefined,
+        },
+        {
+          sameAnchor: false,
+          expectedScroll: 32144,
+          expectedExtendBottom: undefined,
+        },
+        {
+          clampLimit: 32144,
+          expectedScroll: 32144,
+          expectedExtendBottom: undefined,
+        },
+      ]) {
+        const scenario = { ...base, ...delta };
+        const updateScroll2 = vi.fn();
+        const updateScrollRange = vi.fn();
+        const updateItemPositions = vi.fn();
+        runInNewContext(slice, {
+          ctx: {},
+          readerTookPass: scenario.readerTookPass,
+          didMVCPAdjustScroll: true,
+          readerPassOwner: {
+            committed: {},
+            rendered: {},
+            command: 1,
+            pendingHold: { hold, reach: 32144 },
+          },
+          readerAnchor: anchor,
+          state: {
+            scroll: 32144,
+            positionsStaleFrom: 120,
+            readerAnchorHold: scenario.sameHold ? hold : { ...hold },
+          },
+          nativeScrollState: 32144,
+          liveRangeAtStart: 32144,
+          readLiveRangeOffset: () => 32144,
+          dataChanged: true,
+          scrollBottomBuffered: 33532,
+          scrollAdjustPad: scenario.scrollAdjustPending,
+          scrollLength: 700,
+          scrollBufferBottom: 150,
+          projectedBufferAdjustment: 0,
+          positions: Array.from({ length: 120 }, (_, i) => i * 290),
+          positionPass: { doMVCP: true },
+          totalSize: scenario.clampLimit,
+          getContentSize: () => scenario.clampLimit,
+          clampScrollOffset: (_ctx: unknown, offset: number) =>
+            Math.min(offset, scenario.clampLimit),
+          readerAnchorPassHasSameOwner: () => scenario.sameOwner,
+          getReaderAnchor: () => (scenario.sameAnchor ? anchor : undefined),
+          peek$: (_ctx: unknown, key: string) =>
+            key === "scrollAdjustPending" ? scenario.scrollAdjustPending : 0,
+          updateItemPositions,
+          updateScroll2,
+          updateScrollRange,
+          resolveStickyState: vi.fn(),
+        });
+        expect(updateScroll2).toHaveBeenCalledWith(scenario.expectedScroll);
+        expect(updateScrollRange).toHaveBeenCalled();
+        if (scenario.expectedExtendBottom !== undefined) {
+          expect(updateItemPositions).toHaveBeenCalledExactlyOnceWith(
+            expect.anything(),
+            false,
+            {
+              doMVCP: true,
+              scrollBottomBuffered: scenario.expectedExtendBottom,
+              startIndex: 120,
+            },
+          );
+        } else {
+          expect(updateItemPositions).not.toHaveBeenCalled();
+        }
+      }
+    });
+
+    it(`${file} records passOwner.pendingHold only for unrefused range-pending holds independently of touch debt and sync invalidation`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const bodies = [
+        "getReaderAnchorReach",
+        "isReaderAnchorRangePending",
+        "reportReaderAnchorHeld",
+        "holdReaderAnchor",
+      ].map((name) => sliceFunction(source, name));
+      const reports: unknown[] = [];
+      const scroller = {
+        scrollTop: 31606,
+        scrollHeight: 32844,
+        clientHeight: 700,
+        dispatchEvent: (event: unknown): boolean => {
+          reports.push(isRecord(event) ? event.detail : undefined);
+          return true;
+        },
+      };
+      const anchor = {
+        generation: 1,
+        candidates: [
+          { key: "row", node: null, offsetInRow: 0, screenOffset: 0 },
+        ],
+      };
+      const signals: Record<string, number> = {
+        scrollAdjustPending: 0,
+        totalSize: 50000,
+      };
+      const control = { writeLands: true, retireOnWrite: false };
+      const state: Record<string, unknown> = {
+        indexByKey: new Map([["row", 0]]),
+        positions: [42715],
+        containerItemKeys: new Map<string, number>(),
+        scrollAdjustPadPx: 0,
+      };
+      const holdFn: unknown = runInNewContext(
+        `const getReaderAnchorScroller = () => scroller;
+        const readerAnchorCandidateSurvives = () => true;
+        const getStartOffsetAdjustment = () => 0;
+        const getReaderAnchorOffsetInRow = (_ctx, candidate) => candidate.offsetInRow;
+        const readerAnchorScreenOffset = (_state, _anchor, candidate) => candidate.screenOffset;
+        const getReaderAnchor = (ctx) => ctx.state.readerAnchorFence === undefined ? anchor : undefined;
+        const readerAnchorPassHasSameOwner = () => true;
+        const observeReaderAnchorRange = () => {};
+        const peek$ = (_ctx, key) => signals[key];
+        const requestAdjust = (_ctx, diff) => {
+          if (control.writeLands) scroller.scrollTop += diff;
+          if (control.retireOnWrite) state.readerAnchorFence = 1;
+        };
+        const announcesScrollerMoves = () => true;
+        class CustomEvent {
+          constructor(type, init) {
+            this.type = type;
+            this.detail = init.detail;
+          }
+        }
+        ${bodies.join("\n")}
+        holdReaderAnchor;`,
+        { Map, scroller, anchor, signals, state, control },
+      );
+      if (typeof holdFn !== "function") throw new Error("no holdReaderAnchor");
+      const base = {
+        touchOwed: undefined as { generation: number } | undefined,
+        committedTotalSize: 32844,
+        writeLands: true,
+        retireOnWrite: false,
+        expectPendingHold: false,
+        expectAwaitingCommit: true as boolean | undefined,
+        expectReport: { pending: true, refused: false } as
+          | { pending: boolean; refused: boolean }
+          | undefined,
+      };
+      for (const delta of [
+        {
+          touchOwed: { generation: 1 },
+          expectPendingHold: true,
+        },
+        {
+          committedTotalSize: 50000,
+          expectAwaitingCommit: undefined,
+          expectReport: { pending: false, refused: false },
+        },
+        {
+          writeLands: false,
+          expectReport: { pending: true, refused: true },
+        },
+        {
+          retireOnWrite: true,
+          expectAwaitingCommit: undefined,
+          expectReport: undefined,
+        },
+      ]) {
+        const scenario = { ...base, ...delta };
+        reports.length = 0;
+        scroller.scrollTop = 31606;
+        signals.scrollAdjustPending =
+          scenario.touchOwed !== undefined ? 538 : 0;
+        control.writeLands = scenario.writeLands;
+        control.retireOnWrite = scenario.retireOnWrite;
+        Object.assign(state, {
+          scroll: 31606,
+          scrollPending: 31606,
+          readerAnchorTouchOwed: scenario.touchOwed,
+          readerAnchorCommittedTotalSize: scenario.committedTotalSize,
+          readerAnchorAwaitingCommit: undefined,
+          readerAnchorFence: undefined,
+          readerAnchorHold: undefined,
+          readerAnchorFailedAttempt: undefined,
+          readerAnchorReported: undefined,
+        });
+        const passOwner: { pendingHold?: { hold: unknown; reach: number } } =
+          {};
+        Reflect.apply(holdFn, undefined, [{ state }, anchor, false, passOwner]);
+        expect(passOwner.pendingHold).toEqual(
+          scenario.expectPendingHold
+            ? { hold: state.readerAnchorHold, reach: 32144 }
+            : undefined,
+        );
+        expect(state.readerAnchorAwaitingCommit).toBe(
+          scenario.expectAwaitingCommit,
+        );
+        if (scenario.expectReport !== undefined) {
+          expect(reports.at(-1)).toMatchObject(scenario.expectReport);
+        } else {
+          expect(reports).toHaveLength(0);
+        }
       }
     });
 
