@@ -1022,9 +1022,17 @@ function teamSandboxTerms(
 }
 
 /** What idling does to an agent's sandbox, inside its picker line. */
-function agentSandboxIdleClause(summary: SandboxSummary): string {
+function agentSandboxIdleClause(
+  summary: SandboxSummary,
+  state: HostScopeSandbox["state"],
+): string | null {
+  // A build's lifetime is independent of an unknown host state.
+  if (state === null)
+    return summary.setupBuild === true ? SETUP_BUILD_REMOVAL_CLAUSE : null;
+  const current = state === summary.state ? summary : { ...summary, state };
+  if (!sandboxIdleClockRuns(current)) return null;
   const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
-  switch (sandboxIdleKind(summary)) {
+  switch (sandboxIdleKind(current)) {
     case "destroys":
       return burstIdleShortLine(minutes);
     case "setup-build":
@@ -1051,8 +1059,9 @@ function sandboxRowLines(
     readonly wakesOnPick: boolean;
   },
 ): readonly string[] {
-  const summary = host.sandbox === null ? null : host.sandbox.summary;
-  if (summary === null) return [];
+  const { sandbox } = host;
+  if (sandbox === null || sandbox.summary === null) return [];
+  const { summary } = sandbox;
   const terms = teamSandboxTerms(host, context.wakesOnPick);
   if (summary.burst) {
     const creator =
@@ -1062,9 +1071,11 @@ function sandboxRowLines(
         : context.creatorName(summary.createdByAgentId);
     const made =
       creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator);
-    const description = sandboxIdleClockRuns(summary)
-      ? `${made} · ${agentSandboxIdleClause(summary)}`
-      : made;
+    const idle = agentSandboxIdleClause(
+      summary,
+      sandbox.cachedListOnly === true ? null : sandbox.state,
+    );
+    const description = idle === null ? made : `${made} · ${idle}`;
     return terms === null ? [description] : [description, terms];
   }
   const cost =

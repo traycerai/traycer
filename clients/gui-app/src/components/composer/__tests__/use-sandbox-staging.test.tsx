@@ -2616,6 +2616,83 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     ]);
   });
 
+  it.each([
+    {
+      cached: "awake",
+      resolved: { state: "failed", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "destroys itself after 30 idle min",
+    },
+    {
+      cached: "failed",
+      resolved: { state: "awake", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "suspends after 30 idle min",
+    },
+    {
+      cached: "awake",
+      resolved: { state: "suspended", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "suspended",
+      resolved: { state: "awake", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "suspends after 30 idle min",
+    },
+    {
+      cached: "awake",
+      resolved: { state: null, lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "awake",
+      resolved: { state: "awake", cachedListOnly: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "suspended",
+      resolved: { state: "failed", lifecycleFromRegistry: true },
+      setupBuild: true,
+      idle: "removed when the setup build ends",
+    },
+    {
+      cached: "suspended",
+      resolved: { state: null, lifecycleFromRegistry: true },
+      setupBuild: true,
+      idle: "removed when the setup build ends",
+    },
+  ] as const)(
+    "uses the resolved idle rule for cached $cached, resolved $resolved.state, setup build $setupBuild",
+    ({ cached, resolved, setupBuild, idle }) => {
+      const hostId = "box-agent26";
+      const summary = sandboxSummaryFixture({
+        state: cached,
+        id: `sbx-${hostId}`,
+        hostId,
+        burst: true,
+        setupBuild,
+        idleMinutes: 30,
+        createdByTaskId: "epic-1",
+        createdByAgentId: "agent-26",
+      });
+      const host = {
+        ...sandboxHost(hostId, { ...resolved, summary }, null),
+        registered: "lifecycleFromRegistry" in resolved,
+      };
+      render(<InTask hosts={[LAPTOP, host]} />);
+
+      const created =
+        "Agent sandbox · created by Create Sandbox e2e-sbx-agent26";
+      expect(staging().composer.subLinesFor(hostId)).toEqual([
+        idle === null ? created : `${created} · ${idle}`,
+      ]);
+    },
+  );
+
   it.each(["suspended", "stopped"] as const)(
     "says nothing about idle destruction of a %s agent sandbox",
     (state) => {
