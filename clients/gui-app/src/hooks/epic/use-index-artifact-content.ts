@@ -522,17 +522,31 @@ export interface PagePlacement {
 }
 
 /**
- * The placement of `artifactId`'s page mounted at `page`'s folder. `null`
- * where the task is not read through the index lane, or there is no page.
+ * The placement of a page mounted where its artifact is not, such as a
+ * saved page whose folders no longer meet the artifact's: it never holds, so
+ * its relative links open nothing.
+ */
+const UNPLACED_PAGE: PagePlacement = {
+  holds: () => false,
+  retireOnLoss: () => AbortSignal.abort(),
+};
+
+/**
+ * The placement of `artifactId`'s page mounted at `page`'s folder, or of a
+ * page mounted where its artifact is not (`treePath` `null`), which never
+ * holds. `null` where the task is not read through the index lane, or there
+ * is no page.
  */
 export function useIndexPagePlacement(
   artifactId: string,
-  page: { readonly treePath: string } | null,
+  page: { readonly treePath: string | null } | null,
 ): PagePlacement | null {
   const session = useIndexArtifactPathSource()?.session ?? null;
+  const shown = page !== null;
   const treePath = page?.treePath ?? null;
   return useMemo(() => {
-    if (session === null || treePath === null) return null;
+    if (session === null || !shown) return null;
+    if (treePath === null) return UNPLACED_PAGE;
     const holds = (): boolean => {
       const view = readArtifactPin(session, artifactId, "content");
       return (
@@ -556,5 +570,5 @@ export function useIndexPagePlacement(
         return demand;
       },
     };
-  }, [session, artifactId, treePath]);
+  }, [session, artifactId, shown, treePath]);
 }

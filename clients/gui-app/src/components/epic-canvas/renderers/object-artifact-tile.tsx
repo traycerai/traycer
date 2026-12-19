@@ -335,7 +335,7 @@ function useCapturedVersion(
   selected: HtmlArtifactVersionSelection | null,
   row: EpicIndexPinnedRow | null,
   readSpan: ArtifactReadSpan,
-): (ServedHead & { readonly placedAt: string }) | null {
+): (ServedHead & { readonly placedAt: string | null }) | null {
   const mount = useStableMount(
     selected === null || row === null
       ? null
@@ -419,12 +419,12 @@ function IndexedHtmlTile(props: {
     [chosen, node.id, resolveOutsideReference],
   );
   // A version keyed under an outer folder mounts there; its links check the
-  // artifact's own folder.
+  // artifact's own folder, and one whose folders no longer meet it opens none.
   const pagePlacement = useIndexPagePlacement(
     node.id,
     chosen === null
       ? null
-      : { treePath: captured?.placedAt ?? chosen.treePath },
+      : { treePath: captured === null ? chosen.treePath : captured.placedAt },
   );
   if (content?.state === "closed") return <ArtifactUnavailable />;
   if (source === null || row === null)

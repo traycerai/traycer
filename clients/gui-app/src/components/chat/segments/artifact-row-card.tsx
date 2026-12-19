@@ -42,13 +42,26 @@ export interface CardPageView {
   readonly pagePlacement: PagePlacement | null;
 }
 
+/** A chosen version that cannot be shown, with the picker to choose again. */
+export interface VersionUnavailableView {
+  readonly kind: "version-unavailable";
+  /** The version chosen, as the picker reads it: `null` is the current one. */
+  readonly selected: HtmlArtifactVersionSelection | null;
+  readonly html: boolean;
+  readonly live: HtmlArtifactVersionSelection | null;
+}
+
 export type ArtifactRowView =
   | { readonly kind: "deleted" | "loading" | "unavailable" }
-  | CardPageView;
+  | CardPageView
+  | VersionUnavailableView;
 
 /** What a card says where it has no page to show. */
 const CARD_NOTICES: Readonly<
-  Record<Exclude<ArtifactRowView["kind"], "page">, string>
+  Record<
+    Exclude<ArtifactRowView["kind"], "page" | "version-unavailable">,
+    string
+  >
 > = {
   deleted: "This artifact was deleted.",
   loading: "Loading artifact",
@@ -89,7 +102,23 @@ export function ArtifactRowBody(props: {
   }, []);
 
   let content: ReactNode;
-  if (view.kind !== "page") {
+  if (view.kind === "version-unavailable") {
+    content = (
+      <div className="flex flex-col items-start gap-2 p-4 text-ui-sm text-muted-foreground">
+        <span>This version can't be shown here.</span>
+        {viewTabId === null ? null : (
+          <CardVersionPicker
+            epicId={props.scope.epicId}
+            artifactId={props.stamp.artifactId}
+            html={view.html}
+            live={view.live}
+            selected={view.selected}
+            onPick={props.onPick}
+          />
+        )}
+      </div>
+    );
+  } else if (view.kind !== "page") {
     content = (
       <div className="p-4 text-ui-sm text-muted-foreground">
         {CARD_NOTICES[view.kind]}
@@ -208,7 +237,9 @@ function CardPage(props: {
               <CardVersionPicker
                 epicId={scope.epicId}
                 artifactId={stamp.artifactId}
-                view={view}
+                html={view.html}
+                live={view.live}
+                selected={view.selected}
                 onPick={props.onPick}
               />
               {actions}
@@ -254,15 +285,17 @@ function CardPage(props: {
 function CardVersionPicker(props: {
   readonly epicId: string;
   readonly artifactId: string;
-  readonly view: CardPageView;
+  readonly html: boolean;
+  readonly live: HtmlArtifactVersionSelection | null;
+  readonly selected: HtmlArtifactVersionSelection | null;
   readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
 }) {
   const version = useHtmlArtifactVersion({
     epicId: props.epicId,
     artifactId: props.artifactId,
-    html: props.view.html,
-    live: props.view.live,
-    pinned: props.view.selected,
+    html: props.html,
+    live: props.live,
+    pinned: props.selected,
     onSelect: props.onPick,
   });
   return <HtmlArtifactVersionPicker version={version} />;

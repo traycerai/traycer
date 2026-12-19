@@ -8,7 +8,7 @@
  */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, type ReactNode } from "react";
+import { use, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { markerOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -39,6 +39,8 @@ import {
   type PlacedFields,
 } from "@/components/epic-canvas/renderers/__tests__/index-lane-session-reads";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
+import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -73,6 +75,11 @@ const mocks = vi.hoisted(() => ({
   frameMounts: 0,
   sandboxProps: [] as Array<{ readonly source: SandboxSource }>,
   history: null as EpicListHtmlArtifactVersionsResponse | null,
+  // The link opener the frame is given by the card's own link provider.
+  openPageLink: null as
+    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+    | null,
+  toast: vi.fn<(message: string) => void>(),
   sessionClient: null as HostClient<
     import("@/lib/host").HostRpcRegistry
   > | null,
@@ -81,11 +88,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: { readonly source: SandboxSource }) => {
     mocks.sandboxProps.push(props);
+    mocks.openPageLink = use(HtmlArtifactLinkContext);
     useEffect(() => {
       mocks.frameMounts += 1;
     }, []);
     return <div data-testid="sandbox-frame" />;
   },
+}));
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: mocks.toast,
 }));
 vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
@@ -209,6 +221,8 @@ const chatClient = makeArtifactReadClient(async (params) => {
 });
 
 const SCOPE = { ...scopeWithClient(chatClient), epicId: EPIC_ID };
+/** The scope a mounted row reads, which a test can swap before it shows the row again. */
+const scopeInUse = { current: SCOPE };
 
 /** The turn's stamp, for the artifact the lane holds as `page`. */
 const PAGE_STAMP: ToolCallArtifactStamp = {
@@ -260,6 +274,12 @@ const GUIDE_FILE: PlacedFields = {
   parentId: "plans",
 };
 
+/** A file-layout page now at `plans/guide.html`, which a capture keyed `docs/guide.html` no longer meets. */
+const MOVED_GUIDE_FILE: PlacedFields = {
+  ...GUIDE_FILE,
+  relativePath: "guide.html",
+};
+
 const HEAD = confirmedHead({ "index.html": HEAD_SHA }, 2_000);
 
 function pageEntry(
@@ -291,7 +311,7 @@ function mountChat(
           <ChatFindForceTileInstanceIdContext value="chat-tile">
             <EpicViewTabContext value={taskView ? TAB_ID : null}>
               <TabHostContext.Provider value="host-1">
-                <ChatAttachmentScopeContext.Provider value={SCOPE}>
+                <ChatAttachmentScopeContext.Provider value={scopeInUse.current}>
                   {parts.row ? (
                     <ArtifactRow
                       toolCallId="tool-call-1"
@@ -474,6 +494,9 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
     mocks.frameMounts = 0;
     mocks.sandboxProps = [];
     mocks.history = null;
+    mocks.openPageLink = null;
+    mocks.toast.mockClear();
+    scopeInUse.current = SCOPE;
     chat.reads = [];
     chat.refused.clear();
     chat.gates.clear();
@@ -1169,6 +1192,103 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       expect(chat.reads.every((sha) => sha === STAMP_SHA)).toBe(true);
       expect(chat.reads.length).toBeGreaterThan(0);
       expect(sessionReads.map((read) => read.sha256)).toEqual([HEAD_SHA]);
+    });
+  });
+
+  describe("a page whose folders no longer meet the artifact's", () => {
+    it("serves the captured bytes but refuses its relative links, which would name the wrong place", async () => {
+      mocks.history = historyWithHead();
+      rig.lane.upsert([
+        placed(PLANS_PARENT, null),
+        placed(
+          MOVED_GUIDE_FILE,
+          confirmedHead({ "guide.html": HEAD_SHA }, 2_000),
+        ),
+      ]);
+
+      const source = await mountToFrame(
+        stampWith({ "docs/guide.html": STAMPED_FILE }),
+        true,
+      );
+
+      expect([source.treePath, source.entryPath]).toEqual([
+        "plans",
+        "docs/guide.html",
+      ]);
+      expect(deliveredBytes(await readOf(source, STAMP_SHA))).toEqual(
+        FIRST_PAGE_BYTES,
+      );
+      if (mocks.openPageLink === null) throw new Error("no link opener");
+      mocks.openPageLink(
+        {
+          href: "notes.md",
+          pagePath: "plans/docs/guide.html",
+          pageUrl: "traycer-artifact://artifact-page--m1/plans/docs/guide.html",
+        },
+        new AbortController().signal,
+      );
+      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
+      expect(rig.questions.requests("resolvePaths")).toEqual([]);
+    });
+  });
+
+  describe("a chosen version that cannot mount", () => {
+    it("says so beside the picker, and Latest comes back from the picker", async () => {
+      const unmountable = `${"b".repeat(1_100)}.html`;
+      const current = savedVersion(
+        3,
+        HEAD_SHA,
+        bytesOf(HEAD_SHA).length,
+        2_000,
+      );
+      mocks.history = {
+        versions: [
+          current,
+          versionKeyed(savedVersion(1, STAMP_SHA, 100, 1_000), unmountable),
+        ],
+        nextCursor: null,
+        currentVersionNumber: 3,
+      };
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      await mountToFrame(PAGE_STAMP, true);
+
+      await pickFromVersionMenu(/Version 1/);
+
+      expect(
+        await screen.findByText("This version can't be shown here."),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+      await pickFromVersionMenu(/Latest/);
+      expect(shaOf(latestSource(), "index.html")).toBe(HEAD_SHA);
+      expect(
+        screen.queryByText("This version can't be shown here."),
+      ).toBeNull();
+    });
+  });
+
+  describe("a Latest decided while the card says Loading", () => {
+    it("is not kept as shown once the pin answers without content and the chat client arrives", async () => {
+      mocks.history = historyWithHead();
+      scopeInUse.current = { ...SCOPE, client: null };
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      const tree = mountChat(stampWith({ "other.html": STAMPED_FILE }), true, {
+        row: true,
+        card: false,
+      });
+      expect(await screen.findByText("Loading artifact")).toBeTruthy();
+      act(() => {
+        rig.lane.upsert([pageEntry(null, {})]);
+      });
+
+      scopeInUse.current = SCOPE;
+      tree.show({ row: true, card: false });
+
+      expect(await screen.findByText("Artifact unavailable.")).toBeTruthy();
+      expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+      act(() => {
+        rig.lane.upsert([pageEntry(HEAD, {})]);
+      });
+      expect(await screen.findByText("Showing latest")).toBeTruthy();
     });
   });
 

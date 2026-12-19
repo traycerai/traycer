@@ -136,7 +136,7 @@ describe("indexArtifactMountFor", () => {
     ).toEqual({
       treePath: "plans",
       entryPath: "docs/guide.html",
-      placedAt: "plans",
+      placedAt: null,
     });
   });
 

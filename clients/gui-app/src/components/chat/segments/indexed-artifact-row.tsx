@@ -221,7 +221,12 @@ function useShownPage(input: {
   readonly readSpan: ArtifactReadSpan;
   readonly pick: CardPick;
   readonly captureMissing: boolean;
-}): { readonly shown: ShownPage | null; readonly latest: LatestPage | null } {
+}): {
+  readonly shown: ShownPage | null;
+  readonly latest: LatestPage | null;
+  /** Told whether the card renders Latest; see `useLatestThroughGap`. */
+  readonly settle: (latest: boolean) => void;
+} {
   const { content } = input;
   const gap = useLatestThroughGap(content, pickKey(input.pick));
   const latestPage = useLatestPage(content);
@@ -240,8 +245,7 @@ function useShownPage(input: {
           pick: input.pick,
           readSpan: input.readSpan,
         });
-  gap.settle(shown?.latest === true);
-  return { shown, latest };
+  return { shown, latest, settle: gap.settle };
 }
 
 /**
@@ -295,16 +299,25 @@ function useShownSource(
 function cardView(input: {
   readonly content: IndexArtifactContent | null;
   readonly hostReachable: boolean;
+  readonly pick: CardPick;
   readonly shown: ShownPage | null;
   readonly source: ArtifactFrameSource | null;
   readonly latest: LatestPage | null;
   readonly pagePlacement: PagePlacement | null;
 }): ArtifactRowView {
-  const { content, shown, source } = input;
+  const { content, pick, shown, source } = input;
   if (content?.state === "closed")
     return { kind: content.deleted ? "deleted" : "unavailable" };
   const row = rowOf(content);
   if (row === null || !input.hostReachable) return { kind: "loading" };
+  // A chosen version that cannot mount keeps the picker, to choose again.
+  if (shown === null && htmlRowOf(content) !== null && pick.kind === "chosen")
+    return {
+      kind: "version-unavailable",
+      selected: pick.version,
+      html: true,
+      live: input.latest?.selection ?? null,
+    };
   if (shown === null || source === null) return { kind: "unavailable" };
   return {
     kind: "page",
@@ -352,7 +365,7 @@ export function IndexedArtifactRow(props: {
     stampedManifest,
     setMissingManifest,
   );
-  const { shown, latest } = useShownPage({
+  const { shown, latest, settle } = useShownPage({
     content,
     stamp,
     stampedManifest,
@@ -366,24 +379,30 @@ export function IndexedArtifactRow(props: {
     shown,
     showsAnswer(content),
   );
-  const placedAt = source === null ? null : (shown?.page.placedAt ?? null);
   const pagePlacement = useIndexPagePlacement(
     stamp.artifactId,
-    placedAt === null ? null : { treePath: placedAt },
+    source === null || shown === null
+      ? null
+      : { treePath: shown.page.placedAt },
   );
+  const view = cardView({
+    content,
+    hostReachable: scope.client !== null,
+    pick,
+    shown,
+    source,
+    latest,
+    pagePlacement,
+  });
+  // Only a Latest the card renders is kept through a gap: one decided while
+  // it says Loading was never shown.
+  settle(view.kind === "page" && shown?.latest === true);
   return (
     <ArtifactRowBody
       toolCallId={props.toolCallId}
       stamp={stamp}
       scope={scope}
-      view={cardView({
-        content,
-        hostReachable: scope.client !== null,
-        shown,
-        source,
-        latest,
-        pagePlacement,
-      })}
+      view={view}
       pick={pick}
       onPick={pickVersion}
     />

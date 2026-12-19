@@ -100,6 +100,7 @@ const mocks = vi.hoisted(() => ({
   frameMounts: 0,
   // The file's version history on the tile's host: which version is current.
   fileVersionsPage: null as EpicListFileArtifactVersionsResponse | null,
+  toast: vi.fn<(message: string) => void>(),
   downloadBlobToDevice: vi.fn<(blob: Blob, name: string) => Promise<void>>(),
   // The tile's own reader: a different requester from the task session's.
   tabHostReads: [] as unknown[],
@@ -152,6 +153,10 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     }),
   };
 });
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: mocks.toast,
+}));
 vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>()),
   downloadBlobToDevice: mocks.downloadBlobToDevice,
@@ -1162,6 +1167,51 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
         "docs/guide.html",
       ]);
       expect(source.manifest.files["docs/guide.html"]?.sha256).toBe(SHA_C);
+    });
+
+    it("refuses a link of a version whose folders no longer meet the artifact's", async () => {
+      mocks.toast.mockClear();
+      rig.lane.upsert([
+        placed(PLANS_PARENT, null),
+        pageEntry(confirmedHead({ "guide.html": PAGE_SHA }, 1), {
+          ...GUIDE,
+          relativePath: "guide.html",
+        }),
+      ]);
+      mountTileInViewTab({
+        ...NODE,
+        htmlVersion: {
+          manifest: {
+            files: {
+              "docs/guide.html": {
+                sha256: SHA_C,
+                byteLength: PAGE_BYTES.length,
+                mediaType: "text/html",
+              },
+            },
+            capturedAt: 5,
+          },
+          entryPath: "docs/guide.html",
+        },
+      });
+      await screen.findByTestId("sandbox-frame");
+      expect([latestSource().treePath, latestSource().entryPath]).toEqual([
+        "plans",
+        "docs/guide.html",
+      ]);
+      if (mocks.openPageLink === null) throw new Error("no link opener");
+
+      mocks.openPageLink(
+        {
+          href: "notes.md",
+          pagePath: "plans/docs/guide.html",
+          pageUrl: "traycer-artifact://artifact-page--m1/plans/docs/guide.html",
+        },
+        new AbortController().signal,
+      );
+
+      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
+      expect(rig.questions.requests("resolvePaths")).toEqual([]);
     });
 
     it("opens a link of that page, which stays where the artifact is placed", async () => {

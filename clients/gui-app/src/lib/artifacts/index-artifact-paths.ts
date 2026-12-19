@@ -86,9 +86,11 @@ export interface IndexPageMount {
   /**
    * The artifact's own mount folder on the row, where its links check it
    * still is: a page keyed under an outer folder mounts there, but its
-   * artifact stays where the index holds it.
+   * artifact stays where the index holds it. `null` for a page whose entry
+   * no longer sits in the entry file's folder, whose relative links name
+   * no place the artifact is.
    */
-  readonly placedAt: string;
+  readonly placedAt: string | null;
 }
 
 /**
@@ -154,6 +156,6 @@ export function indexArtifactMountFor(
   return {
     treePath: base.join("/"),
     entryPath: entry,
-    placedAt: paths.treePath,
+    placedAt: meets ? paths.treePath : null,
   };
 }
