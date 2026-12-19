@@ -3,6 +3,7 @@ import {
   browserScreencastServerFrameV25Schema,
   browserScreencastServerFrameV26Schema,
   browserScreencastServerFrameV27Schema,
+  BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
   BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
@@ -172,6 +173,21 @@ export class BrowserScreencastStreamClient {
       (version.major > 2 ||
         (version.major === 2 &&
           version.minor >= BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR))
+    );
+  }
+
+  /**
+   * Whether the host serves `@2.9` or later: it reads a touch frame off the
+   * video plane's `input-reliable` channel as it reads its stream copy.
+   * `false` until a version is negotiated.
+   */
+  servesChannelTouch(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR))
     );
   }
 

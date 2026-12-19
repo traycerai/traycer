@@ -10,7 +10,8 @@ import {
   browserScreencastV26,
   browserScreencastV27,
   browserScreencastV28,
-  BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
+  browserScreencastV29,
+  BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   browserSessionsClientFrameSchema,
   browserSessionsOpenRequestSchema,
   browserSessionsServerFrameSchema,
@@ -105,7 +106,7 @@ describe("browser stream majors", () => {
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
     expect(screencast[2].latestMinor).toBe(
-      BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
+      BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
     );
     expect(screencast[2].versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast[2].versions[2]?.contract).toBe(browserScreencastV22);
@@ -115,6 +116,7 @@ describe("browser stream majors", () => {
     expect(screencast[2].versions[6]?.contract).toBe(browserScreencastV26);
     expect(screencast[2].versions[7]?.contract).toBe(browserScreencastV27);
     expect(screencast[2].versions[8]?.contract).toBe(browserScreencastV28);
+    expect(screencast[2].versions[9]?.contract).toBe(browserScreencastV29);
   });
 
   it("keeps text-focus frames at screencast 2.4", () => {

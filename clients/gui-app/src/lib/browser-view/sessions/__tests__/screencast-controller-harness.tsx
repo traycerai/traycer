@@ -167,6 +167,8 @@ export interface MountControllerOptions {
    */
   readonly readHostIsMac: () => boolean | null;
   readonly readNativeTouch?: () => boolean;
+  /** Whether the host reads touch frames off the input channel (2.9). */
+  readonly readChannelTouch?: () => boolean;
 }
 
 /**
@@ -208,6 +210,7 @@ export function mountController(
       readHostJudgesStalePress: () => hostJudgesStalePress,
       readTouchGestures: () => touchGestures,
       readNativeTouch: options?.readNativeTouch,
+      readChannelTouch: options?.readChannelTouch ?? (() => false),
       refs: {
         tileRef,
         viewportRef,

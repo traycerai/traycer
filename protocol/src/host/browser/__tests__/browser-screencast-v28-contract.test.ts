@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   BROWSER_CLIPBOARD_TEXT_MAX_LENGTH,
-  BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   browserScreencastV27,
   browserScreencastV28,
 } from "@traycer/protocol/host/browser/contracts";
@@ -84,9 +83,8 @@ const clearSelection = { ...copy, action: "clearSelection" } as const;
 const openLink = { ...copy, action: "openLink" } as const;
 
 describe("browser.screencast@2.8 touch gesture contract", () => {
-  it("registers 2.8 as the latest minor of the 2.x line", () => {
+  it("registers 2.8 in the 2.x line", () => {
     const line = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(line.latestMinor).toBe(BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR);
     expect(line.versions[8]?.contract).toBe(browserScreencastV28);
     expect(browserScreencastV28.schemaVersion).toEqual({ major: 2, minor: 8 });
   });

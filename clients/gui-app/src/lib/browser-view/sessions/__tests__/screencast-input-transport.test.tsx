@@ -1369,3 +1369,145 @@ describe("input queued before access narrows to navigation", () => {
     expect(kinds(sent.slice(narrowed))).toEqual(["pointer:touchCancel"]);
   });
 });
+
+describe("native touch on the input channel", () => {
+  function channelTouchTile(
+    readChannelTouch: boolean,
+    plane: "video" | "still",
+  ): MountedController & { readonly channels: ChannelRecorder } {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+      readChannelTouch: () => readChannelTouch,
+    });
+    const channels = channelRecorder();
+    if (plane === "video") {
+      paintVideo(mounted, 4);
+    } else {
+      mounted.controller.setCaptureMode("jpeg");
+      mounted.controller.notePresentedFrame(presentedAt(7));
+    }
+    mounted.controller.setInputTransport(channels.transport);
+    armViaGesture(mounted, 1);
+    return { ...mounted, channels };
+  }
+
+  function touchDrag(overlay: HTMLElement): void {
+    touchAt(overlay, "pointerDown", { clientX: 200, clientY: 300, buttons: 1 });
+    touchAt(overlay, "pointerMove", { clientX: 200, clientY: 340, buttons: 1 });
+    touchAt(overlay, "pointerMove", { clientX: 200, clientY: 380, buttons: 1 });
+    touchAt(overlay, "pointerUp", { clientX: 200, clientY: 380, buttons: 0 });
+  }
+
+  it("sends every touch frame of a tap and a drag on the reliable channel and the socket, never the lossy one", () => {
+    const { sent, overlay, channels } = channelTouchTile(true, "video");
+
+    touchTap(overlay, 200, 300);
+    touchDrag(overlay);
+
+    expect(kinds(sent)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchEnd",
+      "pointer:touchStart",
+      "pointer:touchMove",
+      "pointer:touchMove",
+      "pointer:touchEnd",
+    ]);
+    expect(sent.map(frameSeq)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(channels.sends.map((send) => send.label)).toEqual(
+      sent.map(() => "input-reliable"),
+    );
+    expect(channels.sends.map((send) => send.frame)).toEqual(sent);
+  });
+
+  it("sends a still picture's touch tap on both and keeps its stamp, while a mouse click stays on the socket", () => {
+    const { sent, overlay, channels } = channelTouchTile(true, "still");
+
+    touchTap(overlay, 200, 300);
+
+    expect(kinds(sent)).toEqual(["pointer:touchStart", "pointer:touchEnd"]);
+    expect(channels.sends.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(channels.sends.map((send) => send.frame)).toEqual(sent);
+    expect(channels.sends).toMatchObject([
+      { frame: { castSequence: 7 } },
+      { frame: { castSequence: 7 } },
+    ]);
+
+    const onChannel = channels.sends.length;
+    pointerDown(overlay);
+    pointerUp(overlay);
+
+    expect(kinds(sent.slice(2))).toEqual(["pointer:down", "pointer:up"]);
+    expect(channels.sends).toHaveLength(onChannel);
+  });
+
+  it("keeps every seq on the socket once, in order, when the channel closes mid-gesture", () => {
+    const { sent, overlay, channels } = channelTouchTile(true, "video");
+
+    touchAt(overlay, "pointerDown", { clientX: 200, clientY: 300, buttons: 1 });
+    channels.open = false;
+    touchAt(overlay, "pointerMove", { clientX: 200, clientY: 340, buttons: 1 });
+    touchAt(overlay, "pointerMove", { clientX: 200, clientY: 380, buttons: 1 });
+    touchAt(overlay, "pointerUp", { clientX: 200, clientY: 380, buttons: 0 });
+    channels.open = true;
+    touchTap(overlay, 200, 300);
+
+    expect(kinds(sent)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchMove",
+      "pointer:touchMove",
+      "pointer:touchEnd",
+      "pointer:touchStart",
+      "pointer:touchEnd",
+    ]);
+    expect(sent.map(frameSeq)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(kinds(channels.sends.map((send) => send.frame))).toEqual([
+      "pointer:touchStart",
+    ]);
+  });
+
+  it("holds the channel back until the host acks the last socket-only frame of the gesture", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+      readChannelTouch: () => true,
+    });
+    const { controller, sent, overlay } = mounted;
+    const channels = channelRecorder();
+    paintVideo(mounted, 4);
+    armViaGesture(mounted, 1);
+
+    touchAt(overlay, "pointerDown", { clientX: 200, clientY: 300, buttons: 1 });
+    touchAt(overlay, "pointerMove", { clientX: 200, clientY: 340, buttons: 1 });
+    controller.setInputTransport(channels.transport);
+    touchAt(overlay, "pointerMove", { clientX: 200, clientY: 380, buttons: 1 });
+
+    expect(sent.map(frameSeq)).toEqual([0, 1, 2]);
+    expect(channels.sends).toEqual([]);
+
+    controller.noteInputAck(1, 2);
+    touchAt(overlay, "pointerUp", { clientX: 200, clientY: 380, buttons: 0 });
+
+    expect(sent.map(frameSeq)).toEqual([0, 1, 2, 3]);
+    expect(channels.sends.map((send) => send.label)).toEqual([
+      "input-reliable",
+    ]);
+    expect(channels.sends.map((send) => send.frame)).toEqual(sent.slice(3));
+  });
+
+  it.each(["video", "still"] as const)(
+    "keeps touch on the socket alone on a %s plane when the host does not read it from the channel",
+    (plane) => {
+      const { sent, overlay, channels } = channelTouchTile(false, plane);
+
+      touchTap(overlay, 200, 300);
+      touchDrag(overlay);
+
+      expect(sent.map(frameSeq)).toEqual([0, 1, 2, 3, 4, 5]);
+      expect(channels.sends).toEqual([]);
+    },
+  );
+});
