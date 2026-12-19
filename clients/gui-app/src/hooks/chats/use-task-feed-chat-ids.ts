@@ -57,22 +57,21 @@ export function useTaskFeedChatIds(
   }, [activity, epicId, notified, warm]);
 }
 
-/** The chat a prompt's held chain is missing, `level` parents above the prompt's chat. */
+/** A chat a held chain is missing, `level` parents above the prompt's chat. */
 export interface PromptAncestor {
   readonly chatId: string;
-  readonly ancestorId: string;
   readonly level: number;
 }
 
 const NO_ANCESTORS: readonly PromptAncestor[] = [];
 
 /**
- * For each held chat with a prompt of this task still waiting on the person,
- * the first link its walk to its bot or thread misses, as the task list's
- * count walks it: an archived agent between the prompt's chat and its
- * conversation, with its level above that chat, so a link found once an
- * earlier one is held continues that count. Sorted by chat; none while every
- * chat is listed or before the list first answers.
+ * For each prompt of this task still waiting on the person whose chat is
+ * held, the first link its walk to its bot or thread misses, as the task
+ * list's count walks it: an archived agent between the prompt's chat and
+ * its conversation. Its level counts from the prompt's chat, so a link
+ * found once an earlier one is held continues that count. Each once, by
+ * id; none while every chat is listed or before the list first answers.
  */
 export function useTaskPromptAncestors(
   store: StoreApi<OpenEpicState>,
@@ -89,23 +88,18 @@ export function useTaskPromptAncestors(
   );
   return useMemo(() => {
     if (chats === null || census === null) return NO_ANCESTORS;
-    const found = new Map<string, PromptAncestor>();
+    const levels = new Map<string, number>();
     for (const { chatId } of prompts) {
-      if (
-        chatId === null ||
-        found.has(chatId) ||
-        !Object.hasOwn(chats.byId, chatId)
-      ) {
-        continue;
-      }
+      if (chatId === null || !Object.hasOwn(chats.byId, chatId)) continue;
       const { id, links } = conversationLinkOf(chatId, chats.byId, census);
       if (Object.hasOwn(chats.byId, id)) continue;
-      found.set(chatId, { chatId, ancestorId: id, level: links });
+      const held = levels.get(id);
+      if (held === undefined || links < held) levels.set(id, links);
     }
-    if (found.size === 0) return NO_ANCESTORS;
-    return [...found]
+    if (levels.size === 0) return NO_ANCESTORS;
+    return [...levels]
       .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([, ancestor]) => ancestor);
+      .map(([chatId, level]) => ({ chatId, level }));
   }, [census, chats, prompts]);
 }
 

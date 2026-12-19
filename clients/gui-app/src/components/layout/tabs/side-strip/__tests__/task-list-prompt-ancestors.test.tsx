@@ -27,6 +27,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import {
   createLookupHost,
+  lookupFailure,
   LOOKUP_VIEWER,
   lookupRow,
   openLookupSession,
@@ -268,6 +269,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   act(() => {
     __getOpenEpicRegistryForTests().disposeAll();
@@ -419,5 +421,42 @@ describe("the needs-you count of a task whose prompt's chain passes an archived 
     await hold(["control"]);
 
     expect(host.requests.slice(before)).toEqual([["y"], ["control"]]);
+  });
+
+  it("does not read again, once the list answers, a failed read above an archived thread the prompt has reached", async () => {
+    serve({
+      p: agent("t"),
+      t: { chatKind: "thread", threadOf: "b", ...ARCHIVED },
+      b: { ...BOT, ...ARCHIVED },
+      control: BOT,
+    });
+    const served = host.answer;
+    host.answer = (ids) => {
+      if (ids.includes("b")) throw lookupFailure("RPC_ERROR");
+      return served(ids);
+    };
+    await mountList();
+    listed(["p"]);
+    const first = host.requests.length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    promptFrom(["p"]);
+    await vi.waitFor(() => {
+      expect(heldIds()).toContain("t");
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    vi.useRealTimers();
+
+    expect(host.requests.slice(first)).toEqual([["t"], ["b"], ["b"], ["b"]]);
+    const before = host.requests.length;
+    act(() => {
+      session.store
+        .getState()
+        .recordChatPublicationRedirectRevision(null, false, 1, null);
+    });
+    await hold(["control"]);
+
+    expect(host.requests.slice(before)).toEqual([["control"]]);
+    expect(needsYou()).toBe(0);
   });
 });

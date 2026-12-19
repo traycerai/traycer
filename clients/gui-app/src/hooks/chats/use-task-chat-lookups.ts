@@ -80,11 +80,7 @@ export function useTaskChatLookups(tabId: string): void {
 }
 
 function samePromptAncestor(a: PromptAncestor, b: PromptAncestor): boolean {
-  return (
-    a.chatId === b.chatId &&
-    a.ancestorId === b.ancestorId &&
-    a.level === b.level
-  );
+  return a.chatId === b.chatId && a.level === b.level;
 }
 
 /**
