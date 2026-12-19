@@ -2102,6 +2102,14 @@ export interface ChatSessionState {
    */
   readonly heldReadOrdinals: ReadonlyArray<number>;
   /**
+   * The active reader anchor row(s) held by the scrolling timeline, one entry
+   * per hold. Protects seated anchor spans from eviction like
+   * {@link heldReadOrdinals}, while deferring cold anchor fetches behind
+   * settled viewport hydration so moving reader anchors do not send per-step
+   * singletons during scroll bursts.
+   */
+  readonly readerHeldOrdinals: ReadonlyArray<number>;
+  /**
    * The accumulated-change SUMMARIES, assembled from the chunk frames.
    *
    * Separate from {@link accumulatedFileChanges} rather than replacing it,
@@ -2660,6 +2668,8 @@ export interface ChatSessionState {
   completePassiveFollowBodyProof: (readerId: string) => void;
   /** See the implementation - holds a row hydrated for a surface that shows it. */
   holdTranscriptOrdinal: (ordinal: number) => () => void;
+  /** See the implementation - holds the scrolling reader's anchor row hydrated. */
+  holdReaderTranscriptOrdinal: (ordinal: number) => () => void;
   /**
    * Re-subscribe after a fatal close. Tears down the existing stream and opens
    * a fresh `chat.subscribe`, clearing `fatalClose` and `snapshotLoaded`. Drives
@@ -5953,7 +5963,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         state.transcriptWindow,
         TRANSCRIPT_WINDOW_MAX_BYTES,
         visibleTranscriptRange,
-        requiredHydrationOrdinalsOf(state).all,
+        requiredHydrationOrdinalsOf(state).protectedOrdinals,
       );
       if (evicted === state.transcriptWindow) return;
       publishWindowedTranscript(evicted, null);
@@ -7852,6 +7862,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       viewportSettleTimer = null;
     };
 
+    const armViewportSettle = (): void => {
+      clearViewportSettle();
+      viewportSettleTimer = window.setTimeout(() => {
+        viewportSettleTimer = null;
+        requestPlannedHydration();
+      }, VIEWPORT_SETTLE_MS);
+    };
+
     const clearUpcomingRead = (): void => {
       if (upcomingReadTimer === null) return;
       window.clearTimeout(upcomingReadTimer);
@@ -7991,7 +8009,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         suppressViewportReadAhead = true;
     };
 
-    const nextHydrationRange = (
+    const planOrdinaryHydration = (
       state: ChatSessionState,
       required: {
         readonly blocking: readonly number[];
@@ -8001,12 +8019,31 @@ export function createChatSessionStoreWithNotificationDependencies(
       const transcript = state.transcriptWindow;
       const { blocking, all } = required;
       // A hold must not change the usual transcript order among questions,
-      // jumps and Find results. Plan those together ahead of passive holds.
+      // jumps and Find results. Plan those ahead of surface/restore holds, and
+      // defer moving reader-anchor holds until the settled viewport is warm.
       const priority =
         blocking.length > 0 && all.length > blocking.length
           ? planTranscriptHydration(transcript, null, blocking)
           : null;
-      const planned = priority ?? planViewportRead(state, all);
+      return (
+        priority ??
+        planViewportRead(state, all) ??
+        (viewportSettleTimer === null && state.readerHeldOrdinals.length > 0
+          ? planTranscriptHydration(transcript, null, state.readerHeldOrdinals)
+          : null)
+      );
+    };
+
+    const nextHydrationRange = (
+      state: ChatSessionState,
+      required: {
+        readonly blocking: readonly number[];
+        readonly all: readonly number[];
+      },
+    ): OrdinalRange | null => {
+      const transcript = state.transcriptWindow;
+      const { all } = required;
+      const planned = planOrdinaryHydration(state, required);
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
@@ -9964,6 +10001,17 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
     };
 
+    const replanStandingHolds = (): void => {
+      const state = get();
+      if (state.readerHeldOrdinals.length > 0 && viewportReadsBusy())
+        armViewportSettle();
+      if (
+        state.heldReadOrdinals.length > 0 ||
+        (state.readerHeldOrdinals.length > 0 && viewportSettleTimer === null)
+      )
+        requestPlannedHydration();
+    };
+
     /** {@link ChatSessionState.reportVisibleTranscriptRange}'s implementation;
      *  hoisted beside the planner it drives rather than defined inline in the
      *  state object two thousand lines below. */
@@ -10003,16 +10051,12 @@ export function createChatSessionStoreWithNotificationDependencies(
       // nothing to fetch for "no placed row visible".
       if (range === null) {
         clearUpcomingRead();
+        replanStandingHolds();
         return;
       }
       // Sending each intermediate span can evict the declarations needed
       // to use replies already on the wire. Replan from the latest report.
-      if (viewportReadsBusy()) {
-        viewportSettleTimer = window.setTimeout(() => {
-          viewportSettleTimer = null;
-          requestPlannedHydration();
-        }, VIEWPORT_SETTLE_MS);
-      }
+      if (viewportReadsBusy()) armViewportSettle();
       requestPlannedHydration();
     };
 
@@ -10217,7 +10261,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           state.transcriptWindow,
           Math.max(0, current - overBytes),
           visibleTranscriptRange,
-          requiredHydrationOrdinalsOf(state).all,
+          requiredHydrationOrdinalsOf(state).protectedOrdinals,
         );
         if (window !== state.transcriptWindow) {
           publishWindowedTranscript(window, null);
@@ -11087,10 +11131,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
           jumpTargetOrdinal: null,
           findReadOrdinal: null,
-          // `heldReadOrdinals` stays: each hold belongs to the surface still
-          // showing its row and ends only by that surface's release, so a
-          // re-upgrade keeps the row held and no earlier release can take
-          // a later hold of the same ordinal.
+          // `heldReadOrdinals` and `readerHeldOrdinals` stay: each hold belongs
+          // to the surface still showing its row and ends only by that
+          // surface's release, so a re-upgrade keeps the row held and no
+          // earlier release can take a later hold of the same ordinal.
           accumulatedFileChangeSummaries: [],
           accumulatedSummaryGenerationSeated: false,
           accumulatedSummaryAssemblyStarted: false,
@@ -12673,6 +12717,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               frame.snapshot.pendingInterviews,
             ),
             ...get().heldReadOrdinals,
+            ...get().readerHeldOrdinals,
           ],
         );
         // NOW the boundary decision, with the applied window in hand - the
@@ -13086,7 +13131,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             visibleTranscriptRange,
             // And the row a pending question lives on, which is re-planned with
             // no viewport to scroll away from and would loop hardest of all.
-            requiredHydrationOrdinalsOf(get()).all,
+            requiredHydrationOrdinalsOf(get()).protectedOrdinals,
           );
           rememberRangePrefix(frame.range, window);
           // Rides the same `set` as the rows it describes, so no consumer can
@@ -15269,6 +15314,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       jumpTargetOrdinal: null,
       findReadOrdinal: null,
       heldReadOrdinals: [],
+      readerHeldOrdinals: [],
       accumulatedFileChangeSummaries: [],
       accumulatedSummaryGenerationSeated: false,
       accumulatedSummaryAssemblyStarted: false,
@@ -15357,6 +15403,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           ordinal !== null ||
           get().heldReadOrdinals.length > 0 ||
+          get().readerHeldOrdinals.length > 0 ||
           hasPendingPassiveFollowDemand()
         )
           requestPlannedHydration();
@@ -15376,6 +15423,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           ordinal !== null ||
           get().heldReadOrdinals.length > 0 ||
+          get().readerHeldOrdinals.length > 0 ||
           hasPendingPassiveFollowDemand()
         )
           requestPlannedHydration();
@@ -15423,7 +15471,43 @@ export function createChatSessionStoreWithNotificationDependencies(
           set({
             heldReadOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
           });
-          if (hasPendingPassiveFollowDemand()) requestPlannedHydration();
+          if (
+            get().heldReadOrdinals.length > 0 ||
+            get().readerHeldOrdinals.length > 0 ||
+            hasPendingPassiveFollowDemand()
+          )
+            requestPlannedHydration();
+        };
+      },
+      /**
+       * Holds the scrolling reader's anchor row at `ordinal` against eviction
+       * while coalescing moving reader demand behind settled viewport reads.
+       */
+      holdReaderTranscriptOrdinal: (ordinal: number) => {
+        set({ readerHeldOrdinals: [...get().readerHeldOrdinals, ordinal] });
+        if (windowedLine && !disposed) {
+          if (viewportReadsBusy()) {
+            if (viewportSettleTimer === null) armViewportSettle();
+          } else {
+            requestPlannedHydration();
+          }
+        }
+        let released = false;
+        return () => {
+          if (released || disposed) return;
+          released = true;
+          const held = get().readerHeldOrdinals;
+          const at = held.indexOf(ordinal);
+          if (at === -1) return;
+          set({
+            readerHeldOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
+          });
+          if (
+            get().heldReadOrdinals.length > 0 ||
+            get().readerHeldOrdinals.length > 0 ||
+            hasPendingPassiveFollowDemand()
+          )
+            requestPlannedHydration();
         };
       },
       wake: () => {
@@ -20432,6 +20516,21 @@ function pendingInterviewOrdinals(
   return ordinals;
 }
 
+function appendDistinctOrdinals(
+  base: readonly number[],
+  extra: readonly number[],
+): readonly number[] {
+  if (extra.length === 0) return base;
+  const seen = new Set(base);
+  const out = [...base];
+  for (const ordinal of extra) {
+    if (seen.has(ordinal)) continue;
+    seen.add(ordinal);
+    out.push(ordinal);
+  }
+  return out.length === base.length ? base : out;
+}
+
 /**
  * The ordinals hydration must reach beyond the viewport, as the STORE currently
  * holds them.
@@ -20452,6 +20551,7 @@ function pendingInterviewOrdinals(
 function requiredHydrationOrdinalsOf(state: ChatSessionState): {
   readonly blocking: readonly number[];
   readonly all: readonly number[];
+  readonly protectedOrdinals: readonly number[];
 } {
   let blocking = pendingInterviewOrdinals(
     state.transcriptDerived?.interviewAnswerability ?? null,
@@ -20462,11 +20562,12 @@ function requiredHydrationOrdinalsOf(state: ChatSessionState): {
       blocking = [...blocking, ordinal];
     }
   }
-  let all = blocking;
-  for (const ordinal of state.heldReadOrdinals) {
-    if (!all.includes(ordinal)) all = [...all, ordinal];
-  }
-  return { blocking, all };
+  const all = appendDistinctOrdinals(blocking, state.heldReadOrdinals);
+  const protectedOrdinals = appendDistinctOrdinals(
+    all,
+    state.readerHeldOrdinals,
+  );
+  return { blocking, all, protectedOrdinals };
 }
 
 /**
