@@ -875,7 +875,7 @@ function waitingRowDescription(
 function waitingRowPlaces(
   skill: ListedSkill,
   changes: readonly [WaitingChange, ...WaitingChange[]],
-  pick: SkillPick,
+  pick: SkillsPick,
   hasListedRow: boolean,
 ): readonly SkillPlace[] {
   if (changes.length === 1) {
