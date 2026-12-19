@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { formatSettingsDate } from "@/lib/settings/settings-date";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { taskMoveResponseSchema } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
@@ -174,6 +175,48 @@ describe("the status word of every agent state", () => {
   );
 });
 
+describe("a request that lapses today", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("says today, not a bare time", () => {
+    vi.useFakeTimers({ now: new Date(2031, 2, 14, 8, 0) });
+    const expiresAt = new Date(2031, 2, 14, 9, 30).getTime();
+    const line = taskMoveRequestLine(
+      move({
+        from: { kind: "team", environmentId: "env-north" },
+        to: { kind: "personal", userId: "user-dana" },
+        targetHostId: null,
+        state: "requested",
+        expiresAt,
+      }),
+      SURROUNDINGS,
+    )?.line;
+    expect(line).toBe(
+      `Waiting for them to accept. Expires today at ${formatSettingsDate(expiresAt, true)}.`,
+    );
+  });
+});
+
+describe("a folder the move does not bring", () => {
+  it("is not set up, and the prep line names only the folders that come", () => {
+    const folders: TaskMove["folders"] = [
+      { sourceHostId: "host-a", folderPath: "/code/web", state: "ready" },
+      { sourceHostId: "host-a", folderPath: "/code/notes", state: "skipped" },
+    ];
+    const prep = buildTaskMoveMovingModel(move({ folders }), SURROUNDINGS).prep;
+    expect(prep?.sub).toBe("Setting up web");
+    expect(prep?.status).toBe("Ready");
+    expect(
+      buildTaskMoveMovingModel(
+        move({ folders: folders.slice(1) }),
+        SURROUNDINGS,
+      ).prep,
+    ).toBeNull();
+  });
+});
+
 describe("a team's task moving to one of its members", () => {
   const request = move({
     from: { kind: "team", environmentId: "env-north" },
@@ -183,16 +226,23 @@ describe("a team's task moving to one of its members", () => {
   });
 
   it("tells the member asked to open it, lets a source Admin cancel it, and lets others only read it", () => {
-    expect(
-      taskMoveRequestLine(request, {
-        ...SURROUNDINGS,
-        toName: "Dana Whitfield",
-      }),
-    ).toEqual({
-      line: "Waiting for Dana Whitfield to accept the move",
+    const named = {
+      ...SURROUNDINGS,
+      names: new Map([...SURROUNDINGS.names, ["user-dana", "Dana Whitfield"]]),
+    };
+    expect(taskMoveRequestLine(request, named)).toEqual({
+      line: "Waiting for Dana Whitfield to accept. Requests expire after 7 days.",
       action: "cancel",
       teamName: "Northwind",
     });
+    // No display name: never an email or an id.
+    expect(taskMoveRequestLine(request, SURROUNDINGS)?.line).toBe(
+      "Waiting for them to accept. Requests expire after 7 days.",
+    );
+    const expiresAt = Date.UTC(2031, 2, 14, 9, 30);
+    expect(taskMoveRequestLine({ ...request, expiresAt }, named)?.line).toBe(
+      `Waiting for Dana Whitfield to accept. Expires ${formatSettingsDate(expiresAt, true)}.`,
+    );
     expect(
       taskMoveRequestLine(request, {
         ...SURROUNDINGS,

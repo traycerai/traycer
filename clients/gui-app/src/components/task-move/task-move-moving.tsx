@@ -28,7 +28,10 @@ import {
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { taskMoveRefusalSentence } from "@/lib/task-move/task-move-overview";
+import {
+  taskMoveRefusalSentence,
+  taskMoveRequestRefusalSentence,
+} from "@/lib/task-move/task-move-overview";
 import {
   buildTaskMoveFinalModel,
   buildTaskMoveMovingModel,
@@ -545,9 +548,12 @@ function TaskMoveRequestBar(props: {
   const { epicId, request } = props;
   const openAccept = useTaskMoveDialogStore((state) => state.openAccept);
   const send = useTaskMoveSendMutation((answer) => {
-    if (answer.kind === "refused") {
-      toast(taskMoveRefusalSentence(answer.code, request.teamName));
-    }
+    if (answer.kind !== "refused") return;
+    toast(
+      answer.code === "MOVE_ENDED"
+        ? taskMoveRequestRefusalSentence(answer.code, request.teamName)
+        : taskMoveRefusalSentence(answer.code, request.teamName),
+    );
   });
   let action: { readonly label: string; readonly run: () => void } | null =
     null;

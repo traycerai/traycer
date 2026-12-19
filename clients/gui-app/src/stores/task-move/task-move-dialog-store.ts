@@ -30,7 +30,7 @@ export interface TaskMoveAcceptTarget {
  */
 export interface WaitingTaskMoveRequest {
   readonly moveId: string;
-  /** "Waiting for dana@acme.com to accept the move". */
+  /** "Waiting for Dana Whitfield. Expires 14 Mar 09:30." */
   readonly line: string;
   /** `open`: the viewer is asked; `cancel`: they may cancel it. */
   readonly action: "open" | "cancel" | null;

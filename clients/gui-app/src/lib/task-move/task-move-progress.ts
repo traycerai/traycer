@@ -1,3 +1,4 @@
+import { formatSettingsDate } from "@/lib/settings/settings-date";
 import type {
   TaskMove,
   TaskMovePlace,
@@ -207,10 +208,11 @@ function folderLabel(
 }
 
 /** "Setting up acme/web and bringing your unpushed work". */
-function prepSub(move: TaskMove, plan: TaskMovePlan | null): string {
-  const names = listWords(
-    move.folders.map((folder) => folderLabel(folder, plan)),
-  );
+function prepSub(
+  folders: TaskMove["folders"],
+  plan: TaskMovePlan | null,
+): string {
+  const names = listWords(folders.map((folder) => folderLabel(folder, plan)));
   return plan?.bringUnpushedWork === true
     ? `Setting up ${names} and bringing your unpushed work`
     : `Setting up ${names}`;
@@ -260,9 +262,10 @@ export function buildTaskMoveMovingModel(
     move.targetHostId === null
       ? "the team computer"
       : (surroundings.hostLabels.get(move.targetHostId) ?? "the team computer");
-  const ready = move.folders.filter(
-    (folder) => folder.state === "ready" || folder.state === "skipped",
-  );
+  // A skipped folder is not set up: its agents move without the code, which
+  // the overview said before the move and the final view says after it.
+  const brought = move.folders.filter((folder) => folder.state !== "skipped");
+  const ready = brought.filter((folder) => folder.state === "ready");
   const problems = undoing
     ? []
     : move.folders
@@ -288,14 +291,13 @@ export function buildTaskMoveMovingModel(
     moved: undoing ? 0 : move.chats.filter(arrived).length,
     total: move.chats.length,
     prep:
-      move.folders.length === 0
+      brought.length === 0
         ? null
         : {
             title: `Getting ${targetName} ready`,
-            sub: prepSub(move, surroundings.plan),
+            sub: prepSub(brought, surroundings.plan),
             working: prepWorking,
-            status:
-              !undoing && ready.length === move.folders.length ? "Ready" : "",
+            status: !undoing && ready.length === brought.length ? "Ready" : "",
           },
     problems,
     rows,
@@ -326,12 +328,21 @@ export function taskMoveRequestLine(
     };
   }
   return {
-    line: `Waiting for ${surroundings.toName} to accept the move`,
+    line: `Waiting for ${recipientName(move, surroundings)} to accept. ${expiresWords(move.expiresAt ?? null)}`,
     action: canCancelTaskMoveRequest(move, surroundings.viewer)
       ? "cancel"
       : null,
     teamName,
   };
+}
+
+/** The member a request asks, by display name, or "them". */
+function recipientName(
+  move: TaskMove,
+  surroundings: TaskMoveSurroundings,
+): string {
+  if (move.to.kind !== "personal") return "them";
+  return surroundings.names.get(move.to.userId) ?? "them";
 }
 
 /** The hidden dialog's quiet line: "Moving to Acme · 2 of 6 agents". */
@@ -378,6 +389,15 @@ export function buildTaskMoveFinalModel(
   };
 }
 
+/** When a request lapses: its date, or how long requests last. */
+function expiresWords(expiresAt: number | null): string {
+  if (expiresAt === null) return "Requests expire after 7 days.";
+  // Today's date formats as the time alone.
+  const today =
+    new Date(expiresAt).toDateString() === new Date().toDateString();
+  return `Expires ${today ? "today at " : ""}${formatSettingsDate(expiresAt, true)}.`;
+}
+
 /** The one line a move that ended without moving leaves. */
 export function taskMoveEndedLine(move: TaskMove, toName: string): string {
   switch (move.endReason) {
@@ -400,6 +420,8 @@ export function taskMoveEndedLine(move: TaskMove, toName: string): string {
 export interface TaskMoveAcceptModel {
   readonly title: string;
   readonly description: string;
+  /** Who asked, when known, and when the request lapses. */
+  readonly askedLine: string;
   readonly rows: ReadonlyArray<{
     readonly label: string;
     readonly value: string;
@@ -411,10 +433,18 @@ export function buildTaskMoveAcceptModel(input: {
   readonly teamName: string;
   /** Agents that change owner, `null` while unknown. */
   readonly agentCount: number | null;
+  /** The Admin who asked, by name; `null` when no name is known. */
+  readonly askedBy: string | null;
+  /** When the request lapses; `null` from a server that does not say. */
+  readonly expiresAt: number | null;
 }): TaskMoveAcceptModel {
   const { teamName } = input;
   return {
     title: `Take over “${input.taskTitle}”?`,
+    askedLine: [
+      ...(input.askedBy === null ? [] : [`Asked by ${input.askedBy}.`]),
+      expiresWords(input.expiresAt),
+    ].join(" "),
     description: `${teamName} wants to move it to Personal. It will run on your computer, and your accounts pay from then on. ${teamName} loses access once it has moved.`,
     rows: [
       { label: "From", value: teamName },
@@ -428,7 +458,7 @@ export function buildTaskMoveAcceptModel(input: {
           ]),
       {
         label: "Folders",
-        value: "You choose where they go on your computer.",
+        value: "Only repositories already on your computer come along.",
       },
     ],
   };

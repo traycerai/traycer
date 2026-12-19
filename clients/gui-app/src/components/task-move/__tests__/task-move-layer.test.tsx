@@ -380,7 +380,10 @@ describe("a request waiting on the task", () => {
     harness.move = request();
     harness.surroundings = surroundingsOf({
       toName: "Dana Whitfield",
-      names: new Map([["env-acme", "Acme Platform"]]),
+      names: new Map([
+        ["env-acme", "Acme Platform"],
+        ["user-dana", "Dana Whitfield"],
+      ]),
       viewer: {
         userId: "user-me",
         adminOfEnvironmentIds: new Set(["env-acme"]),
@@ -390,7 +393,9 @@ describe("a request waiting on the task", () => {
     mount();
     expect(
       (await screen.findByTestId("task-move-request-bar")).textContent,
-    ).toContain("Waiting for Dana Whitfield to accept the move");
+    ).toContain(
+      "Waiting for Dana Whitfield to accept. Requests expire after 7 days.",
+    );
     expect(screen.queryByTestId("task-move-layer")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Cancel request" }));
     await waitFor(() =>

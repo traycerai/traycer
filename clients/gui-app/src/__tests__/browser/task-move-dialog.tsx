@@ -19,6 +19,7 @@ import {
   buildTaskMoveMovingModel,
   taskMoveEndedLine,
   taskMoveHiddenLine,
+  taskMoveRequestLine,
   type TaskMoveSurroundings,
 } from "@/lib/task-move/task-move-progress";
 import { createRoot } from "react-dom/client";
@@ -38,6 +39,7 @@ import {
   buildMoveOverview,
   folderKeyOf,
   INITIAL_MOVE_CHOICES,
+  taskMoveRequestRefusalSentence,
   type MoveChoices,
   type MoveInputs,
 } from "@/lib/task-move/task-move-overview";
@@ -56,9 +58,12 @@ import "@/index.css";
  * computer), `stale-copy` (that tab offering to delete the copy left there),
  * `stale-dialog` and `stale-dialog-kept` (its confirm, and the copy kept), and `walk` (overview, Move, the move running, done). A team's
  * task: `person` (an Admin picks a member), `waiting` (the request's line on
- * the task), `accept` (the member opens it), `to-person` (their overview)
+ * the task), `accept` (the member opens it), `request-ended` (it ended while
+ * open), `to-person` (their overview)
  * `team-source` (to another team, a member's computer out of reach) and
- * `sub-agents` (a shared agent's private sub-agent comes along).
+ * `sub-agents` (a shared agent's private sub-agent comes along),
+ * `not-brought` (a folder on a member's own computer stays) and
+ * `person-repos` (the member's computer must already have the repos).
  * The two notices are in `task-move-notices`. `?theme=dark`
  * draws it dark. `browser-tests/task-move-dialog.spec.ts` checks Move against the
  * answers left and keeps a picture of each state.
@@ -334,6 +339,54 @@ const SUB_AGENT_INPUTS: MoveInputs = {
       parentChatId: "a1",
     },
   ],
+};
+
+/** A team's task whose agent works in a folder on a member's own computer. */
+const NOT_BROUGHT_INPUTS: MoveInputs = {
+  ...TEAM_INPUTS,
+  sources: TEAM_INPUTS.sources.map((source) =>
+    source.hostId === MINI
+      ? { ...source, label: "Dana’s MacBook Air" }
+      : source,
+  ),
+  preview:
+    TEAM_INPUTS.preview === null
+      ? null
+      : {
+          ...TEAM_INPUTS.preview,
+          foldersNotBrought: [
+            {
+              sourceHostId: MINI,
+              folderPath: "/Users/dana/code/pool-bench",
+              reason: "other-members-computer",
+            },
+          ],
+        },
+};
+
+/** The member's overview when their computer's repositories are not read yet. */
+const PERSON_REPOS_INPUTS: MoveInputs = {
+  ...PERSON_INPUTS,
+  targets: PERSON_INPUTS.targets
+    .filter((target) => !target.sandbox)
+    .map((target) => ({ ...target, clonePaths: null })),
+  preview:
+    PERSON_INPUTS.preview === null
+      ? null
+      : {
+          ...PERSON_INPUTS.preview,
+          foldersNotBrought: [
+            {
+              sourceHostId: LAPTOP,
+              folderPath: "/Users/anurag/code/latency-notes",
+              reason: "no-remote-to-person",
+            },
+          ],
+          reposNeededOnTarget: [
+            { owner: "acme", repo: "checkout-api" },
+            { owner: "acme", repo: "web" },
+          ],
+        },
 };
 
 const MEMBERS = [
@@ -779,15 +832,35 @@ function WalkFixture(): ReactElement {
   );
 }
 
+/** A request to Dana that lapses in six days, as the server answers it. */
+const REQUEST_EXPIRES_AT = Date.now() + 6 * 24 * 60 * 60 * 1000;
+const REQUEST_MOVE: TaskMove = {
+  ...sampleMove("requested", [], []),
+  from: { kind: "team", environmentId: "env-acme" },
+  to: { kind: "personal", userId: "user-dana" },
+  targetHostId: null,
+  requestedByUserId: "user-lee",
+  expiresAt: REQUEST_EXPIRES_AT,
+};
+
 function RequestFixture(): ReactElement {
   const [picked, setPicked] = useState<string | null>("user-dana");
   if (STATE === "waiting") {
+    const waiting = taskMoveRequestLine(REQUEST_MOVE, {
+      ...SURROUNDINGS,
+      toName: "Dana Whitfield",
+      names: new Map([["user-dana", "Dana Whitfield"]]),
+      viewer: {
+        userId: "user-lee",
+        adminOfEnvironmentIds: new Set(["env-acme"]),
+      },
+    });
     return (
       <SampleTask
         composer={OPEN_COMPOSER}
         top={
           <TaskMoveRequestBarView
-            line="Waiting for Dana Whitfield to accept the move"
+            line={waiting?.line ?? ""}
             action={{ label: "Cancel request", run: NO_OP }}
             pending={false}
           />
@@ -818,8 +891,17 @@ function RequestFixture(): ReactElement {
                 taskTitle: "Checkout latency regression",
                 teamName: "Acme Platform",
                 agentCount: 5,
+                askedBy: "Lee Park",
+                expiresAt: REQUEST_EXPIRES_AT,
               })}
-              closedLine={null}
+              closedLine={
+                STATE === "request-ended"
+                  ? taskMoveRequestRefusalSentence(
+                      "MOVE_ENDED",
+                      "Acme Platform",
+                    )
+                  : null
+              }
               declining={false}
               onDecline={NO_OP}
               onChoose={NO_OP}
@@ -833,7 +915,12 @@ function RequestFixture(): ReactElement {
 }
 
 export function Fixture(): ReactElement {
-  if (STATE === "person" || STATE === "waiting" || STATE === "accept") {
+  if (
+    STATE === "person" ||
+    STATE === "waiting" ||
+    STATE === "accept" ||
+    STATE === "request-ended"
+  ) {
     return (
       <TooltipProvider>
         <RequestFixture />
@@ -865,6 +952,8 @@ function OverviewFixture(): ReactElement {
   if (STATE === "to-person") inputs = PERSON_INPUTS;
   if (STATE === "team-source") inputs = TEAM_INPUTS;
   if (STATE === "sub-agents") inputs = SUB_AGENT_INPUTS;
+  if (STATE === "not-brought") inputs = NOT_BROUGHT_INPUTS;
+  if (STATE === "person-repos") inputs = PERSON_REPOS_INPUTS;
   const overview = buildMoveOverview(inputs, choices);
   return (
     <TooltipProvider>

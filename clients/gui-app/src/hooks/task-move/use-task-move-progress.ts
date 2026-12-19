@@ -139,11 +139,9 @@ function namesOf(
     ...(collaborators?.directUsers ?? []),
     ...(collaborators?.ownerTeam?.members ?? []),
   ]) {
-    if (person.userId === null) continue;
-    names.set(
-      person.userId,
-      person.displayName.length > 0 ? person.displayName : person.email,
-    );
+    // People are named by display name only, never by email.
+    if (person.userId === null || person.displayName.length === 0) continue;
+    names.set(person.userId, person.displayName);
   }
   for (const environment of environments) {
     names.set(environment.environmentId, environment.label);

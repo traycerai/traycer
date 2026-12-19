@@ -51,7 +51,7 @@ export function TaskMoveRequestPickerView(props: {
         <DialogTitle>Move “{props.taskTitle}” to a person</DialogTitle>
         <DialogDescription>
           Pick a member of {props.teamName}. They have 7 days to accept, then
-          choose their computer and folders. Nothing changes until they accept.
+          choose their computer. Nothing changes until they accept.
         </DialogDescription>
       </DialogHeader>
       <div
@@ -200,7 +200,7 @@ export function TaskMoveRequestDialog(props: {
 
 /**
  * The request as its member opens it: who asks, what accepting means, and
- * Accept (choose a computer and folders) or Decline. `closedLine`: the
+ * Accept (choose a computer) or Decline. `closedLine`: the
  * request is no longer open (declined, expired, cancelled, already
  * answered), said in one line with Close.
  */
@@ -247,6 +247,7 @@ export function TaskMoveAcceptView(props: {
             </OverviewRow>
           ))}
         </div>
+        <Sub>{model.askedLine}</Sub>
       </div>
       <DialogFooter>
         <Button
@@ -263,7 +264,7 @@ export function TaskMoveAcceptView(props: {
           onClick={props.onChoose}
           data-testid="task-move-choose"
         >
-          Choose computer and folders
+          Choose a computer
         </Button>
       </DialogFooter>
     </>

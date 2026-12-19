@@ -189,6 +189,8 @@ export interface MoveOverview {
   readonly targetOptions: ReadonlyArray<TargetOption>;
   readonly goesTo: string;
   readonly runsOn: string;
+  /** Repos the person's computer must already have; `null` when none. */
+  readonly reposNeeded: string | null;
   readonly comesAlong: string;
   readonly comesAlongSub: string;
   /** `null` when there is no unpushed work to bring. */
@@ -341,6 +343,27 @@ export function taskMoveRefusalSentence(
       return "An agent can't move right now. Check the list below, then try again.";
     case "UNKNOWN":
       return "This task can't be moved right now.";
+  }
+}
+
+/**
+ * A refusal of a call on a member's request (read, accept, decline, cancel),
+ * as the person reads it: the request ended, it asks someone else, or the
+ * Admin who sent it can no longer move the task.
+ */
+export function taskMoveRequestRefusalSentence(
+  code: TaskMoveRefusalCode,
+  teamName: string,
+): string {
+  switch (code) {
+    case "MOVE_ENDED":
+      return "This request is no longer open.";
+    case "NOT_RECIPIENT":
+      return `You can’t answer this request. It was sent to someone else, or you are no longer in ${teamName}.`;
+    case "ADMIN_REQUIRED":
+      return "The person who asked can no longer move this task. Ask a team Admin to send it again.";
+    default:
+      return taskMoveRefusalSentence(code, teamName);
   }
 }
 
@@ -599,7 +622,8 @@ function noRemoteFolder(
   if (answer === "leave") value = stay;
   return {
     bring: answer === "bring",
-    draftBring: answer === "bring",
+    // Offered to every preview, so the server says whether it may come.
+    draftBring: true,
     choices: [
       {
         kind: "no-remote",
@@ -627,6 +651,48 @@ function noRemoteFolder(
     matched: null,
     cloned: null,
   };
+}
+
+/** A folder the server will not bring: its agents move without the code. */
+function notBroughtFolder(entry: SourceFolder): FolderOutcome {
+  const repo = entry.folder.repo;
+  return {
+    bring: false,
+    draftBring: true,
+    choices: [],
+    row: {
+      folderKey: entry.key,
+      name: basenameOfPath(entry.folder.folderPath),
+      sub: `${plural(entry.agentCount, "agent", "agents")} · ${repo === null ? "not a git repo" : repoKey(repo)}`,
+      value: "Without its code",
+      isPath: false,
+      answer: null,
+      options: [],
+    },
+    matched: null,
+    cloned: null,
+  };
+}
+
+/**
+ * A repo folder the target holds no known clone of: a sandbox clones it; any
+ * other computer uses the copy it already has, and has none until its repos
+ * are read.
+ */
+function unmatchedRepoValue(
+  repo: string,
+  target: TargetComputer | null,
+): string {
+  return target?.sandbox === false
+    ? `Its copy of ${repo}, if it has one`
+    : `Clone ${repo}`;
+}
+
+function clonedRepo(
+  repo: string,
+  target: TargetComputer | null,
+): string | null {
+  return target?.sandbox === false ? null : repo;
 }
 
 function repoFolder(
@@ -705,13 +771,13 @@ function repoFolder(
       folderKey: entry.key,
       name,
       sub,
-      value: path ?? `Clone ${repo}`,
+      value: path ?? unmatchedRepoValue(repo, target),
       isPath: path !== null,
       answer: null,
       options: [],
     },
     matched: path === null ? null : name,
-    cloned: path === null ? repo : null,
+    cloned: path === null ? clonedRepo(repo, target) : null,
   };
 }
 
@@ -750,10 +816,23 @@ function unpushedWork(folder: EpicMoveSourceFolder): number {
   return folder.unpushedCommits + folder.editedFiles + folder.newFiles;
 }
 
+function folderOutcome(
+  entry: SourceFolder,
+  context: FolderContext,
+  notBrought: ReadonlySet<string>,
+): FolderOutcome {
+  const repo = entry.folder.repo;
+  if (notBrought.has(entry.key)) return notBroughtFolder(entry);
+  return repo === null
+    ? noRemoteFolder(entry, context)
+    : repoFolder(entry, repoKey(repo), context);
+}
+
 function planFolders(
   folders: ReadonlyArray<SourceFolder>,
   context: Omit<FolderContext, "answer">,
   choices: MoveChoices,
+  notBrought: ReadonlySet<string>,
 ): FolderPlan {
   const plan: Array<TaskMovePlan["folders"][number]> = [];
   const draftPlan: Array<TaskMovePlan["folders"][number]> = [];
@@ -776,10 +855,7 @@ function planFolders(
   for (const entry of folders) {
     const answer = choices.folders[entry.key];
     const repo = entry.folder.repo;
-    const outcome =
-      repo === null
-        ? noRemoteFolder(entry, { ...context, answer })
-        : repoFolder(entry, repoKey(repo), { ...context, answer });
+    const outcome = folderOutcome(entry, { ...context, answer }, notBrought);
     let bring = outcome.bring;
     out.rows.push(outcome.row);
     out.choices.push(...outcome.choices);
@@ -1057,6 +1133,17 @@ function isAre(words: ReadonlyArray<string>): string {
   return words.length === 1 ? "is" : "are";
 }
 
+/** The agents, and the folders the move brings with them. */
+function comesAlongOf(
+  agentWords: string,
+  plan: TaskMovePlan["folders"],
+): string {
+  const comes = plan.filter((folder) => folder.bring).length;
+  return comes === 0
+    ? agentWords
+    : `${agentWords} and their ${plural(comes, "folder", "folders")}`;
+}
+
 function comesAlongSubOf(
   folders: FolderPlan,
   targetName: string,
@@ -1118,6 +1205,85 @@ function unpushedOf(
       ? `${sentence}. Only ${targetName} can open it. Deleted once applied.`
       : `${sentence} ${withWork.length === 0 ? "stays" : "stay"} on ${home}.`,
   };
+}
+
+/** The folders the server will not bring; none from an older server. */
+function notBroughtOf(
+  inputs: MoveInputs,
+): NonNullable<TaskMovePreviewResponse["foldersNotBrought"]> {
+  return inputs.preview?.foldersNotBrought ?? [];
+}
+
+/** What stays behind: limits of the code brought, folders not brought, what a copy leaves. */
+function staysBehindOf(
+  inputs: MoveInputs,
+  sourceFolders: ReadonlyArray<SourceFolder>,
+  folders: FolderPlan,
+): ReadonlyArray<string> {
+  return [
+    ...(folders.notCarried.length === 0
+      ? []
+      : [listWords([...new Set(folders.notCarried)])]),
+    ...notBroughtLines(inputs),
+    ...copyLeavesBehind(
+      sourceFolders.filter(
+        (entry, index) =>
+          !hasRemote(entry) && folders.plan.at(index)?.bring === true,
+      ),
+    ),
+  ];
+}
+
+/**
+ * The folders the server will not bring, one line per reason and computer,
+ * each naming the computer the folder stays on.
+ */
+function notBroughtLines(inputs: MoveInputs): ReadonlyArray<string> {
+  const groups = new Map<string, string[]>();
+  for (const folder of notBroughtOf(inputs)) {
+    const where =
+      inputs.sources.find((source) => source.hostId === folder.sourceHostId)
+        ?.label ?? "its computer";
+    const key = `${folder.reason}\n${where}`;
+    groups.set(key, [
+      ...(groups.get(key) ?? []),
+      basenameOfPath(folder.folderPath),
+    ]);
+  }
+  return [...groups].map(([key, names]) => {
+    const [reason, where] = key.split("\n");
+    const one = names.length === 1;
+    const list = listWords(names);
+    const its = one ? "Its" : "Their";
+    const stays = one ? "stays" : "stay";
+    const code = `${one ? "its" : "their"} code`;
+    if (reason === "other-members-computer") {
+      return `${list} ${stays} on ${where}. ${its} agents move without ${code}.`;
+    }
+    if (reason === "no-remote-to-person") {
+      return `${list} ${stays} on ${where}. Only repositories with a remote come to your computer, so ${its.toLowerCase()} agents move without ${code}.`;
+    }
+    return `${list} ${stays} behind. ${its} agents move without ${code}.`;
+  });
+}
+
+/**
+ * The repos a person's computer must already have, said while its own repos
+ * are still being read; `null` otherwise.
+ */
+function reposNeededOf(
+  preview: TaskMovePreviewResponse | null,
+  target: TargetComputer | null,
+): string | null {
+  // Once the computer's repos are read, a repo it lacks is asked about.
+  if (target === null || target.sandbox || target.clonePaths !== null) {
+    return null;
+  }
+  const needed = (preview?.reposNeededOnTarget ?? []).map(repoKey);
+  if (needed.length === 0) return null;
+  return needed.length === 1
+    ? `${target.label} needs its own copy of ${needed[0]}. Without it, its agents move without the code.`
+    : `${target.label} needs its own copy of ${listWords(needed)}. Agents whose repository it lacks move without the code.`;
 }
 
 function hasRemote(entry: SourceFolder): boolean {
@@ -1228,6 +1394,11 @@ export function buildMoveOverview(
       covered: destination.coverage ? coveredBy(inputs.preview) : () => null,
     },
     choices,
+    new Set(
+      notBroughtOf(inputs).map((folder) =>
+        folderKeyOf(folder.sourceHostId, folder.folderPath),
+      ),
+    ),
   );
   const labels = new Map(
     inputs.sources.map((source) => [source.hostId, source.label]),
@@ -1276,10 +1447,8 @@ export function buildMoveOverview(
     })),
     goesTo: destination.goesTo,
     runsOn: runsOnOf(target, destination.credits),
-    comesAlong:
-      sourceFolders.length === 0
-        ? agentWords
-        : `${agentWords} and their ${plural(sourceFolders.length, "folder", "folders")}`,
+    reposNeeded: reposNeededOf(inputs.preview, target),
+    comesAlong: comesAlongOf(agentWords, folders.plan),
     comesAlongSub:
       target === null
         ? ""
@@ -1303,17 +1472,7 @@ export function buildMoveOverview(
       ...uncheckedNotes(unchecked),
     ],
     losesAccess: losesAccessOf(inputs),
-    staysBehind: [
-      ...(folders.notCarried.length === 0
-        ? []
-        : [listWords([...new Set(folders.notCarried)])]),
-      ...copyLeavesBehind(
-        sourceFolders.filter(
-          (entry, index) =>
-            !hasRemote(entry) && folders.plan.at(index)?.bring === true,
-        ),
-      ),
-    ],
+    staysBehind: staysBehindOf(inputs, sourceFolders, folders),
     blockers,
     folders: folders.rows,
     foldersLabel: `Folders on ${targetName}`,

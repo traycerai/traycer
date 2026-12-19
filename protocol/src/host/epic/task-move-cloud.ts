@@ -256,12 +256,35 @@ const taskMoveAccessLossSchema = lazySchema(() =>
 );
 
 /**
+ * A folder the move does not bring, and why; a reason this build does not
+ * know reads as `unknown`.
+ * - `other-members-computer`: it is on a member's own computer, not the
+ *   computer of the person moving the task or one of the team's.
+ * - `no-remote-to-person`: a move to a person brings only repositories with a
+ *   remote; this folder has none.
+ */
+const taskMoveFolderNotBroughtSchema = lazySchema(() =>
+  z.object({
+    sourceHostId: idSchema,
+    folderPath: pathSchema,
+    reason: lenient(
+      ["other-members-computer", "no-remote-to-person"],
+      "unknown",
+    ),
+  }),
+);
+/**
  * `refusals`: empty when the task can move. `blockingChats`: chats that
  * cannot change owner now, and why. `stayingChats`: how many chats stay with
  * their owner (unticked private ones, ones left with the person).
  * `attachmentBytes`: the moving chats' images and files, in total. `repos`:
  * per repo of a brought folder, whether the target team's GitHub connection
  * covers it; an uncovered repo's folders move without code.
+ * `foldersNotBrought`: folders the plan offered that the move does not bring;
+ * their agents move without the code. `reposNeededOnTarget` (a move to a
+ * person only): repos the person's computer must already have; a folder of
+ * one it does not have moves without its code. Both are absent from an older
+ * server.
  */
 export const taskMovePreviewResponseSchema = lazySchema(() =>
   z.object({
@@ -273,6 +296,14 @@ export const taskMovePreviewResponseSchema = lazySchema(() =>
     repos: z
       .array(z.object({ repo: taskRepoIdentifierSchema, covered: z.boolean() }))
       .max(MAX_ITEMS),
+    foldersNotBrought: z
+      .array(taskMoveFolderNotBroughtSchema)
+      .max(MAX_ITEMS)
+      .optional(),
+    reposNeededOnTarget: z
+      .array(taskRepoIdentifierSchema)
+      .max(MAX_ITEMS)
+      .optional(),
   }),
 );
 export type TaskMovePreviewResponse = z.infer<
@@ -368,6 +399,16 @@ export const taskMoveSchema = lazySchema(() =>
         }),
       )
       .max(MAX_ITEMS),
+    /**
+     * The Admin who asked a member to take a team's task; `null` for any
+     * other move. Absent from an older server.
+     */
+    requestedByUserId: idSchema.nullable().optional(),
+    /**
+     * When an open request lapses, in epoch ms: 7 days after it was made.
+     * `null` once the move is not `requested`. Absent from an older server.
+     */
+    expiresAt: z.number().int().nonnegative().nullable().optional(),
   }),
 );
 export type TaskMove = z.infer<typeof taskMoveSchema>;

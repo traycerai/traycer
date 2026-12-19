@@ -157,7 +157,7 @@ describe("the move overview dialog", () => {
     answers.preview = new Promise((resolve) => {
       release = () => resolve({ kind: "preview", preview: PREVIEW });
     });
-    await user.click(screen.getByLabelText(/Leave it on MacBook Pro/));
+    await user.click(screen.getByLabelText(/Move its last synced copy/));
     expect(moveButton().disabled).toBe(true);
     release();
     await waitFor(() => expect(moveButton().disabled).toBe(false));

@@ -291,9 +291,9 @@ test("a waiting request leaves a quiet line with Cancel request", async ({
 }, testInfo) => {
   await openTask(page, "waiting");
   const bar = page.getByTestId("task-move-request-bar");
-  await expect(bar).toContainText(
-    "Waiting for Dana Whitfield to accept the move",
-  );
+  await expect(
+    bar.getByText(/^Waiting for Dana Whitfield to accept\. Expires .+\.$/),
+  ).toBeVisible();
   await expect(
     bar.getByRole("button", { name: "Cancel request" }),
   ).toBeVisible();
@@ -313,11 +313,23 @@ test("the member asked reads what accepting means", async ({
   await expect(dialog).toContainText(
     "Acme Platform loses access once it has moved.",
   );
+  await expect(dialog).toContainText(/Asked by Lee Park\. Expires .+\./);
   await expect(dialog.getByTestId("task-move-decline")).toBeVisible();
   await expect(dialog.getByTestId("task-move-choose")).toHaveText(
-    "Choose computer and folders",
+    "Choose a computer",
   );
   await picture(page, testInfo, "accept");
+});
+
+test("a request that ended while open says so, with nothing to answer", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "request-ended");
+  await expect(dialog.getByTestId("task-move-request-closed")).toHaveText(
+    "This request is no longer open.",
+  );
+  await expect(dialog.getByTestId("task-move-choose")).toHaveCount(0);
+  await picture(page, testInfo, "request-ended");
 });
 
 test("the member's overview moves the task to their own computer", async ({
@@ -360,6 +372,33 @@ test("a shared agent's private sub-agent comes along, and the overview says so",
     "1 private sub-agent of shared agents comes along. The team will see it.",
   );
   await picture(page, testInfo, "sub-agents");
+});
+
+test("a folder on a member's own computer stays, and the overview says so once", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "not-brought");
+  const line = dialog.getByText(
+    "pool-bench stays on Dana’s MacBook Air. Its agents move without its code.",
+  );
+  await line.scrollIntoViewIfNeeded();
+  await expect(line).toBeVisible();
+  await picture(page, testInfo, "not-brought");
+});
+
+test("the member's computer must already have the repos, and a folder with no remote stays", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "person-repos");
+  await expect(dialog).toContainText(
+    "Anurag’s MacBook Pro needs its own copy of acme/checkout-api and acme/web. Agents whose repository it lacks move without the code.",
+  );
+  await expect(dialog).toContainText(
+    "latency-notes stays on build-box-01. Only repositories with a remote come to your computer, so its agents move without its code.",
+  );
+  await expect(dialog).not.toContainText("Should it come along?");
+  await expect(dialog).not.toContainText("cloned");
+  await picture(page, testInfo, "person-repos");
 });
 
 test("the two notices: a request waits for an answer, an end opens the task", async ({

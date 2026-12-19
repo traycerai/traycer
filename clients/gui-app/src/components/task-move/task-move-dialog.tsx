@@ -17,9 +17,13 @@ import {
   buildMoveOverview,
   INITIAL_MOVE_CHOICES,
   taskMoveRefusalSentence,
+  taskMoveRequestRefusalSentence,
   type MoveChoices,
 } from "@/lib/task-move/task-move-overview";
-import type { TaskMovePlan } from "@traycer/protocol/host/epic/task-move-cloud";
+import type {
+  TaskMovePlan,
+  TaskMoveRefusalCode,
+} from "@traycer/protocol/host/epic/task-move-cloud";
 import { buildTaskMoveAcceptModel } from "@/lib/task-move/task-move-progress";
 import { useAcceptedRequest } from "@/hooks/task-move/use-task-move-request";
 import {
@@ -60,6 +64,7 @@ export function TaskMoveDialogHost(): ReactNode {
               key={`${target.taskId}\n${target.environmentId}`}
               target={target}
               acceptMoveId={null}
+              onRequestRefused={null}
               onClose={close}
             />
           )}
@@ -102,6 +107,16 @@ export function TaskMoveDialogHost(): ReactNode {
 }
 
 /**
+ * Refusals that mean the request is no longer this person's to answer: it
+ * ended, it asks someone else, or the Admin who sent it lost the right to.
+ */
+const REQUEST_REFUSALS: ReadonlySet<TaskMoveRefusalCode> = new Set([
+  "MOVE_ENDED",
+  "NOT_RECIPIENT",
+  "ADMIN_REQUIRED",
+]);
+
+/**
  * The request as its member opens it, then the overview of a move to their
  * own computer. Accepting is the start of the request's move: the freeze
  * begins there, not at the request.
@@ -114,10 +129,22 @@ function TaskMoveAcceptDialog(props: {
   const openTitle = useRegisteredEpicTitle(target.taskId);
   const taskTitle = target.taskTitle ?? openTitle ?? "this task";
   const [choosing, setChoosing] = useState(target.atOverview);
+  // A call the server refused because the request is no longer this
+  // person's to answer: the flow ends on this one line.
+  const [endedLine, setEndedLine] = useState<string | null>(null);
   const request = useAcceptedRequest(target);
+  const endIfRequestRefused = (code: TaskMoveRefusalCode): boolean => {
+    if (!REQUEST_REFUSALS.has(code)) return false;
+    setEndedLine(
+      taskMoveRequestRefusalSentence(code, request.teamName ?? "the team"),
+    );
+    setChoosing(false);
+    return true;
+  };
   const decline = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "decline") return;
     if (answer.kind === "refused") {
+      if (endIfRequestRefused(answer.code)) return;
       toast.error(
         taskMoveRefusalSentence(answer.code, request.teamName ?? "the team"),
       );
@@ -126,7 +153,12 @@ function TaskMoveAcceptDialog(props: {
     onClose();
     toast("You declined the move. Nothing changed.");
   });
-  if (choosing && request.personalEnvironmentId !== null && request.open) {
+  if (
+    choosing &&
+    endedLine === null &&
+    request.personalEnvironmentId !== null &&
+    request.open
+  ) {
     return (
       <TaskMoveOverviewDialog
         target={{
@@ -136,6 +168,7 @@ function TaskMoveAcceptDialog(props: {
           teamName: "Personal",
         }}
         acceptMoveId={target.moveId}
+        onRequestRefused={endIfRequestRefused}
         onClose={onClose}
       />
     );
@@ -149,9 +182,11 @@ function TaskMoveAcceptDialog(props: {
               taskTitle,
               teamName: request.teamName,
               agentCount: request.agentCount,
+              askedBy: request.askedBy,
+              expiresAt: request.expiresAt,
             })
       }
-      closedLine={request.closedLine}
+      closedLine={endedLine ?? request.closedLine}
       declining={decline.isPending}
       onDecline={() =>
         decline.mutate(
@@ -185,6 +220,11 @@ function TaskMoveOverviewDialog(props: {
    * move to a team.
    */
   readonly acceptMoveId: string | null;
+  /**
+   * Ends the accept on a refusal that says the request is no longer this
+   * person's to answer, answering whether it did; `null` for a move to a team.
+   */
+  readonly onRequestRefused: ((code: TaskMoveRefusalCode) => boolean) | null;
   readonly onClose: () => void;
 }): ReactNode {
   const { target, acceptMoveId } = props;
@@ -230,12 +270,11 @@ function TaskMoveOverviewDialog(props: {
   };
   const checking = stillChecking(reads.loading, draftPlan, previewQuery);
 
-  const send = useStartedMoveHandOff(
-    target,
+  const send = useStartedMoveHandOff(target, current, {
     moveId,
-    current,
-    shownOverview.plan,
-  );
+    plan: shownOverview.plan,
+    onRequestRefused: props.onRequestRefused,
+  });
   const start = () => {
     const plan = shownOverview.plan;
     if (plan === null || send.isPending) return;
@@ -358,16 +397,22 @@ function serverBlockerOf(
  */
 function useStartedMoveHandOff(
   target: TaskMoveDialogTarget,
-  moveId: string,
   current: TaskMoveRead | undefined,
-  plan: TaskMovePlan | null,
+  start: {
+    readonly moveId: string;
+    readonly plan: TaskMovePlan | null;
+    /** See `TaskMoveOverviewDialog`'s `onRequestRefused`. */
+    readonly onRequestRefused: ((code: TaskMoveRefusalCode) => boolean) | null;
+  },
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
+  const { moveId, plan, onRequestRefused } = start;
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
   const queryClient = useQueryClient();
   const { taskId, teamName } = target;
   const send = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "start") return;
     if (answer.kind === "refused") {
+      if (onRequestRefused?.(answer.code) === true) return;
       // The preview, read again, names the agent that cannot move and why.
       // A start that lost a race (`WRITE_NOT_APPLIED`, read as `UNKNOWN`)
       // is checked again too, so Move can be pressed once more.

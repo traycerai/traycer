@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
@@ -57,9 +58,17 @@ vi.mock("@/hooks/environment/use-environment-members-list", () => ({
   }),
 }));
 // The person's own computers, and the team's task's chats on the team's.
+const reads = vi.hoisted(() => ({ clonesUnread: false }));
 vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
   useTaskMoveReads: () => ({
-    inputs: { ...INPUTS, direction: "team-to-person", preview: null },
+    inputs: {
+      ...INPUTS,
+      direction: "team-to-person",
+      preview: null,
+      targets: reads.clonesUnread
+        ? INPUTS.targets.map((target) => ({ ...target, clonePaths: null }))
+        : INPUTS.targets,
+    },
     loading: false,
   }),
 }));
@@ -95,7 +104,18 @@ function mount(): void {
   );
 }
 
+function openRequest(): void {
+  mount();
+  useTaskMoveDialogStore.getState().openAccept({
+    taskId: "task-1",
+    moveId: REQUEST_ID,
+    taskTitle: "Checkout latency",
+    atOverview: false,
+  });
+}
+
 beforeEach(() => {
+  reads.clonesUnread = false;
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
@@ -216,6 +236,90 @@ describe("a team's task moving to one of its members", () => {
         REQUEST_ID,
       ),
     );
+  });
+
+  it("names the Admin who asked and when the request lapses, and says how long requests last when the server does not", async () => {
+    const expiresAt = Date.UTC(2031, 2, 14, 9, 30);
+    answers.get = {
+      kind: "move",
+      move: { ...request(), requestedByUserId: "user-dana", expiresAt },
+    };
+    openRequest();
+    expect(
+      await screen.findByText(
+        `Asked by Dana. Expires ${formatSettingsDate(expiresAt, true)}.`,
+      ),
+    ).toBeTruthy();
+
+    cleanup();
+    answers.get = { kind: "move", move: request() };
+    openRequest();
+    expect(
+      await screen.findByText("Requests expire after 7 days."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Asked by/)).toBeNull();
+  });
+
+  it.each([
+    ["MOVE_ENDED", "This request is no longer open."],
+    [
+      "ADMIN_REQUIRED",
+      "The person who asked can no longer move this task. Ask a team Admin to send it again.",
+    ],
+  ] as const)(
+    "ends the accept on one line when the start is refused %s",
+    async (code, line) => {
+      answers.start = { kind: "refused", code };
+      const user = userEvent.setup();
+      openRequest();
+      await user.click(await screen.findByTestId("task-move-choose"));
+      await user.click(await screen.findByLabelText(/Copy it to build-box-01/));
+      const move = screen.getByTestId("task-move-start");
+      await waitFor(() => expect(move.hasAttribute("disabled")).toBe(false));
+      await user.click(move);
+
+      expect(await screen.findByText(line)).toBeTruthy();
+      expect(screen.queryByTestId("task-move-start")).toBeNull();
+      expect(screen.queryByTestId("task-move-choose")).toBeNull();
+      expect(useTaskMoveDialogStore.getState().started).toBeNull();
+    },
+  );
+
+  it("ends the request on one line when its decline is refused as sent to someone else", async () => {
+    answers.decline = { kind: "refused", code: "NOT_RECIPIENT" };
+    const user = userEvent.setup();
+    openRequest();
+    await user.click(await screen.findByTestId("task-move-decline"));
+
+    expect(
+      await screen.findByText(
+        "You can’t answer this request. It was sent to someone else, or you are no longer in Acme Platform.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("task-move-decline")).toBeNull();
+  });
+
+  it("names the repos the person's computer must already have", async () => {
+    reads.clonesUnread = true;
+    if (INPUTS.preview === null) throw new Error("expected a preview");
+    answers.preview = {
+      kind: "preview",
+      preview: {
+        ...INPUTS.preview,
+        reposNeededOnTarget: [
+          { owner: "acme", repo: "checkout-api" },
+          { owner: "acme", repo: "web" },
+        ],
+      },
+    };
+    const user = userEvent.setup();
+    openRequest();
+    await user.click(await screen.findByTestId("task-move-choose"));
+    expect(
+      await screen.findByText(
+        "build-box-01 needs its own copy of acme/checkout-api and acme/web. Agents whose repository it lacks move without the code.",
+      ),
+    ).toBeTruthy();
   });
 
   it("says a request that ended how it ended, with nothing to answer", async () => {

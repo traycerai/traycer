@@ -228,6 +228,94 @@ describe("buildMoveOverview plan fields", () => {
   });
 });
 
+describe("buildMoveOverview folders the move does not bring", () => {
+  it("asks nothing about such a folder, leaves it out of the tick, and says why once per reason", () => {
+    const overview = buildMoveOverview(
+      withPreview({
+        foldersNotBrought: [
+          {
+            sourceHostId: LAPTOP,
+            folderPath: "/code/checkout-api",
+            reason: "other-members-computer",
+          },
+          {
+            sourceHostId: LAPTOP,
+            folderPath: "/code/latency-notes",
+            reason: "no-remote-to-person",
+          },
+          {
+            sourceHostId: "host-x",
+            folderPath: "/code/web",
+            reason: "unknown",
+          },
+        ],
+      }),
+      { ...INITIAL_MOVE_CHOICES, offline: { "c-pool": "leave" } },
+    );
+    expect(overview.choices.map((row) => row.kind)).toEqual(["offline-agent"]);
+    expect(overview.unpushed).toBeNull();
+    expect(overview.plan?.folders.map((folder) => folder.bring)).toEqual([
+      false,
+      false,
+    ]);
+    expect(overview.staysBehind).toEqual([
+      "checkout-api stays on MacBook Pro. Its agents move without its code.",
+      "latency-notes stays on MacBook Pro. Only repositories with a remote come to your computer, so its agents move without its code.",
+      "web stays behind. Its agents move without its code.",
+    ]);
+    expect(overview.comesAlong).toBe("2 agents");
+  });
+
+  it("joins folders that stay for the same reason in one sentence", () => {
+    const overview = buildMoveOverview(
+      withPreview({
+        foldersNotBrought: ["/code/checkout-api", "/code/latency-notes"].map(
+          (folderPath) => ({
+            sourceHostId: LAPTOP,
+            folderPath,
+            reason: "no-remote-to-person" as const,
+          }),
+        ),
+      }),
+      ANSWERED,
+    );
+    expect(overview.staysBehind).toEqual([
+      "checkout-api and latency-notes stay on MacBook Pro. Only repositories with a remote come to your computer, so their agents move without their code.",
+    ]);
+  });
+
+  it("says which repos a person's computer needs only while its repos are being read; once read, a missing one is asked about", () => {
+    const repos = [
+      { owner: "acme", repo: "checkout-api" },
+      { owner: "acme", repo: "web" },
+    ];
+    const physical = INPUTS.targets[0];
+    const withTarget = (target: TargetComputer): MoveInputs => ({
+      ...withPreview({ reposNeededOnTarget: repos }),
+      direction: "team-to-person",
+      targets: [target],
+    });
+    const unread = buildMoveOverview(
+      withTarget({ ...physical, clonePaths: null }),
+      ANSWERED,
+    );
+    expect(unread.reposNeeded).toBe(
+      "build-box-01 needs its own copy of acme/checkout-api and acme/web. Agents whose repository it lacks move without the code.",
+    );
+    const read = buildMoveOverview(
+      withTarget({ ...physical, clonePaths: new Map() }),
+      ANSWERED,
+    );
+    expect(read.reposNeeded).toBeNull();
+    expect(read.choices.map((row) => row.kind)).toContain("repo-missing");
+    expect(
+      buildMoveOverview(withTarget({ ...physical, sandbox: true }), ANSWERED)
+        .reposNeeded,
+    ).toBeNull();
+    expect(buildMoveOverview(INPUTS, ANSWERED).reposNeeded).toBeNull();
+  });
+});
+
 describe("buildMoveOverview questions", () => {
   const physical: TargetComputer = {
     hostId: "host-desk",

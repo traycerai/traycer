@@ -197,6 +197,9 @@ function OverviewBody(props: {
         >
           <p>{overview.goesTo}</p>
           <Sub>{overview.runsOn}</Sub>
+          {overview.reposNeeded === null ? null : (
+            <Sub>{overview.reposNeeded}</Sub>
+          )}
         </OverviewRow>
         <OverviewRow
           label="Comes along"

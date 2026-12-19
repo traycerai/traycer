@@ -144,6 +144,64 @@ describe("task move cloud routes", () => {
     ]);
   });
 
+  it("carries who asked and when a request lapses, and reads an older answer without them", () => {
+    const request = {
+      moveId: MOVE_ID,
+      from: { kind: "team", environmentId: "env-1" },
+      to: { kind: "personal", userId: "user-2" },
+      targetHostId: null,
+      state: "requested",
+      endReason: null,
+      chats: [],
+      folders: [],
+    };
+    const answer = taskMoveResponseSchema.parse({
+      move: {
+        ...request,
+        requestedByUserId: "user-1",
+        expiresAt: 1_767_225_600_000,
+      },
+    });
+    expect(answer.move?.requestedByUserId).toBe("user-1");
+    expect(answer.move?.expiresAt).toBe(1_767_225_600_000);
+    const older = taskMoveResponseSchema.parse({ move: request });
+    expect(older.move?.requestedByUserId).toBeUndefined();
+    expect(older.move?.expiresAt).toBeUndefined();
+  });
+
+  it("reads the folders a move does not bring and the repos a person's computer needs, and an older preview without them", () => {
+    const base = {
+      refusals: [],
+      losesAccess: [],
+      blockingChats: [],
+      stayingChats: 0,
+      attachmentBytes: 0,
+      repos: [],
+    };
+    const preview = taskMovePreviewResponseSchema.parse({
+      ...base,
+      foldersNotBrought: [
+        {
+          sourceHostId: "host-1",
+          folderPath: "/code/notes",
+          reason: "no-remote-to-person",
+        },
+        { sourceHostId: "host-2", folderPath: "/code/web", reason: "later" },
+      ],
+      reposNeededOnTarget: [{ owner: "acme", repo: "web" }],
+    });
+    expect(preview.foldersNotBrought?.map((folder) => folder.reason)).toEqual([
+      "no-remote-to-person",
+      "unknown",
+    ]);
+    expect(preview.reposNeededOnTarget).toEqual([
+      { owner: "acme", repo: "web" },
+    ]);
+    const older = taskMovePreviewResponseSchema.parse(base);
+    expect(older.foldersNotBrought).toBeUndefined();
+    expect(older.reposNeededOnTarget).toBeUndefined();
+  });
+
   it("reads the newer blocking reasons and refusal as themselves", () => {
     const preview = taskMovePreviewResponseSchema.parse({
       refusals: ["CHAT_NOT_MOVABLE"],
