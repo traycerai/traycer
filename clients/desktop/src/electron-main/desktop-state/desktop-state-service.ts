@@ -46,6 +46,7 @@ import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-pre
 import {
   claimLegacyComposerRow,
   DRAFT_RECORD_KEYS,
+  settleReceiptedLegacyComposerRow,
   unownedLegacyComposerRow,
   withMissingDraftEntries,
 } from "@traycer-clients/shared/draft-entry-operations";
@@ -4534,12 +4535,142 @@ export class DesktopStateService {
     this.installDraftTakeSlot(address, slot, legacy);
   }
 
+  /** A canonical row written by this receipt chain, even if a scoped slot exists now. */
+  private receiptedLegacyComposerRow(
+    value: DesktopStateRecordValue | null,
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string,
+    earlierEditIds: ReadonlySet<string>,
+  ): string | undefined {
+    if (address.kind !== "chat-composer") return undefined;
+    const { accountId, key } = splitComposerDraftStorageKey(address.key);
+    if (accountId === null) return undefined;
+    const state = asRecordValue(value?.state ?? null);
+    const raw = asRecordValue(state?.drafts ?? null)?.[key];
+    const row = parseMirroredDraftRow(raw);
+    return typeof raw === "string" &&
+      row?.draftId === draftId &&
+      typeof row.draftEditId === "string" &&
+      (row.draftEditId === editId || earlierEditIds.has(row.draftEditId)) &&
+      (row.accountId === undefined ||
+        row.accountId === null ||
+        row.accountId === accountId)
+      ? raw
+      : undefined;
+  }
+
+  private settleLegacyDraftRestore(
+    unit: RecordUnit,
+    restored: {
+      readonly address: DraftTakeAddress;
+      readonly draftId: string;
+      readonly editId: string;
+      readonly row: string;
+    },
+    earlierEditIds: ReadonlySet<string>,
+    legacy: string,
+    mode: "replay" | "scope" | "discard",
+  ): void {
+    const { address, draftId, editId } = restored;
+    const { accountId, key } = splitComposerDraftStorageKey(address.key);
+    const revision = this.clearRevision;
+    this.runTurn(() => {
+      const value = unit.current.value;
+      if (
+        value === null ||
+        revision !== this.clearRevision ||
+        this.holdsEdits(unit) ||
+        unit.blocked ||
+        this.pendingLegacyComposerClaims.has(key) ||
+        this.pendingDraftSlots.has(draftTakeSlotKey(address))
+      )
+        return Promise.resolve();
+      const state = asRecordValue(value.state ?? null);
+      const drafts = asRecordValue(state?.drafts ?? null);
+      const scoped = drafts?.[address.key];
+      if (drafts?.[key] !== legacy) {
+        if (drafts?.[key] === undefined && mode === "replay")
+          this.reinstallDraftRestore(restored, earlierEditIds, mode);
+        return Promise.resolve();
+      }
+      const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
+      const scopedLease = asRecordValue(leases?.[address.key] ?? null);
+      const legacyLease = asRecordValue(leases?.[key] ?? null);
+      const lease = scopedLease ?? legacyLease;
+      const scopedRow = parseMirroredDraftRow(scoped);
+      const latestAlreadyScoped =
+        scopedRow?.draftId === draftId && scopedRow.draftEditId === editId;
+      const replayEarlierScoped =
+        mode === "replay" &&
+        scopedRow?.draftId === draftId &&
+        typeof scopedRow.draftEditId === "string" &&
+        earlierEditIds.has(scopedRow.draftEditId);
+      const superseded =
+        (scoped !== undefined &&
+          !latestAlreadyScoped &&
+          !replayEarlierScoped) ||
+        (lease !== null &&
+          (lease.draftId !== draftId || lease.released === true)) ||
+        this.draftSlotReleased(address, draftId);
+      const replacement =
+        mode === "discard" || superseded
+          ? null
+          : latestAlreadyScoped && typeof scoped === "string"
+            ? scoped
+            : JSON.stringify(
+                mode === "replay"
+                  ? {
+                      ...parseMirroredDraftRow(restored.row),
+                      draftEditId: editId,
+                      accountId,
+                    }
+                  : { ...parseMirroredDraftRow(legacy), accountId },
+              );
+      const leaseMove =
+        legacyLease !== null && legacyLease.draftId !== draftId
+          ? "leave"
+          : scopedLease !== null ||
+              (replacement === null && scoped !== undefined)
+            ? "drop"
+            : "move";
+      const migrated = settleReceiptedLegacyComposerRow(
+        value,
+        address.key,
+        legacy,
+        replacement,
+        leaseMove,
+      );
+      if (migrated !== null) {
+        const moved = asRecordValue(migrated.state ?? null);
+        this.applyOrdinary(
+          unit,
+          mode === "replay" && replacement !== null
+            ? {
+                ...migrated,
+                state: {
+                  ...moved,
+                  draftSlotsByAddress: {
+                    ...asRecordValue(moved?.draftSlotsByAddress ?? null),
+                    [address.key]: { draftId, used: true },
+                  },
+                },
+              }
+            : migrated,
+        );
+        this.publishRecord(null, unit, null, true);
+      }
+      return Promise.resolve();
+    });
+  }
+
   /** Capacity reclamation checks only durable state and never installs a row. */
   completedDraftRestore(
     restored: {
       readonly address: DraftTakeAddress;
       readonly draftId: string;
       readonly editId: string;
+      readonly discarded?: boolean | undefined;
       readonly legacyComposerRow?: string | undefined;
     },
     earlierEditIds: ReadonlySet<string>,
@@ -4558,6 +4689,17 @@ export class DesktopStateService {
       unit.durableSeq < unit.editSeq
     )
       return false;
+    if (
+      this.receiptedLegacyComposerRow(
+        unit.durable.value,
+        address,
+        draftId,
+        editId,
+        earlierEditIds,
+      ) !== undefined
+    )
+      return false;
+    if (restored.discarded === true) return true;
     if (this.legacyComposerClaim(address, restored.legacyComposerRow) != null)
       return false;
     const state = asRecordValue(unit.durable.value?.state ?? null);
@@ -4597,7 +4739,30 @@ export class DesktopStateService {
       readonly legacyComposerRow?: string | undefined;
     },
     earlierEditIds: ReadonlySet<string>,
+    mode: "replay" | "scope" | "discard",
   ): "present" | "reinstalled" | "superseded" {
+    const unit = this.loadedRecord({
+      key: draftTakeRecordKey(restored.address),
+      accountId: null,
+    });
+    const proof = this.receiptedLegacyComposerRow(
+      unit.current.value,
+      restored.address,
+      restored.draftId,
+      restored.editId,
+      earlierEditIds,
+    );
+    if (proof !== undefined) {
+      this.settleLegacyDraftRestore(
+        unit,
+        restored,
+        earlierEditIds,
+        proof,
+        mode,
+      );
+      return "reinstalled";
+    }
+    if (mode !== "replay") return "superseded";
     const legacy = this.legacyComposerClaim(
       restored.address,
       restored.legacyComposerRow,
@@ -4617,10 +4782,6 @@ export class DesktopStateService {
         draftTakeSlotKey(restored.address),
       );
       if (current.editId === restored.editId) {
-        const unit = this.loadedRecord({
-          key: draftTakeRecordKey(restored.address),
-          accountId: null,
-        });
         return installing || unit.durableSeq < unit.editSeq
           ? "reinstalled"
           : "present";

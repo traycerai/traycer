@@ -740,6 +740,204 @@ it.each(["empty", "edited", "consumed"] as const)(
   },
 );
 
+async function seedLegacyRestoreChain(
+  installedEdit: number,
+  successor: "leased" | "edited" | null,
+): Promise<string> {
+  const first = await startProcess();
+  const draftId = allocateDraft(first.store);
+  const successorId = successor === "leased" ? "successor-id" : draftId;
+  const canonical = JSON.stringify({
+    draftId,
+    content: `prompt ${installedEdit}`,
+    draftEditId: `editor:${installedEdit}`,
+  });
+  await first.service.setItem({
+    requestId: "seed-legacy-receipts",
+    id: { key: "traycer-gui-app:composer-drafts-by-task", accountId: null },
+    value: {
+      version: 1,
+      state: {
+        drafts: {
+          [CANONICAL_KEY]: canonical,
+          "epic:untouched": JSON.stringify({
+            draftId: "other",
+            content: "untouched",
+          }),
+          ...(successor === "edited"
+            ? {
+                [ADDRESS.key]: JSON.stringify({
+                  draftId,
+                  draftEditId: "newer:1",
+                  content: "newer scoped prompt",
+                  accountId: ACCOUNT,
+                }),
+              }
+            : {}),
+        },
+        draftSlotsByAddress: {
+          [CANONICAL_KEY]: { draftId, used: true },
+          ...(successor === null
+            ? {}
+            : { [ADDRESS.key]: { draftId: successorId } }),
+        },
+        canvasByWindow: { w1: { [CANONICAL_KEY]: '[{"annotationId":"c1"}]' } },
+      },
+    },
+  });
+  first.store.dispose();
+  await first.service.flush();
+  fs.writeFile(
+    join(directory, LANDING_SENDS_FILE_NAME),
+    JSON.stringify({
+      formatVersion: 2,
+      generation: 0,
+      body: {
+        chatSends: [],
+        deliveries: [],
+        deliveryRevision: 0,
+        retirements: { entries: {}, sequence: 0, hardCapActive: false },
+        restoreReceipts: [1, 2].map((sequence) => ({
+          claim: { ...CLAIM, id: `legacy-${sequence}` },
+          address: { ...ADDRESS, key: CANONICAL_KEY },
+          draftId,
+          editId: `editor:${sequence}`,
+          row: JSON.stringify({ draftId, content: `prompt ${sequence}` }),
+          clearGeneration: 0,
+          acknowledged: true,
+        })),
+      },
+    }),
+  );
+  return draftId;
+}
+
+it.each([1, 2])(
+  "moves canonical receipt edit %i and its sidecars to the owner before pruning after restart",
+  async (installedEdit) => {
+    const draftId = await seedLegacyRestoreChain(installedEdit, null);
+    const main = await startProcess();
+    expect(await savedRestoreClaimIds()).toEqual(["legacy-1", "legacy-2"]);
+    await main.service.flush();
+    const saved = JSON.parse(
+      await readFile(join(directory, "composer-drafts-by-task.json"), "utf8"),
+    );
+    expect(saved.body.state.drafts).toEqual({
+      "epic:untouched": expect.stringContaining("untouched"),
+      [ADDRESS.key]: expect.any(String),
+    });
+    expect(JSON.parse(saved.body.state.drafts[ADDRESS.key])).toMatchObject({
+      draftId,
+      draftEditId: "editor:2",
+      content: "prompt 2",
+      accountId: ACCOUNT,
+    });
+    expect(saved.body.state.draftSlotsByAddress).toEqual({
+      [ADDRESS.key]: { draftId, used: true },
+    });
+    expect(saved.body.state.canvasByWindow).toEqual({
+      w1: { [ADDRESS.key]: '[{"annotationId":"c1"}]' },
+    });
+
+    main.store.dispose();
+    const restarted = await startProcess();
+    expect(restarted.service.currentDraftSlotId(ADDRESS)).toBe(draftId);
+    expect(restarted.service.composerRecoverySource(ADDRESS.key, 0)).toContain(
+      "prompt 2",
+    );
+    expect(
+      restarted.service.currentDraftSlotId({
+        ...ADDRESS,
+        key: scopedComposerDraftKey("account-b", CANONICAL_KEY),
+      }),
+    ).toBeNull();
+    expect(await savedRestoreClaimIds()).toEqual([]);
+  },
+);
+
+it("retires the proven canonical row while keeping a rowless successor lease", async () => {
+  await seedLegacyRestoreChain(1, "leased");
+  const main = await startProcess();
+  await main.service.flush();
+  main.store.dispose();
+
+  const restarted = await startProcess();
+  expect(restarted.service.currentDraftSlotId(ADDRESS)).toBe("successor-id");
+  expect(restarted.service.composerRecoverySource(ADDRESS.key, 0)).toBeNull();
+  expect(
+    restarted.service.currentDraftSlotId({
+      ...ADDRESS,
+      key: scopedComposerDraftKey("account-b", CANONICAL_KEY),
+    }),
+  ).toBeNull();
+});
+
+it("removes the proven canonical row without replacing a newer scoped edit of the same draft", async () => {
+  const draftId = await seedLegacyRestoreChain(1, "edited");
+  const main = await startProcess();
+  await main.service.flush();
+  main.store.dispose();
+
+  const restarted = await startProcess();
+  expect(restarted.service.currentDraftSlotId(ADDRESS)).toBe(draftId);
+  expect(restarted.service.composerRecoverySource(ADDRESS.key, 0)).toContain(
+    "newer scoped prompt",
+  );
+  expect(
+    restarted.service.currentDraftSlotId({
+      ...ADDRESS,
+      key: scopedComposerDraftKey("account-b", CANONICAL_KEY),
+    }),
+  ).toBeNull();
+});
+
+it("leaves a later canonical edit untouched when it is absent from the receipt history", async () => {
+  const draftId = await seedLegacyRestoreChain(3, null);
+  const main = await startProcess();
+  await main.service.flush();
+
+  const saved = JSON.parse(
+    await readFile(join(directory, "composer-drafts-by-task.json"), "utf8"),
+  );
+  expect(Object.keys(saved.body.state.drafts).sort()).toEqual([
+    CANONICAL_KEY,
+    "epic:untouched",
+  ]);
+  expect(JSON.parse(saved.body.state.drafts[CANONICAL_KEY])).toMatchObject({
+    draftId,
+    draftEditId: "editor:3",
+    content: "prompt 3",
+  });
+});
+
+it("scopes the proven predecessor while the owner is retired and replays the latest on return", async () => {
+  const draftId = await seedLegacyRestoreChain(1, null);
+  const main = await startProcessSeeded(() => undefined, false);
+  const fence = main.service.clearFence();
+  if (fence === null) throw new Error("expected Clear fence");
+  const hash = credentialAccountHash(ACCOUNT);
+  main.store.retireAccount(hash, fence);
+  await main.service.flush();
+
+  expect(main.service.composerRecoverySource(ADDRESS.key, 0)).toContain(
+    "prompt 1",
+  );
+  expect(
+    main.service.currentDraftSlotId({
+      ...ADDRESS,
+      key: scopedComposerDraftKey("account-b", CANONICAL_KEY),
+    }),
+  ).toBeNull();
+  expect(await savedRestoreClaimIds()).toEqual(["legacy-1", "legacy-2"]);
+
+  main.store.resumeAccount(hash);
+  await main.service.flush();
+  expect(main.service.currentDraftSlotId(ADDRESS)).toBe(draftId);
+  expect(main.service.composerRecoverySource(ADDRESS.key, 0)).toContain(
+    "prompt 2",
+  );
+});
+
 it("an acknowledged receipt whose row the preference file holds is forgotten at restart, so the claim is no longer answered as claimed", async () => {
   const first = await startProcess();
   answer(first.store, restoreRequest(first.store, CLAIM));

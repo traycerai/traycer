@@ -8,6 +8,7 @@ import "./start-thread-stubs";
 import { mockChatDraftStoreCreate } from "./start-thread-stubs";
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   launchMain,
@@ -66,9 +67,10 @@ describe("a press before the desktop composer record is served", () => {
     const late = await openDraftWindowLateAttach(main, "w2", () => undefined);
     const app = await bootOnCurrentGraph();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-    const { openInBotsPaneOnLeft } =
-      await import("@/lib/bots-in-tasks/open-task-pane");
+    const openPane = await import("@/lib/bots-in-tasks/open-task-pane");
+    const { openInBotsPaneOnLeft } = openPane;
     openInBotsPaneOnLeft(TASK_ID, restored.ref);
+    expect(await app.storedDraft(restored.ref.id)).toEqual(storedBefore);
     expect(app.draftTabs().map((tab) => tab.ref)).toEqual([restored.ref]);
     const composer = await import("@/stores/composer/composer-draft-store");
     expect(composer.pendingComposerDraftRecord()).toBeDefined();
@@ -76,19 +78,22 @@ describe("a press before the desktop composer record is served", () => {
       TYPED,
     );
 
-    // The thread press follows the bot press: its tile shows once the bot press has finished.
-    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-    const sentinelOpened = new Promise<void>((resolve) => {
-      const unsubscribe = useEpicCanvasStore.subscribe(() => {
-        if (!app.draftTabs().some((tab) => tab.pane === "other")) return;
-        unsubscribe();
-        resolve();
+    const opened = Promise.withResolvers<EpicCanvasTileRef>();
+    const observe = vi
+      .spyOn(openPane, "openInBotsPaneOnLeft")
+      .mockImplementation((taskId, ref) => {
+        openInBotsPaneOnLeft(taskId, ref);
+        opened.resolve(ref);
       });
-    });
-    app.createTaskBot();
-    app.startFreshThread();
-    await late.attach();
-    await sentinelOpened;
+    try {
+      app.createTaskBot();
+      await late.attach();
+      const openedBot = await opened.promise;
+      expect(openedBot).toMatchObject({ type: "chat-draft" });
+      expect(openedBot.id).not.toBe(restored.ref.id);
+    } finally {
+      observe.mockRestore();
+    }
 
     const bots = app.draftTabs().filter((tab) => tab.pane === "bots");
     expect(bots).toHaveLength(2);

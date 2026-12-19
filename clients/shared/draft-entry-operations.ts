@@ -212,6 +212,44 @@ export function claimLegacyComposerRow(
   };
 }
 
+/** Move or discard a legacy row whose exact bytes were proven by a restore receipt. */
+export function settleReceiptedLegacyComposerRow(
+  record: PreferenceFieldRecord,
+  scopedKey: string,
+  expected: string,
+  replacement: string | null,
+  leaseMove: "move" | "drop" | "leave",
+): PreferenceFieldRecord | null {
+  const state = record.state;
+  if (!isFieldRecord(state) || !isFieldRecord(state.drafts)) return null;
+  const { key } = splitComposerDraftStorageKey(scopedKey);
+  if (state.drafts[key] !== expected) return null;
+  const moves = new Map([[key, replacement === null ? null : scopedKey]]);
+  const moved = moveComposerDraftRows(state, state.drafts, moves);
+  const drafts = { ...state.drafts };
+  delete drafts[key];
+  if (replacement !== null) drafts[scopedKey] = replacement;
+  const leases = state.draftSlotsByAddress;
+  return {
+    ...record,
+    state: {
+      ...moved,
+      drafts,
+      ...(isFieldRecord(leases)
+        ? {
+            draftSlotsByAddress:
+              leaseMove === "leave"
+                ? leases
+                : moveComposerEntries(
+                    leases,
+                    new Map([[key, leaseMove === "move" ? scopedKey : null]]),
+                  ),
+          }
+        : {}),
+    },
+  };
+}
+
 export function composerDraftScopeMoves(
   drafts: PreferenceFieldRecord,
 ): ReadonlyMap<string, string> {
@@ -247,7 +285,7 @@ function scopeComposerDraftRows(
 function moveComposerDraftRows(
   state: PreferenceFieldRecord,
   drafts: PreferenceFieldRecord,
-  moves: ReadonlyMap<string, string>,
+  moves: ReadonlyMap<string, string | null>,
 ): PreferenceFieldRecord {
   const next: Record<string, PreferenceFieldValue> = {
     ...state,
@@ -274,12 +312,12 @@ function moveComposerDraftRows(
 
 export function moveComposerEntries<Entry>(
   entries: Readonly<Record<string, Entry>>,
-  moves: ReadonlyMap<string, string>,
+  moves: ReadonlyMap<string, string | null>,
 ): Record<string, Entry> {
   const next = { ...entries };
   for (const [from, to] of moves) {
     if (!Object.hasOwn(entries, from)) continue;
-    if (!Object.hasOwn(next, to)) next[to] = entries[from];
+    if (to !== null && !Object.hasOwn(next, to)) next[to] = entries[from];
     delete next[from];
   }
   return next;

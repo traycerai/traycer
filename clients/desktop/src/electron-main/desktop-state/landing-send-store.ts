@@ -258,6 +258,7 @@ export interface LandingSendsLedger {
       readonly address: DraftTakeAddress;
       readonly draftId: string;
       readonly editId: string;
+      readonly discarded?: boolean | undefined;
       readonly legacyComposerRow?: string | undefined;
     },
     earlierEditIds: ReadonlySet<string>,
@@ -271,6 +272,7 @@ export interface LandingSendsLedger {
       readonly legacyComposerRow?: string | undefined;
     },
     earlierEditIds: ReadonlySet<string>,
+    mode: "replay" | "scope" | "discard",
   ): "present" | "reinstalled" | "superseded";
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
@@ -1457,10 +1459,7 @@ export class LandingSendStore {
       const latest = history.at(-1);
       if (latest === undefined) continue;
       const earlier = new Set(history.slice(0, -1).map(({ editId }) => editId));
-      if (
-        latest.discarded === true ||
-        this.options.ledger.completedDraftRestore?.(latest, earlier) === true
-      )
+      if (this.options.ledger.completedDraftRestore?.(latest, earlier) === true)
         completed.add(key);
     }
     return receipts.filter(
@@ -1624,8 +1623,8 @@ export class LandingSendStore {
    * restore is put back keeps all its receipts until a later start finds that
    * restore in the preference file: the put-back is queued there, and the
    * earlier ones name what it may be put back over again if it does not land.
-   * A retired account's restores are kept as they are and not put back while
-   * it is retired in this run.
+   * During retirement, a proven canonical row is moved under its owner's
+   * scope without replaying newer restores until the owner returns.
    */
   private reinstallSavedRestores(): void {
     const state = this.readyState();
@@ -1650,7 +1649,6 @@ export class LandingSendStore {
   ): Set<string> {
     const byRow = new Map<string, RestoreReceipt[]>();
     for (const receipt of receipts) {
-      if (this.isRetiredAccount(receipt.claim.accountId)) continue;
       const row = restoreReceiptRow(receipt);
       byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
     }
@@ -1659,10 +1657,14 @@ export class LandingSendStore {
       const latest = saved[saved.length - 1];
       const earlier = new Set(saved.slice(0, -1).map(({ editId }) => editId));
       if (latest === undefined) continue;
-      if (latest.discarded || this.retiredState(latest.draftId) === "retired")
-        continue;
+      const mode =
+        latest.discarded || this.retiredState(latest.draftId) === "retired"
+          ? "discard"
+          : this.isRetiredAccount(latest.claim.accountId)
+            ? "scope"
+            : "replay";
       if (
-        this.options.ledger.reinstallDraftRestore?.(latest, earlier) ===
+        this.options.ledger.reinstallDraftRestore?.(latest, earlier, mode) ===
         "reinstalled"
       )
         unsaved.add(row);
