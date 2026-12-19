@@ -78,3 +78,31 @@ export function indexArtifactSourcePaths(
         : "index.html",
   };
 }
+
+/**
+ * Where a page with `files` mounts on a pinned html artifact, the entry file
+ * standing where {@link indexArtifactSourcePaths} places it. A page saved with
+ * its own entry key (a chosen version) is split at that key. A page without
+ * one (a chat turn's capture) takes the innermost folder of that path under
+ * which `files` names the entry: a saved page may be keyed under an outer
+ * folder than the one the index mounts the artifact's head at. `null` when
+ * the entry file is not where the key places it, or `files` names it nowhere.
+ */
+export function indexArtifactMountFor(
+  row: EpicIndexPinnedRow,
+  files: Readonly<Record<string, unknown>>,
+  entryPath: string | null,
+): { readonly treePath: string; readonly entryPath: string } | null {
+  const paths = indexArtifactSourcePaths(row);
+  if (paths === null) return null;
+  const segments = [
+    ...(paths.treePath === "" ? [] : paths.treePath.split("/")),
+    ...paths.entryPath.split("/"),
+  ];
+  for (let cut = segments.length - 1; cut >= 0; cut -= 1) {
+    const key = segments.slice(cut).join("/");
+    if (entryPath === null ? Object.hasOwn(files, key) : key === entryPath)
+      return { treePath: segments.slice(0, cut).join("/"), entryPath: key };
+  }
+  return null;
+}

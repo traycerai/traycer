@@ -91,7 +91,8 @@ export interface IndexShownContent {
 
 export type IndexArtifactContent =
   | { readonly state: "waiting" }
-  | { readonly state: "closed" }
+  /** Answered `deleted`, or `unknownId` (gone with no deletion marker). */
+  | { readonly state: "closed"; readonly deleted: boolean }
   /** The current row, for naming what cannot be shown. */
   | { readonly state: "unavailable"; readonly row: EpicIndexPinnedRow }
   | {
@@ -481,7 +482,7 @@ export function useIndexArtifactContent(
   return useMemo((): IndexArtifactContent | null => {
     if (view === null) return null;
     if (view.state === "deleted" || view.state === "unknownId")
-      return { state: "closed" };
+      return { state: "closed", deleted: view.state === "deleted" };
     const answer = answerOf(view);
     const row = answer?.row ?? pair?.row ?? null;
     if (row === null) return { state: "waiting" };
