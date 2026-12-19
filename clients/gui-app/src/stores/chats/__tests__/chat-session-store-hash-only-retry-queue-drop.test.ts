@@ -303,6 +303,12 @@ function emitOwnerSnapshot(
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      // Stated, so the connection's own verdict is `allowed`: a snapshot that
+      // leaves them out reads as "missing chat facts", which a retry may not
+      // send on.
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: {
         status: queueItems.length > 0 ? "running" : "idle",
         items: [...queueItems],
