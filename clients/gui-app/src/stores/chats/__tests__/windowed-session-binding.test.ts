@@ -4810,6 +4810,9 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     // with nothing outstanding. The mark is on the REQUEST, so C owes the
     // catch-up too, and the request that finally settles the row is one sent
     // after the dropped write.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const harness = createWindowedHarness();
     try {
       seatedTail(harness);
@@ -4820,6 +4823,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       const requestA = harness.lastRangeRequestId();
       store.reportVisibleTranscriptRange({ fromOrdinal: 12, toOrdinal: 13 });
       store.reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
+      vi.advanceTimersByTime(100);
       const requestC = harness.lastRangeRequestId();
       expect(harness.rangeRequests).toHaveLength(3);
       expect(requestC).not.toBe(requestA);
@@ -4871,6 +4875,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       expect(harness.rangeRequests).toHaveLength(4);
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -5331,6 +5336,9 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     // Charging the budget at the demotion spent all three rounds on suppressed
     // re-plans and then announced that the client was giving up, having asked
     // the host exactly nothing. The budget is for requests that reach the wire.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const harness = createWindowedHarness();
     try {
       seatedTail(harness);
@@ -5340,10 +5348,14 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       // them for row 10, and the last one owns the dedup slot.
       const rowTenRequestIds: string[] = [];
       for (const ordinal of [10, 12, 10, 13, 10, 14, 10]) {
+        const before = harness.rangeRequests.length;
         harness.handle.store.getState().reportVisibleTranscriptRange({
           fromOrdinal: ordinal,
           toOrdinal: ordinal + 1,
         });
+        if (harness.rangeRequests.length === before) {
+          vi.advanceTimersByTime(100);
+        }
         if (ordinal === 10) rowTenRequestIds.push(harness.lastRangeRequestId());
       }
       expect(harness.rangeRequests).toHaveLength(7);
@@ -5385,6 +5397,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       expect(publishedTurnText(harness)).toBe("before missed");
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -5395,6 +5408,9 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     // current, because the first had just reset that baseline - and discharged
     // the obligation with the write still missing. Each request carries its own
     // mark, so what one answer does to the body cannot answer for another.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const harness = createWindowedHarness();
     try {
       seatedTail(harness);
@@ -5426,6 +5442,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       harness.handle.store
         .getState()
         .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
+      vi.advanceTimersByTime(100);
       const d = harness.lastRangeRequestId();
       expect(d).not.toBe(b);
 
@@ -5473,6 +5490,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       expect(publishedTurnText(harness)).toBe("before missed later");
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -6344,7 +6362,9 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
   ] as const)(
     "logs the original range age and rejection reason (%s)",
     (reason) => {
-      vi.useFakeTimers({ toFake: ["performance"] });
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
       const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
       const harness = createWindowedHarness();
       try {
@@ -6369,6 +6389,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         read(10);
         const requestId = harness.lastRangeRequestId();
         vi.advanceTimersByTime(40);
+        let settledMs = 0;
         let rowId = assistantRowId("t-9");
         if (reason === "epoch-changed" || reason === "reindexed") {
           cb.onIndexChanged(
@@ -6385,7 +6406,13 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           // The ninth read retires the two oldest. Four more pairs also
           // displace the original send time from the eight-entry history.
           const reads = reason === "evicted" ? 8 : 12;
-          for (let i = 0; i < reads; i++) read(i < 10 ? i : i + 1);
+          for (let i = 0; i < reads; i++) {
+            read(i < 10 ? i : i + 1);
+            if (i > 0) {
+              vi.advanceTimersByTime(100);
+              settledMs += 100;
+            }
+          }
         } else if (reason === "finished-turn") {
           streamTextDelta(harness, " newer");
           completeActiveTurn(cb);
@@ -6430,7 +6457,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
             requestId,
             reason,
             rows: 1,
-            sendToAnswerMs: reason === "untracked" ? null : 71,
+            sendToAnswerMs: reason === "untracked" ? null : 71 + settledMs,
           }),
         );
       } finally {
