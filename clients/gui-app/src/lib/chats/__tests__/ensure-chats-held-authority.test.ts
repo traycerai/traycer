@@ -75,6 +75,7 @@ describe("a reply to a read by id", () => {
     await expect.poll(() => late.release.length).toBe(1);
 
     signInLookupViewer("user-b");
+    ensureChatsHeld(session.store, ["a"]);
     late.release[0](rowFor("a", "late"));
     const switched = createLookupHost(13, "user-b");
     switched.answer = allAbsent;
@@ -145,7 +146,7 @@ describe("a reply to a read by id", () => {
     expect(host.requests).toEqual([["a"]]);
   });
 
-  it("is dropped whole after the absent ids are forgotten, and its id is read again", async () => {
+  it("is dropped whole after the absent ids are forgotten, and its id is read again when asked under the new epoch", async () => {
     const late = gated();
     host.answer = late.answer;
     attach(host);
@@ -153,6 +154,7 @@ describe("a reply to a read by id", () => {
     await expect.poll(() => late.release.length).toBe(1);
 
     session.store.getState().forgetAbsentChatIds();
+    ensureChatsHeld(session.store, ["a"]);
     late.release[0](allAbsent(["a"]));
 
     await expect.poll(() => host.requests).toEqual([["a"], ["a"]]);
@@ -307,6 +309,70 @@ describe("a reply to a read by id that a stream write overtook", () => {
     expect(session.store.getState().chats.allIds).toEqual([]);
   });
 
+  it("holds no row of an identity this app deleted while the read was out, and reads the id again once it is asked for again", async () => {
+    const late = gated();
+    host.answer = late.answer;
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => late.release.length).toBe(1);
+
+    session.store.getState().applyConfirmedChatMutation({
+      kind: "remove",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: "host-1",
+      chatId: "x",
+    });
+    ensureChatsHeld(session.store, ["x"]);
+    host.answer = allAbsent;
+    late.release[0](rowFor("x", "deleted here"));
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+    expect(session.store.getState().chats.allIds).toEqual([]);
+  });
+
+  it("does not record an id absent that a stream write overtook during a retry's backoff", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let attempts = 0;
+    host.answer = (ids) => {
+      attempts += 1;
+      if (attempts === 1) throw lookupFailure("RPC_ERROR");
+      return allAbsent(ids);
+    };
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.requests).toEqual([["x"]]);
+
+    streamUpsert("x");
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(host.requests).toEqual([["x"], ["x"]]);
+    expect(session.store.getState().absentIds.has("x")).toBe(true);
+  });
+
+  it("records an id absent when a snapshot that kept only the stream's row of it arrived while the read was out", async () => {
+    const before = session.store.getState().chatRecordRefs.seq;
+    streamUpsert("x");
+    const late = gated();
+    host.answer = late.answer;
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => late.release.length).toBe(1);
+
+    session.store
+      .getState()
+      .applyChatRecordRefs([], before, true, LOOKUP_VIEWER);
+    session.store
+      .getState()
+      .recordChatPublicationRedirectRevision(null, false, 1, []);
+    late.release[0](allAbsent(["x"]));
+
+    await expect
+      .poll(() => session.store.getState().absentIds.has("x"))
+      .toBe(true);
+    expect(host.requests).toEqual([["x"]]);
+  });
+
   it("reads an id answered as not a chat again through a sender that is not equivalent to the one that answered", async () => {
     host.answer = () => ({
       kind: "rows",
@@ -327,6 +393,76 @@ describe("a reply to a read by id that a stream write overtook", () => {
     await expect.poll(() => other.requests).toEqual([["x"]]);
     expect(host.requests).toEqual([["x"]]);
     other.queryClient.clear();
+  });
+});
+
+describe("the ids a read by id waits behind, and the parents it walks, when the list's epoch changes", () => {
+  it("does not read a parent whose read was out across the change, even for a later ask", async () => {
+    const late = gated();
+    host.answer = (ids) => {
+      if (ids.includes("p")) return late.answer(ids);
+      if (ids.includes("a")) {
+        return {
+          kind: "rows",
+          chats: [
+            lookupRow("a", { archived: true, archivedAt: 5, threadOf: "p" }),
+          ],
+          absent: [],
+          notChat: [],
+        };
+      }
+      return allAbsent(ids);
+    };
+    attach(host);
+    ensureChatsHeld(session.store, ["a"]);
+    await expect.poll(() => late.release.length).toBe(1);
+
+    session.store.getState().forgetAbsentChatIds();
+    ensureChatsHeld(session.store, ["b"]);
+    late.release[0](allAbsent(["p"]));
+
+    await expect.poll(() => host.requests).toEqual([["a"], ["p"], ["b"]]);
+    await expect.poll(() => host.queryClient.isFetching()).toBe(0);
+    expect(host.requests).toEqual([["a"], ["p"], ["b"]]);
+  });
+
+  it("cancels a read that is out across the change, so the next ask for its ids goes out at once and its late reply changes nothing", async () => {
+    const late = gated();
+    let calls = 0;
+    host.answer = (ids) => {
+      calls += 1;
+      return calls === 1 ? late.answer(ids) : allAbsent(ids);
+    };
+    attach(host);
+    ensureChatsHeld(session.store, ["X", "Y"]);
+    await expect.poll(() => late.release.length).toBe(1);
+
+    session.store.getState().forgetAbsentChatIds();
+    ensureChatsHeld(session.store, ["X"]);
+
+    await expect.poll(() => host.requests).toEqual([["X", "Y"], ["X"]]);
+    late.release[0](allAbsent(["X", "Y"]));
+    await expect.poll(() => host.queryClient.isFetching()).toBe(0);
+    expect(host.requests).toEqual([["X", "Y"], ["X"]]);
+    expect([...session.store.getState().absentIds]).toEqual(["X"]);
+  });
+
+  it("drops the ids queued behind the read that was out across the change", async () => {
+    const late = gated();
+    host.answer = (ids) =>
+      ids.includes("a") ? late.answer(ids) : allAbsent(ids);
+    attach(host);
+    ensureChatsHeld(session.store, ["a"]);
+    await expect.poll(() => late.release.length).toBe(1);
+    ensureChatsHeld(session.store, ["z"]);
+
+    session.store.getState().forgetAbsentChatIds();
+    ensureChatsHeld(session.store, ["w"]);
+    late.release[0](allAbsent(["a"]));
+
+    await expect.poll(() => host.requests).toEqual([["a"], ["w"]]);
+    await expect.poll(() => host.queryClient.isFetching()).toBe(0);
+    expect(host.requests).toEqual([["a"], ["w"]]);
   });
 });
 

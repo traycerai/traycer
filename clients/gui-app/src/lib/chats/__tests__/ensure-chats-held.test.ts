@@ -5,6 +5,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   attachChatLookupTransport,
+  ensureChatParentsHeld,
   ensureChatsHeld,
 } from "@/lib/chats/ensure-chats-held";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -223,6 +224,142 @@ describe("reading chats by id", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(host.requests[8]).toEqual(["shared-parent"]);
+  });
+
+  it("reads a chain's id for the tile that is asked now, and not what lies above it for a tile no longer asked", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const chain = ["t2", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "x"];
+    const rows = new Map(
+      chain.map((id, index) => [
+        id,
+        lookupRow(id, {
+          archived: true,
+          archivedAt: 5,
+          parentChatId: chain[index + 1] ?? "xp",
+        }),
+      ]),
+    );
+    rows.set(
+      "t1",
+      lookupRow("t1", { archived: true, archivedAt: 5, parentChatId: "x" }),
+    );
+    let xFails = true;
+    host.answer = (ids) => {
+      if (xFails && ids.includes("x")) throw lookupFailure("RPC_ERROR");
+      return {
+        kind: "rows",
+        chats: ids.flatMap((id) => rows.get(id) ?? []),
+        absent: [],
+        notChat: [],
+      };
+    };
+    ensureChatsHeld(session.store, ["t1"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(host.requests).toEqual([["t1"], ["x"], ["x"], ["x"]]);
+    xFails = false;
+    session.store.setState({
+      chatRecordListAnswerSequence:
+        session.store.getState().chatRecordListAnswerSequence + 1,
+    });
+
+    ensureChatsHeld(session.store, ["t2"]);
+    await vi.waitFor(() => {
+      expect(host.requests.at(-1)).toEqual(["x"]);
+      expect(host.requests).toHaveLength(13);
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(host.requests.slice(4)).toEqual([
+      ["t2"],
+      ["c1"],
+      ["c2"],
+      ["c3"],
+      ["c4"],
+      ["c5"],
+      ["c6"],
+      ["c7"],
+      ["x"],
+    ]);
+  });
+
+  it("does not let an ask the list's last answer ended stretch the levels of a later walk", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const chain = ["T", "c1", "c2", "c3", "c4", "c5", "H"];
+    const rows = new Map([
+      [
+        "P",
+        lookupRow("P", { archived: true, archivedAt: 5, parentChatId: "Q" }),
+      ],
+      [
+        "Q",
+        lookupRow("Q", { archived: true, archivedAt: 5, parentChatId: "R" }),
+      ],
+      ...chain.map(
+        (id, index) =>
+          [
+            id,
+            lookupRow(id, {
+              archived: true,
+              archivedAt: 5,
+              parentChatId: chain[index + 1] ?? null,
+            }),
+          ] as const,
+      ),
+    ]);
+    let qFails = true;
+    host.answer = (ids) => {
+      if (qFails && ids.includes("Q")) throw lookupFailure("RPC_ERROR");
+      return {
+        kind: "rows",
+        chats: ids.flatMap((id) => rows.get(id) ?? []),
+        absent: [],
+        notChat: [],
+      };
+    };
+    ensureChatsHeld(session.store, ["P"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    ensureChatsHeld(session.store, ["T"]);
+    await vi.waitFor(() => {
+      expect(host.requests.slice(4).flat()).toEqual(chain);
+      expect(session.store.getState().chats.byId.H).toBeDefined();
+    });
+    qFails = false;
+    session.store.setState({
+      chatRecordListAnswerSequence:
+        session.store.getState().chatRecordListAnswerSequence + 1,
+    });
+
+    ensureChatParentsHeld(session.store, [{ chatId: "H", parentId: "P" }]);
+    await vi.waitFor(() => {
+      expect(host.requests).toHaveLength(12);
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(host.requests.slice(11)).toEqual([["Q"]]);
+  });
+
+  it("reads an id again that was settled as not a chat, once it has been held and then dropped", async () => {
+    host.answer = () => ({
+      kind: "rows",
+      chats: [],
+      absent: [],
+      notChat: ["x"],
+    });
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => host.requests).toEqual([["x"]]);
+    await expect.poll(() => host.queryClient.isFetching()).toBe(0);
+    const { applyChatRecords, peekChatIngestSeq } = session.store.getState();
+    applyChatRecords([lookupRow("x", {})], null);
+    ensureChatsHeld(session.store, ["x"]);
+    applyChatRecords([lookupRow("other", {})], peekChatIngestSeq());
+    expect(Object.hasOwn(session.store.getState().chats.byId, "x")).toBe(false);
+    host.answer = allAbsent;
+
+    ensureChatsHeld(session.store, ["x"]);
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
   });
 
   it("holds a row whose chat id is __proto__ as an entry of its own, once a list has answered", async () => {

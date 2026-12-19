@@ -117,11 +117,14 @@ interface SentBatch {
   readonly sender: ChatLookupTransport;
   readonly authority: string;
   readonly absentIdsGeneration: number;
-  /** The task's record facts when it left, to tell what changed while it was out. */
-  readonly refs: ChatRecordRefs;
-  readonly snapshotSequence: number;
-  /** The chat ingest counter when it left: a row written after it is newer than the answer. */
-  readonly issuedAtSeq: number;
+  /**
+   * The task's record facts when its latest attempt left, to tell what
+   * changed while it was out. Each attempt takes them again.
+   */
+  refs: ChatRecordRefs;
+  snapshotSequence: number;
+  /** The chat ingest counter when its latest attempt left: a row written after it is newer than the answer. */
+  issuedAtSeq: number;
   /**
    * Its ids asked for again while it was out: one whose answer a change
    * overtook is still needed, so it is read again.
@@ -141,27 +144,34 @@ interface ChatLookupReader {
   readonly queued: Set<string>;
   readonly settled: Map<string, Settlement>;
   /**
-   * The viewer and epoch the walk state below was built under. A change of
-   * either starts it afresh: an edge found under one is not followed under
-   * the next.
+   * The viewer and epoch the state below was built under. A change of either
+   * starts it afresh: what was asked, found or queued under one ends with it,
+   * and callers ask again under the next.
    */
   walkAuthority: string;
   /**
-   * The fewest parent levels any ask put between each id and an id asked for
-   * on its own, so a walk resumed from a row it read keeps counting.
+   * The level each id was last asked for at, and the list answer it was
+   * asked under. An id asked since the list last answered is still wanted;
+   * one a caller stopped asking for, as a closed tile does, is not, and
+   * neither is what lies above it.
    */
-  readonly depths: Map<string, number>;
+  readonly bases: Map<
+    string,
+    { readonly answer: number; readonly level: number }
+  >;
   /**
-   * Parents a walk found and has not had a verdict for, at their depth, so
-   * one whose read failed is not lost once it may be read again: nothing
-   * else asks for a parent only a walk names.
+   * For each id asked for or found above one, how many parent levels it lies
+   * above each asked id it was found from, the fewest kept. Its level is that
+   * plus the asked id's latest level, and the bound and the level it is
+   * asked at come from the asked ids still wanted.
    */
-  readonly walkDemand: Map<string, number>;
+  readonly levels: Map<string, Map<string, number>>;
   /**
-   * The ids each walked parent was found above. A parent is asked again only
-   * by an ask that names one of them, so a walk ends with what started it.
+   * Parents a walk found and has had no verdict for, so one whose read failed
+   * is asked again while an id it lies above is wanted: nothing else asks for
+   * a parent only a walk names.
    */
-  readonly walkRoots: Map<string, Set<string>>;
+  readonly walkDemand: Set<string>;
   /** Each record-facts table's rows grouped by chat id, built once per table. */
   readonly refsIndexes: WeakMap<
     ChatRecordRefs["byKey"],
@@ -182,9 +192,9 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     queued: new Set(),
     settled: new Map(),
     walkAuthority: "",
-    depths: new Map(),
-    walkDemand: new Map(),
-    walkRoots: new Map(),
+    bases: new Map(),
+    levels: new Map(),
+    walkDemand: new Set(),
     refsIndexes: new WeakMap(),
     inFlight: null,
     pumpScheduled: false,
@@ -288,10 +298,10 @@ function refsIndexOf(
 
 /**
  * The record facts about `id` beside the held rows: every owner's listed row
- * of it as stated, its last stream removal, and, while any is listed, the
- * snapshot that listed it. A snapshot that lists the id, a stream change to
- * it and a conversion each move it; a snapshot that lists nothing of it does
- * not.
+ * of it as stated, its last stream removal, and, while a snapshot states any
+ * of its rows, that snapshot. A snapshot that lists the id, a stream change
+ * to it and a conversion each move it; a snapshot that lists nothing of it
+ * does not, even while a stream write it kept names the id.
  */
 function refsStampOf(
   reader: ChatLookupReader,
@@ -306,7 +316,7 @@ function refsStampOf(
   return JSON.stringify([
     entries,
     removedAt,
-    entries.length > 0 ? snapshotSequence : null,
+    entries.some(([, ref]) => ref.deltaSeq === null) ? snapshotSequence : null,
   ]);
 }
 
@@ -369,7 +379,11 @@ function needsLookup(
   id: string,
 ): boolean {
   if (id.length === 0) return false;
-  if (Object.hasOwn(state.chats.byId, id)) return false;
+  if (Object.hasOwn(state.chats.byId, id)) {
+    // Held now: no earlier verdict about it stands once it is not.
+    reader.settled.delete(id);
+    return false;
+  }
   if (state.absentIds.has(id)) return false;
   if (Object.hasOwn(state.chatRetractions, id)) return false;
   if (reader.queued.has(id)) return false;
@@ -398,11 +412,10 @@ export function ensureChatsHeld(
   ids: readonly string[],
 ): void {
   const reader = readerOf(store);
-  syncWalkAuthority(reader, store.getState());
-  enqueue(reader, [
-    ...ids.map((id) => [id, 0] as const),
-    ...walkAsks(reader, new Set(ids)),
-  ]);
+  const state = store.getState();
+  syncWalkAuthority(reader, state);
+  for (const id of ids) askFor(reader, state, id, 0);
+  enqueue(reader, [...ids.map((id) => [id, 0] as const), ...walkAsks(reader)]);
 }
 
 /**
@@ -419,17 +432,26 @@ export function ensureChatParentsHeld(
   }>,
 ): void {
   const reader = readerOf(store);
-  syncWalkAuthority(reader, store.getState());
-  enqueue(reader, [
-    ...parents.map(({ chatId, parentId }) => {
-      const below = reader.depths.get(chatId);
-      return [parentId, below === undefined ? 0 : below + 1] as const;
-    }),
-    ...walkAsks(reader, new Set(parents.map(({ parentId }) => parentId))),
-  ]);
+  const state = store.getState();
+  syncWalkAuthority(reader, state);
+  const asks: Array<readonly [string, number]> = [];
+  for (const { chatId, parentId } of parents) {
+    const below =
+      wantedLevel(reader, state, chatId) ?? fewestLevel(reader, chatId);
+    const level = below === null ? 0 : below + 1;
+    if (level > CHAT_LOOKUP_PARENT_DEPTH) continue;
+    askFor(reader, state, parentId, level);
+    asks.push([parentId, level]);
+  }
+  enqueue(reader, [...asks, ...walkAsks(reader)]);
 }
 
-/** Starts the walk state afresh once the viewer or the list's epoch has changed. */
+/**
+ * Starts the reader's asks afresh once the viewer or the list's epoch has
+ * changed: the ids queued, asked for and found under the last are dropped,
+ * and a read still out under it is cancelled rather than waited on, so an
+ * id asked for again now leaves at once.
+ */
 function syncWalkAuthority(
   reader: ChatLookupReader,
   state: OpenEpicState,
@@ -437,22 +459,102 @@ function syncWalkAuthority(
   const authority = authorityOf(state);
   if (reader.walkAuthority === authority) return;
   reader.walkAuthority = authority;
-  reader.depths.clear();
+  const out = reader.inFlight;
+  if (out !== null) {
+    reader.inFlight = null;
+    void out.sent.sender.queryClient.cancelQueries({
+      queryKey: out.queryKey,
+    });
+  }
+  reader.queued.clear();
+  reader.bases.clear();
+  reader.levels.clear();
   reader.walkDemand.clear();
-  reader.walkRoots.clear();
 }
 
 /**
- * The parents walks still owe above any of `asked`, dropping each one held,
- * answered `absent` or retracted.
+ * Records that a caller wants `id` at `level` parent levels above where its
+ * walk began. A level asked under an earlier list answer does not stand.
  */
-function walkAsks(
+function askFor(
   reader: ChatLookupReader,
-  asked: ReadonlySet<string>,
-): Array<readonly [string, number]> {
+  state: OpenEpicState,
+  id: string,
+  level: number,
+): void {
+  const answer = state.chatRecordListAnswerSequence;
+  const held = reader.bases.get(id);
+  if (held === undefined || held.answer !== answer || level < held.level) {
+    reader.bases.set(id, { answer, level });
+  }
+  recordDistance(reader, id, id, 0);
+}
+
+/**
+ * Records `id` as `distance` parent levels above `asked`, keeping the
+ * fewest. `false` when that is past the bound from `asked`'s latest level.
+ */
+function recordDistance(
+  reader: ChatLookupReader,
+  id: string,
+  asked: string,
+  distance: number,
+): boolean {
+  const base = reader.bases.get(asked)?.level ?? 0;
+  if (base + distance > CHAT_LOOKUP_PARENT_DEPTH) return false;
+  let byAsked = reader.levels.get(id);
+  if (byAsked === undefined) {
+    byAsked = new Map();
+    reader.levels.set(id, byAsked);
+  }
+  const held = byAsked.get(asked);
+  if (held === undefined || distance < held) byAsked.set(asked, distance);
+  return true;
+}
+
+/**
+ * The fewest levels, within the bound, `id` lies at above an id asked for
+ * since the list last answered; `null` when it lies above none still wanted.
+ */
+function wantedLevel(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+  id: string,
+): number | null {
+  let fewest: number | null = null;
+  for (const [asked, distance] of reader.levels.get(id) ?? []) {
+    const base = reader.bases.get(asked);
+    if (base?.answer !== state.chatRecordListAnswerSequence) continue;
+    const level = base.level + distance;
+    if (level > CHAT_LOOKUP_PARENT_DEPTH) continue;
+    if (fewest === null || level < fewest) fewest = level;
+  }
+  return fewest;
+}
+
+/**
+ * The fewest levels any walk found `id` at, from each asked id's latest
+ * level, wanted or not; `null` when none did.
+ */
+function fewestLevel(reader: ChatLookupReader, id: string): number | null {
+  let fewest: number | null = null;
+  for (const [asked, distance] of reader.levels.get(id) ?? []) {
+    const base = reader.bases.get(asked);
+    if (base === undefined) continue;
+    const level = base.level + distance;
+    if (fewest === null || level < fewest) fewest = level;
+  }
+  return fewest;
+}
+
+/**
+ * The parents walks still owe above an id still wanted, each at its level
+ * from those ids, dropping each one held, answered `absent` or retracted.
+ */
+function walkAsks(reader: ChatLookupReader): Array<readonly [string, number]> {
   const state = reader.store.getState();
   const asks: Array<readonly [string, number]> = [];
-  for (const [id, depth] of reader.walkDemand) {
+  for (const id of reader.walkDemand) {
     if (
       Object.hasOwn(state.chats.byId, id) ||
       state.absentIds.has(id) ||
@@ -461,10 +563,8 @@ function walkAsks(
       reader.walkDemand.delete(id);
       continue;
     }
-    const roots = reader.walkRoots.get(id);
-    if (roots !== undefined && [...roots].some((root) => asked.has(root))) {
-      asks.push([id, depth]);
-    }
+    const level = wantedLevel(reader, state, id);
+    if (level !== null) asks.push([id, level]);
   }
   return asks;
 }
@@ -477,10 +577,8 @@ function enqueue(
   if (state.chatListCoverage === "whole") return;
   const out = reader.inFlight?.sent ?? null;
   let added = false;
-  for (const [id, depth] of asks) {
-    if (depth > CHAT_LOOKUP_PARENT_DEPTH) continue;
-    const held = reader.depths.get(id);
-    if (held === undefined || depth < held) reader.depths.set(id, depth);
+  for (const [id, level] of asks) {
+    if (level > CHAT_LOOKUP_PARENT_DEPTH) continue;
     if (out?.ids.includes(id) === true) out.askedAgain.add(id);
     if (!needsLookup(reader, state, id)) continue;
     reader.queued.add(id);
@@ -506,6 +604,7 @@ function servesLookups(readiness: ReactiveHostReadiness): boolean | null {
 }
 
 function pump(reader: ChatLookupReader): void {
+  syncWalkAuthority(reader, reader.store.getState());
   if (reader.inFlight !== null || reader.queued.size === 0) return;
   const transport = sendingTransport(reader);
   if (transport === null) return;
@@ -594,6 +693,11 @@ function send(
         if (!isOut(reader, sent) || !stillSending(reader, sent)) {
           throw new Error("The read by id was replaced before it left.");
         }
+        // Its answer is as new as this attempt, a retry's included.
+        const leaving = reader.store.getState();
+        sent.refs = leaving.chatRecordRefs;
+        sent.snapshotSequence = leaving.chatRecordSnapshotSequence;
+        sent.issuedAtSeq = leaving.chatIngestSeq;
       },
       requiredHostMethodVersion: () => LOOKUP_FLOOR,
       mapResponse: ({ response }) => response,
@@ -652,14 +756,23 @@ function taken(reader: ChatLookupReader, sent: SentBatch): boolean {
   if (!isOut(reader, sent)) return false;
   reader.inFlight = null;
   const current = stillSending(reader, sent);
-  if (!current) requeue(reader, sent.ids);
+  if (!current) requeue(reader, sent, sent.ids);
   schedulePump(reader);
   return current;
 }
 
-function requeue(reader: ChatLookupReader, ids: readonly string[]): void {
+/**
+ * Queues again those of `ids`, read by `sent`, the task still needs. Not
+ * under another viewer or epoch: what was asked under `sent`'s ended with it.
+ */
+function requeue(
+  reader: ChatLookupReader,
+  sent: SentBatch,
+  ids: readonly string[],
+): void {
   const state = reader.store.getState();
   if (state.chatListCoverage === "whole") return;
+  if (sent.authority !== authorityOf(state)) return;
   for (const id of ids) {
     if (needsLookup(reader, state, id)) reader.queued.add(id);
   }
@@ -680,10 +793,11 @@ function settle(
   }
   const state = reader.store.getState();
   // A stream write or a snapshot that named an id while the read was out is
-  // newer than the read's answer for it: neither a row nor a verdict is kept.
-  // The id is read again if it was asked for again while out and is still
-  // unknown.
-  const overtaken = new Set(
+  // newer than the read's answer for it, and a row of an identity this app
+  // has deleted is one the record table leaves out: neither a row nor a
+  // verdict is kept for such an id. It is read again if it was asked for
+  // again while out, and is still unknown and wanted.
+  const unknown = new Set(
     sent.ids.filter(
       (id) =>
         (sent.refs !== state.chatRecordRefs ||
@@ -697,7 +811,10 @@ function settle(
           ),
     ),
   );
-  const rows = answer.chats.filter((row) => !overtaken.has(row.chatId));
+  for (const row of answer.chats) {
+    if (deletedHere(state, row)) unknown.add(row.chatId);
+  }
+  const rows = answer.chats.filter((row) => !unknown.has(row.chatId));
   state.applyLookedUpChatRows(rows, sent.sender.viewerUserId, sent.issuedAtSeq);
   for (const row of rows) {
     reader.settled.set(row.chatId, {
@@ -708,11 +825,11 @@ function settle(
     reader.walkDemand.delete(row.chatId);
   }
   state.recordAbsentChatIds(
-    answer.absent.filter((id) => !overtaken.has(id)),
+    answer.absent.filter((id) => !unknown.has(id)),
     sent.absentIdsGeneration,
   );
   for (const id of answer.notChat ?? []) {
-    if (overtaken.has(id)) continue;
+    if (unknown.has(id)) continue;
     reader.settled.set(id, {
       kind: "notChat",
       evidence: notChatEvidence(reader, state, id),
@@ -722,14 +839,33 @@ function settle(
   walkParents(reader, rows);
   requeue(
     reader,
-    [...overtaken].filter((id) => sent.askedAgain.has(id)),
+    sent,
+    [...unknown].filter(
+      (id) =>
+        sent.askedAgain.has(id) && wantedLevel(reader, state, id) !== null,
+    ),
+  );
+}
+
+/** Whether `row`'s identity is one this app's own delete removed. */
+function deletedHere(
+  state: OpenEpicState,
+  row: ChatRecordSummaryV112,
+): boolean {
+  return state.confirmedChatDeletions.some(
+    (deletion) =>
+      deletion.chatId === row.chatId &&
+      deletion.ownerUserId === row.ownerUserId &&
+      deletion.originHostId === row.originHostId,
   );
 }
 
 /**
  * Asks for the parents `rows` name that the task does not hold, until a held
  * row, a root, an id already answered (a cycle), one the viewer may not see,
- * or the depth bound. Each is owed until it gets a verdict.
+ * or the level bound from every asked id a row lies above. Each is owed
+ * until it gets a verdict, and is read now when an id it lies above is still
+ * wanted.
  */
 function walkParents(
   reader: ChatLookupReader,
@@ -739,8 +875,8 @@ function walkParents(
   syncWalkAuthority(reader, state);
   const parents: Array<readonly [string, number]> = [];
   for (const row of rows) {
-    const depth = (reader.depths.get(row.chatId) ?? 0) + 1;
-    if (depth > CHAT_LOOKUP_PARENT_DEPTH) continue;
+    const below = reader.levels.get(row.chatId);
+    if (below === undefined) continue;
     for (const parent of [row.threadOf ?? null, row.parentChatId]) {
       if (
         parent === null ||
@@ -749,30 +885,17 @@ function walkParents(
       ) {
         continue;
       }
-      parents.push([parent, depth]);
-      addWalkRoots(reader, parent, row.chatId);
-      const owed = reader.walkDemand.get(parent);
-      if (owed === undefined || depth < owed) {
-        reader.walkDemand.set(parent, depth);
+      let found = false;
+      for (const [asked, distance] of below) {
+        if (recordDistance(reader, parent, asked, distance + 1)) found = true;
       }
+      if (!found) continue;
+      reader.walkDemand.add(parent);
+      const level = wantedLevel(reader, state, parent);
+      if (level !== null) parents.push([parent, level]);
     }
   }
   enqueue(reader, parents);
-}
-
-/** Records that `parent` was found above `child`, and so above every id `child` was. */
-function addWalkRoots(
-  reader: ChatLookupReader,
-  parent: string,
-  child: string,
-): void {
-  let roots = reader.walkRoots.get(parent);
-  if (roots === undefined) {
-    roots = new Set();
-    reader.walkRoots.set(parent, roots);
-  }
-  roots.add(child);
-  for (const root of reader.walkRoots.get(child) ?? []) roots.add(root);
 }
 
 /**
@@ -815,7 +938,7 @@ function reconcileSender(reader: ChatLookupReader): void {
     void out.sent.sender.queryClient.cancelQueries({
       queryKey: out.queryKey,
     });
-    requeue(reader, out.sent.ids);
+    requeue(reader, out.sent, out.sent.ids);
   }
   schedulePump(reader);
 }

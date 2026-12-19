@@ -260,6 +260,27 @@ describe("the chats a tab of the task shows", () => {
     expect(view.result.current).toBe(false);
   });
 
+  it("reads a mounted tile's chat again once the absent ids are forgotten, with no other fact moved", async () => {
+    host.answer = () => {
+      throw lookupFailure("FORBIDDEN");
+    };
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(TAB_ID, chatTile("refused-chat", "host-1"));
+    renderHook(() => useTaskChatLookups(TAB_ID), { wrapper });
+    await waitFor(() => {
+      expect(host.requests).toEqual([["refused-chat"]]);
+    });
+
+    act(() => {
+      session.store.getState().forgetAbsentChatIds();
+    });
+
+    await waitFor(() => {
+      expect(host.requests).toEqual([["refused-chat"], ["refused-chat"]]);
+    });
+  });
+
   it.each([
     [
       "the list read failed",
