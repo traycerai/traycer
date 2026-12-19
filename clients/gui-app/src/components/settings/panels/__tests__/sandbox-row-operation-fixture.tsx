@@ -28,6 +28,7 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSampledNow } from "@/lib/relative-time";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -264,6 +265,7 @@ export const LISTED_UNDER: SandboxPageConfiguration = { kind: "personal" };
 
 function Rows(): ReactNode {
   const list = useSandboxList();
+  const now = useSampledNow();
   return list.data?.sandboxes.map((summary) => (
     <section key={summary.id} aria-label={summary.displayName}>
       <SandboxRowActions
@@ -273,6 +275,7 @@ function Rows(): ReactNode {
         credits={mocks.configuration}
         unreachable={false}
         frozenOffersAddCredits={false}
+        now={now}
         settingsFailed={false}
       />
     </section>

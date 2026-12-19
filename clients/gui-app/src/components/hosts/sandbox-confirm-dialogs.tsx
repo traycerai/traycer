@@ -86,7 +86,6 @@ import {
   alreadyDestroyedLine,
   configurationLabel,
   keepPreviewLine,
-  KEEP_PREVIEW_WITHDRAWN,
   keptByLine,
   paidByLine,
   startedByLine,
@@ -495,7 +494,8 @@ const MS_PER_MINUTE = 60_000;
 /**
  * Keep this sandbox: adopts an agent sandbox. Previews the result first (the
  * expiry it acquires and the payer it keeps), then keeps it; a keep that
- * loses the race with its own idle destroy says it was already destroyed.
+ * loses the race with a destroy says it was already destroyed. A withdrawn
+ * row's preview states no expiry: its withdrawal, not Keep, decides that.
  */
 export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
   const keep = useSandboxKeep(props.sandbox.id);
@@ -511,6 +511,8 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
   if (configuration !== null) {
     payer = configuration.kind === "personal" ? "you" : configuration.teamName;
   }
+  const withdrawn = sandboxRetentionIsWithdrawn(props.sandbox);
+  const previewId = useId();
   const who = [startedByLine("an agent"), keptByLine("you")].join(" · ");
   const idle = [`Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`, wake]
     .filter((part): part is string => part !== null)
@@ -530,17 +532,18 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
         style={{ maxWidth: "min(92vw, 30rem)" }}
         showCloseButton={false}
         data-testid="sandbox-confirm-keep"
+        aria-describedby={withdrawn ? undefined : previewId}
       >
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">{`Keep ${name}?`}</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            {sandboxRetentionIsWithdrawn(props.sandbox)
-              ? KEEP_PREVIEW_WITHDRAWN
-              : keepPreviewLine(
-                  restingDays,
-                  formatSandboxDate(restsUntil, true),
-                )}
-          </DialogDescription>
+          {withdrawn ? null : (
+            <DialogDescription id={previewId} className="wrap-anywhere">
+              {keepPreviewLine(
+                restingDays,
+                formatSandboxDate(restsUntil, true),
+              )}
+            </DialogDescription>
+          )}
         </DialogHeader>
         <div className="flex flex-col gap-1 px-5 py-3 text-ui-sm">
           <p className="text-ui-xs font-medium text-muted-foreground">

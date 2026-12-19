@@ -641,23 +641,37 @@ describe("AgentHoverTooltip host section", () => {
   });
 
   it.each([
-    { sandbox: "an awake agent's", burst: true, state: "awake", says: true },
-    { sandbox: "a failed agent's", burst: true, state: "failed", says: true },
+    {
+      sandbox: "an awake agent's",
+      burst: true,
+      state: "awake",
+      policy: /Suspends after 30 idle/,
+      says: true,
+    },
+    {
+      sandbox: "a failed agent's",
+      burst: true,
+      state: "failed",
+      policy: /destroys itself after 30 idle/i,
+      says: true,
+    },
     {
       sandbox: "a suspended agent's",
       burst: true,
       state: "suspended",
+      policy: /Suspends after 30 idle/,
       says: false,
     },
     {
       sandbox: "a suspended kept",
       burst: false,
       state: "suspended",
+      policy: /Suspends after 30 idle/,
       says: true,
     },
   ] as const)(
     "states $sandbox sandbox's idle policy only where it applies",
-    ({ burst, state, says }) => {
+    ({ burst, state, policy, says }) => {
       h.sandboxes = [sandboxRow({ burst, state })];
       renderAgent({
         hostId: "host-sbx",
@@ -667,13 +681,283 @@ describe("AgentHoverTooltip host section", () => {
 
       const section = screen.getByTestId("worktree-host-section");
       expect(section.textContent).toContain(hostSandboxStateWord(state));
-      expect(
-        within(section).queryByText(
-          burst ? /destroys itself after 30 idle/i : /Suspends after 30 idle/,
-        ) !== null,
-      ).toBe(says);
+      expect(within(section).queryByText(policy) !== null).toBe(says);
     },
   );
+
+  describe("an agent's sandbox's idle and resting line", () => {
+    const WEEK = 7 * 24 * 60;
+
+    function hostSection(): HTMLElement {
+      renderAgent({
+        hostId: "host-sbx",
+        ownerKind: "chat",
+        ownerHostUnreachable: false,
+      });
+      return screen.getByTestId("worktree-host-section");
+    }
+
+    it.each([
+      {
+        name: "a setup build's, awake",
+        row: { state: "awake", setupBuild: true },
+        says: ["Removed when the setup build ends"],
+        omits: ["Suspends after"],
+      },
+      {
+        name: "a kept setup build's, awake",
+        row: { state: "awake", burst: false, setupBuild: true },
+        says: ["Removed when the setup build ends"],
+        omits: ["Suspends after"],
+      },
+      {
+        name: "a setup build's, at rest",
+        row: { state: "suspended", setupBuild: true },
+        says: ["Removed when the setup build ends"],
+        omits: ["Suspends after"],
+      },
+      {
+        name: "an agent's with no resting period, awake",
+        row: {
+          state: "awake",
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        },
+        says: ["Suspends after 30 idle min · kept until you destroy it"],
+        omits: [],
+      },
+      {
+        name: "an agent's with no resting period, at rest",
+        row: {
+          state: "suspended",
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        },
+        says: ["kept until you destroy it"],
+        omits: ["Suspends after"],
+      },
+      {
+        name: "an unreported agent's, awake",
+        row: { state: "awake", destroyAfterRestingMinutes: null },
+        says: ["Suspends after 30 idle min"],
+        omits: ["kept until you destroy it", "destroyed after"],
+      },
+      {
+        name: "an unreported agent's, at rest",
+        row: { state: "suspended", destroyAfterRestingMinutes: null },
+        says: [],
+        omits: [
+          "kept until you destroy it",
+          "destroyed after",
+          "Suspends after",
+        ],
+      },
+      {
+        name: "an agent's with a resting period, awake",
+        row: {
+          state: "awake",
+          setupBuild: false,
+          destroyAfterRestingMinutes: WEEK,
+        },
+        says: [
+          "Suspends after 30 idle min · destroyed after 7 days suspended or stopped",
+        ],
+        omits: [],
+      },
+      {
+        name: "an agent's with a resting period, at rest",
+        row: {
+          state: "suspended",
+          setupBuild: false,
+          destroyAfterRestingMinutes: WEEK,
+        },
+        says: ["destroyed after 7 days suspended or stopped"],
+        omits: ["Will be removed on"],
+      },
+      {
+        name: "an agent's with a resting period and a date, at rest",
+        row: {
+          state: "suspended",
+          setupBuild: false,
+          destroyAfterRestingMinutes: WEEK,
+          destroyAt: Date.UTC(2027, 0, 15, 12),
+        },
+        says: ["Will be removed on"],
+        omits: ["destroyed after"],
+      },
+      {
+        name: "a withdrawn agent's, awake",
+        row: {
+          state: "awake",
+          setupBuild: false,
+          destroyAfterRestingMinutes: WEEK,
+          withdrawalEndsAt: Date.UTC(2027, 0, 15, 12),
+        },
+        says: ["Suspends after 30 idle min"],
+        omits: ["destroyed after", "kept until you destroy it"],
+      },
+    ] as const)("says $name policy", ({ row, says, omits }) => {
+      h.sandboxes = [sandboxRow({ burst: true, ...row })];
+      const text = hostSection().textContent;
+      for (const line of says) expect(text).toContain(line);
+      for (const line of omits) expect(text).not.toContain(line);
+    });
+
+    it.each([
+      {
+        name: "an awake agent's",
+        row: { burst: true, state: "awake", setupBuild: false },
+        keeps: true,
+      },
+      {
+        name: "an awake kept",
+        row: { burst: false, state: "awake" },
+        keeps: true,
+      },
+      {
+        name: "a failed agent's",
+        row: { burst: true, state: "failed", setupBuild: false },
+        keeps: false,
+      },
+      {
+        name: "an awake setup build's",
+        row: { burst: true, state: "awake", setupBuild: true },
+        keeps: false,
+      },
+    ] as const)(
+      "says what a suspend keeps on $name sandbox: $keeps",
+      ({ row, keeps }) => {
+        h.sandboxes = [
+          sandboxRow({ destroyAfterRestingMinutes: WEEK, ...row }),
+        ];
+        const text = hostSection().textContent;
+        expect(text.includes(" · Suspend keeps memory")).toBe(keeps);
+      },
+    );
+
+    it.each([null, "boot-timeout", "stop:provider-error"])(
+      "gives a failed setup build's sandbox its build lifetime (%s)",
+      (failureCode) => {
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            setupBuild: true,
+            state: "failed",
+            failureCode,
+          }),
+        ];
+        expect(hostSection().textContent).toContain(
+          "Removed when the setup build ends",
+        );
+        cleanup();
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            setupBuild: false,
+            state: "failed",
+            failureCode,
+          }),
+        ];
+        expect(hostSection().textContent).toContain("destroys itself after");
+      },
+    );
+
+    it("omits the idle and resting policy while an ordinary agent sandbox is being destroyed", () => {
+      h.sandboxes = [
+        sandboxRow({
+          burst: true,
+          setupBuild: false,
+          state: "destroying",
+          destroyAfterRestingMinutes: WEEK,
+        }),
+      ];
+      expect(hostSection().textContent).not.toMatch(
+        /idle min|kept until|Will be removed on|destroyed after/,
+      );
+    });
+
+    const MOVING_STATES = ["destroying", "suspending", "stopping"] as const;
+
+    it.each(MOVING_STATES)(
+      "says a setup build's removal on an agent's sandbox that is %s",
+      (state) => {
+        h.sandboxes = [sandboxRow({ burst: true, setupBuild: true, state })];
+        expect(hostSection().textContent).toContain(
+          "Removed when the setup build ends",
+        );
+      },
+    );
+
+    describe.each([
+      {
+        form: "a removal date",
+        row: {
+          destroyAfterRestingMinutes: WEEK,
+          destroyAt: Date.UTC(2027, 0, 15, 12),
+        },
+        line: "Will be removed on",
+      },
+      {
+        form: "a 7-day resting period",
+        row: { destroyAfterRestingMinutes: WEEK, destroyAt: null },
+        line: "destroyed after 7 days suspended or stopped",
+      },
+      {
+        form: "no resting period",
+        row: { destroyAfterRestingMinutes: null, destroyAt: null },
+        line: "kept until you destroy it",
+      },
+    ] as const)("an agent's sandbox with $form", ({ row, line }) => {
+      it("shows its resting line once suspended", () => {
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            setupBuild: false,
+            state: "suspended",
+            ...row,
+          }),
+        ];
+        expect(hostSection().textContent).toContain(line);
+      });
+
+      it.each(MOVING_STATES)("shows no resting line while %s", (state) => {
+        h.sandboxes = [
+          sandboxRow({ burst: true, setupBuild: false, state, ...row }),
+        ];
+        const text = hostSection().textContent;
+        for (const resting of [
+          "Will be removed on",
+          "destroyed after 7 days suspended or stopped",
+          "kept until you destroy it",
+        ]) {
+          expect(text).not.toContain(resting);
+        }
+      });
+    });
+
+    it.each([
+      { name: "a setup build's", row: { setupBuild: true }, offered: false },
+      {
+        name: "a kept setup build's",
+        row: { burst: false, setupBuild: true },
+        offered: false,
+      },
+      {
+        name: "an ordinary agent's",
+        row: { setupBuild: false },
+        offered: true,
+      },
+    ] as const)(
+      "offers Keep on $name awake sandbox: $offered",
+      ({ row, offered }) => {
+        h.sandboxes = [sandboxRow({ burst: true, state: "awake", ...row })];
+        hostSection();
+        expect(
+          screen.queryByRole("button", { name: KEEP_THIS_SANDBOX }) !== null,
+        ).toBe(offered);
+      },
+    );
+  });
 
   it("does not infer a payer while teams load and keeps the viewer as creator", () => {
     h.sandboxes = [sandboxRow({})];
