@@ -3266,6 +3266,13 @@ export const HYDRATION_REQUEST_TIMEOUT_MS = 30_000;
 const VIEWPORT_READ_CONCURRENCY = 2;
 const VIEWPORT_SETTLE_MS = 100;
 
+// Leave several scroll steps for the next range to arrive. The host also
+// bounds each response by bytes, independently of the number of rows.
+const MIN_MOVING_HISTORY_READ_ROWS = 50;
+const MAX_HISTORY_READ_ROWS = 80;
+const HISTORY_READ_STEPS = 5;
+const UPCOMING_READ_SUPPRESS_MS = 750;
+
 // A passive read gets one replacement if it is lost or a live write overtakes it.
 const MAX_PASSIVE_READ_ATTEMPTS = 2;
 
@@ -7116,6 +7123,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     let visibleTranscriptRange: OrdinalRange | null = null;
     let suppressViewportReadAhead = false;
+    let olderReadRows = 0;
 
     /**
      * The summary re-stream this client is currently assembling.
@@ -7211,6 +7219,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly epoch: number;
       readonly range: OrdinalRange;
       readonly deadline: number;
+      readonly speculative: boolean;
     }
     let inFlightHydrationRequest: HydrationRequest | null = null;
     // A required row can temporarily take over the wait for the final row.
@@ -7835,11 +7844,34 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     let hydrationRequestTimer: number | null = null;
     let viewportSettleTimer: number | null = null;
+    let upcomingReadTimer: number | null = null;
 
     const clearViewportSettle = (): void => {
       if (viewportSettleTimer === null) return;
       window.clearTimeout(viewportSettleTimer);
       viewportSettleTimer = null;
+    };
+
+    const clearUpcomingRead = (): void => {
+      if (upcomingReadTimer === null) return;
+      window.clearTimeout(upcomingReadTimer);
+      upcomingReadTimer = null;
+    };
+
+    const liveHydrationEntry = (
+      id: string,
+      mark: HydrationRequestMark,
+      now: number,
+    ): RecoveryRangeEntry | undefined =>
+      now - mark.sentAt < HYDRATION_REQUEST_TIMEOUT_MS
+        ? recovery.range(id)
+        : undefined;
+
+    const hasLiveHydrationRequests = (now: number): boolean => {
+      for (const [id, mark] of hydrationRequestMarks) {
+        if (liveHydrationEntry(id, mark, now) !== undefined) return true;
+      }
+      return false;
     };
 
     const viewportReadsBusy = (): boolean => {
@@ -7848,8 +7880,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       let current = 0;
       const now = performance.now();
       for (const [id, mark] of hydrationRequestMarks) {
-        if (now - mark.sentAt >= HYDRATION_REQUEST_TIMEOUT_MS) continue;
-        const entry = recovery.range(id);
+        const entry = liveHydrationEntry(id, mark, now);
         if (entry === undefined) continue;
         // Even an overtaken read occupies its slot until its reply arrives.
         // Reserve space for a jump and a tail read during a burst of writes.
@@ -7962,9 +7993,13 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const nextHydrationRange = (
       state: ChatSessionState,
+      required: {
+        readonly blocking: readonly number[];
+        readonly all: readonly number[];
+      },
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
-      const { blocking, all } = requiredHydrationOrdinalsOf(state);
+      const { blocking, all } = required;
       // A hold must not change the usual transcript order among questions,
       // jumps and Find results. Plan those together ahead of passive holds.
       const priority =
@@ -8001,6 +8036,8 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const resetHydration = (interviewEpoch: number | null): void => {
       clearViewportSettle();
+      clearUpcomingRead();
+      olderReadRows = 0;
       suppressViewportReadAhead = false;
       clearInFlightHydration();
       pendingTail = null;
@@ -8127,6 +8164,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       for (const { write, wait } of hydrationRequestMarks.values()) {
         if (
           wait !== null &&
+          !wait.speculative &&
           wait.epoch === epoch &&
           wait.range.fromOrdinal === range.fromOrdinal &&
           wait.range.toOrdinal === range.toOrdinal &&
@@ -8145,36 +8183,135 @@ export function createChatSessionStoreWithNotificationDependencies(
       return false;
     };
 
-    const keepHydrationWait = (
+    const fitsSingleRangeHint = (
+      transcript: TranscriptWindow,
+      fromOrdinal: number,
+      toOrdinal: number,
+    ): boolean => {
+      let bytes = 0;
+      for (let ordinal = fromOrdinal; ordinal < toOrdinal; ordinal += 1) {
+        bytes += transcript.skeleton[ordinal]?.byteLength ?? 0;
+        if (bytes >= TRANSCRIPT_RANGE_MAX_BYTES) return false;
+      }
+      return true;
+    };
+
+    const upcomingReadCanCover = (
+      id: string,
+      mark: HydrationRequestMark,
+      target: {
+        readonly range: OrdinalRange;
+        readonly transcript: TranscriptWindow;
+        readonly now: number;
+      },
+    ): number => {
+      const { range, transcript, now } = target;
+      const { sentAt, write, partialRewrites, wait } = mark;
+      const expiresAt = sentAt + UPCOMING_READ_SUPPRESS_MS;
+      if (
+        wait === null ||
+        partialRewrites !== null ||
+        expiresAt <= now ||
+        wait.deadline <= now ||
+        wait.epoch !== transcript.epoch ||
+        write !== activeTurnWriteMark ||
+        wait.range.fromOrdinal > range.fromOrdinal ||
+        wait.range.toOrdinal < range.toOrdinal
+      )
+        return 0;
+      const entry = liveHydrationEntry(id, mark, now);
+      if (
+        entry === undefined ||
+        entry.superseded === "all" ||
+        entry.superseded.size !== 0 ||
+        !fitsSingleRangeHint(
+          transcript,
+          wait.range.fromOrdinal,
+          range.toOrdinal,
+        )
+      )
+        return 0;
+      return expiresAt;
+    };
+
+    // Suppress a duplicate visible ask only briefly while a recent covering
+    // read is in flight, so truncation or a dropped reply cannot block visible
+    // rows until the full request timeout.
+    const holdForUpcomingRead = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
-      passive: boolean,
+      now: number,
     ): boolean => {
-      const active = inFlightHydrationRequest;
       if (
-        active !== null &&
-        active.epoch === transcript.epoch &&
-        active.range.fromOrdinal === range.fromOrdinal &&
-        active.range.toOrdinal === range.toOrdinal
+        !transcript.skeletonComplete ||
+        range.toOrdinal >= transcript.rowCount ||
+        writingTurnId() !== null
       )
-        return true;
-      const now = performance.now();
-      if (!passive && resumeMatchingRead(range, transcript.epoch, now))
-        return true;
+        return false;
+      let suppressUntil = 0;
+      for (const [id, mark] of hydrationRequestMarks) {
+        suppressUntil = Math.max(
+          suppressUntil,
+          upcomingReadCanCover(id, mark, { range, transcript, now }),
+        );
+      }
+      if (suppressUntil <= now) return false;
+      clearUpcomingRead();
+      upcomingReadTimer = window.setTimeout(
+        () => {
+          upcomingReadTimer = null;
+          if (!disposed && windowedLine) requestPlannedHydration();
+        },
+        Math.max(0, suppressUntil - now),
+      );
+      return true;
+    };
+
+    const keepPendingTailWait = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+      now: number,
+    ): boolean => {
       const tail = pendingTail;
       if (
         tail === null ||
         tail.epoch !== transcript.epoch ||
         range.toOrdinal !== transcript.rowCount ||
         tail.range.toOrdinal !== range.toOrdinal ||
-        tail.deadline <= performance.now() ||
+        tail.deadline <= now ||
         hydrationWaitWasSuperseded(tail)
       )
         return false;
       // The start may have moved as spans were seated or evicted. A live
       // request through the same end still owns that tail until it answers.
-      if (tail !== active) awaitHydration(tail);
+      if (tail !== inFlightHydrationRequest) awaitHydration(tail);
       return true;
+    };
+
+    const keepHydrationWait = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+      options: { readonly passive: boolean; readonly required: boolean },
+    ): boolean => {
+      const active = inFlightHydrationRequest;
+      if (
+        active !== null &&
+        !active.speculative &&
+        active.epoch === transcript.epoch &&
+        active.range.fromOrdinal === range.fromOrdinal &&
+        active.range.toOrdinal === range.toOrdinal
+      )
+        return true;
+      const now = performance.now();
+      if (!options.passive && resumeMatchingRead(range, transcript.epoch, now))
+        return true;
+      if (
+        !options.passive &&
+        !options.required &&
+        holdForUpcomingRead(range, transcript, now)
+      )
+        return true;
+      return keepPendingTailWait(range, transcript, now);
     };
 
     const passiveReadMatches = (
@@ -8760,6 +8897,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             epoch,
             range: widerRange,
             deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+            speculative: false,
           },
           widerDeclaration,
         );
@@ -8805,9 +8943,63 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
+    const olderHistoryBounds = (
+      transcript: TranscriptWindow,
+      toOrdinal: number,
+      rows: number,
+    ): OrdinalRange => {
+      const floor = Math.max(0, toOrdinal - rows);
+      let fromOrdinal = toOrdinal;
+      let bytes = 0;
+      while (fromOrdinal > floor) {
+        const nextBytes =
+          bytes + (transcript.skeleton[fromOrdinal - 1]?.byteLength ?? 0);
+        if (fromOrdinal < toOrdinal && nextBytes >= TRANSCRIPT_RANGE_MAX_BYTES)
+          break;
+        fromOrdinal -= 1;
+        bytes = nextBytes;
+        if (bytes >= TRANSCRIPT_RANGE_MAX_BYTES) break;
+      }
+      return { fromOrdinal, toOrdinal };
+    };
+
+    // The host can truncate at a byte boundary. Keep a speculative page
+    // separate so that a long earlier row cannot delay a visible one.
+    const planOlderHistory = (
+      transcript: TranscriptWindow,
+    ): OrdinalRange | null => {
+      if (
+        olderReadRows === 0 ||
+        visibleTranscriptRange === null ||
+        viewportSettleTimer !== null ||
+        !transcript.skeletonComplete ||
+        hasLiveHydrationRequests(performance.now())
+      )
+        return null;
+      const rows = olderReadRows;
+      olderReadRows = 0;
+      const start = visibleTranscriptRange.fromOrdinal;
+      if (start <= 0 || start >= transcript.rowCount) return null;
+      const watermark =
+        rows === EAGER_TAIL_ROW_COUNT ? EAGER_TAIL_ROW_COUNT / 2 : rows;
+      const trigger = transcriptHydrationGaps(transcript, {
+        fromOrdinal: Math.max(0, start - watermark - 1),
+        toOrdinal: start,
+      }).at(-1);
+      if (trigger === undefined || start - trigger.toOrdinal > watermark)
+        return null;
+      return (
+        transcriptHydrationGaps(
+          transcript,
+          olderHistoryBounds(transcript, trigger.toOrdinal, rows),
+        ).at(-1) ?? null
+      );
+    };
+
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
+      if (viewportSettleTimer === null) clearUpcomingRead();
       const state = get();
       const transcriptWindow = state.transcriptWindow;
       if (transcriptWindow.invalidated) {
@@ -8816,22 +9008,32 @@ export function createChatSessionStoreWithNotificationDependencies(
         requestResnapshotOnceForEpoch(transcriptWindow.epoch);
         return;
       }
-      const ordinary = nextHydrationRange(state);
+      const required = requiredHydrationOrdinalsOf(state);
+      const ordinary = nextHydrationRange(state, required);
       const passive =
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
-      const next = ordinary ?? passive?.range ?? null;
+      const next =
+        ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
       if (
         next === null ||
-        keepHydrationWait(next, transcriptWindow, passive !== null)
+        keepHydrationWait(next, transcriptWindow, {
+          passive: passive !== null,
+          required: required.all.some(
+            (ordinal) =>
+              ordinal >= next.fromOrdinal && ordinal < next.toOrdinal,
+          ),
+        })
       )
         return;
+      clearUpcomingRead();
       const requestId = uuidv4();
       const now = performance.now();
-      const request = {
+      const request: HydrationRequest = {
         requestId,
         epoch: transcriptWindow.epoch,
         range: next,
         deadline: now + HYDRATION_REQUEST_TIMEOUT_MS,
+        speculative: ordinary === null && passive === null,
       };
       if (passive !== null)
         registerPassiveRead(passive, request, transcriptWindow);
@@ -9731,6 +9933,30 @@ export function createChatSessionStoreWithNotificationDependencies(
       return refreshed;
     };
 
+    const olderHistoryReadRows = (
+      previous: OrdinalRange | null,
+      next: OrdinalRange | null,
+    ): number => {
+      if (
+        next === null ||
+        previous === null ||
+        next.fromOrdinal >= previous.fromOrdinal ||
+        next.toOrdinal <= previous.fromOrdinal ||
+        next.toOrdinal > previous.toOrdinal
+      )
+        return 0;
+      // Collapsing bot rows can expose more history at a stationary
+      // lower edge. Keep that first buffer small until both edges move.
+      if (next.toOrdinal === previous.toOrdinal) return EAGER_TAIL_ROW_COUNT;
+      return Math.min(
+        MAX_HISTORY_READ_ROWS,
+        Math.max(
+          MIN_MOVING_HISTORY_READ_ROWS,
+          (previous.fromOrdinal - next.fromOrdinal) * HISTORY_READ_STEPS,
+        ),
+      );
+    };
+
     /** {@link ChatSessionState.reportVisibleTranscriptRange}'s implementation;
      *  hoisted beside the planner it drives rather than defined inline in the
      *  state object two thousand lines below. */
@@ -9741,11 +9967,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           visibleTranscriptRange !== null &&
           range.fromOrdinal === visibleTranscriptRange.fromOrdinal &&
           range.toOrdinal === visibleTranscriptRange.toOrdinal);
+      if (unchanged) return;
+      olderReadRows = olderHistoryReadRows(visibleTranscriptRange, range);
       visibleTranscriptRange = range;
       // Off the windowed line the value is recorded (the line can be
       // negotiated by a later reconnect) but nothing here could mean anything
       // yet.
-      if (unchanged || !windowedLine || disposed) return;
+      if (!windowedLine || disposed) return;
       suppressViewportReadAhead = false;
       // Warm the LRU for what the reader is looking at BEFORE planning. An
       // already-hydrated visible span plans no fetch, so this report is the
@@ -9762,7 +9990,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       clearViewportSettle();
       // What `null` does only CLEAR is the standing obligation - there is
       // nothing to fetch for "no placed row visible".
-      if (range === null) return;
+      if (range === null) {
+        clearUpcomingRead();
+        return;
+      }
       // Sending each intermediate span can evict the declarations needed
       // to use replies already on the wire. Replan from the latest report.
       if (viewportReadsBusy()) {
