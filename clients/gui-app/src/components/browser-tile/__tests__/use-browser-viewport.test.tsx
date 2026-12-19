@@ -728,9 +728,7 @@ function mountKeyboardUpFrame(
     tree(initial.focusRect, initial.caretRect, initial.focusTarget),
   );
   const root = screen.getByTestId("native-frame-root");
-  const scroll = root.querySelector(
-    "[data-browser-viewport-scroll], .overflow-auto",
-  );
+  const scroll = root.querySelector(".overflow-auto");
   const frame = screen.getByTestId("native-frame-content").parentElement;
   if (!(scroll instanceof HTMLDivElement) || !(frame instanceof HTMLDivElement))
     throw new Error("expected native viewport frame elements");
@@ -2623,9 +2621,7 @@ describe("useBrowserViewport", () => {
       );
       const root = screen.getByTestId("native-frame-root");
       const content = screen.getByTestId("native-frame-content");
-      const scroll = root.querySelector(
-        "[data-browser-viewport-scroll], .overflow-auto",
-      );
+      const scroll = root.querySelector(".overflow-auto");
       const frame = content.parentElement;
       if (
         !(scroll instanceof HTMLDivElement) ||
@@ -2790,9 +2786,7 @@ describe("useBrowserViewport", () => {
     );
     const root = screen.getByTestId("native-frame-root");
     const content = screen.getByTestId("native-frame-content");
-    const scroll = root.querySelector(
-      "[data-browser-viewport-scroll], .overflow-auto",
-    );
+    const scroll = root.querySelector(".overflow-auto");
     const frame = content.parentElement;
     if (
       !(scroll instanceof HTMLDivElement) ||

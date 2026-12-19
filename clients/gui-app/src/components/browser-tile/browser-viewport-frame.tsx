@@ -207,14 +207,7 @@ export function BrowserViewportFrame({
         expanded && "bg-foreground/8",
       )}
     >
-      <div
-        ref={scrollRef}
-        data-browser-viewport-scroll
-        className={cn(
-          "relative h-full w-full",
-          expanded ? "overflow-auto" : "overflow-hidden touch-none",
-        )}
-      >
+      <div ref={scrollRef} className="relative h-full w-full overflow-auto">
         <span
           aria-hidden
           className="pointer-events-none absolute inset-0"

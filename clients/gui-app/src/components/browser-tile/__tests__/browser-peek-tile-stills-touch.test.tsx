@@ -1,5 +1,4 @@
 import "../../../../__tests__/test-browser-apis";
-import { createRef } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -16,13 +15,8 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
-import {
-  makeController,
-  viewportState,
-} from "@/components/browser-tile/__tests__/browser-viewport-fixture";
+import { viewportState } from "@/components/browser-tile/__tests__/browser-viewport-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
-import { BrowserViewportFrame } from "@/components/browser-tile/browser-viewport-frame";
-import type { BrowserViewportPresentation } from "@/components/browser-tile/use-browser-viewport";
 import {
   BrowserSessionsContext,
   type BrowserSessionsState,
@@ -181,52 +175,7 @@ function LifecycleRemountSurfaceProbe() {
   );
 }
 
-function makeViewportPresentation(options: {
-  readonly scrollRef: BrowserViewportPresentation["scrollRef"];
-  readonly expanded: boolean | null;
-}): BrowserViewportPresentation {
-  const areaRef = createRef<HTMLDivElement>();
-  return {
-    controller:
-      options.expanded === null
-        ? null
-        : makeController({ expanded: options.expanded }),
-    captureArea: { width: 800, height: 600, dpr: 1 },
-    areaRef,
-    scrollRef: options.scrollRef,
-    guestViewport: null,
-    paintedSize: { width: 800, height: 600 },
-    claim: () => undefined,
-    onInteraction: () => undefined,
-    nativeShape: true,
-    agentHoldsSize: false,
-    agentHoldsInput: false,
-    inputDisabled: false,
-    openingPending: false,
-    openingLayout: null,
-    endOpening: () => undefined,
-  };
-}
-
-function ViewportScrollContainerProbe(props: {
-  readonly scrollRef: BrowserViewportPresentation["scrollRef"];
-  readonly expanded: boolean | null;
-}) {
-  const viewport = makeViewportPresentation(props);
-  return (
-    <BrowserViewportFrame
-      viewport={viewport}
-      surfaceRef={null}
-      controlsDisabled={false}
-      keyboardPanRef={null}
-      focusTarget={null}
-    >
-      <div data-testid="viewport-child" />
-    </BrowserViewportFrame>
-  );
-}
-
-describe("Android stills-phase touch consumption and collapsed viewport scroll gating", () => {
+describe("Android stills-phase touch consumption on the screencast surface", () => {
   beforeEach(() => {
     hookState.visible = true;
     hookState.streamClient = new ScreencastLineStreamClient(
@@ -363,43 +312,5 @@ describe("Android stills-phase touch consumption and collapsed viewport scroll g
       notCancelled: false,
       defaultPrevented: true,
     });
-  });
-
-  it("uses overflow-hidden and touch-none on BrowserViewportFrame when collapsed and overflow-auto when expanded", () => {
-    const scrollRef = createRef<HTMLDivElement>();
-    const view = render(
-      <ViewportScrollContainerProbe scrollRef={scrollRef} expanded={null} />,
-    );
-    const scroll = scrollRef.current;
-    if (scroll === null)
-      throw new Error("Expected BrowserViewportFrame scrollRef element");
-
-    const tokensOf = (element: HTMLElement): readonly string[] =>
-      element.className.trim().split(/\s+/);
-
-    expect(tokensOf(scroll)).toContain("overflow-hidden");
-    expect(tokensOf(scroll)).toContain("touch-none");
-    expect(tokensOf(scroll)).not.toContain("overflow-auto");
-
-    view.rerender(
-      <ViewportScrollContainerProbe scrollRef={scrollRef} expanded={false} />,
-    );
-    expect(tokensOf(scroll)).toContain("overflow-hidden");
-    expect(tokensOf(scroll)).toContain("touch-none");
-    expect(tokensOf(scroll)).not.toContain("overflow-auto");
-
-    view.rerender(
-      <ViewportScrollContainerProbe scrollRef={scrollRef} expanded />,
-    );
-    expect(tokensOf(scroll)).toContain("overflow-auto");
-    expect(tokensOf(scroll)).not.toContain("overflow-hidden");
-    expect(tokensOf(scroll)).not.toContain("touch-none");
-
-    view.rerender(
-      <ViewportScrollContainerProbe scrollRef={scrollRef} expanded={false} />,
-    );
-    expect(tokensOf(scroll)).toContain("overflow-hidden");
-    expect(tokensOf(scroll)).toContain("touch-none");
-    expect(tokensOf(scroll)).not.toContain("overflow-auto");
   });
 });

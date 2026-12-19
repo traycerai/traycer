@@ -86,9 +86,7 @@ function viewportScrollAndFrame(): {
   readonly scroll: HTMLDivElement;
 } {
   const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
-  const scroll = image.closest(
-    "div[data-browser-viewport-scroll], div.overflow-auto",
-  );
+  const scroll = image.closest("div.overflow-auto");
   const frame = image.closest("div.shrink-0");
   if (!(scroll instanceof HTMLDivElement))
     throw new Error("expected the browser viewport scroller");
