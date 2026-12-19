@@ -612,6 +612,75 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     },
   );
 
+  it.each(["initial hydration", "a delayed legacy claim"])(
+    "keeps the other tab's newer draft after %s when this tab edits a different row",
+    async (schedule) => {
+      const locks = installFakeWebLocks();
+      try {
+        const first = await loadPhoneModules();
+        signInVerified(first.useAuthStore, ACCT_A, EMAIL_A);
+        const composer = first.composerMod.useComposerDraftStore;
+        const modal = first.newChatMod.useNewConversationModalStore;
+        composer.getState().setSnapshot(ADDRESS, typed("initial X"), null);
+        modal.getState().setContent(EPIC_ID, typed("initial modal"));
+        const grant = locks.holdGrants();
+        const stale = await loadPhoneModules();
+        if (schedule === "a delayed legacy claim") {
+          window.localStorage.setItem(
+            COMPOSER_KEY,
+            JSON.stringify({
+              version: 1,
+              state: {
+                drafts: {
+                  "legacy:another": rawComposerRow("legacy", "claim me"),
+                },
+              },
+            }),
+          );
+        }
+        signInVerified(stale.useAuthStore, ACCT_A, EMAIL_A);
+        expect(
+          stale.composerMod.readComposerDraftSnapshot(ADDRESS).content,
+        ).toEqual(typed("initial X"));
+        composer.getState().setSnapshot(ADDRESS, typed("newer X"), null);
+        modal.getState().setContent(EPIC_ID, typed("newer modal"));
+        const done = navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        grant();
+        await done;
+        if (schedule === "a delayed legacy claim") {
+          expect(readComposerOwnerlessClaim()).toBe(ACCT_A);
+          expect(
+            stale.composerMod.readComposerDraftSnapshot(ADDRESS).content,
+          ).toEqual(typed("newer X"));
+          expect(
+            stale.newChatMod.useNewConversationModalStore.getState()
+              .draftPatchesByEpicId[EPIC_ID]?.content,
+          ).toEqual(typed("newer modal"));
+        }
+        stale.composerMod.useComposerDraftStore
+          .getState()
+          .setSnapshot({ ...ADDRESS, chatId: "other" }, typed("other Y"), null);
+        stale.newChatMod.useNewConversationModalStore
+          .getState()
+          .setContent("another-epic", typed("other modal"));
+        const next = await loadPhoneModules();
+        signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+        expect(
+          next.composerMod.readStoredComposerDraftContent(ADDRESS),
+        ).toEqual(typed("newer X"));
+        expect(
+          next.newChatMod.useNewConversationModalStore.getState()
+            .draftPatchesByEpicId[EPIC_ID]?.content,
+        ).toEqual(typed("newer modal"));
+      } finally {
+        locks.restore();
+      }
+    },
+  );
+
   it("retains the last durable rows after an owner write is refused", async ({
     onTestFinished,
   }) => {
@@ -1714,6 +1783,131 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         reloaded.composerMod.readStoredComposerDraftContent(otherAddress),
       ),
     ).not.toContain("temporary stale edit");
+  });
+
+  it("keeps the submitted draft row after its delete fence write is refused", async () => {
+    const { useAuthStore, composerMod } = await loadPhoneModules();
+    signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+    const composer = composerMod.useComposerDraftStore;
+    composer.getState().setSnapshot(ADDRESS, typed("submitted row"), {
+      from: 1,
+      to: 1,
+    });
+    const submittedId = composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+    if (submittedId === null)
+      throw new Error("expected a submitted draft identity");
+    const fenceKey = recordMapStorageKey(
+      recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+      JSON.stringify([
+        "pendingSubmittedDraftDeletes",
+        stampedKey(ACCT_A, submittedId),
+      ]),
+    );
+    const local = window.localStorage.setItem.bind(window.localStorage);
+    const session = window.sessionStorage.setItem.bind(window.sessionStorage);
+    const refuseFence = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (this === window.localStorage && key === fenceKey)
+          throw new DOMException("quota", "QuotaExceededError");
+        (this === window.localStorage ? local : session)(key, value);
+      });
+    try {
+      expect(() =>
+        composer
+          .getState()
+          .fenceAndDetachSubmittedDraft(ADDRESS, submittedId, "host-1"),
+      ).toThrow("quota");
+    } finally {
+      refuseFence.mockRestore();
+    }
+
+    const reloaded = await loadPhoneModules();
+    signInVerified(reloaded.useAuthStore, ACCT_A, EMAIL_A);
+    expect(
+      reloaded.composerMod.readComposerDraftSnapshot(ADDRESS),
+    ).toMatchObject({
+      content: typed("submitted row"),
+      draftId: submittedId,
+    });
+    expect(
+      reloaded.composerMod.useComposerDraftStore.getState()
+        .pendingSubmittedDraftDeletes[submittedId],
+    ).toBeUndefined();
+  });
+
+  it("clears a successful first row write after a later row in the same batch is refused", async () => {
+    const { useAuthStore, composerMod } = await loadPhoneModules();
+    signInVerified(useAuthStore, ACCT_A, EMAIL_A);
+    const composer = composerMod.useComposerDraftStore;
+    const firstAddress = { ...ADDRESS, chatId: "batch-1" };
+    const secondAddress = { ...ADDRESS, chatId: "batch-2" };
+    const firstKey = recordMapStorageKey(
+      recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+      JSON.stringify([
+        "drafts",
+        stampedKey(ACCT_A, chatDraftKey(firstAddress)),
+      ]),
+    );
+    const secondKey = recordMapStorageKey(
+      recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+      JSON.stringify([
+        "drafts",
+        stampedKey(ACCT_A, chatDraftKey(secondAddress)),
+      ]),
+    );
+    const firstRow = {
+      ...composerMod.readComposerDraftSnapshot(firstAddress),
+      ...rawComposerRow("batch-first", "first row"),
+    };
+    const secondRow = {
+      ...composerMod.readComposerDraftSnapshot(secondAddress),
+      ...rawComposerRow("batch-second", "second row"),
+    };
+    const local = window.localStorage.setItem.bind(window.localStorage);
+    const session = window.sessionStorage.setItem.bind(window.sessionStorage);
+    let firstWriteCompleted = false;
+    let secondWriteRefused = false;
+    const failSecond = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (this === window.localStorage && key === firstKey) {
+          local(key, value);
+          firstWriteCompleted = true;
+          return;
+        }
+        if (this === window.localStorage && key === secondKey) {
+          secondWriteRefused = true;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        (this === window.localStorage ? local : session)(key, value);
+      });
+    try {
+      expect(() =>
+        composer.setState((state) => ({
+          drafts: {
+            ...state.drafts,
+            [chatDraftKey(firstAddress)]: firstRow,
+            [chatDraftKey(secondAddress)]: secondRow,
+          },
+        })),
+      ).toThrow("quota");
+    } finally {
+      failSecond.mockRestore();
+    }
+    expect(firstWriteCompleted).toBe(true);
+    expect(secondWriteRefused).toBe(true);
+    expect(window.localStorage.getItem(firstKey)).not.toBeNull();
+
+    composer.persist.clearStorage();
+    const reloaded = await loadPhoneModules();
+    signInVerified(reloaded.useAuthStore, ACCT_A, EMAIL_A);
+    expect(
+      reloaded.composerMod.readStoredComposerDraftContent(firstAddress),
+    ).toBeNull();
+    expect(
+      reloaded.composerMod.readStoredComposerDraftContent(secondAddress),
+    ).toBeNull();
   });
 
   it("refuses drafts-claim-ownerless via applyDevicePreferenceOperation with CLAIM_TAKEN when another owner holds the claim", () => {

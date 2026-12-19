@@ -1,4 +1,3 @@
-import type { StateStorage } from "zustand/middleware";
 import {
   COMPOSER_DRAFTS_KEY,
   stampDraftKey,
@@ -11,6 +10,7 @@ import {
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
+  type PhoneDraftStorage,
   mayMigratePhoneDrafts,
   phoneDraftStorage,
 } from "@/lib/persist/draft-owner";
@@ -243,11 +243,13 @@ function storedDraftId(row: Record<string, unknown>): string | null {
  * (`dropRetiredWindowCanvasAnnotations`).
  */
 const COMPOSER_PHONE_MAP_FIELDS = [
-  "drafts",
+  // Persist the retry receipt before detaching its draft. If storage
+  // refuses the receipt, the original row still owns the submitted ID.
   "pendingSubmittedDraftDeletes",
+  "drafts",
 ] as const;
 
-export function composerDraftStorage(local: Storage): StateStorage {
+export function composerDraftStorage(local: Storage): PhoneDraftStorage {
   return phoneDraftStorage(
     local,
     COMPOSER_DRAFTS_KEY,

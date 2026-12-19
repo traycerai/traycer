@@ -17,6 +17,7 @@ import {
   ownerGatedStateStorage,
   ownerScopedEntries,
   phoneNewConversationDraftStorage,
+  type PhoneDraftStorage,
   restoringPhoneDrafts,
   registerDraftOwnerParticipant,
   syncDraftOwnerFromAuth,
@@ -350,6 +351,28 @@ function sendDraftRemoval(epicId: string): void {
   ]);
 }
 
+let phoneStorage: PhoneDraftStorage | null = null;
+
+function savedNewChatRows(
+  patches: NewConversationModalStore["draftPatchesByEpicId"],
+  owner: string,
+) {
+  return {
+    draftPatchesByEpicId: Object.fromEntries(
+      Object.entries(patches).flatMap(([epicId, patch]) =>
+        patch === undefined
+          ? []
+          : [
+              [
+                stampDraftKey(owner, epicId),
+                serializedOnDesktop(persistedPatch(patch)),
+              ],
+            ],
+      ),
+    ),
+  };
+}
+
 export const useNewConversationModalStore = create<NewConversationModalStore>()(
   persistRouted(
     (set, get) => ({
@@ -521,32 +544,18 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
     }),
     {
       ...basePersistOptions(NEW_CONVERSATION_DRAFTS_KEY),
-      storage: createJSONStorage(() =>
-        draftsOnDesktop
-          ? ownerGatedStateStorage(preferenceStorage)
-          : phoneNewConversationDraftStorage(window.localStorage),
-      ),
+      storage: createJSONStorage(() => {
+        if (draftsOnDesktop) return ownerGatedStateStorage(preferenceStorage);
+        phoneStorage = phoneNewConversationDraftStorage(window.localStorage);
+        return phoneStorage;
+      }),
       // Same serialization boundary as the landing store's: a paste's
       // still-pending base64 node never reaches localStorage, while a
       // hash-only node (whose bytes are durably stored) always survives.
       partialize: (state) => {
         const owner = currentDraftOwner();
         if (owner === null) return { draftPatchesByEpicId: {} };
-        return {
-          draftPatchesByEpicId: Object.fromEntries(
-            Object.entries(state.draftPatchesByEpicId).flatMap(
-              ([epicId, patch]) =>
-                patch === undefined
-                  ? []
-                  : [
-                      [
-                        stampDraftKey(owner, epicId),
-                        serializedOnDesktop(persistedPatch(patch)),
-                      ],
-                    ],
-            ),
-          ),
-        };
+        return savedNewChatRows(state.draftPatchesByEpicId, owner);
       },
       // Rebuilt field by field, like the composer store's: the JSON crossing
       // this boundary is untrusted, and one malformed `content` would throw
@@ -579,13 +588,23 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           const parsed = parsePersistedNewChatPatch(raw);
           if (parsed !== null) draftPatchesByEpicId[epicId] = parsed;
         }
+        if (!draftsOnDesktop && restoringPhoneDrafts()) {
+          for (const [epicId, held] of Object.entries(
+            currentState.draftPatchesByEpicId,
+          )) {
+            if (
+              held !== undefined &&
+              JSON.stringify(scopedRaw[epicId]) ===
+                JSON.stringify(persistedPatch(held))
+            )
+              draftPatchesByEpicId[epicId] = held;
+          }
+        }
+        phoneStorage?.hydrated(savedNewChatRows(draftPatchesByEpicId, owner));
         return {
           ...currentState,
           draftPatchesByEpicId: {
             ...draftPatchesByEpicId,
-            ...(!draftsOnDesktop && restoringPhoneDrafts()
-              ? currentState.draftPatchesByEpicId
-              : {}),
             ...patchesServedAsHeld(
               { draftPatchesByEpicId: scopedRaw },
               currentState.draftPatchesByEpicId,

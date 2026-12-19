@@ -462,6 +462,10 @@ export function restoringPhoneDrafts(): boolean {
   return claimingPhoneDrafts;
 }
 
+export interface PhoneDraftStorage extends StateStorage {
+  readonly hydrated: (state: object) => void;
+}
+
 /** Per-entry writes keep edits to unrelated chats independent, even in two
  * documents signed in to the same account. A missing entry is a deletion
  * only if this store previously held it. */
@@ -470,8 +474,12 @@ export function phoneDraftStorage(
   recordKey: typeof COMPOSER_DRAFTS_KEY | typeof NEW_CONVERSATION_DRAFTS_KEY,
   fields: readonly string[],
   beforeRead: (() => void) | null,
-): StateStorage {
+): PhoneDraftStorage {
+  // Decoding normalizes rows (including resetEpoch). Compare edits with the
+  // local projection, but compare deletions with the bytes actually read.
   let observed = new Map<string, string>();
+  let projected = new Map<string, string>();
+  let lastRead = new Map<string, string>();
   let active: DraftOwnerLifetime | null = null;
 
   function rowKey(
@@ -513,19 +521,29 @@ export function phoneDraftStorage(
     if (active !== lifetime) {
       active = lifetime;
       observed = new Map();
+      projected = new Map();
     }
     for (const [key, value] of current) {
-      if (observed.get(key) !== value) local.setItem(key, value);
+      if (projected.get(key) === value) continue;
+      local.setItem(key, value);
+      // A later entry can exceed quota. Clear must still see this one.
+      observed.set(key, value);
+      projected.set(key, value);
     }
     const legacy = entries(name, owner, parsePhoneRecord(local.getItem(name)));
-    for (const [key, previous] of observed) {
+    for (const key of projected.keys()) {
       if (current.has(key)) continue;
-      const durable = local.getItem(key);
-      if ((durable ?? legacy.get(key)) !== previous) continue;
-      if (legacy.has(key)) local.setItem(key, "null");
-      else local.removeItem(key);
+      const previous = observed.get(key);
+      if (
+        previous !== undefined &&
+        (local.getItem(key) ?? legacy.get(key)) === previous
+      ) {
+        if (legacy.has(key)) local.setItem(key, "null");
+        else local.removeItem(key);
+      }
+      observed.delete(key);
+      projected.delete(key);
     }
-    observed = current;
   }
 
   return {
@@ -545,10 +563,7 @@ export function phoneDraftStorage(
         if (value === "null") rows.delete(key);
         else if (value !== null) rows.set(key, value);
       }
-      if (active !== lifetime || claimingPhoneDrafts) {
-        active = lifetime;
-        observed = rows;
-      }
+      lastRead = rows;
       const maps = new Map(
         fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),
       );
@@ -567,12 +582,24 @@ export function phoneDraftStorage(
       );
       return JSON.stringify({ version: CURRENT_PERSIST_VERSION, state });
     },
+    hydrated: (state) => {
+      active = readDraftOwnerLifetimeSnapshot();
+      if (active === null) return;
+      observed = lastRead;
+      projected = entries(
+        recordKey,
+        active.owner,
+        parsePhoneRecord(JSON.stringify({ state })),
+      );
+    },
     setItem: (name, value) => save(name, value),
     removeItem: (name) => save(name, null),
   };
 }
 
-export function phoneNewConversationDraftStorage(local: Storage): StateStorage {
+export function phoneNewConversationDraftStorage(
+  local: Storage,
+): PhoneDraftStorage {
   return phoneDraftStorage(
     local,
     NEW_CONVERSATION_DRAFTS_KEY,

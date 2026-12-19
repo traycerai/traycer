@@ -15,6 +15,7 @@ import {
   claimOwnerlessDraftsOnDesktop,
   currentDraftOwner,
   isDraftOwnerResetting,
+  type PhoneDraftStorage,
   restoringPhoneDrafts,
   ownerScopedEntries,
   registerDraftOwnerParticipant,
@@ -607,6 +608,20 @@ function mergeWindowAnnotationsIntoDrafts(
   }
 }
 
+let phoneStorage: PhoneDraftStorage | null = null;
+
+function savedComposerRows(
+  drafts: ComposerDraftStore["drafts"],
+  owner: string,
+) {
+  const rows = new Map<string, DraftState | string>();
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft !== undefined)
+      rows.set(stampDraftKey(owner, key), savedRow(draft));
+  }
+  return Object.fromEntries(rows);
+}
+
 export const useComposerDraftStore = create<ComposerDraftStore>()(
   persistRouted(
     (set, get) => ({
@@ -894,9 +909,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           ? routedRecordStorage<PersistedComposerDrafts>({
               isEnabled: () => syncDraftOwnerFromAuth() !== null,
             })
-          : createJSONStorage<PersistedComposerDrafts>(() =>
-              composerDraftStorage(window.localStorage),
-            ),
+          : createJSONStorage<PersistedComposerDrafts>(() => {
+              phoneStorage = composerDraftStorage(window.localStorage);
+              return phoneStorage;
+            }),
       // Serialization boundary: a persisted chat draft NEVER carries base64.
       // The in-memory `drafts` map is canonical and DOES hold a paste's
       // still-pending b64 node - that node is the work token its background
@@ -938,19 +954,13 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             owner,
           );
         }
-        const drafts = new Map<string, DraftState | string>();
-        for (const [key, draft] of Object.entries(state.drafts)) {
-          if (draft !== undefined) {
-            drafts.set(stampDraftKey(owner, key), savedRow(draft));
-          }
-        }
         return {
           ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
           pendingSubmittedDraftDeletes: stampRecordEntries(
             state.pendingSubmittedDraftDeletes,
             owner,
           ),
-          drafts: Object.fromEntries(drafts),
+          drafts: savedComposerRows(state.drafts, owner),
         };
       },
       // Synchronous localStorage hydration can finish during `create(...)`,
@@ -1000,10 +1010,29 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         );
         // A delayed legacy claim can finish after a paste. Only memory has
         // the pending image and the selection around it.
-        if (draftHome.kind === "local" && restoringPhoneDrafts())
-          Object.assign(drafts, currentState.drafts);
+        if (
+          draftHome.kind === "local" &&
+          restoringPhoneDrafts() &&
+          hasDraftMap(scopedState)
+        ) {
+          for (const [key, heldDraft] of Object.entries(currentState.drafts)) {
+            if (
+              heldDraft !== undefined &&
+              JSON.stringify(scopedState.drafts[key]) ===
+                JSON.stringify(savedRow(heldDraft))
+            )
+              drafts[key] = heldDraft;
+          }
+        }
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(scopedState);
+        phoneStorage?.hydrated({
+          drafts: savedComposerRows(drafts, owner),
+          pendingSubmittedDraftDeletes: stampRecordEntries(
+            pendingSubmittedDraftDeletes,
+            owner,
+          ),
+        });
         sendFenceMoves(movedFences, owner);
         if (
           readHoldsOnlyHeld(
