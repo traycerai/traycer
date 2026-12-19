@@ -54,6 +54,13 @@ import {
 } from "@/hooks/host/use-host-supports-method";
 import { openThread } from "@/lib/bots-in-tasks";
 import {
+  inBotOrder,
+  ownBotRankKey,
+  teammateBotRankKey,
+  type BotRank,
+} from "@/lib/bots-in-tasks/bot-order";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
+import {
   CHAT_POWERS_ROW_LINE,
   setAsideReportContext,
   type ChatPowers,
@@ -271,6 +278,7 @@ function TaskBotsList(
   const loaded = useEpicSnapshotLoaded();
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
+  const order = useTaskBotOrder(epicId);
   const live = liveBotSection({
     epicId,
     tabId,
@@ -306,50 +314,55 @@ function TaskBotsList(
   const empty = props.bots.length === 0 && !loaded;
   // A teammate's threads are listed under All threads only: the person
   // started none of them.
-  const teammateRows = useMemo(
+  const teammateBlocks = useMemo(
     () =>
-      teammateBots.flatMap((bot): PanelVirtualRow[] => {
+      teammateBots.map((bot): BotRowBlock => {
         const threads = threadFilter === "all" ? bot.threads : [];
-        return [
-          {
-            key: `teammate:${bot.key}`,
-            nodeId: null,
-            estimate: 48,
-            content: <TeammateBotRow epicId={epicId} bot={bot} open={open} />,
+        return {
+          rank: {
+            rankKey: teammateBotRankKey(bot.chat.identity.chatId),
+            createdAt: bot.chat.createdAt,
           },
-          ...threads.map((thread, index): PanelVirtualRow => ({
-            key: `teammate-thread:${bot.key}:${thread.identity.chatId}`,
-            nodeId: null,
-            estimate: 29,
-            content: (
-              <div
-                className={cn(
-                  "ms-5.5 me-1.5",
-                  index > 0 && "pt-px",
-                  index === threads.length - 1 && "mb-1",
-                )}
-              >
-                <TeammateBotThreadRow
-                  epicId={epicId}
-                  chat={thread}
-                  first={index === 0}
-                  open={open}
-                />
-              </div>
-            ),
-          })),
-        ];
+          rows: [
+            {
+              key: `teammate:${bot.key}`,
+              nodeId: null,
+              estimate: 48,
+              content: <TeammateBotRow epicId={epicId} bot={bot} open={open} />,
+            },
+            ...threads.map((thread, index): PanelVirtualRow => ({
+              key: `teammate-thread:${bot.key}:${thread.identity.chatId}`,
+              nodeId: null,
+              estimate: 29,
+              content: (
+                <div
+                  className={cn(
+                    "ms-5.5 me-1.5",
+                    index > 0 && "pt-px",
+                    index === threads.length - 1 && "mb-1",
+                  )}
+                >
+                  <TeammateBotThreadRow
+                    epicId={epicId}
+                    chat={thread}
+                    first={index === 0}
+                    open={open}
+                  />
+                </div>
+              ),
+            })),
+          ],
+        };
       }),
     [epicId, open, teammateBots, threadFilter],
   );
+  const botRows = useMemo(
+    () => botRowsInOrder(live.blocks, teammateBlocks, order),
+    [live, order, teammateBlocks],
+  );
   const rows = useMemo(
-    () => [
-      ...(empty ? [EMPTY_BOTS_ROW] : []),
-      ...live.rows,
-      ...teammateRows,
-      ...removed.rows,
-    ],
-    [empty, live, removed, teammateRows],
+    () => [...(empty ? [EMPTY_BOTS_ROW] : []), ...botRows, ...removed.rows],
+    [botRows, empty, removed],
   );
   const canFocusRow = useCallback(
     (key: string) =>
@@ -385,23 +398,62 @@ function TaskBotsList(
 }
 
 /**
- * A run of the list's rows, with what focusing them reads: the chat each row
- * that stands for one opens, and the host each Restore row restores on.
+ * What focusing a run of the list's rows reads: the chat each row that stands
+ * for one opens, and the host each Restore row restores on.
  */
 interface RowSection {
-  readonly rows: ReadonlyArray<PanelVirtualRow>;
   readonly focusChats: ReadonlyMap<string, TaskChatRow>;
   readonly restoreHosts: ReadonlyMap<string, string>;
   /** The hosts of `restoreHosts`, each once. */
   readonly restoreHostIds: ReadonlyArray<string>;
 }
 
-const NO_SECTION: RowSection = {
+/** The Archived group's rows. */
+interface ArchivedSection extends RowSection {
+  readonly rows: ReadonlyArray<PanelVirtualRow>;
+}
+
+/**
+ * One bot's rows: its own, then what is listed under it. `rank` places the
+ * bot in the person's Bots order; `null` for a bot still opening, which no
+ * order places.
+ */
+interface BotRowBlock {
+  readonly rank: BotRank | null;
+  readonly rows: ReadonlyArray<PanelVirtualRow>;
+}
+
+/** The person's own live bots, each with its rows. */
+interface LiveBotSection extends RowSection {
+  readonly blocks: ReadonlyArray<BotRowBlock>;
+}
+
+const NO_SECTION: ArchivedSection = {
   rows: [],
   focusChats: new Map(),
   restoreHosts: new Map(),
   restoreHostIds: [],
 };
+
+/**
+ * The live bots' rows, the person's own and their teammates', each bot with
+ * what is listed under it, in the person's Bots order (`inBotOrder`): with no
+ * order served, the person's own bots and then their teammates', as the list
+ * was before orders. A bot still opening stays at the top.
+ */
+function botRowsInOrder(
+  own: ReadonlyArray<BotRowBlock>,
+  teammates: ReadonlyArray<BotRowBlock>,
+  order: ReadonlyArray<string> | null,
+): ReadonlyArray<PanelVirtualRow> {
+  const placed = [...own, ...teammates].flatMap((block) =>
+    block.rank === null ? [] : [{ rank: block.rank, rows: block.rows }],
+  );
+  return [
+    ...own.filter((block) => block.rank === null),
+    ...inBotOrder(placed, (block) => block.rank, order),
+  ].flatMap((block) => block.rows);
+}
 
 const EMPTY_BOTS_ROW: PanelVirtualRow = {
   key: "empty:bots",
@@ -417,35 +469,40 @@ const EMPTY_BOTS_ROW: PanelVirtualRow = {
  */
 const liveSections = new WeakMap<
   ReadonlyArray<TaskBotSummary>,
-  { readonly inputs: readonly unknown[]; readonly section: RowSection }
+  { readonly inputs: readonly unknown[]; readonly section: LiveBotSection }
 >();
 const archivedSections = new WeakMap<
   ReadonlyArray<ArchivedTaskBot>,
-  { readonly inputs: readonly unknown[]; readonly section: RowSection }
+  { readonly inputs: readonly unknown[]; readonly section: ArchivedSection }
 >();
 
-function sharedSection<Key extends object>(
+function sharedSection<Key extends object, Section>(
   cache: WeakMap<
     Key,
-    { readonly inputs: readonly unknown[]; readonly section: RowSection }
+    { readonly inputs: readonly unknown[]; readonly section: Section }
   >,
   key: Key,
   inputs: readonly unknown[],
-  build: () => Omit<RowSection, "restoreHostIds">,
-): RowSection {
+  build: () => Section,
+): Section {
   const cached = cache.get(key);
   if (
     cached !== undefined &&
     inputs.every((input, index) => Object.is(input, cached.inputs[index]))
   )
     return cached.section;
-  const built = build();
-  const section = {
+  const section = build();
+  cache.set(key, { inputs, section });
+  return section;
+}
+
+function withRestoreHostIds<Built extends Omit<RowSection, "restoreHostIds">>(
+  built: Built,
+): Built & { readonly restoreHostIds: ReadonlyArray<string> } {
+  return {
     ...built,
     restoreHostIds: [...new Set(built.restoreHosts.values())],
   };
-  cache.set(key, { inputs, section });
-  return section;
 }
 
 /** Where every row of a list draws: its task, its view tab and the host. */
@@ -510,7 +567,7 @@ function liveBotSection(
     readonly threadFilter: TaskThreadFilter;
     readonly showArchived: boolean;
   },
-): RowSection {
+): LiveBotSection {
   const { bots, viewerId, threadFilter, showArchived } = input;
   return sharedSection(
     liveSections,
@@ -523,14 +580,12 @@ function liveBotSection(
       threadFilter,
       showArchived,
     ],
-    () => {
-      const section = {
-        rows: [] as PanelVirtualRow[],
-        focusChats: new Map<string, TaskChatRow>(),
-        restoreHosts: new Map<string, string>(),
-      };
-      for (const bot of bots) {
-        section.focusChats.set(`bot:${bot.chat.id}`, bot.chat);
+    (): LiveBotSection => {
+      const focusChats = new Map<string, TaskChatRow>();
+      const restoreHosts = new Map<string, string>();
+      const blocks = bots.map((bot): BotRowBlock => {
+        const rows: PanelVirtualRow[] = [];
+        focusChats.set(`bot:${bot.chat.id}`, bot.chat);
         const threads = newestStartedFirst(
           threadFilter === "all"
             ? bot.threads
@@ -540,7 +595,7 @@ function liveBotSection(
           taskChatIdentity(thread.chat, input.sessionHostId),
         );
         const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
-        section.rows.push({
+        rows.push({
           key: `bot:${bot.chat.id}`,
           nodeId: bot.chat.id,
           estimate: 48,
@@ -559,8 +614,8 @@ function liveBotSection(
           ),
         });
         threads.forEach((thread, index) => {
-          section.focusChats.set(`thread:${thread.chat.id}`, thread.chat);
-          section.rows.push({
+          focusChats.set(`thread:${thread.chat.id}`, thread.chat);
+          rows.push({
             key: `thread:${thread.chat.id}`,
             nodeId: thread.chat.id,
             estimate: 29,
@@ -579,34 +634,42 @@ function liveBotSection(
             ),
           });
         });
-        if (!hasArchived) continue;
-        const pinKey = `archived-threads:${bot.chat.id}`;
-        section.restoreHosts.set(
-          pinKey,
-          bot.chat.hostId ?? input.sessionHostId,
-        );
-        section.rows.push({
-          key: pinKey,
-          nodeId: null,
-          estimate: 28,
-          content: (
-            <div className="pb-1">
-              <ArchivedThreadsRow
-                epicId={input.epicId}
-                sessionHostId={input.sessionHostId}
-                bot={bot}
-                pinKey={pinKey}
-              />
-            </div>
-          ),
-        });
-        pushArchivedThreads(section, input, {
-          bot: bot.chat,
-          threads: bot.archivedThreads,
-          afterLiveBot: true,
-        });
-      }
-      return section;
+        if (hasArchived) {
+          const pinKey = `archived-threads:${bot.chat.id}`;
+          restoreHosts.set(pinKey, bot.chat.hostId ?? input.sessionHostId);
+          rows.push({
+            key: pinKey,
+            nodeId: null,
+            estimate: 28,
+            content: (
+              <div className="pb-1">
+                <ArchivedThreadsRow
+                  epicId={input.epicId}
+                  sessionHostId={input.sessionHostId}
+                  bot={bot}
+                  pinKey={pinKey}
+                />
+              </div>
+            ),
+          });
+          pushArchivedThreads({ rows, focusChats }, input, {
+            bot: bot.chat,
+            threads: bot.archivedThreads,
+            afterLiveBot: true,
+          });
+        }
+        return {
+          rank:
+            bot.opening === true
+              ? null
+              : {
+                  rankKey: ownBotRankKey(bot.chat.id),
+                  createdAt: bot.chat.createdAt,
+                },
+          rows,
+        };
+      });
+      return withRestoreHostIds({ focusChats, restoreHosts, blocks });
     },
   );
 }
@@ -614,13 +677,13 @@ function liveBotSection(
 /** The Archived group: its heading, and each removed bot with its threads. */
 function archivedBotSection(
   input: RowPlace & { readonly archived: ReadonlyArray<ArchivedTaskBot> },
-): RowSection {
+): ArchivedSection {
   const { archived } = input;
   return sharedSection(
     archivedSections,
     archived,
     [input.epicId, input.tabId, input.sessionHostId],
-    () => {
+    (): ArchivedSection => {
       const section = {
         rows: [] as PanelVirtualRow[],
         focusChats: new Map<string, TaskChatRow>(),
@@ -671,7 +734,7 @@ function archivedBotSection(
           afterLiveBot: false,
         });
       }
-      return section;
+      return withRestoreHostIds(section);
     },
   );
 }

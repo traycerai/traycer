@@ -174,6 +174,7 @@ function pickerMentionFor(
     epicEntries: [],
     currentEpicId: SCOPE.epicId,
     botEntries: bots,
+    botPageEntries: null,
     threadEntries: threads,
     unlistedChatEntries: unlisted,
     workerEntries: workers,

@@ -203,7 +203,10 @@ function CourierChatName(props: { readonly chatId: string }): ReactNode {
       ? name
       : `${courierPeerName(parent.id, parent.title, "bot")} · ${name}`;
   return (
-    <span className="truncate px-1 pb-1 text-ui-xs text-muted-foreground">
+    <span
+      data-courier-author-name=""
+      className="truncate px-1 pb-1 text-ui-xs text-muted-foreground"
+    >
       {label}
     </span>
   );
@@ -216,7 +219,10 @@ function CourierPersonNameLine(props: {
 }): ReactNode {
   const face = usePersonFace(props.message, props.memberId);
   return (
-    <span className="truncate px-1 pb-1 text-ui-xs text-muted-foreground">
+    <span
+      data-courier-author-name=""
+      className="truncate px-1 pb-1 text-ui-xs text-muted-foreground"
+    >
       {face.name}
     </span>
   );

@@ -202,6 +202,7 @@ function renderCard(taskId: string): void {
               tabId: "tab-1",
               factoryBadge: null,
               environmentName: null,
+              counts: null,
               close: {
                 label: "Close",
                 testId: "tab-close-task-1",
@@ -499,6 +500,7 @@ describe("the hover card's links to the task's column panels", () => {
                       tabId,
                       factoryBadge: null,
                       environmentName: null,
+                      counts: null,
                       close: {
                         label: "Close",
                         testId: "tab-close-task-1",

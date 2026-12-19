@@ -47,7 +47,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
@@ -88,7 +87,6 @@ import {
   COURIER_BOT_CORNER,
   CourierBotBubble,
 } from "@/components/courier/courier-cards";
-import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
   CourierBotReactionCallLine,
   CourierSendReactPicker,
@@ -118,7 +116,7 @@ import {
 import {
   COURIER_TAP_RING,
   courierBubbleTabIndex,
-  useCourierBesideActions,
+  useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
@@ -774,10 +772,10 @@ function courierQuestionItem(
 }
 
 /**
- * A question card (open or settled) in a bot's conversation: keeps the bot
- * bubble's action rail so the hover strip stands beside it (or floats on its
- * bottom edge on narrow panes, and docks on touch), and marks its own box so a
- * keyboard jump from a reply quote strip lands focus on it.
+ * A question card (open or settled) in a bot's conversation: the bot bubble's
+ * width and actions, which show on its top edge (and dock on touch), and its
+ * own box marked so a keyboard jump from a reply quote strip lands focus on
+ * it.
  */
 function CourierQuestionBubble(props: {
   readonly blockId: string;
@@ -787,7 +785,7 @@ function CourierQuestionBubble(props: {
 }): ReactNode {
   const scope = useCourierChatScope();
   const touch = useCourierTouchLine();
-  const besideActions = useCourierBesideActions();
+  const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   if (scope === null) {
@@ -805,16 +803,12 @@ function CourierQuestionBubble(props: {
       data-courier-bubble-group=""
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
-      <div
-        ref={setColumn}
-        className="relative w-full min-w-0"
-        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
-      >
+      <div ref={setColumn} className="relative w-full min-w-0">
         <ChatBlockNavigationAnchor
           blockId={props.blockId}
           className={cn(
             "w-full rounded-4xl",
-            besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+            pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
           )}
         >
           <div
@@ -852,13 +846,13 @@ function CourierQuestionBubble(props: {
  * where that cap then stands.
  */
 function courierBubbleAnchorClass(
-  besideActions: boolean,
+  pointerBubbles: boolean,
   hasNextSteps: boolean,
 ): string {
   if (hasNextSteps) return "w-full max-w-full rounded-4xl";
   return cn(
     "w-fit rounded-4xl",
-    besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+    pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
   );
 }
 
@@ -872,19 +866,22 @@ function CourierBubbleWithNextSteps(props: {
   readonly blockId: string;
   readonly nextSteps: readonly string[];
   readonly nextStepActions: NextStepActionHandler | null;
-  readonly besideActions: boolean;
+  readonly pointerBubbles: boolean;
   readonly children: ReactNode;
 }) {
   if (props.nextSteps.length === 0) return props.children;
   return (
     <div
       className={cn(
-        "flex w-fit min-w-[min(100%,16rem)] flex-col",
-        props.besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+        "flex w-fit flex-col",
+        // Never narrower than a step can be read at, within the bubble's cap.
+        props.pointerBubbles
+          ? cn("min-w-[min(calc(100%_-_3rem),16rem)]", COURIER_BOT_BUBBLE_WIDTH)
+          : "min-w-[min(100%,16rem)] max-w-full",
       )}
     >
-      {/* Holds just the bubble, so the actions that float on its bottom
-          edge stand on the bubble and not under its steps. */}
+      {/* Holds just the bubble, so the actions on its top edge stand on
+          the bubble and not on its steps. */}
       <div className="relative">{props.children}</div>
       {/* Zero intrinsic width: a long step wraps at the bubble's width
           instead of widening the bubble's column. */}
@@ -933,7 +930,7 @@ function CourierTextItem({
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
-  const besideActions = useCourierBesideActions();
+  const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
@@ -976,28 +973,22 @@ function CourierTextItem({
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds the bubble and its beside-strip in the column's full width,
-            which the bubble's actions measure their room in. */}
-        <div
-          ref={setColumn}
-          className="relative"
-          style={
-            { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties
-          }
-        >
+        {/* Holds the bubble in the column's full width, which the bubble's
+            actions stay inside. */}
+        <div ref={setColumn} className="relative">
           <CourierBubbleWithNextSteps
             blockId={segment.id}
             nextSteps={nextSteps}
             nextStepActions={nextStepActions}
-            besideActions={besideActions}
+            pointerBubbles={pointerBubbles}
           >
             <ChatBlockNavigationAnchor
               blockId={id}
-              className={courierBubbleAnchorClass(besideActions, hasNextSteps)}
+              className={courierBubbleAnchorClass(pointerBubbles, hasNextSteps)}
             >
               <CourierBotBubble
                 focusable={actions !== null}
-                besideActions={false}
+                pointerBubbles={false}
                 fills={hasNextSteps}
                 ref={setBubble}
               >

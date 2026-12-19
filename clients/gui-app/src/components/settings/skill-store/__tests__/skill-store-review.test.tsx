@@ -141,6 +141,15 @@ describe("the review of a change", () => {
         "h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
       ),
     ).toBe(true);
+    expect(
+      [...review.classList].filter(
+        (name) =>
+          /(^|:)(min|max)-h-/.test(name) &&
+          name !== "min-h-0" &&
+          name !==
+            "max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))]",
+      ),
+    ).toEqual([]);
     expect(within(review).getByText("notes")).toBeTruthy();
     expect(within(review).getByText(/^Change from Scribe/)).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();

@@ -40,7 +40,7 @@ const BOT = "bot-1";
 const CREATES_THREADS = { "epic.createChat": { major: 1, minor: 6 } };
 
 beforeEach(() => {
-  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  // jsdom has no ResizeObserver for the message action capsule layout.
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   recordNegotiatedHostManifest(HOST, CREATES_THREADS);
 });
