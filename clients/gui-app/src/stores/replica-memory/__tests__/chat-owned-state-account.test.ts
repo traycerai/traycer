@@ -94,6 +94,7 @@ const PRIVATE_COLLECTION_DECISIONS = {
   unconfirmedSendTimers:
     "one timer handle per send dispatched in the last 30 seconds",
   opened: "temporary copy of a charged state collection",
+  seen: "ephemeral local Set in appendDistinctOrdinals while deduplicating hydration-protected ordinals for one call; released on return",
 } as const;
 
 const IMAGE_WITNESS_COLLECTION_DECISIONS = {

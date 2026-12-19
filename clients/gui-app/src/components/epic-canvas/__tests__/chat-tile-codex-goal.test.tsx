@@ -22,7 +22,7 @@ import {
 
 // The goal row through the real tile: the chat session store's `codexGoal`,
 // the tile's view of it, its lower surfaces and the dock. The harness's
-// snapshot carries no `codexGoal` key, as a host below `chat.subscribe@1.65`
+// snapshot carries no `codexGoal` key, as a host below `chat.subscribe@1.67`
 // sends it.
 
 let consoleError: MockInstance<typeof console.error> | null = null;

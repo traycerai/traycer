@@ -37,9 +37,9 @@ interface SandboxKeepContext {
 }
 
 /**
- * `POST /api/sandboxes/:id/keep` for one sandbox an agent created: it stops
- * being destroyed when idle and waits for its owner, with the configuration's
- * idle and resting defaults. Bound to the sandbox at hook level, so a
+ * `POST /api/sandboxes/:id/keep` for one sandbox an agent created: it becomes
+ * the person's own sandbox, with the configuration's idle and resting
+ * defaults. Bound to the sandbox at hook level, so a
  * re-render cannot re-point a keep already in flight.
  *
  * Settling refreshes the host list, the sandbox list, the fleet and the cost

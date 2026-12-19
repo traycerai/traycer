@@ -279,7 +279,7 @@ const openBlockOptionsBeforeApproval = [
   commandBlockSchema,
   subAgentBlockSchema,
 ] as const;
-/** The members after the approval that every line through `1.64` ships: no Codex goal on a resume trigger. */
+/** The members after the approval that every line through `1.66` ships: no Codex goal on a resume trigger. */
 const openBlockOptionsAfterApproval = [
   todoBlockSchema,
   openPlanBlockSchema,
@@ -408,7 +408,7 @@ const openContentBlockSchemaPreTriggerProposal = lazySchema(() =>
     ...openBlockOptionsAfterApproval,
   ]),
 );
-/** Open blocks `chat.subscribe@1.62` through `@1.64` ship: no Codex goal on a resume trigger. */
+/** Open blocks `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
 const openContentBlockSchemaPreCodexGoal = lazySchema(() =>
   z.discriminatedUnion("type", [
     openTextBlockSchema,
@@ -795,7 +795,7 @@ export const openMessageSchemaPreTriggerProposal = lazySchema(() =>
     }),
   ]),
 );
-/** The open rows `chat.subscribe@1.62` through `@1.64` ship: no Codex goal on a resume trigger. */
+/** The open rows `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
 export const openMessageSchemaPreCodexGoal = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,

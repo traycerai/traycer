@@ -84,7 +84,7 @@ interface ChatDockChromeInput {
   readonly sandboxes: ReadonlyArray<SandboxSummary>;
   readonly queue: ChatSessionState["queue"];
   readonly todo: PinnedTodoSnapshot | null;
-  /** A Codex chat's goal (`chat.subscribe@1.65`), or `null`. */
+  /** A Codex chat's goal (`chat.subscribe@1.67`), or `null`. */
   readonly codexGoal: CodexGoal | null;
 }
 

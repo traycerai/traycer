@@ -984,7 +984,7 @@ export const openChatTranscriptWindowSchemaPreTriggerProposal = lazySchema(() =>
     messages: z.array(openMessageSchemaPreTriggerProposal),
   }),
 );
-/** The tail `chat.subscribe@1.62` through `@1.64` ship: no Codex goal on a resume trigger. */
+/** The tail `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
 export const openChatTranscriptWindowSchemaPreCodexGoal = lazySchema(() =>
   openChatTranscriptWindowSchema.extend({
     messages: z.array(openMessageSchemaPreCodexGoal),
@@ -1672,7 +1672,7 @@ export const openChatRangeResponseSchemaPreTriggerProposal = lazySchema(() =>
     messages: z.array(openMessageSchemaPreTriggerProposal),
   }),
 );
-/** The range response `chat.subscribe@1.62` through `@1.64` ship: no Codex goal on a resume trigger. */
+/** The range response `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
 export const openChatRangeResponseSchemaPreCodexGoal = lazySchema(() =>
   openChatRangeResponseSchema.extend({
     messages: z.array(openMessageSchemaPreCodexGoal),

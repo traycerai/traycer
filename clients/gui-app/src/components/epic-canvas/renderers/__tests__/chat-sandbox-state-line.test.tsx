@@ -16,6 +16,7 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -282,5 +283,51 @@ describe("a failed sandbox's chat actions", () => {
       ),
     );
     expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("keeps an ordinary failed sandbox's failed Destroy with a Retry that sends it again at once", async () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx-failed",
+      displayName: "build-box",
+      state: "failed",
+    });
+    await leaveFailedSandboxOperation(
+      client,
+      summary.id,
+      "destroy",
+      "test-user",
+    );
+    mount(summary);
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Couldn't destroy build-box");
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.binding?.auth.destroySandbox.mock.calls[0]?.[0]).toBe(
+      summary.id,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says nothing of a team pod's Destroy that failed on another surface, which this slot does not offer, and gives it no Retry", async () => {
+    const pod = sandboxSummaryFixture({
+      id: "sbx-pod",
+      displayName: "Auto",
+      kind: "automation",
+      state: "failed",
+    });
+    await leaveFailedSandboxOperation(client, pod.id, "destroy", "test-user");
+    mount(pod);
+
+    expect(screen.queryByRole("button", { name: "Destroy Auto" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen
+        .getAllByRole("button", { name: "Retry" })
+        .map((button) => button.getAttribute("data-testid")),
+    ).toEqual(["sandbox-row-retry"]);
+    expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
   });
 });

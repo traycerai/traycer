@@ -34,6 +34,7 @@ import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   createLegacyChatSessionHarness,
   emitLegacySnapshot,
+  type LegacyChatSessionHarness,
 } from "@/stores/chats/__tests__/chat-session-test-support";
 import { useTabsStore } from "@/stores/tabs/store";
 
@@ -144,6 +145,87 @@ const TEMPORARY_SNAPSHOT_ACCESS: Record<
   },
 };
 
+function createHostedVerdictTree(isCopy: boolean) {
+  const { epicId, viewTabId, tileInstanceId } = TILE;
+  useEpicCanvasStore.setState({
+    tabsById: {
+      [viewTabId]: { tabId: viewTabId, epicId, name: "Restored task" },
+    },
+    canvasByTabId: {
+      [viewTabId]: {
+        root: pane("restored-pane", [tileInstanceId]),
+        activePaneId: "restored-pane",
+        tilesByInstanceId: { [tileInstanceId]: NODE },
+        sizesByGroupId: {},
+      },
+    },
+    openTabOrder: [viewTabId],
+    activeTabId: viewTabId,
+  });
+  const ref = { kind: "epic" as const, id: viewTabId };
+  useTabsStore.getState().ensurePresent(ref);
+  useTabsStore.getState().focusRef(ref);
+  const binding: BoundRestoredChatDraft = {
+    tile: TILE,
+    hostId: TEST_HOST_ID,
+    canRetain: () => true,
+    mayConfirm: () => true,
+    mayEdit: () => true,
+  };
+  publishTileSurfaceEnvironment(
+    buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
+      identity: {
+        instanceId: tileInstanceId,
+        tileKind: "chat",
+        contentId: TILE.chatId,
+        epicId,
+        hostId: TEST_HOST_ID,
+      },
+      placement: {
+        epicId,
+        viewTabId,
+        paneId: "restored-pane",
+        hostId: TEST_HOST_ID,
+      },
+    }),
+  );
+  return (
+    handle: ChatSessionStoreHandle,
+    reason: ChatReadOnlyReason | null,
+  ) => (
+    <SelectedRestoredChatDraftContext value={binding}>
+      <HostChat
+        value={{
+          handle,
+          isCopy,
+          readOnlyReason: reason,
+          messageInput: reason === null,
+        }}
+      >
+        <StableTileSurfaceHost
+          renderRecordBody={(environment) => (
+            <HostedChatSurfaceContextBridge environment={environment} />
+          )}
+        />
+      </HostChat>
+    </SelectedRestoredChatDraftContext>
+  );
+}
+
+function emitAllowedSnapshotAndReconnect(
+  harness: LegacyChatSessionHarness,
+): void {
+  const callbacks = harness.callbacks();
+  act(() => {
+    emitLegacySnapshot(callbacks, IDENTITY, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    callbacks.onConnectionStatus("reconnecting", null, null, null);
+    callbacks.onConnectionStatus("open", null, null, null);
+  });
+}
+
 it.each([
   "writable",
   "published copy",
@@ -155,49 +237,8 @@ it.each([
 ] as const)(
   "settles only a definitive snapshot from the owned host (%s)",
   async (firstSnapshot) => {
-    const { epicId, viewTabId, tileInstanceId } = TILE;
-    useEpicCanvasStore.setState({
-      tabsById: {
-        [viewTabId]: { tabId: viewTabId, epicId, name: "Restored task" },
-      },
-      canvasByTabId: {
-        [viewTabId]: {
-          root: pane("restored-pane", [tileInstanceId]),
-          activePaneId: "restored-pane",
-          tilesByInstanceId: { [tileInstanceId]: NODE },
-          sizesByGroupId: {},
-        },
-      },
-      openTabOrder: [viewTabId],
-      activeTabId: viewTabId,
-    });
-    const ref = { kind: "epic" as const, id: viewTabId };
-    useTabsStore.getState().ensurePresent(ref);
-    useTabsStore.getState().focusRef(ref);
-    const binding: BoundRestoredChatDraft = {
-      tile: TILE,
-      hostId: TEST_HOST_ID,
-      canRetain: () => true,
-      mayConfirm: () => true,
-      mayEdit: () => true,
-    };
-    publishTileSurfaceEnvironment(
-      buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
-        identity: {
-          instanceId: tileInstanceId,
-          tileKind: "chat",
-          contentId: TILE.chatId,
-          epicId,
-          hostId: TEST_HOST_ID,
-        },
-        placement: {
-          epicId,
-          viewTabId,
-          paneId: "restored-pane",
-          hostId: TEST_HOST_ID,
-        },
-      }),
-    );
+    const isCopy = firstSnapshot === "published copy";
+    const tree = createHostedVerdictTree(isCopy);
     const chat = createLegacyChatSessionHarness(IDENTITY);
     const temporarySpec =
       firstSnapshot === "pool" ||
@@ -217,7 +258,6 @@ it.each([
         }),
       );
     }
-    const isCopy = firstSnapshot === "published copy";
     const temporaryReason = temporarySpec?.reason ?? null;
     const local = { ...chat.handle, servingHostId: TEST_HOST_ID };
     const firstHandle =
@@ -230,27 +270,6 @@ it.each([
                 ? "provisional-cloud"
                 : TEST_HOST_ID,
           };
-    const tree = (
-      handle: ChatSessionStoreHandle,
-      reason: ChatReadOnlyReason | null,
-    ) => (
-      <SelectedRestoredChatDraftContext value={binding}>
-        <HostChat
-          value={{
-            handle,
-            isCopy,
-            readOnlyReason: reason,
-            messageInput: reason === null,
-          }}
-        >
-          <StableTileSurfaceHost
-            renderRecordBody={(environment) => (
-              <HostedChatSurfaceContextBridge environment={environment} />
-            )}
-          />
-        </HostChat>
-      </SelectedRestoredChatDraftContext>
-    );
     try {
       const view = render(tree(firstHandle, temporaryReason));
       const verdict = await screen.findByTestId("hosted-verdict");
@@ -281,3 +300,87 @@ it.each([
     }
   },
 );
+
+async function mountReconnectedAllowedSession(
+  chat: LegacyChatSessionHarness,
+): Promise<HTMLTextAreaElement> {
+  const local: ChatSessionStoreHandle = {
+    ...chat.handle,
+    servingHostId: TEST_HOST_ID,
+  };
+  const tree = createHostedVerdictTree(false);
+  emitAllowedSnapshotAndReconnect(chat);
+  expect(chat.handle.store.getState().transcriptBaselineEpoch).toBeLessThan(
+    chat.handle.store.getState().connectionEpoch,
+  );
+  render(tree(local, null));
+  const verdict = await screen.findByTestId("hosted-verdict");
+  const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(editor, { target: { value: "before epoch 2 verdict" } });
+  expect(confirmDraft).not.toHaveBeenCalled();
+  expect(verdict.dataset.refused).toBe("false");
+  return editor;
+}
+
+it("keeps a retained allowed snapshot pending during reconnect while settling a pre-snapshot terminal refusal immediately", async () => {
+  const chat = createLegacyChatSessionHarness(IDENTITY);
+  try {
+    await mountReconnectedAllowedSession(chat);
+
+    act(() => {
+      chat.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: TILE.epicId,
+        chatId: TILE.chatId,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+    });
+
+    expect(chat.handle.store.getState().transcriptBaselineEpoch).toBeLessThan(
+      chat.handle.store.getState().connectionEpoch,
+    );
+    expect(confirmDraft).not.toHaveBeenCalled();
+    expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe("true");
+  } finally {
+    chat.handle.dispose();
+  }
+});
+
+it("keeps a pre-snapshot temporary refusal pending during reconnect until the new epoch snapshot arrives", async () => {
+  const chat = createLegacyChatSessionHarness(IDENTITY);
+  try {
+    const editor = await mountReconnectedAllowedSession(chat);
+
+    act(() => {
+      chat.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: TILE.epicId,
+        chatId: TILE.chatId,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "updating" },
+        publication: { kind: "published" },
+      });
+    });
+
+    expect(confirmDraft).not.toHaveBeenCalled();
+    expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe("false");
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.value).toBe("before epoch 2 verdict");
+
+    act(() => {
+      emitLegacySnapshot(chat.callbacks(), IDENTITY, {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      });
+    });
+
+    expect(confirmDraft).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe("false");
+  } finally {
+    chat.handle.dispose();
+  }
+});

@@ -17,6 +17,7 @@ import {
 } from "../use-chat-composer-submit";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { appLogger } from "@/lib/logger";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { Attachment } from "@/lib/composer/types";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
@@ -68,6 +69,119 @@ function acceptSubmit(_input: ChatComposerSubmitInput): boolean {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  useSettingsStore.setState({ askBeforeEndingTurn: true });
+});
+
+describe("useChatComposerSubmit on a host that ends the turn for other settings", () => {
+  function mountEndingHost() {
+    const onSubmitMessage = vi.fn(acceptSubmit);
+    const { result } = mountSubmit({
+      activeTurn: MATCHING_TURN,
+      onSubmitMessage,
+      modelSlug: "claude-opus",
+      permission: null,
+      editorRef: null,
+      steerCapable: true,
+      steerProtocolSupported: null,
+      settingsEndTurn: true,
+    });
+    return { result, onSubmitMessage };
+  }
+
+  it("asks to end the turn, and sends after the turn on Wait", () => {
+    const { result, onSubmitMessage } = mountEndingHost();
+
+    act(() => {
+      result.current.submitDraft("mod-enter");
+    });
+
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(result.current.steerConflict).toMatchObject({
+      open: true,
+      runsNext: false,
+      agentSwitch: null,
+    });
+    expect(result.current.steerConflict.onWait).not.toBeNull();
+
+    act(() => {
+      result.current.steerConflict.onWait?.();
+    });
+
+    const input = onSubmitMessage.mock.calls[0]?.[0];
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(input.deliveryPolicy).toBe("auto");
+    expect(input.restartConfirmed).toBe(false);
+    expect(result.current.steerConflict.open).toBe(false);
+  });
+
+  it("sends at once, ending the turn, once the person asked not to be asked", () => {
+    useSettingsStore.setState({ askBeforeEndingTurn: false });
+    const { result, onSubmitMessage } = mountEndingHost();
+
+    act(() => {
+      result.current.submitDraft("mod-enter");
+    });
+
+    expect(result.current.steerConflict.open).toBe(false);
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    const input = onSubmitMessage.mock.calls[0]?.[0];
+    expect(input.deliveryPolicy).toBe("after_safe_point");
+    expect(input.restartConfirmed).toBe(true);
+    expect(input.settings).toMatchObject({ model: "claude-opus" });
+  });
+
+  it("sends after the next safe point without asking when only an effort the turn switches to differs", () => {
+    const onSubmitMessage = vi.fn(acceptSubmit);
+    const { result } = mountSubmit({
+      activeTurn: {
+        ...MATCHING_TURN,
+        reasoningEffort: "low",
+        midTurnSettings: { model: false, reasoningEffort: true },
+      },
+      onSubmitMessage,
+      modelSlug: "claude-sonnet",
+      permission: null,
+      editorRef: null,
+      steerCapable: true,
+      steerProtocolSupported: null,
+      settingsEndTurn: true,
+    });
+
+    act(() => {
+      result.current.submitDraft("mod-enter");
+    });
+
+    expect(result.current.steerConflict.open).toBe(false);
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    const input = onSubmitMessage.mock.calls[0]?.[0];
+    expect(input.deliveryPolicy).toBe("after_safe_point");
+    expect(input.settings).toMatchObject({ reasoningEffort: "medium" });
+  });
+
+  it("still asks on a host that runs it after the turn, whatever the preference", () => {
+    useSettingsStore.setState({ askBeforeEndingTurn: false });
+    const onSubmitMessage = vi.fn(acceptSubmit);
+    const { result } = mountSubmit({
+      activeTurn: MATCHING_TURN,
+      onSubmitMessage,
+      modelSlug: "claude-opus",
+      permission: null,
+      editorRef: null,
+      steerCapable: true,
+      steerProtocolSupported: null,
+    });
+
+    act(() => {
+      result.current.submitDraft("mod-enter");
+    });
+
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(result.current.steerConflict).toMatchObject({
+      open: true,
+      runsNext: true,
+      onWait: null,
+    });
+  });
 });
 
 describe("useChatComposerSubmit steer drift gate", () => {
@@ -401,8 +515,46 @@ describe("useChatComposerSubmit steer drift gate", () => {
     });
 
     expect(onSubmitMessage).toHaveBeenCalledTimes(1);
-    expect(onSubmitMessage.mock.calls[0]?.[0]?.deliveryPolicy).toBe("auto");
+    expect(onSubmitMessage.mock.calls[0]?.[0]).toMatchObject({
+      deliveryPolicy: "auto",
+      restartConfirmed: false,
+    });
     expect(mount.result.current.steerConflict.open).toBe(false);
+  });
+
+  it("sends a run-next answer after the turn when the line starts ending the turn while the question is open", () => {
+    const onSubmitMessage = vi.fn(acceptSubmit);
+    const base: MountSubmitInput = {
+      activeTurn: MATCHING_TURN,
+      onSubmitMessage,
+      modelSlug: "claude-opus",
+      permission: null,
+      editorRef: null,
+      steerCapable: true,
+      steerProtocolSupported: true,
+    };
+    const mount = mountSubmit(base);
+
+    act(() => {
+      mount.result.current.submitDraft("mod-enter");
+    });
+    expect(mount.result.current.steerConflict).toMatchObject({
+      open: true,
+      runsNext: true,
+    });
+
+    act(() => {
+      mount.rerender({ ...base, settingsEndTurn: true });
+    });
+    act(() => {
+      mount.result.current.steerConflict.onRestart();
+    });
+
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(onSubmitMessage.mock.calls[0]?.[0]).toMatchObject({
+      deliveryPolicy: "auto",
+      restartConfirmed: false,
+    });
   });
 
   it("dismisses the dialog without sending when activeTurnStatus becomes stopping while open", () => {
@@ -633,6 +785,8 @@ interface MountSubmitInput {
   readonly hasPendingApprovals?: boolean;
   readonly sendDisabled?: boolean;
   readonly workspaceBlocked?: boolean;
+  /** The host ends the running turn for a send with other settings. */
+  readonly settingsEndTurn?: boolean;
 }
 
 interface MountSubmitHookProps {
@@ -644,6 +798,7 @@ interface MountSubmitHookProps {
   readonly hasPendingApprovals: boolean;
   readonly sendDisabled: boolean;
   readonly workspaceBlocked: boolean;
+  readonly settingsEndTurn: boolean;
 }
 
 function toHookProps(input: MountSubmitInput): MountSubmitHookProps {
@@ -660,6 +815,7 @@ function toHookProps(input: MountSubmitInput): MountSubmitHookProps {
     hasPendingApprovals: input.hasPendingApprovals === true,
     sendDisabled: input.sendDisabled === true,
     workspaceBlocked: input.workspaceBlocked === true,
+    settingsEndTurn: input.settingsEndTurn === true,
   };
 }
 
@@ -736,6 +892,7 @@ function mountSubmit(input: MountSubmitInput): {
         // The gate is off in these fixtures: they predate it and assert the
         // inline behaviour, which is what `false` preserves exactly.
         getDraftBlobBridgeSupported: () => false,
+        getSteerWithOtherSettingsEndsTurn: () => props.settingsEndTurn,
       }),
     {
       initialProps: toHookProps(input),

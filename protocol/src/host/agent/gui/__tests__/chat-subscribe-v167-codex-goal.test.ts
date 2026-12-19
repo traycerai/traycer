@@ -6,10 +6,11 @@ import {
 import {
   chatCodexGoalRequestSchema,
   chatCodexGoalResponseSchema,
+  chatSubscribeSupportsCodexGoal,
   codexGoalSchema,
   type CodexGoal,
 } from "../codex-goal";
-import { chatSubscribeV164, chatSubscribeV165 } from "../subscribe";
+import { chatSubscribeV166, chatSubscribeV167 } from "../subscribe";
 import {
   assistantRow,
   snapshotFrame,
@@ -29,7 +30,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** A 1.64-valid snapshot that also carries `codexGoal`. */
+/** A 1.66-valid snapshot that also carries `codexGoal`. */
 function snapshotWithGoal(
   codexGoal: CodexGoal | null,
 ): ProjectedChatSubscribeServerFrame {
@@ -71,25 +72,25 @@ function codexGoalChangedFrame(
   };
 }
 
-describe("chat.subscribe@1.65: a Codex chat's goal", () => {
-  it("strips the snapshot's codexGoal below 1.65, where the frozen line still parses it, and keeps it at 1.65", () => {
+describe("chat.subscribe@1.67: a Codex chat's goal", () => {
+  it("strips the snapshot's codexGoal below 1.67, where the frozen line still parses it, and keeps it at 1.67", () => {
     const frame = snapshotWithGoal(GOAL);
 
     const older = projectChatServerFrameForVersion(frame, {
       major: 1,
-      minor: 64,
+      minor: 66,
     });
     const current = projectChatServerFrameForVersion(frame, {
       major: 1,
-      minor: 65,
+      minor: 67,
     });
 
     expect(Object.hasOwn(snapshotRecord(older), "codexGoal")).toBe(false);
-    expect(chatSubscribeV164.serverFrameSchema.safeParse(older).success).toBe(
+    expect(chatSubscribeV166.serverFrameSchema.safeParse(older).success).toBe(
       true,
     );
     expect(snapshotRecord(current).codexGoal).toEqual(GOAL);
-    const parsed = chatSubscribeV165.serverFrameSchema.parse(current);
+    const parsed = chatSubscribeV167.serverFrameSchema.parse(current);
     if (parsed.kind !== "snapshot") throw new Error("expected a snapshot");
     expect(parsed.snapshot.codexGoal).toEqual(GOAL);
   });
@@ -103,26 +104,36 @@ describe("chat.subscribe@1.65: a Codex chat's goal", () => {
     expect(Object.hasOwn(snapshotRecord(projected), "codexGoal")).toBe(false);
   });
 
-  it("withholds codexGoalChanged below 1.65 and passes it unchanged from 1.65 upward", () => {
+  it("reports codex goal support only on major 1 from minor 67 upward", () => {
+    expect(chatSubscribeSupportsCodexGoal(null)).toBe(false);
+    expect(chatSubscribeSupportsCodexGoal({ major: 1, minor: 66 })).toBe(false);
+    expect(chatSubscribeSupportsCodexGoal({ major: 2, minor: 67 })).toBe(false);
+    expect(chatSubscribeSupportsCodexGoal({ major: 1, minor: 67 })).toBe(true);
+    expect(chatSubscribeSupportsCodexGoal({ major: 1, minor: 68 })).toBe(true);
+  });
+
+  it("withholds codexGoalChanged below 1.67 and passes it unchanged from 1.67 upward", () => {
     for (const codexGoal of [GOAL, null]) {
       const frame = codexGoalChangedFrame(codexGoal);
       for (const supported of [
-        { major: 1, minor: 65 },
-        { major: 1, minor: 66 },
+        { major: 1, minor: 67 },
+        { major: 1, minor: 68 },
       ]) {
         expect(projectChatServerFrameForVersion(frame, supported)).toBe(frame);
-        expect(chatSubscribeV165.serverFrameSchema.parse(frame)).toEqual(frame);
+        expect(chatSubscribeV167.serverFrameSchema.parse(frame)).toEqual(frame);
       }
       for (const unsupported of [
+        { major: 1, minor: 66 },
+        { major: 1, minor: 65 },
         { major: 1, minor: 64 },
         { major: 1, minor: 7 },
         null,
       ]) {
         expect(() =>
           projectChatServerFrameForVersion(frame, unsupported),
-        ).toThrow("codexGoalChanged requires chat.subscribe@1.65 or newer");
+        ).toThrow("codexGoalChanged requires chat.subscribe@1.67 or newer");
       }
-      expect(chatSubscribeV164.serverFrameSchema.safeParse(frame).success).toBe(
+      expect(chatSubscribeV166.serverFrameSchema.safeParse(frame).success).toBe(
         false,
       );
     }

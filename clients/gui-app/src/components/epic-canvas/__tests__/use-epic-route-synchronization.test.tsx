@@ -2842,6 +2842,44 @@ describe("useEpicRouteSynchronization", () => {
       });
     });
 
+    it("waits until the record list is authoritative, then lands on a settled bot without waiting for the cloud list", async () => {
+      await withRealCanvas("Shared task", async ({ store, tabId, mount }) => {
+        testState.useRealResolver = true;
+        // An empty pane in an existing layout stands bot-tab seeding aside so
+        // `areLandingChatsAnswered` decides when the landing may choose.
+        act(() => {
+          store.getState().ensureEmptyPaneInTab(tabId);
+          store.getState().retireSeededOpenerPane(tabId);
+        });
+        holdTaskChats([
+          { ...settledBotChat("agent-1"), chatKind: "agent", updatedAt: 9 },
+          { ...settledBotChat("bot-1"), updatedAt: 5 },
+        ]);
+        testState.records = [
+          landingRecord("spec-1", "spec"),
+          landingRecord("agent-1", "chat"),
+          landingRecord("bot-1", "chat"),
+        ];
+        testState.nodeRecency = { "agent-1": 900, "bot-1": 500 };
+        testState.chatRecordListAuthoritative = false;
+        testState.cloudChatListAnswered = false;
+
+        const intent = routeIntent(tabId, undefined, undefined);
+        const hook = mount(intent);
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(openedTileIds()).toEqual([]);
+
+        testState.chatRecordListAuthoritative = true;
+        hook.rerender(intent);
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual(["bot-1"]);
+        });
+      });
+    });
+
     // A local chat the landing leaves out is no answer: the wait for the
     // cloud's chats goes on, and a bot the cloud names next still wins.
     it.each([
@@ -2854,6 +2892,21 @@ describe("useEpicRouteSynchronization", () => {
         chat: {
           ...settledBotChat("local-excluded"),
           chatKind: "agent" as const,
+        },
+      },
+      {
+        excluded: "a thread",
+        chat: {
+          ...settledBotChat("local-excluded"),
+          chatKind: "thread" as const,
+        },
+      },
+      {
+        excluded: "an unsettled bot",
+        chat: {
+          ...settledBotChat("local-excluded"),
+          chatKind: undefined,
+          parentId: "missing-parent",
         },
       },
     ])(

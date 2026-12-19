@@ -92,6 +92,8 @@ it("retires a queued native touch gesture when the page navigates before control
   controller.setVisible(true);
   const run = controller.noteFrameArrived(7, FRAME_METADATA);
   controller.notePresentedFrame({ sequence: 7, run });
+  // The stream is not open, so the contact queues for the grant.
+  controller.noteStreamLost(false);
   controller.noteNavState("https://before.example", false);
   fireEvent.pointerDown(overlay, {
     pointerId: 11,
@@ -104,6 +106,7 @@ it("retires a queued native touch gesture when the page navigates before control
   });
 
   controller.noteNavState("https://after.example", true);
+  controller.noteStreamOpened(false);
   controller.noteArmed(1);
   fireEvent.pointerUp(overlay, {
     pointerId: 11,

@@ -485,7 +485,9 @@ export function useScreencastSession(
   const requestCloseTabRef = useRef(options.onRequestCloseTab);
   const tileRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const overlayButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [overlayBinding] = useState<OverlayButtonBinding>(
+    createOverlayButtonBinding,
+  );
   const imageRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -547,13 +549,13 @@ export function useScreencastSession(
     () => ({
       tileRef,
       viewportRef,
-      overlayButtonRef,
+      overlayButtonRef: overlayBinding.ref,
       imageRef,
       videoRef,
       imeInputRef,
       keyboardPanRef,
     }),
-    [],
+    [overlayBinding],
   );
   const resetLocalArmState = useCallback(() => {
     setComposing(false);
@@ -666,7 +668,7 @@ export function useScreencastSession(
         return;
       }
       if (
-        overlayButtonRef.current?.hidden === false &&
+        overlayBinding.isShown() &&
         freshJpegReceipts.current?.delete(image) === true
       ) {
         notifyFreshPixels();
@@ -675,7 +677,7 @@ export function useScreencastSession(
       setPicture("current");
       patchStreamState(withPresentedJpeg);
     },
-    [controller, patchStreamState, notifyFreshPixels],
+    [controller, notifyFreshPixels, overlayBinding, patchStreamState],
   );
 
   // Input held for a stream that has not opened outlives a replaced
@@ -1196,7 +1198,7 @@ export function useScreencastSession(
       videoView.active &&
       freshPixelsCallbackRef.current !== undefined &&
       canPresentPixels(planeView.lifecycle) &&
-      overlayButtonRef.current?.hidden === false
+      overlayBinding.isShown()
     ) {
       notifyFreshPixels();
     }
@@ -1357,20 +1359,26 @@ export function useScreencastSession(
   }, [controller]);
 
   // Listened to armed or not: a wheel over the tile scrolls the tab, and from
-  // a tile without control it asks for control first (`handleWheel`). Still
-  // re-attached on every arm change, in case the overlay mounted after the
-  // effect last ran.
-  useEffect(() => {
-    const button = overlayButtonRef.current;
-    if (button === null) return;
-    const onWheel = (event: WheelEvent): void => {
+  // a tile without control it asks for control first (`handleWheel`). Non-passive
+  // touch listeners consume touches on the enabled surface on the main thread so
+  // a delayed previous `touchend` ACK (`TouchActionFilter::ResetTouchAction`)
+  // cannot leak `GestureScrollBegin` / `GesturePinchBegin` and synthesize
+  // `pointercancel`. `overlayBinding` binds directly on `ref.current` changes
+  // (including child-only remounts such as `PeekNativeElsewhereGate`), while
+  // this effect covers StrictMode effect cleanup/re-run and hook unmount.
+  useLayoutEffect(() => {
+    overlayBinding.setWheelHandler((event, button) => {
       controller.handleWheel(event, button);
-    };
-    button.addEventListener("wheel", onWheel, { passive: false });
+    });
     return () => {
-      button.removeEventListener("wheel", onWheel);
+      overlayBinding.setWheelHandler(null);
     };
-  }, [armedEpoch, controller]);
+  }, [controller, overlayBinding]);
+
+  useEffect(() => {
+    overlayBinding.ensureAttached();
+    return overlayBinding.detach;
+  }, [overlayBinding]);
 
   // Identical bytes do not trigger a new load. Confirm the fresh sequence
   // after React has revealed the JPEG and the controller has its geometry.
@@ -1901,4 +1909,64 @@ function applyScreencastArmFrame(input: {
     controller.setActiveDialog(null);
     input.onDialogSettled();
   }
+}
+
+interface OverlayButtonBinding {
+  readonly ref: RefObject<HTMLButtonElement | null>;
+  readonly isShown: () => boolean;
+  readonly setWheelHandler: (
+    handler: ((event: WheelEvent, button: HTMLButtonElement) => void) | null,
+  ) => void;
+  readonly ensureAttached: () => void;
+  readonly detach: () => void;
+}
+
+function createOverlayButtonBinding(): OverlayButtonBinding {
+  let current: HTMLButtonElement | null = null;
+  let cleanup: (() => void) | null = null;
+  let wheelHandler:
+    | ((event: WheelEvent, button: HTMLButtonElement) => void)
+    | null = null;
+  const detach = (): void => {
+    cleanup?.();
+    cleanup = null;
+  };
+  const bind = (button: HTMLButtonElement | null): void => {
+    if (button === current && (button === null || cleanup !== null)) return;
+    detach();
+    current = button;
+    if (button === null) return;
+    const onWheel = (event: WheelEvent): void => {
+      wheelHandler?.(event, button);
+    };
+    const onTouch = (event: TouchEvent): void => {
+      if (!button.disabled && event.cancelable) event.preventDefault();
+    };
+    button.addEventListener("wheel", onWheel, { passive: false });
+    button.addEventListener("touchstart", onTouch, { passive: false });
+    button.addEventListener("touchmove", onTouch, { passive: false });
+    cleanup = () => {
+      button.removeEventListener("wheel", onWheel);
+      button.removeEventListener("touchstart", onTouch);
+      button.removeEventListener("touchmove", onTouch);
+    };
+  };
+  return {
+    ref: {
+      get current(): HTMLButtonElement | null {
+        return current;
+      },
+      set current(next: HTMLButtonElement | null) {
+        bind(next);
+      },
+    },
+    isShown: () => current?.hidden === false,
+    setWheelHandler: (handler) => {
+      wheelHandler = handler;
+    },
+    ensureAttached: () => {
+      bind(current);
+    },
+    detach,
+  };
 }

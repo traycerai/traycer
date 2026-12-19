@@ -178,6 +178,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   findReadOrdinal: "ordinal included in the fixed store charge",
   heldReadOrdinals:
     "one ordinal per surface showing a held row, included in the fixed store charge",
+  readerHeldOrdinals:
+    "active reader anchor ordinals, included in the fixed store charge",
   accumulatedFileChangeSummaries: true,
   accumulatedSummaryGenerationSeated:
     "boolean included in the fixed store charge",
@@ -197,6 +199,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   publication: true,
   accessVerdictEpoch:
     "epoch number or null, included in the fixed store charge",
+  subscriberMayAct: "boolean or null included in the fixed store charge",
   history: true,
   retryingHistoryFromRevision:
     "small scalar included in the fixed store charge",

@@ -365,7 +365,7 @@ describe("chatSubscribeWindowedServerFrameSchema's frame kinds", () => {
     "accessPublicationChanged",
     // `1.64`: the chat's revisioned history fact, restated.
     "chatHistoryChanged",
-    // `1.65`: a Codex chat's goal, restated.
+    // `1.67`: a Codex chat's goal, restated.
     "codexGoalChanged",
     // `1.53`: requests an agent raises to a person.
     "requestOpened",

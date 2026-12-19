@@ -139,7 +139,7 @@ export interface ChatLowerDockProps {
   readonly selfAgent: AgentRow | null;
   readonly activeAgents: ReadonlyArray<AgentRow>;
   readonly todo: PinnedTodoSnapshot | null;
-  /** A Codex chat's goal (`chat.subscribe@1.65`), or `null` when it has none. */
+  /** A Codex chat's goal (`chat.subscribe@1.67`), or `null` when it has none. */
   readonly codexGoal: CodexGoal | null;
   readonly restore: ChatRestoreContextValue;
   /**

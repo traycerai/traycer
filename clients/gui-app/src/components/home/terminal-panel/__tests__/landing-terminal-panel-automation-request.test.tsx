@@ -423,14 +423,17 @@ describe("a requested terminal and an Automations terminal opening together", ()
         <TooltipProvider>
           <LandingTerminalGestureProvider draftId={LANDING_PAGE_ID}>
             <SandboxRowActions
+              pod={null}
               summary={automationsRow()}
               configuration={{ kind: "personal" }}
               credits={{ kind: "personal" }}
               unreachable={false}
               frozenOffersAddCredits={false}
+              now={Date.now()}
               settingsFailed={false}
             />
             <SandboxRowActions
+              pod={null}
               summary={sandboxSummaryFixture({
                 id: "sbx-build",
                 hostId: BUILD_HOST,
@@ -443,6 +446,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
               credits={{ kind: "personal" }}
               unreachable={false}
               frozenOffersAddCredits={false}
+              now={Date.now()}
               settingsFailed={false}
             />
             <LandingTerminalPanel />

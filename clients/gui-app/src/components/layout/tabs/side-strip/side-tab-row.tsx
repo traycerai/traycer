@@ -1,3 +1,4 @@
+import { useMobileStripForm } from "../mobile-strip-form-context";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useState } from "react";
 import type {
@@ -246,6 +247,7 @@ export function SideTabRow(props: SideTabRowProps) {
   const { frame } = props;
   const collapsed = props.variant === "collapsed";
   const sessionActive = props.session === "active";
+  const phoneList = useMobileStripForm() !== null;
   const accent = tabAccentOf(props.colors, props.tile);
   const pulse = useWaitingPulse(props.badge);
   const { ref: titleRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
@@ -287,7 +289,9 @@ export function SideTabRow(props: SideTabRowProps) {
           collapsed
             ? cn(SIDE_TAB_TILE_CLASS, "shrink-0 justify-center self-center")
             : expandedBox(props.shape, props.section),
-          collapsed ? collapsedFill(props) : expandedFill(props, sessionActive),
+          collapsed
+            ? collapsedFill(props)
+            : expandedFill(props, sessionActive, phoneList),
           props.dragSource && "opacity-0",
           frame.className,
         )}
@@ -384,9 +388,15 @@ function expandedBox(
  * every other half keeps its faint fill, which is what parts the two titles,
  * and the current pair's other half reads bright since it is on screen. A loud
  * or working row reads at full strength; only idle, and every row of the
- * Layered view, is muted until it is hovered.
+ * Layered view, is muted until it is hovered, except a whole row of the
+ * phone's plain list, which reads as a desktop task row does.
  */
-function expandedFill(props: SideTabRowProps, sessionActive: boolean): string {
+function expandedFill(
+  props: SideTabRowProps,
+  sessionActive: boolean,
+  /** The row is in the phone shell's strip, whose plain rows read as the desktop task list's. */
+  phoneList: boolean,
+): string {
   if (sessionActive) {
     return cn(SIDE_TAB_SESSION_ACTIVE_CLASS, SESSION_TAB_LABEL_CLASS);
   }
@@ -397,8 +407,13 @@ function expandedFill(props: SideTabRowProps, sessionActive: boolean): string {
       "text-foreground",
     );
   }
+  // A whole row of the phone's plain list reads at full strength, as a
+  // desktop task row does; every other row keeps its tone.
+  const phonePlainRow =
+    phoneList && props.shape === "row" && props.section === null;
   const quiet =
     props.shape !== "on-screen-half" &&
+    !phonePlainRow &&
     (props.section === null || props.section.title === "muted");
   return cn(
     half ? SIDE_SPLIT_HALF_REST_CLASS : SIDE_TAB_HOVER_CLASS,

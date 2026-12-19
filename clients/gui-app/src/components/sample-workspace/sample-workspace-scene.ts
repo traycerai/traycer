@@ -367,7 +367,7 @@ function sampleSandbox(input: {
   readonly minutesInState: number;
   /** The sandbox's own idle period, which its row prints. */
   readonly idleMinutes: number;
-  /** Destroys itself when idle (`true`) or suspends and waits (`false`). */
+  /** An agent's own sandbox (`true`) or one a person keeps (`false`). */
   readonly burst: boolean;
 }): SandboxSummary {
   const lastTransitionAt = SAMPLE_EPOCH - input.minutesInState * MINUTE_MS;

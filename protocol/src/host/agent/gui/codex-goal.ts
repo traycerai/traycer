@@ -8,7 +8,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream
  * snapshot's `codexGoal` and the `codexGoalChanged` frame. A line below it is
  * sent neither.
  */
-export const CHAT_SUBSCRIBE_CODEX_GOAL_MINOR = 65;
+export const CHAT_SUBSCRIBE_CODEX_GOAL_MINOR = 67;
 
 export function chatSubscribeSupportsCodexGoal(
   negotiated: SchemaVersion | null,

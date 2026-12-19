@@ -2,9 +2,9 @@ import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
 import {
   HOST_FROZEN_WORD,
   HOST_SANDBOX_STATES,
@@ -26,6 +26,8 @@ import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { SandboxDestroyAllIdleDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
+import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -44,14 +46,18 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
-import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
+import { useTeamBillingAdminOf } from "@/hooks/sandboxes/use-team-billing-admin";
 import {
   sandboxConfigurationOf,
+  sandboxWakeStringOf,
   useSandboxConfigurations,
-  useSandboxWakeString,
+  type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxList,
+  useSandboxReadsEnabled,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -89,9 +95,12 @@ import {
   sandboxSessionsLine,
   type SandboxSessionReport,
   sandboxListHeader,
+  sandboxPodLabels,
   sandboxPublicState,
   sandboxRowKind,
   sandboxRowMatches,
+  sandboxRowName,
+  type SandboxRowPod,
   sandboxRowShapeAndCostLine,
   sandboxTeamUsageUrl,
   sortSandboxRows,
@@ -133,12 +142,8 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
  * picker, and the empty page's `New task` goes there.
  */
 export function SandboxesSettingsPanel(): ReactNode {
-  const {
-    configurations,
-    teamEnvironmentIds,
-    complete,
-    personalEnvironmentId,
-  } = useSandboxConfigurations();
+  const sandboxConfigurations = useSandboxConfigurations();
+  const { configurations, personalEnvironmentId } = sandboxConfigurations;
   // The configuration is the Environment group's pick; a caller that opens
   // the page on one moves that pick.
   const pick = useEnvironmentPick();
@@ -195,8 +200,7 @@ export function SandboxesSettingsPanel(): ReactNode {
         // A configuration's filter and search are its own.
         key={configurationKey(configuration)}
         configuration={configuration}
-        teamEnvironmentIds={teamEnvironmentIds}
-        teamsComplete={complete}
+        configurations={sandboxConfigurations}
       />
     </SettingsPanelShell>
   );
@@ -413,9 +417,83 @@ function useOrderedSandboxRows(
   });
 }
 
+interface NamedSandboxRow {
+  readonly row: SandboxSummary;
+  readonly pod: SandboxRowPod | null;
+}
+
+/** A pod row is searched by the label it shows. */
+function namedRowMatches(
+  { row, pod }: NamedSandboxRow,
+  filter: SandboxRowFilter,
+  viewerUserId: string | null,
+): boolean {
+  return sandboxRowMatches(
+    { ...row, displayName: sandboxRowName(row, pod) },
+    filter,
+    viewerUserId,
+  );
+}
+
+/**
+ * Each row with its pod label and the viewer's pod access. Labelled from the
+ * whole list, so a filter never changes a pod's label.
+ */
+function namedSandboxRows(
+  rows: readonly SandboxSummary[],
+  configuration: SandboxPageConfiguration,
+  automation: UseQueryResult<SandboxAutomationResponse | null>,
+  podAccess: boolean,
+): readonly NamedSandboxRow[] {
+  if (configuration.kind !== "team") {
+    return rows.map((row) => ({ row, pod: null }));
+  }
+  const labels = sandboxPodLabels(
+    rows,
+    automation.isError ? null : (automation.data?.pods ?? null),
+  );
+  return rows.map((row) => {
+    const label = labels.get(row.id);
+    return {
+      row,
+      pod: label === undefined ? null : { name: label, lifecycle: podAccess },
+    };
+  });
+}
+
+/**
+ * The list's rows with each row kept as the object last shown while its
+ * answer is equal: the list query shares no structure between reads, and an
+ * unchanged row must not render again.
+ */
+function useEqualRowsKept(
+  rows: readonly SandboxSummary[] | null,
+): readonly SandboxSummary[] | null {
+  const [kept, setKept] = useState({ input: rows, output: rows });
+  if (kept.input === rows) return kept.output;
+  const previous = kept.output;
+  if (rows === null || previous === null) {
+    setKept({ input: rows, output: rows });
+    return rows;
+  }
+  // The response order can change independently of the visible list order.
+  const byId = new Map(previous.map((row) => [row.id, row]));
+  const next = rows.map((row) => {
+    const prior = byId.get(row.id);
+    return prior === undefined ? row : replaceEqualDeep(prior, row);
+  });
+  const output =
+    next.length === previous.length &&
+    next.every((row, index) => row === previous[index])
+      ? previous
+      : next;
+  setKept({ input: rows, output });
+  return output;
+}
+
 /** A direct link can reveal a row hidden by the retained list's filters. */
 function useSandboxListFilter(
-  rows: readonly SandboxSummary[],
+  rows: readonly NamedSandboxRow[],
   viewerUserId: string | null,
 ): readonly [SandboxRowFilter, (filter: SandboxRowFilter) => void] {
   const [filter, setFilter] = useState<SandboxRowFilter>(
@@ -429,10 +507,12 @@ function useSandboxListFilter(
   const revealRow =
     revealAnchor === null
       ? undefined
-      : rows.find((row) => sandboxSettingsRowAnchor(row.id) === revealAnchor);
+      : rows.find(
+          ({ row }) => sandboxSettingsRowAnchor(row.id) === revealAnchor,
+        );
   if (
     revealRow !== undefined &&
-    !sandboxRowMatches(revealRow, filter, viewerUserId)
+    !namedRowMatches(revealRow, filter, viewerUserId)
   ) {
     setFilter(SANDBOX_ROW_FILTER_NONE);
   }
@@ -441,12 +521,42 @@ function useSandboxListFilter(
 
 interface SandboxListSectionProps {
   readonly configuration: SandboxPageConfiguration;
-  readonly teamEnvironmentIds: ReadonlySet<string>;
-  readonly teamsComplete: boolean;
+  readonly configurations: SandboxConfigurations;
+}
+
+/**
+ * Whether the viewer may stop, start and destroy this team's pods: signed in,
+ * a membership read that answered for this viewer and names the team, and a
+ * list read with no error. The server still checks every action.
+ */
+function useTeamPodAccess(
+  configuration: SandboxPageConfiguration,
+  listFailed: boolean,
+): boolean {
+  const signedIn = useSandboxReadsEnabled();
+  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const userRead = useAuthUser();
+  const user = userRead.data ?? null;
+  return (
+    signedIn &&
+    !listFailed &&
+    configuration.kind === "team" &&
+    configuration.environmentId !== null &&
+    !userRead.isPending &&
+    !userRead.isError &&
+    user !== null &&
+    user.user.id === viewerUserId &&
+    sandboxCreateTeams(user).some(
+      (team) => team.teamId === configuration.teamId,
+    )
+  );
 }
 
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
-  const { configuration } = props;
+  const { configuration, configurations } = props;
+  // One reader of the minute clock for every row: a new reader wakes all.
+  const now = useSampledNow();
+  const rowFacts = useListRowFacts(configuration, configurations);
   useRefreshSandboxCosts();
   const list = useSandboxList();
   const costs = useSandboxCosts();
@@ -455,25 +565,42 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     readonly SandboxSummary[] | null
   >(null);
 
-  const allRows = list.data?.sandboxes ?? null;
+  const allRows = useEqualRowsKept(list.data?.sandboxes ?? null);
+  const costBySandboxId = useMemo(
+    () =>
+      new Map(
+        (costs.data?.sandboxes ?? []).map((cost) => [cost.sandboxId, cost]),
+      ),
+    [costs.data],
+  );
   // The configuration's Automations host before its first shell creates it:
   // listed all the same, released, so it can be opened from here.
   const automationEnvironmentId =
     configuration.kind === "team" ? configuration.environmentId : null;
-  const automation = useSandboxAutomation(automationEnvironmentId).data ?? null;
+  const automationRead = useSandboxAutomation(automationEnvironmentId);
+  const automation = automationRead.data ?? null;
+  const podAccess = useTeamPodAccess(configuration, list.isError);
   const configurationRows = useMemo(() => {
     if (allRows === null) return null;
     // Personal's rows are told apart from a team's only once every team's
     // environment is read.
-    if (configuration.kind === "personal" && !props.teamsComplete) return null;
+    if (configuration.kind === "personal" && !configurations.complete) {
+      return null;
+    }
     return allRows.filter((row) =>
-      rowInConfiguration(row, configuration, props.teamEnvironmentIds),
+      rowInConfiguration(row, configuration, configurations.teamEnvironmentIds),
     );
-  }, [allRows, configuration, props.teamEnvironmentIds, props.teamsComplete]);
+  }, [allRows, configuration, configurations]);
   const orderedRows = useOrderedSandboxRows(configurationRows);
-  const [filter, setFilter] = useSandboxListFilter(orderedRows, viewerUserId);
-  const shown = orderedRows.filter((row) =>
-    sandboxRowMatches(row, filter, viewerUserId),
+  const namedRows = namedSandboxRows(
+    orderedRows,
+    configuration,
+    automationRead,
+    podAccess,
+  );
+  const [filter, setFilter] = useSandboxListFilter(namedRows, viewerUserId);
+  const shown = namedRows.filter((named) =>
+    namedRowMatches(named, filter, viewerUserId),
   );
   const unstartedAutomations = automationsUnstarted({
     rows: configurationRows,
@@ -492,7 +619,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
           rowInConfiguration(
             row,
             { kind: "personal" },
-            props.teamEnvironmentIds,
+            configurations.teamEnvironmentIds,
           ),
         )
         .map((row) => row.id),
@@ -500,7 +627,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     return data.sandboxes
       .filter((cost) => personal.has(cost.sandboxId))
       .reduce((sum, cost) => sum + cost.todayMillicredits, 0);
-  }, [allRows, costs.data, props.teamEnvironmentIds]);
+  }, [allRows, costs.data, configurations.teamEnvironmentIds]);
 
   const gate = (
     <SandboxListGate
@@ -536,7 +663,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     rows: configurationRows,
     costs: costs.data ?? null,
     personalTodayMc,
-    teamEnvironmentIds: props.teamEnvironmentIds,
+    teamEnvironmentIds: configurations.teamEnvironmentIds,
   });
   const summary = sandboxFilterSummary(
     filter,
@@ -544,7 +671,9 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     configurationRows.length + (unstartedAutomations ? 1 : 0),
   );
   const destroyAllOffered = sandboxDestroyAllIdleOffered(filter);
-  const idleTargets = shown.filter((row) => row.kind !== "automation");
+  const idleTargets = shown
+    .map(({ row }) => row)
+    .filter((row) => row.kind !== "automation");
   return (
     <section
       aria-label="Sandboxes"
@@ -592,19 +721,25 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
         </div>
       </div>
       <ul className="divide-y divide-border/60">
-        {shown.map((row) => (
-          <SandboxListRow
-            key={row.id}
-            summary={row}
-            list={list}
-            configuration={configuration}
-            cost={
-              costs.data?.sandboxes.find((cost) => cost.sandboxId === row.id) ??
-              null
-            }
-            viewerUserId={viewerUserId}
-          />
-        ))}
+        {shown.map(({ row, pod }) => {
+          const facts = rowFacts(row);
+          return (
+            <SandboxListRow
+              key={row.id}
+              summary={row}
+              podName={pod?.name ?? null}
+              podLifecycle={pod?.lifecycle ?? false}
+              refetchList={list.refetch}
+              configuration={configuration}
+              credits={facts.credits}
+              teamBillingAdmin={facts.teamBillingAdmin}
+              wake={facts.wake}
+              cost={costBySandboxId.get(row.id) ?? null}
+              viewerUserId={viewerUserId}
+              now={now}
+            />
+          );
+        })}
         {unstartedShown ? (
           <UnstartedAutomationsRow
             configuration={configuration}
@@ -964,7 +1099,7 @@ function UnstartedAutomationsRow(props: {
             </div>
           </div>
           <p className="text-ui-sm text-muted-foreground wrap-anywhere">
-            {automationsShapeLine(props.configuration)}
+            {automationsShapeLine(props.configuration, null)}
           </p>
           <p
             className="flex items-start gap-1.5 text-ui-xs text-muted-foreground wrap-anywhere"
@@ -998,25 +1133,63 @@ function UnstartedAutomationsRow(props: {
   );
 }
 
-/** A row with no creator and no environment id is listed on Personal, but its payer is unknown (`null`). */
-function useRowCredits(
+const PERSONAL_CREDITS: SandboxPageConfiguration = { kind: "personal" };
+
+/**
+ * What each row needs from account-wide reads, read once for the list rather
+ * than once per row: whose credits pay for it, whether the viewer is that
+ * team's billing Admin, and how its shape wakes.
+ */
+function useListRowFacts(
+  configuration: SandboxPageConfiguration,
+  configurations: SandboxConfigurations,
+): (summary: SandboxSummary) => {
+  readonly credits: SandboxPageConfiguration | null;
+  readonly teamBillingAdmin: boolean;
+  readonly wake: string | null;
+} {
+  const isTeamBillingAdmin = useTeamBillingAdminOf(
+    useMemo(
+      () =>
+        configurations.configurations.flatMap((candidate) =>
+          candidate.kind === "team" ? [candidate.teamId] : [],
+        ),
+      [configurations.configurations],
+    ),
+  );
+  const catalogue = useSandboxCatalogue(true).data ?? null;
+  return (summary) => {
+    const credits = rowCredits(summary, configuration, configurations);
+    return {
+      credits,
+      teamBillingAdmin:
+        credits?.kind === "team" && isTeamBillingAdmin(credits.teamId),
+      wake: sandboxWakeStringOf(catalogue, summary),
+    };
+  };
+}
+
+/**
+ * Whose credits a row's sandbox uses. A row with no creator and no
+ * environment id is listed on Personal, but its payer is unknown (`null`).
+ * Personal is one object, so an unchanged row keeps equal props.
+ */
+function rowCredits(
   summary: SandboxSummary,
   configuration: SandboxPageConfiguration,
+  configurations: SandboxConfigurations,
 ): SandboxPageConfiguration | null {
-  const configurations = useSandboxConfigurations();
-  return configuration.kind === "team"
-    ? configuration
-    : sandboxConfigurationOf(summary, configurations);
+  if (configuration.kind === "team") return configuration;
+  const credits = sandboxConfigurationOf(summary, configurations);
+  return credits?.kind === "personal" ? PERSONAL_CREDITS : credits;
 }
 
 /** Add credits: Personal always, a team's only to its Admin; neither while ownership is unknown. */
-function useFrozenRowFacts(
+function frozenRowFacts(
   summary: SandboxSummary,
   credits: SandboxPageConfiguration | null,
+  teamBillingAdmin: boolean,
 ): { readonly cause: string | null; readonly offersAddCredits: boolean } {
-  const teamBillingAdmin = useTeamBillingAdmin(
-    credits?.kind === "team" ? credits.teamId : null,
-  );
   if (credits === null) return { cause: null, offersAddCredits: false };
   const offersAddCredits = sandboxFrozenOffersAddCredits(
     credits,
@@ -1040,14 +1213,35 @@ function rowClock(input: SandboxClockInput): string | null {
   return sandboxClockLine(input);
 }
 
-function SandboxListRow(props: {
+interface SandboxListRowProps {
   readonly summary: SandboxSummary;
-  readonly list: UseQueryResult<SandboxListResponse | null>;
+  /**
+   * A team pod's label and whether the viewer may stop, start and destroy
+   * it; `null` on every other row. Plain values, so an unchanged row keeps
+   * equal props.
+   */
+  readonly podName: string | null;
+  readonly podLifecycle: boolean;
+  readonly refetchList: UseQueryResult<SandboxListResponse | null>["refetch"];
   readonly configuration: SandboxPageConfiguration;
+  readonly credits: SandboxPageConfiguration | null;
+  readonly teamBillingAdmin: boolean;
+  readonly wake: string | null;
   readonly cost: SandboxCost | null;
   readonly viewerUserId: string | null;
-}): ReactNode {
-  const { summary, configuration, viewerUserId } = props;
+  /** The list's minute clock: every row shows the same sample. */
+  readonly now: number;
+}
+
+/** Memoised: a list read, a keystroke or another row's change leaves it be. */
+const SandboxListRow = memo(function SandboxListRow(
+  props: SandboxListRowProps,
+): ReactNode {
+  const { summary, configuration, viewerUserId, credits, now } = props;
+  const pod: SandboxRowPod | null =
+    props.podName === null
+      ? null
+      : { name: props.podName, lifecycle: props.podLifecycle };
   const settings = useSandboxSettingsStatus(summary);
   const settingsItems = settings.data?.items ?? [];
   const settingsFailed = sandboxSettingsFailed(settingsItems);
@@ -1056,12 +1250,10 @@ function SandboxListRow(props: {
   const waiting = sandboxCapacityWait(summary) !== null;
   const awake = publicState === "awake" && !waiting;
   const sessions = useSandboxRowSessionReport(summary);
-  const wake = useSandboxWakeString(summary);
-  const now = useSampledNow();
   const unreachable = useSandboxRowUnreachable(
     summary,
     sessions.failed && sessions.report.kind !== "live",
-    props.list,
+    props.refetchList,
   );
   const resumePending =
     sessions.resumePending && !settingsFailed && !unreachable;
@@ -1071,8 +1263,7 @@ function SandboxListRow(props: {
   };
   const setupFailed =
     awake && (settingsFailed || summary.guestConfigured === false);
-  const credits = useRowCredits(summary, configuration);
-  const frozen = useFrozenRowFacts(summary, credits);
+  const frozen = frozenRowFacts(summary, credits, props.teamBillingAdmin);
   const frozenCause = frozen.cause;
   const clock = rowClock({
     // A setting the host reports failed is a setup failure too, so its
@@ -1081,7 +1272,7 @@ function SandboxListRow(props: {
     configuration,
     credits,
     cost: props.cost,
-    wakeString: wake,
+    wakeString: props.wake,
     viewerUserId,
     reachability,
     resumePending,
@@ -1105,7 +1296,7 @@ function SandboxListRow(props: {
             className="text-ui-sm font-medium text-foreground wrap-anywhere"
             data-testid="sandboxes-row-name"
           >
-            {summary.displayName}
+            {sandboxRowName(summary, pod)}
           </div>
           <SandboxRowIdentityBadges
             summary={summary}
@@ -1137,6 +1328,7 @@ function SandboxListRow(props: {
             summary={summary}
             state={state}
             filesOutcomeStated={false}
+            now={now}
             testId="sandboxes-row-session-notice"
           />
           <SandboxRowWithdrawal summary={summary} />
@@ -1152,15 +1344,17 @@ function SandboxListRow(props: {
       </div>
       <SandboxRowActions
         summary={summary}
+        pod={pod}
         configuration={configuration}
         credits={credits}
         unreachable={unreachable}
         frozenOffersAddCredits={frozen.offersAddCredits}
         settingsFailed={settingsFailed}
+        now={now}
       />
     </li>
   );
-}
+});
 
 function SandboxRowIdentityBadges(props: {
   readonly summary: SandboxSummary;

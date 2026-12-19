@@ -5,7 +5,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A task in the task list whose last turn failed, unread, shows the classic
-// tab's Failed chip on its row, read as the classic tab reads it, and never a
+// tab's Failed ping on its row, read as the classic tab reads it, and never a
 // "Stopped" of its own. The fixture is the real strip with its seeded tasks;
 // `Delta migration` holds an unread failure.
 //
@@ -30,14 +30,15 @@ function taskListRow(page: Page, id: string): Locator {
   });
 }
 
-test("a task whose failure is unread shows the Failed chip on its task list row, and a task without one does not", async ({
+test("a task whose failure is unread shows the Failed ping on its task list row, and a task without one does not", async ({
   page,
 }, testInfo) => {
   await openStrip(page);
   const delta = taskListRow(page, "delta");
-  const chip = delta.getByTestId("side-tab-failed-chip");
+  const chip = delta.getByTestId("task-row-failed-ping");
   await expect(chip).toBeVisible();
-  await expect(chip).toHaveText("Failed");
+  await expect(chip.locator("[aria-hidden]")).toHaveText("1");
+  await expect(chip.locator(".sr-only")).toHaveText("Failed");
   await expect(delta).not.toContainText("Stopped");
   const chipBox = await chip.boundingBox();
   const rowBox = await delta.boundingBox();
@@ -53,7 +54,7 @@ test("a task whose failure is unread shows the Failed chip on its task list row,
   }
 
   await expect(
-    taskListRow(page, "zeta").getByTestId("side-tab-failed-chip"),
+    taskListRow(page, "zeta").getByTestId("task-row-failed-ping"),
   ).toHaveCount(0);
   expect(
     await page

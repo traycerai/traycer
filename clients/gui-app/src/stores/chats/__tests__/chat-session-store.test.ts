@@ -734,7 +734,7 @@ interface SnapshotFrameInput {
   readonly managedCommands?: ReadonlyArray<ManagedCommand>;
   readonly heldUpdates?: ReadonlyArray<HeldManagedCommandUpdate>;
   readonly portForwards?: ReadonlyArray<ChatPortForward>;
-  /** Left off the snapshot when omitted, as a host below `chat.subscribe@1.65` sends it. */
+  /** Left off the snapshot when omitted, as a host below `chat.subscribe@1.67` sends it. */
   readonly codexGoal?: CodexGoal | null;
   readonly claudePendingWakes?: ReadonlyArray<ClaudePendingWake>;
   // Default to the idle/no-turn snapshot every existing caller relies on;
@@ -14360,7 +14360,7 @@ describe("the chat's Codex goal", () => {
   it("reads null from a snapshot with no codexGoal key, even after a goal", () => {
     const harness = goalHarness(codexGoal({}));
 
-    // The host came back below `chat.subscribe@1.65`: no key at all.
+    // The host came back below `chat.subscribe@1.67`: no key at all.
     emitSnapshotFrame({
       callbacks: harness.callbacks(),
       access: "owner",

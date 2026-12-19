@@ -63,9 +63,11 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
  *   Cloud-feed mutations use this route to follow the peer selected for their
- *   stream. Settings addresses model and sandbox usage summaries to the peer
- *   serving the app. A computer-bound requester continues to ask that
- *   computer.
+ *   stream. The usage reads too: `host.usage.summary`, and the sandbox
+ *   charges and resource charts (`host.usage.sandboxSummary`,
+ *   `host.usage.sandboxResources`). Settings addresses them to the peer
+ *   serving the app, the pool included. A computer-bound or sandbox-bound
+ *   requester continues to ask that computer or sandbox.
  *   And the task records the cloud holds, which a computer relays and the
  *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
  *   titles and contexts (`epic.getTaskContexts`), its host list
@@ -957,7 +959,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.update.check": "target-host",
   "host.update.continue": "target-host",
   "host.update.install": "target-host",
-  "host.usage.sandboxResources": "target-host",
+  "host.usage.sandboxResources": "addressed-peer",
   "host.usage.sandboxSummary": "addressed-peer",
   "host.usage.summary": "addressed-peer",
   "host.work.items.attention": "target-host",

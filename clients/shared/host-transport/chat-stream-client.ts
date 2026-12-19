@@ -34,6 +34,7 @@ import {
   normalizeV16InterviewFieldsInFrame,
   projectChatClientFrameForVersion,
   chatLineCarriesUltracode,
+  chatSubscribeSteerWithOtherSettingsEndsTurn,
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
@@ -238,8 +239,8 @@ export interface ChatStreamCallbacks {
     >,
   ) => void;
   /**
-   * A Codex chat's goal changed (`chat.subscribe@1.65`); `codexGoal` is `null`
-   * once it is cleared. A host below `1.65` never sends it.
+   * A Codex chat's goal changed (`chat.subscribe@1.67`); `codexGoal` is `null`
+   * once it is cleared. A host below `1.67` never sends it.
    */
   readonly onCodexGoalChanged: (
     frame: Extract<
@@ -591,6 +592,16 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR
+    );
+  }
+
+  /**
+   * Whether this session's host ends the running turn for a person's steer
+   * with other settings, instead of running it after the turn.
+   */
+  steerWithOtherSettingsEndsTurn(): boolean {
+    return chatSubscribeSteerWithOtherSettingsEndsTurn(
+      this.session.getNegotiatedSchemaVersion(),
     );
   }
 

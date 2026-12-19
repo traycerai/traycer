@@ -4299,6 +4299,61 @@ describe("ChatMessages scroll policy", () => {
       );
     }
 
+    it.each([-2, -1, 1, 2] as const)(
+      "settles a message jump after an initial %s px placement error",
+      async (landingErrorPx) => {
+        const messages = makeCompletedTranscript(30);
+        const targetIndex = 10;
+        const expected = expectedRowScrollTop(targetIndex);
+        const atSettle: number[] = [];
+        const settled = vi.fn(() => {
+          atSettle.push(getScrollNode().scrollTop);
+        });
+        const { rerenderWith } = renderChatMessages({
+          messages,
+          scrollStateKey: `jump-boundary-${landingErrorPx}`,
+          onScrollRequestSettled: settled,
+        });
+        await settleLegendList();
+
+        const held = holdScrollToOffsetWrites(requireList());
+        try {
+          rerenderWith({
+            scrollRequest: {
+              kind: "message",
+              messageId: messages[targetIndex].id,
+              blockId: null,
+              requestId: 701,
+            },
+          });
+          expect(held.callCount()).toBe(1);
+          expect(getScrollNode().scrollTop).toBe(expected);
+          fireScrollTopWithoutFlush(expected + landingErrorPx);
+          expect(getScrollNode().scrollTop).toBe(expected + landingErrorPx);
+          act(() => held.settleOldest());
+
+          // A visible row can also report landed after exhausting every
+          // correction. Hold the next command so that path cannot pass.
+          const shouldCorrect = Math.abs(landingErrorPx) > 1;
+          if (shouldCorrect) {
+            await waitFor(() => expect(held.callCount()).toBe(2));
+            expect(settled).not.toHaveBeenCalled();
+            expect(getScrollNode().scrollTop).toBe(expected);
+            act(() => held.settleOldest());
+          }
+          await waitFor(() =>
+            expect(settled).toHaveBeenCalledWith(701, "landed"),
+          );
+          expect(held.callCount()).toBe(shouldCorrect ? 2 : 1);
+          expect(atSettle).toEqual([
+            expected + (shouldCorrect ? 0 : landingErrorPx),
+          ]);
+        } finally {
+          held.spy.mockRestore();
+        }
+      },
+    );
+
     it("reports landed for a message request once its row is mounted at the offset", async () => {
       const messages = makeCompletedTranscript(30);
       const targetIndex = 10;

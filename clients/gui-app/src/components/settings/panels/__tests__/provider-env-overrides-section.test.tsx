@@ -331,6 +331,7 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
         kind: "sandbox",
         sandbox: {
           state: null,
+          registryState: null,
           frozen: false,
           summary: null,
           teamOwned: false,

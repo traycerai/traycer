@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { HEADER_TAB_DND_TYPE } from "../../header-tab-dnd";
 import { SideTabDragOverlay } from "../side-tab-drag-overlay";
 import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notification-indicator-state";
 import { TAB_KINDS } from "@/stores/tabs/registry";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { cloudRow } from "./strip-sections-fixture";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 
 afterEach(() => cleanup());
@@ -91,5 +95,81 @@ describe("SideTabDragOverlay on a lone row", () => {
         (piece) => piece.style.getPropertyValue("--side-tab-accent"),
       ),
     ).toEqual(["#12ab34", "#ab3412"]);
+  });
+});
+
+describe("SideTabDragOverlay needs-you reading", () => {
+  beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
+  });
+
+  it("keeps the amber ping it read when the overlay mounted", () => {
+    const tab = TAB_KINDS.epic.build({
+      view: { tabId: "task-a", epicId: "task-a", name: "Task A" },
+      hostId: null,
+    });
+    const item: HeaderStripItem = { kind: "tab", id: tab.id, tab };
+    const first = cloudRow({
+      entryId: "ask-one",
+      at: 1000,
+      epicId: "task-a",
+      entry: { kind: "approval.requested", agentTitle: "Agent one" },
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [first],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      version: 1,
+    });
+    useCloudNotificationsStore.setState({ connectionState: "connected" });
+
+    render(
+      <NotificationFeedModeContext.Provider value="cloud">
+        <MobileStripFormContext.Provider value="expanded">
+          <SideTabDragOverlay
+            item={item}
+            ghost={{
+              appearance: null,
+              indicatorState: {
+                ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+                pendingApproval: true,
+              },
+            }}
+            size={null}
+            source={{
+              kind: HEADER_TAB_DND_TYPE,
+              stripItemId: item.id,
+              tabKind: "epic",
+              tabId: tab.id,
+              index: 0,
+            }}
+            isActive
+          />
+        </MobileStripFormContext.Provider>
+      </NotificationFeedModeContext.Provider>,
+    );
+
+    const ping = screen.getByTestId("side-tab-needs-you-ping");
+    expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+    expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          first,
+          cloudRow({
+            entryId: "ask-two",
+            at: 1001,
+            epicId: "task-a",
+            entry: { kind: "approval.requested", agentTitle: "Agent two" },
+          }),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 2,
+      });
+    });
+
+    expect(screen.getByTestId("side-tab-needs-you-ping")).toBe(ping);
+    expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+    expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
   });
 });

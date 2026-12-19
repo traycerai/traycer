@@ -5,6 +5,8 @@ import {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -64,6 +66,8 @@ import {
   chatSubscribeV163,
   chatSubscribeV164,
   chatSubscribeV165,
+  chatSubscribeV166,
+  chatSubscribeV167,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -88,17 +92,26 @@ import {
   organizationReadV10,
   organizationReadV11,
   organizationReadUpgradeV10ToV11,
+  organizationReadV12,
+  organizationReadUpgradeV11ToV12,
   organizationRefreshV10,
   organizationRefreshV11,
   organizationRefreshUpgradeV10ToV11,
+  organizationRefreshV12,
+  organizationRefreshUpgradeV11ToV12,
   organizationCommandV10,
+  organizationCommandV11,
+  organizationCommandUpgradeV10ToV11,
   organizationHistoryV10,
   organizationHistoryV11,
   organizationHistoryV12,
+  organizationHistoryV13,
   organizationHistoryUpgradeV10ToV11,
   organizationHistoryUpgradeV11ToV12,
+  organizationHistoryUpgradeV12ToV13,
   organizationSubscribeV10,
   organizationSubscribeV11,
+  organizationSubscribeV12,
 } from "./organization/contracts";
 import {
   defineDowngradePath,
@@ -735,11 +748,15 @@ import {
   browserReplStopCellV10,
 } from "@traycer/protocol/host/host-agent-capabilities";
 import {
+  hostPortForwardAcquireLeaseUpgradeV10ToV11,
   hostPortForwardAcquireLeaseV10,
+  hostPortForwardAcquireLeaseV11,
   hostPortForwardLeaseEndedV10,
   hostPortForwardReleaseLeaseV10,
   portForwardCutLeaseV10,
+  portForwardListForHostUpgradeV10ToV11,
   portForwardListForHostV10,
+  portForwardListForHostV11,
   portForwardStopV10,
 } from "@traycer/protocol/host/port-forward";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
@@ -951,12 +968,16 @@ import {
   epicListChatRecordsV112,
   epicListChatRecordsUpgradeV112ToV113,
   epicListChatRecordsV113,
+  epicListChatRecordsUpgradeV113ToV114,
+  epicListChatRecordsV114,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
   epicListChatPublicationTargetsV10,
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV13,
+  epicListCloudChatsV14,
+  epicListCloudChatsUpgradeV13ToV14,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1460,6 +1481,7 @@ import {
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
   hostChatRecordsSubscribeV112,
+  hostChatRecordsSubscribeV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -10128,12 +10150,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: organizationReadV10, upgradeFromPreviousVersion: null },
         1: {
           contract: organizationReadV11,
           upgradeFromPreviousVersion: organizationReadUpgradeV10ToV11,
+        },
+        2: {
+          contract: organizationReadV12,
+          upgradeFromPreviousVersion: organizationReadUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -10142,7 +10168,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.refresh": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: organizationRefreshV10,
@@ -10152,6 +10178,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: organizationRefreshV11,
           upgradeFromPreviousVersion: organizationRefreshUpgradeV10ToV11,
         },
+        2: {
+          contract: organizationRefreshV12,
+          upgradeFromPreviousVersion: organizationRefreshUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10159,11 +10189,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.command": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: organizationCommandV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: organizationCommandV11,
+          upgradeFromPreviousVersion: organizationCommandUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10172,7 +10206,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.history": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: organizationHistoryV10,
@@ -10185,6 +10219,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: organizationHistoryV12,
           upgradeFromPreviousVersion: organizationHistoryUpgradeV11ToV12,
+        },
+        3: {
+          contract: organizationHistoryV13,
+          upgradeFromPreviousVersion: organizationHistoryUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -11017,13 +11055,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // All five degrade `unsupported` together, and the client hides the cloud-chat
   // surface rather than rendering a failure - a host that predates the surface
   // has nothing a user can do about except update it.,
+  // @1.4 adds `firstMessageAt` and `anchorMessageId` to each row, optional
+  // keys; a @1.3 peer's rows upgrade with both absent, which reads as not
+  // known.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         3: {
           contract: epicListCloudChatsV13,
           upgradeFromPreviousVersion: null,
+        },
+        4: {
+          contract: epicListCloudChatsV14,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
+          // No `responseGrowthProjectionGated`: zod strips both keys for a 1.3 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -11227,10 +11273,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // unchanged. @1.11 adds the bot's description and @1.12 the external
   // conversation of a thread, each an optional added key. @1.13 adds each
   // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
-  // the app records nothing from.
+  // the app records nothing from. @1.14 adds `firstMessageAt`, an optional
+  // key; a @1.13 peer's rows upgrade with it absent, which reads as written.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11264,6 +11311,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV113,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
           // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
+        },
+        14: {
+          contract: epicListChatRecordsV114,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
+          // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.13 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -12082,11 +12134,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "host.portForward.acquireLease": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostPortForwardAcquireLeaseV10,
           upgradeFromPreviousVersion: null,
+        },
+        // @1.1 carries ports from 1. The answer's port widens: a 1.0 caller is
+        // never answered one below 1024 (the host's acquireLease resolver
+        // releases that lease and refuses it). A 1.1 owner asking a 1.0 peer
+        // for such a port is refused on its own machine, before sending.
+        1: {
+          contract: hostPortForwardAcquireLeaseV11,
+          upgradeFromPreviousVersion:
+            hostPortForwardAcquireLeaseUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -12121,11 +12183,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "portForward.listForHost": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: portForwardListForHostV10,
           upgradeFromPreviousVersion: null,
+        },
+        // @1.1 lists rows on ports from 1. Emission-gated: host dispatch
+        // serves a 1.0 caller `projectPortForwardListForHostResponseToV10`,
+        // which leaves those rows out.
+        1: {
+          contract: portForwardListForHostV11,
+          upgradeFromPreviousVersion: portForwardListForHostUpgradeV10ToV11,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -16228,10 +16298,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
   "organization.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: organizationSubscribeV10 },
         1: { contract: organizationSubscribeV11 },
+        2: { contract: organizationSubscribeV12 },
       },
     },
   },
@@ -16957,10 +17028,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // bot's description and @1.11 the external conversation of a thread, each an
   // optional key an older subscriber's schema strips. @1.12 states each row's
   // transfer watermark and has every `remove` name the whole chat identity it
-  // ends, with the `moved` reason.
+  // ends, with the `moved` reason. @1.13 adds `firstMessageAt` to the row, an
+  // optional key a @1.12 subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -16973,6 +17045,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         10: { contract: hostChatRecordsSubscribeV110 },
         11: { contract: hostChatRecordsSubscribeV111 },
         12: { contract: hostChatRecordsSubscribeV112 },
+        13: { contract: hostChatRecordsSubscribeV113 },
       },
     },
   },
@@ -17532,9 +17605,17 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_HISTORY_FACT_MINOR]: {
           contract: chatSubscribeV164,
         },
-        // @1.65: a Codex chat's `codexGoal` and `codexGoalChanged` (stripped/withheld below).
-        [CHAT_SUBSCRIBE_CODEX_GOAL_MINOR]: {
+        // @1.65: a person's steer with other settings ends the running turn at its next step gap, or folds in where the turn switches them (`activeTurn.midTurnSettings`).
+        [CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR]: {
           contract: chatSubscribeV165,
+        },
+        // @1.66: forwards on any port from 1 (below, a forward with a port under 1024 is left out).
+        [CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR]: {
+          contract: chatSubscribeV166,
+        },
+        // @1.67: a Codex chat's `codexGoal` and `codexGoalChanged` (stripped/withheld below).
+        [CHAT_SUBSCRIBE_CODEX_GOAL_MINOR]: {
+          contract: chatSubscribeV167,
         },
       },
     },

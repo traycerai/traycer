@@ -1475,8 +1475,10 @@ export function Fixture(): ReactElement {
               }
               setAskedQueueItemId(null);
             }}
+            onWait={null}
             reasons={WAITING_REASONS}
             changed={WAITING_CHANGED}
+            agentSwitch={null}
             waiting={
               WAITING_SEND_NOW
                 ? { kind: "send_now", heldReason: null, mayEndTurn: false }

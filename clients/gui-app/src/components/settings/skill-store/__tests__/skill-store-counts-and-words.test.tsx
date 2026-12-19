@@ -8,12 +8,15 @@ import {
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   byBot,
+  closeModeSelect,
   deletedSkill,
   findListRow,
   historyVersion,
   listedSkill,
   mountSidebarCount,
   mountSkillsPage,
+  needsApprovalRowButton,
+  openModeSelect,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -50,7 +53,7 @@ function skillWaiting(
 }
 
 describe("the sidebar's number beside Skills", () => {
-  it("counts the changes waiting on skills this person reviews, and none on skills they do not", async () => {
+  it("counts unique waiting skills this person reviews (deduplicating multiple waiting changes on one skill), and none they do not", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       skillWaiting("mine-a", 2, true),
@@ -60,11 +63,11 @@ describe("the sidebar's number beside Skills", () => {
 
     mountSidebarCount(shell);
 
-    expect(await screen.findByText("3")).toBeTruthy();
+    expect(await screen.findByText("2")).toBeTruthy();
     expect(screen.getByText("waiting")).toBeTruthy();
   });
 
-  it("adds up the changes waiting in every environment, and says so in its tooltip", async () => {
+  it("adds up unique waiting skills across every environment, and says so in its tooltip", async () => {
     const shell = new SkillStoreShell();
     shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
       skillWaiting("own-notes", 2, true),
@@ -74,7 +77,7 @@ describe("the sidebar's number beside Skills", () => {
     mountSidebarCount(shell);
 
     const count = await screen.findByTestId("settings-skills-waiting-count");
-    expect(count.textContent).toBe("3 waiting");
+    expect(count.textContent).toBe("2 waiting");
     expect(tooltipTextNear(count)).toBe(
       "Changes waiting for you to decide, in every environment.",
     );
@@ -120,17 +123,13 @@ describe("every word on the page", () => {
     return [document.body.textContent, ...names].join("\n");
   }
 
-  /** The Review button on the first line of Needs approval that names `name`. */
+  /** The Needs approval row button for `name`. */
   async function reviewButtonOf(name: string): Promise<HTMLElement> {
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    const [skill] = within(strip).getAllByRole("button", { name });
-    const line = skill.parentElement?.parentElement;
-    if (!(line instanceof HTMLElement))
-      throw new Error(`No Needs approval line for ${name}`);
-    return within(line).getByRole("button", { name: "Review" });
+    return needsApprovalRowButton(strip, name, false);
   }
 
-  it("never says environment, binding or placeholder, in the list, a skill, its history, a review, Deleted or a failure", async () => {
+  it("never says environment, binding, placeholder, or the action verbs Freeze/Unfreeze/Unfrozen, in the list, a skill, its setting menu, its history, a review, Deleted or a failure", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       listedSkill({
@@ -164,15 +163,25 @@ describe("every word on the page", () => {
     await user.click(await findListRow("notes"));
     let dialog = await screen.findByRole("dialog");
     seen.push(wordsOnScreen());
+    openModeSelect(dialog);
+    seen.push(wordsOnScreen());
+    closeModeSelect();
     await user.click(within(dialog).getByRole("tab", { name: "History" }));
     await within(dialog).findByText("Current");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await reviewButtonOf("notes"));
     dialog = await screen.findByRole("dialog");
-    await within(dialog).findByText("Proposed");
+    await within(dialog).findByText("Yours");
     seen.push(wordsOnScreen());
-    await user.click(within(dialog).getByRole("button", { name: "Accept" }));
+    const accept = await waitFor(() => {
+      const found = within(dialog).getByRole("button", {
+        name: "Accept Scribe's",
+      });
+      if (found.hasAttribute("disabled")) throw new Error("Accept is off");
+      return found;
+    });
+    await user.click(accept);
     await screen.findByText("Couldn't accept the change.");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -187,6 +196,7 @@ describe("every word on the page", () => {
 
     for (const words of seen) {
       expect(words).not.toMatch(/environment|binding|placeholder/i);
+      expect(words).not.toMatch(/\b(?:freeze|unfreeze|unfrozen)\b/i);
     }
   });
 });

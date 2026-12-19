@@ -175,6 +175,7 @@ import {
 } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   listCloudChatsResponseV13Schema,
+  listCloudChatsResponseV14Schema,
   resolveCloudChatHeadResponseV13Schema,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
@@ -197,6 +198,7 @@ import {
   listChatRecordsResponseV111Schema,
   listChatRecordsResponseV112Schema,
   listChatRecordsResponseV113Schema,
+  listChatRecordsResponseV114Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsBatchRequestSchema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1434,6 +1436,30 @@ export const epicListCloudChatsV13 = defineRpcContract({
   responseSchema: listCloudChatsResponseV13Schema,
 });
 
+// `@1.4` adds `firstMessageAt` and `anchorMessageId` to each row, optional
+// keys a `@1.3` peer's schema strips. Request unchanged.
+export const epicListCloudChatsV14 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV14Schema,
+});
+
+/**
+ * A `@1.3` peer's rows do not say whether anything was sent in the chat or
+ * what it was started from, so each upgrades with `firstMessageAt` and
+ * `anchorMessageId` ABSENT, never `null`: absent reads as not known.
+ */
+export const epicListCloudChatsUpgradeV13ToV14 = defineUpgradePath<
+  typeof epicListCloudChatsV13,
+  typeof epicListCloudChatsV14
+>({
+  from: epicListCloudChatsV13.schemaVersion,
+  to: epicListCloudChatsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicResolveCloudChatHeadV12 = defineRpcContract({
   method: "epic.resolveCloudChatHead",
   schemaVersion: { major: 1, minor: 2 } as const,
@@ -1694,6 +1720,29 @@ export const epicListChatRecordsUpgradeV112ToV113 = defineUpgradePath<
           chats: response.chats.map((chat) => ({ ...chat, ownerEpoch: null })),
         }
       : response,
+});
+
+// `@1.14` adds `firstMessageAt`, an optional row key a `@1.13` peer's schema
+// strips. Request unchanged from `@1.3`.
+export const epicListChatRecordsV114 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 14 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV114Schema,
+});
+
+/**
+ * A `@1.13` host's rows do not say when a message was first accepted, so each
+ * upgrades with the key ABSENT, never `null`: absent reads as written.
+ */
+export const epicListChatRecordsUpgradeV113ToV114 = defineUpgradePath<
+  typeof epicListChatRecordsV113,
+  typeof epicListChatRecordsV114
+>({
+  from: epicListChatRecordsV113.schemaVersion,
+  to: epicListChatRecordsV114.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Sets one chat's appearance (`chat-appearance.ts`). Optional and off the

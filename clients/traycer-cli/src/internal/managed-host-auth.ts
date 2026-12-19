@@ -16,6 +16,7 @@ import {
   type ManagedCliIdentity,
 } from "@traycer/protocol/host/managed-cli-auth";
 import type { HostTransportEndpoint } from "@traycer-clients/shared/host-transport/host-messenger";
+import { Agent } from "undici";
 import { z } from "zod";
 import { config } from "../config";
 import {
@@ -74,6 +75,7 @@ const storedClaims = z.object({
   id: z.string().min(1).optional(),
   principal: z.string().optional(),
   teamId: z.string().min(1).optional(),
+  environmentId: z.string().min(1).optional(),
   actAs: z.undefined().optional(),
   cls: z.undefined().optional(),
 });
@@ -82,6 +84,12 @@ interface StoredHostAuth {
   readonly token: string;
   readonly expiresAtMs: number;
   readonly identity: ManagedCliIdentity;
+  /**
+   * The account the host acts as for this credential: the owner on a
+   * person's machine, the environment on a team's. `null` when the
+   * credential does not name it.
+   */
+  readonly actorId: string | null;
 }
 
 function readStoredHostAuth(
@@ -121,7 +129,9 @@ async function readStoredHostAuth(
             ? { kind: "user", id: claims.id, label: claims.id }
             : null;
       if (identity === null) continue;
-      const record = { token, expiresAtMs, identity };
+      const actorId =
+        identity.kind === "team" ? (claims.environmentId ?? null) : identity.id;
+      const record = { token, expiresAtMs, identity, actorId };
       if (mode === "online" && expiresAtMs <= Date.now()) {
         expired ??= record;
         continue;
@@ -148,6 +158,20 @@ export async function readManagedHostToken(): Promise<string | null> {
     // An invalid run slot has no host data directory to read.
     return null;
   }
+}
+
+const doorDispatcher = new Agent();
+
+/**
+ * A request to the door on this machine's loopback address. It carries the
+ * host's key, so it goes to the door directly and never through a configured
+ * proxy, as the local WebSockets do. Node's `fetch` reads undici's
+ * `dispatcher`, which `RequestInit` does not declare.
+ */
+function doorRequest(
+  init: RequestInit,
+): RequestInit & { readonly dispatcher: Agent } {
+  return { ...init, dispatcher: doorDispatcher };
 }
 
 function managedAuthUrl(endpoint: HostTransportEndpoint): URL | null {
@@ -181,16 +205,77 @@ export async function readManagedHostCredential(
   return stored;
 }
 
+/** Whom this machine's host acts for on its managed command line. */
+interface ManagedActor {
+  readonly kind: ManagedCliIdentity["kind"];
+  /** The owner's user id on a person's machine, the environment's on a team's. */
+  readonly userId: string;
+}
+
+/**
+ * The account `endpoint`'s managed door confirms for the stored credential,
+ * asked with that credential. Anything the door does not confirm, or confirms
+ * as another account than the credential names, fails closed.
+ */
+export async function readManagedActor(
+  endpoint: HostTransportEndpoint,
+  signal: AbortSignal | null,
+): Promise<ManagedActor> {
+  const stored = await readManagedHostCredential(endpoint, signal);
+  const url = managedAuthUrl(endpoint);
+  if (url === null || stored.actorId === null) throw managedUnavailable(false);
+  let response: Response;
+  try {
+    response = await fetch(
+      url,
+      doorRequest({
+        headers: { authorization: `Bearer ${stored.token}` },
+        redirect: "error",
+        signal: managedDeadline(signal),
+      }),
+    );
+  } catch {
+    throw managedUnavailable(true);
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (
+      response.status === 503 &&
+      response.headers.get(MANAGED_CLI_WAITING_HEADER) === "1"
+    )
+      throw managedWaiting();
+    throw managedUnavailable(response.status >= 500);
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw managedUnavailable(true);
+  }
+  const account = managedCliAccountSchema.safeParse(body);
+  if (
+    !account.success ||
+    account.data.kind !== stored.identity.kind ||
+    account.data.id !== stored.identity.id ||
+    (account.data.kind === "user" && account.data.user.id !== account.data.id)
+  )
+    throw managedUnavailable(false);
+  return { kind: stored.identity.kind, userId: stored.actorId };
+}
+
 async function managedDoorAvailability(
   url: URL,
   hostId: string,
   signal: AbortSignal | null,
 ): Promise<"available" | "unsupported" | "unreachable"> {
-  const probe = await fetch(url, {
-    method: "HEAD",
-    redirect: "error",
-    signal: managedDeadline(signal),
-  }).catch(() => null);
+  const probe = await fetch(
+    url,
+    doorRequest({
+      method: "HEAD",
+      redirect: "error",
+      signal: managedDeadline(signal),
+    }),
+  ).catch(() => null);
   if (probe === null || probe.status >= 500) return "unreachable";
   return probe.status === 204 &&
     probe.headers.get(MANAGED_CLI_HOST_HEADER) === hostId
@@ -214,6 +299,9 @@ export function managedUnavailable(canRetry: boolean): CliError {
   });
 }
 
+/** The errors {@link managedAnswerLate} made: its code alone does not tell them from a lost answer. */
+const lateAnswers = new WeakSet<CliError>();
+
 /**
  * A request the managed door let through, so the account was confirmed, whose
  * answer did not come back in time. The model list is a read and safe to
@@ -221,12 +309,32 @@ export function managedUnavailable(canRetry: boolean): CliError {
  * plain retry.
  */
 export function managedAnswerLate(method: string): CliError {
-  return cliError({
+  const late = cliError({
     code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
     message:
       method === "agent.listHarnessModels"
         ? "The model list is taking longer than expected. Try again in a moment."
         : "The host is taking longer than expected to answer. The request was sent and may still be carried out; check before sending it again.",
+    details: null,
+    exitCode: 1,
+  });
+  lateAnswers.add(late);
+  return late;
+}
+
+/** Whether `error` is a managed request whose answer was late, not lost. */
+export function isManagedAnswerLate(error: CliError): boolean {
+  return lateAnswers.has(error);
+}
+
+/**
+ * The model list's answer was lost with its connection after the door let the
+ * request through. It is a read, so repeating it is safe.
+ */
+export function managedModelListLost(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    message: "The model list could not be read. Try again in a moment.",
     details: null,
     exitCode: 1,
   });
@@ -294,11 +402,14 @@ async function readManagedAccount(local: boolean): Promise<ManagedAccount> {
     };
   }
   try {
-    const response = await fetch(url, {
-      headers: { authorization: `Bearer ${stored.token}` },
-      redirect: "error",
-      signal: managedDeadline(null),
-    });
+    const response = await fetch(
+      url,
+      doorRequest({
+        headers: { authorization: `Bearer ${stored.token}` },
+        redirect: "error",
+        signal: managedDeadline(null),
+      }),
+    );
     if (!response.ok) {
       await response.body?.cancel();
       if (
