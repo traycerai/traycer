@@ -2330,6 +2330,33 @@ describe("@legendapp/list web patch", () => {
       expect(state.mvcpAnchorLock).toBe(tailLock);
     });
 
+    it(`${file} preserves prior mvcpAnchorLock on an indexed moving command, including index 0`, () => {
+      const { scrollTo, writes, updateScrollLocks } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state } = initialScrollInFlight();
+      state.didFinishInitialScroll = true;
+      state.scrollingTo = undefined;
+      state.scroll = 1400;
+
+      const tailLock = {
+        id: "tail",
+        position: 1400,
+        quietPasses: 0,
+        expiresAt: 2000,
+      };
+      state.mvcpAnchorLock = tailLock;
+      scrollTo(ctx, { index: 20, offset: 400, animated: false });
+      expect(updateScrollLocks).toEqual([tailLock]);
+      expect(state.mvcpAnchorLock).toBe(tailLock);
+      expect(writes).toEqual([400]);
+
+      scrollTo(ctx, { index: 0, offset: 0, animated: false });
+      expect(updateScrollLocks).toEqual([tailLock, tailLock]);
+      expect(state.mvcpAnchorLock).toBe(tailLock);
+      expect(writes).toEqual([400, 0]);
+    });
+
     it(`${file} leaves a takeover owner's mvcpAnchorLock intact when yielding an initial scroll`, () => {
       const { scrollTo, writes } = loadScrollRuntime(
         readFileSync(join(packageDir, file), "utf8"),
