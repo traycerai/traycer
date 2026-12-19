@@ -21,10 +21,11 @@ afterEach(() => {
 });
 
 /** A phone: a finger's contact is native, and the tile holds no arm yet. */
-function phone(native: boolean): MountedController {
+function phone(native: boolean, channelTouch: boolean): MountedController {
   const mounted = mountController({
     readHostIsMac: () => null,
     readNativeTouch: () => native,
+    readChannelTouch: () => channelTouch,
   });
   mounted.controller.setVisible(true);
   const run = mounted.controller.noteFrameArrived(7, FRAME_METADATA);
@@ -64,7 +65,7 @@ function wire(sent: readonly BrowserScreencastClientFrame[]): string[] {
 
 describe("a native touch made before the arm is granted", () => {
   it("goes out behind its arm request at once, under the requested epoch", () => {
-    const { overlay, sent } = phone(true);
+    const { overlay, sent } = phone(true, false);
 
     finger(overlay, "pointerDown", 300);
     finger(overlay, "pointerMove", 260);
@@ -79,7 +80,7 @@ describe("a native touch made before the arm is granted", () => {
   });
 
   it("is sent once, as seq 0, when the grant arrives", () => {
-    const { controller, overlay, sent } = phone(true);
+    const { controller, overlay, sent } = phone(true, false);
 
     finger(overlay, "pointerDown", 300);
 
@@ -92,7 +93,7 @@ describe("a native touch made before the arm is granted", () => {
   });
 
   it("waits for the grant when something made before it is held", () => {
-    const { controller, overlay, imeInput, sent } = phone(true);
+    const { controller, overlay, imeInput, sent } = phone(true, false);
 
     typeText({ imeInput } as MountedController, "held");
     finger(overlay, "pointerDown", 300);
@@ -111,7 +112,7 @@ describe("a native touch made before the arm is granted", () => {
   });
 
   it("waits for the grant when it is translated rather than native", () => {
-    const { controller, overlay, sent } = phone(false);
+    const { controller, overlay, sent } = phone(false, false);
 
     finger(overlay, "pointerDown", 300);
     finger(overlay, "pointerUp", 300);
@@ -124,7 +125,7 @@ describe("a native touch made before the arm is granted", () => {
   });
 
   it("waits for the grant when the stream is not open yet", () => {
-    const { controller, overlay, sent } = phone(true);
+    const { controller, overlay, sent } = phone(true, false);
     controller.noteStreamLost(false);
 
     finger(overlay, "pointerDown", 300);
@@ -145,7 +146,7 @@ describe("a native touch made before the arm is granted", () => {
 
   describe("when the arm is not granted", () => {
     function pressThenLose(lose: (mounted: MountedController) => void) {
-      const mounted = phone(true);
+      const mounted = phone(true, false);
       finger(mounted.overlay, "pointerDown", 300);
       lose(mounted);
       finger(mounted.overlay, "pointerMove", 240);
@@ -211,7 +212,7 @@ describe("a tap's claim", () => {
   it.each(["mouse", "pen"] as const)(
     "is pre-armed once on a %s entering",
     (pointerType) => {
-      const { overlay, sent } = phone(true);
+      const { overlay, sent } = phone(true, false);
 
       fireEvent.pointerEnter(overlay, { pointerType });
       fireEvent.pointerEnter(overlay, { pointerType });
@@ -221,7 +222,7 @@ describe("a tap's claim", () => {
   );
 
   it("is its arm alone when a finger enters and presses", () => {
-    const { overlay, sent } = phone(true);
+    const { overlay, sent } = phone(true, false);
 
     fireEvent.pointerEnter(overlay, { pointerType: "touch" });
     finger(overlay, "pointerDown", 300);
@@ -232,17 +233,20 @@ describe("a tap's claim", () => {
 });
 
 describe("the input channel after an early press", () => {
-  function onChannels(): MountedController & {
-    readonly sends: Array<{
+  function onChannels(
+    channelTouch: boolean,
+    mode: "video" | "jpeg",
+  ): MountedController & {
+    readonly sends: {
       readonly label: BrowserInputChannelLabel;
       readonly frame: BrowserScreencastClientFrame;
-    }>;
+    }[];
   } {
-    const mounted = phone(true);
-    const sends: Array<{
+    const mounted = phone(true, channelTouch);
+    const sends: {
       readonly label: BrowserInputChannelLabel;
       readonly frame: BrowserScreencastClientFrame;
-    }> = [];
+    }[] = [];
     const transport: ScreencastInputTransport = (label, payload) => {
       sends.push({
         label,
@@ -250,15 +254,20 @@ describe("the input channel after an early press", () => {
       });
       return true;
     };
-    mounted.setVideoPainting(true);
-    mounted.controller.setCaptureMode("video");
-    mounted.controller.noteViewportEpoch(4);
+    if (mode === "video") {
+      mounted.setVideoPainting(true);
+      mounted.controller.setCaptureMode("video");
+      mounted.controller.noteViewportEpoch(4);
+    }
     mounted.controller.setInputTransport(transport);
     return { ...mounted, sends };
   }
 
   it("is not used for the press, and is taken up only once the host acknowledges it", () => {
-    const { controller, overlay, imeInput, sent, sends } = onChannels();
+    const { controller, overlay, imeInput, sent, sends } = onChannels(
+      false,
+      "video",
+    );
 
     finger(overlay, "pointerDown", 300);
     finger(overlay, "pointerUp", 300);
@@ -280,4 +289,56 @@ describe("the input channel after an early press", () => {
 
     expect(sends.map(({ frame }) => frame.kind)).toContain("keyboard");
   });
+
+  it.each(["video", "jpeg"] as const)(
+    "keeps 2.9 channelTouch frames mux-only behind the arm on %s, then dual-sends touches on input-reliable + mux once armed and acked",
+    (mode) => {
+      const { controller, overlay, sent, sends } = onChannels(true, mode);
+
+      finger(overlay, "pointerDown", 300);
+      finger(overlay, "pointerUp", 300);
+
+      expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", "touchEnd 1/1"]);
+      expect(sends).toEqual([]);
+
+      // Grant arrives, but seq 1 on the mux has not been acknowledged yet.
+      controller.noteArmed(1);
+      finger(overlay, "pointerDown", 280);
+      finger(overlay, "pointerUp", 280);
+
+      expect(sends).toEqual([]);
+      expect(wire(sent)).toEqual([
+        "arm 1",
+        "touchStart 1/0",
+        "touchEnd 1/1",
+        "touchStart 1/2",
+        "touchEnd 1/3",
+      ]);
+
+      // Once the host acks the mux watermark, 2.9 touches take input-reliable + mux.
+      controller.noteInputAck(1, 3);
+      finger(overlay, "pointerDown", 260);
+      finger(overlay, "pointerUp", 260);
+
+      expect(
+        sends.map(({ label, frame }) =>
+          frame.kind === "pointer"
+            ? `${label}:${frame.type} ${frame.armEpoch}/${frame.seq}`
+            : label,
+        ),
+      ).toEqual([
+        "input-reliable:touchStart 1/4",
+        "input-reliable:touchEnd 1/5",
+      ]);
+      expect(wire(sent)).toEqual([
+        "arm 1",
+        "touchStart 1/0",
+        "touchEnd 1/1",
+        "touchStart 1/2",
+        "touchEnd 1/3",
+        "touchStart 1/4",
+        "touchEnd 1/5",
+      ]);
+    },
+  );
 });
