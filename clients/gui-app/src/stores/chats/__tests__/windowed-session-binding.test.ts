@@ -5354,7 +5354,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           toOrdinal: ordinal + 1,
         });
         if (harness.rangeRequests.length === before) {
-          vi.advanceTimersByTime(100);
+          vi.advanceTimersByTime(harness.rangeRequests.length < 3 ? 100 : 750);
         }
         if (ordinal === 10) rowTenRequestIds.push(harness.lastRangeRequestId());
       }
@@ -6350,6 +6350,24 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
+  // The ninth read retires the two oldest. Four more pairs also displace
+  // the original send time from the eight-entry history.
+  const advanceUnansweredReads = (
+    read: (fromOrdinal: number) => void,
+    reads: number,
+  ): number => {
+    let settledMs = 0;
+    for (let i = 0; i < reads; i++) {
+      read(i < 10 ? i : i + 1);
+      if (i > 0) {
+        const waitMs = i === 1 ? 100 : 750;
+        vi.advanceTimersByTime(waitMs);
+        settledMs += waitMs;
+      }
+    }
+    return settledMs;
+  };
+
   it.each([
     "epoch-changed",
     "reindexed",
@@ -6403,16 +6421,10 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         } else if (reason === "reset") {
           seatedTail(harness);
         } else if (reason === "evicted" || reason === "untracked") {
-          // The ninth read retires the two oldest. Four more pairs also
-          // displace the original send time from the eight-entry history.
-          const reads = reason === "evicted" ? 8 : 12;
-          for (let i = 0; i < reads; i++) {
-            read(i < 10 ? i : i + 1);
-            if (i > 0) {
-              vi.advanceTimersByTime(100);
-              settledMs += 100;
-            }
-          }
+          settledMs = advanceUnansweredReads(
+            read,
+            reason === "evicted" ? 8 : 12,
+          );
         } else if (reason === "finished-turn") {
           streamTextDelta(harness, " newer");
           completeActiveTurn(cb);

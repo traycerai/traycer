@@ -3275,6 +3275,7 @@ export const HYDRATION_REQUEST_TIMEOUT_MS = 30_000;
 // A lost reply must not hold a settled viewport until the request timeout.
 const VIEWPORT_READ_CONCURRENCY = 2;
 const VIEWPORT_SETTLE_MS = 100;
+const VIEWPORT_PRESSURE_SETTLE_MS = 750;
 
 // Leave several scroll steps for the next range to arrive. The host also
 // bounds each response by bytes, independently of the number of rows.
@@ -7327,6 +7328,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     interface HydrationRequestMark {
       readonly sentAt: number;
+      readonly viewportRead: boolean;
       readonly write: number;
       readonly body: number;
       readonly completeIndex: boolean;
@@ -7854,20 +7856,15 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     let hydrationRequestTimer: number | null = null;
     let viewportSettleTimer: number | null = null;
+    let viewportSettleFireAt = 0;
+    let viewportDemandAt = 0;
     let upcomingReadTimer: number | null = null;
 
     const clearViewportSettle = (): void => {
       if (viewportSettleTimer === null) return;
       window.clearTimeout(viewportSettleTimer);
       viewportSettleTimer = null;
-    };
-
-    const armViewportSettle = (): void => {
-      clearViewportSettle();
-      viewportSettleTimer = window.setTimeout(() => {
-        viewportSettleTimer = null;
-        requestPlannedHydration();
-      }, VIEWPORT_SETTLE_MS);
+      viewportSettleFireAt = 0;
     };
 
     const clearUpcomingRead = (): void => {
@@ -7892,23 +7889,70 @@ export function createChatSessionStoreWithNotificationDependencies(
       return false;
     };
 
-    const viewportReadsBusy = (): boolean => {
-      if (hydrationRequestMarks.size < VIEWPORT_READ_CONCURRENCY) return false;
+    const viewportSettleDueAt = (now: number): number => {
+      if (hydrationRequestMarks.size < VIEWPORT_READ_CONCURRENCY) return 0;
       let pending = 0;
       let current = 0;
-      const now = performance.now();
+      let viewportCurrent = 0;
+      let latestPendingSentAt = 0;
+      let latestViewportSentAt = 0;
       for (const [id, mark] of hydrationRequestMarks) {
         const entry = liveHydrationEntry(id, mark, now);
         if (entry === undefined) continue;
         // Even an overtaken read occupies its slot until its reply arrives.
         // Reserve space for a jump and a tail read during a burst of writes.
         pending += 1;
-        if (pending >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2) return true;
+        latestPendingSentAt = Math.max(latestPendingSentAt, mark.sentAt);
         if (entry.superseded === "all" || entry.superseded.size !== 0) continue;
         current += 1;
-        if (current >= VIEWPORT_READ_CONCURRENCY) return true;
+        if (!mark.viewportRead) continue;
+        viewportCurrent += 1;
+        latestViewportSentAt = Math.max(latestViewportSentAt, mark.sentAt);
       }
-      return false;
+      const pendingFull = pending >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2;
+      if (!pendingFull && current < VIEWPORT_READ_CONCURRENCY) return 0;
+      const settleAt = viewportDemandAt + VIEWPORT_SETTLE_MS;
+      if (viewportCurrent > VIEWPORT_READ_CONCURRENCY) {
+        return Math.max(
+          settleAt,
+          latestViewportSentAt + VIEWPORT_PRESSURE_SETTLE_MS,
+        );
+      }
+      return pendingFull
+        ? Math.max(settleAt, latestPendingSentAt + VIEWPORT_PRESSURE_SETTLE_MS)
+        : settleAt;
+    };
+
+    const armViewportSettleAt = (now: number, dueAt: number): void => {
+      clearViewportSettle();
+      viewportSettleFireAt = dueAt;
+      viewportSettleTimer = window.setTimeout(
+        () => {
+          viewportSettleTimer = null;
+          viewportSettleFireAt = 0;
+          requestPlannedHydration();
+        },
+        Math.max(0, dueAt - now),
+      );
+    };
+
+    const armViewportSettle = (now: number): boolean => {
+      viewportDemandAt = now;
+      const dueAt = viewportSettleDueAt(now);
+      if (dueAt <= now) return false;
+      armViewportSettleAt(now, dueAt);
+      return true;
+    };
+
+    const syncViewportSettle = (): void => {
+      if (viewportSettleTimer === null) return;
+      const now = performance.now();
+      const dueAt = viewportSettleDueAt(now);
+      if (dueAt <= now) {
+        clearViewportSettle();
+        return;
+      }
+      if (dueAt < viewportSettleFireAt) armViewportSettleAt(now, dueAt);
     };
 
     /**
@@ -7962,10 +8006,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       required: readonly number[],
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
-      // A reply frees a slot immediately. Only the moving viewport can wait,
-      // never a required row or the live tail.
-      if (viewportSettleTimer !== null && !viewportReadsBusy())
-        clearViewportSettle();
+      // Only the moving viewport waits behind active pressure, never a
+      // required row or the live tail.
       const visible =
         viewportSettleTimer === null ? visibleTranscriptRange : null;
       const planned = planTranscriptHydration(transcript, visible, required);
@@ -8073,6 +8115,7 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const resetHydration = (interviewEpoch: number | null): void => {
       clearViewportSettle();
+      viewportDemandAt = 0;
       clearUpcomingRead();
       olderReadRows = 0;
       suppressViewportReadAhead = false;
@@ -8825,6 +8868,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       client: ChatStreamClientHandle,
       request: HydrationRequest,
       passive: PlannedPassiveRead | null,
+      viewportRead: boolean,
     ): void => {
       const passiveRead = passive?.read;
       const { requestId, epoch, range: next } = request;
@@ -8860,6 +8904,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       markedWriter = null;
       const requestMark = {
         sentAt: performance.now(),
+        viewportRead,
         write: activeTurnWriteMark,
         body: bodyWriteMark,
         completeIndex: get().transcriptWindow.skeletonComplete,
@@ -8897,7 +8942,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // requests or answers: the 30-second timeout re-asks, each re-ask can
         // evict at the cap, and none of it is visible to the ledger's own byte
         // accounting because these entries sit outside it.
+        let evictedViewportRead = false;
         for (const entry of capEvicted) {
+          if (hydrationRequestMarks.get(entry.requestId)?.viewportRead === true)
+            evictedViewportRead = true;
           retireRangeTime(entry.requestId, "evicted");
           hydrationRequestMarks.delete(entry.requestId);
           clearPassiveRetry(entry.requestId);
@@ -8924,6 +8972,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // what it can contain is what the current mark says.
         hydrationRequestMarks.set(widerRequestId, {
           ...requestMark,
+          viewportRead: evictedViewportRead,
           sentAt: performance.now(),
           wait: null,
         });
@@ -9036,6 +9085,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
+      // A reply or an elapsed pressure window can release the latest demand.
+      syncViewportSettle();
       if (viewportSettleTimer === null || writingTurnId() !== null)
         clearUpcomingRead();
       const state = get();
@@ -9052,20 +9103,21 @@ export function createChatSessionStoreWithNotificationDependencies(
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
       const next =
         ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
+      if (next === null) return;
+      const requiredRead = required.all.some(
+        (ordinal) => ordinal >= next.fromOrdinal && ordinal < next.toOrdinal,
+      );
       if (
-        next === null ||
         keepHydrationWait(next, transcriptWindow, {
           passive: passive !== null,
-          required: required.all.some(
-            (ordinal) =>
-              ordinal >= next.fromOrdinal && ordinal < next.toOrdinal,
-          ),
+          required: requiredRead,
         })
       )
         return;
       clearUpcomingRead();
       const requestId = uuidv4();
       const now = performance.now();
+      const isTail = next.toOrdinal === transcriptWindow.rowCount;
       const request: HydrationRequest = {
         requestId,
         epoch: transcriptWindow.epoch,
@@ -9075,11 +9127,16 @@ export function createChatSessionStoreWithNotificationDependencies(
       };
       if (passive !== null)
         registerPassiveRead(passive, request, transcriptWindow);
-      if (next.toOrdinal === transcriptWindow.rowCount) {
+      if (isTail) {
         pendingTail = request;
       }
       awaitHydration(request);
-      sendHydrationRequest(client, request, passive);
+      sendHydrationRequest(
+        client,
+        request,
+        passive,
+        passive === null && !requiredRead && !isTail,
+      );
     };
 
     /**
@@ -10003,11 +10060,12 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const replanStandingHolds = (): void => {
       const state = get();
-      if (state.readerHeldOrdinals.length > 0 && viewportReadsBusy())
-        armViewportSettle();
+      const readerSettling =
+        state.readerHeldOrdinals.length > 0 &&
+        armViewportSettle(performance.now());
       if (
         state.heldReadOrdinals.length > 0 ||
-        (state.readerHeldOrdinals.length > 0 && viewportSettleTimer === null)
+        (state.readerHeldOrdinals.length > 0 && !readerSettling)
       )
         requestPlannedHydration();
     };
@@ -10056,7 +10114,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       // Sending each intermediate span can evict the declarations needed
       // to use replies already on the wire. Replan from the latest report.
-      if (viewportReadsBusy()) armViewportSettle();
+      armViewportSettle(performance.now());
       requestPlannedHydration();
     };
 
@@ -15486,11 +15544,12 @@ export function createChatSessionStoreWithNotificationDependencies(
       holdReaderTranscriptOrdinal: (ordinal: number) => {
         set({ readerHeldOrdinals: [...get().readerHeldOrdinals, ordinal] });
         if (windowedLine && !disposed) {
-          if (viewportReadsBusy()) {
-            if (viewportSettleTimer === null) armViewportSettle();
-          } else {
+          syncViewportSettle();
+          if (
+            viewportSettleTimer === null &&
+            !armViewportSettle(performance.now())
+          )
             requestPlannedHydration();
-          }
         }
         let released = false;
         return () => {

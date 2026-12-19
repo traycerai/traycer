@@ -16,6 +16,7 @@ import {
 import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/chats/transcript-window";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { appLogger } from "@/lib/logger";
 
 /**
  * `holdTranscriptOrdinal` is REQUIRED hydration for as long as a surface
@@ -663,6 +664,8 @@ describe("chat-session-store - held transcript ordinals", () => {
   function expectRestingViewportFilledWithoutSingletons(
     harness: Harness,
     maxConcurrent: number,
+    restingTop: number,
+    viewportRows: number,
   ): void {
     expect(harness.rangeRequests.length).toBeGreaterThan(0);
     expect(
@@ -671,8 +674,14 @@ describe("chat-session-store - held transcript ordinals", () => {
       ),
     ).toBe(true);
     expect(maxConcurrent).toBeLessThan(MAX_OUTSTANDING_HYDRATION_REQUESTS);
-    expect(harness.handle.store.getState().readerHeldOrdinals).toEqual([155]);
-    for (let ordinal = 155; ordinal < 173; ordinal += 1) {
+    expect(harness.handle.store.getState().readerHeldOrdinals).toEqual([
+      restingTop,
+    ]);
+    for (
+      let ordinal = restingTop;
+      ordinal < restingTop + viewportRows;
+      ordinal += 1
+    ) {
       expect(hasOrdinalInSpans(harness, ordinal)).toBe(true);
     }
   }
@@ -694,6 +703,8 @@ describe("chat-session-store - held transcript ordinals", () => {
         expectRestingViewportFilledWithoutSingletons(
           harness,
           recorder.maxConcurrent(),
+          155,
+          18,
         );
         const countAfterFill = harness.rangeRequests.length;
         vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
@@ -752,10 +763,130 @@ describe("chat-session-store - held transcript ordinals", () => {
       expectRestingViewportFilledWithoutSingletons(
         harness,
         recorder.maxConcurrent(),
+        155,
+        18,
       );
     } finally {
       recorder.stop();
       harness.handle.dispose();
+    }
+  });
+
+  it("fills a wholly cold 120 ms upward scroll behind 350 ms FIFO service with delayed/dropped progress without cap eviction or 10 s stall", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+    const harness = createHarness();
+    const recorder = attachFifoHostResponder(
+      harness,
+      500,
+      (_request, requestNumber) => {
+        if (requestNumber === 1) return { action: "delay", delayMs: 1_000 };
+        if (requestNumber === 3) return { action: "drop" };
+        return { action: "fifo" };
+      },
+    );
+    try {
+      primeIndexedBotAtTail(harness, 500, 480, 1);
+      const store = harness.handle.store.getState();
+      const coldTops = Array.from(
+        { length: 25 },
+        (_unused, step) => 379 - step * 6,
+      );
+      let releaseHold: (() => void) | null = null;
+      for (const [index, top] of coldTops.entries()) {
+        store.reportVisibleTranscriptRange({
+          fromOrdinal: top,
+          toOrdinal: top + 18,
+        });
+        vi.advanceTimersByTime(16);
+        releaseHold?.();
+        releaseHold = store.holdReaderTranscriptOrdinal(top);
+        if (index < coldTops.length - 1) vi.advanceTimersByTime(104);
+      }
+
+      vi.advanceTimersByTime(2_500);
+      expectRestingViewportFilledWithoutSingletons(
+        harness,
+        recorder.maxConcurrent(),
+        235,
+        18,
+      );
+      expect(recorder.maxConcurrent()).toBeLessThanOrEqual(4);
+      expect(warn).not.toHaveBeenCalled();
+
+      const countAfterFill = harness.rangeRequests.length;
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+      expect(harness.rangeRequests).toHaveLength(countAfterFill);
+    } finally {
+      warn.mockRestore();
+      recorder.stop();
+      harness.handle.dispose();
+    }
+  });
+
+  function startThreeOpenColdViewportReads(harness: Harness): void {
+    primeIndexedBotAtTail(harness, 500, 480, 1);
+    const store = harness.handle.store.getState();
+    store.reportVisibleTranscriptRange({ fromOrdinal: 379, toOrdinal: 397 });
+    vi.advanceTimersByTime(120);
+    store.reportVisibleTranscriptRange({ fromOrdinal: 373, toOrdinal: 391 });
+    vi.advanceTimersByTime(120);
+    store.reportVisibleTranscriptRange({ fromOrdinal: 367, toOrdinal: 385 });
+    vi.advanceTimersByTime(100);
+    expect(harness.rangeRequests).toHaveLength(3);
+    vi.advanceTimersByTime(20);
+    store.reportVisibleTranscriptRange({ fromOrdinal: 361, toOrdinal: 379 });
+    vi.advanceTimersByTime(120);
+    store.reportVisibleTranscriptRange({ fromOrdinal: 355, toOrdinal: 373 });
+  }
+
+  it("anchors the 750 ms pressure escape against unrelated required reads and wakes promptly on completion", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const escapeHarness = createHarness();
+    const completionHarness = createHarness();
+    try {
+      // Unrelated required read and its reply do not push latestViewportSentAt (340 + 750 = 1090).
+      startThreeOpenColdViewportReads(escapeHarness);
+      vi.advanceTimersByTime(120);
+      escapeHarness.handle.store.getState().requestTranscriptOrdinal(5);
+      expect(escapeHarness.rangeRequests).toHaveLength(4);
+      vi.advanceTimersByTime(100);
+      deliverRangeResponse(escapeHarness, escapeHarness.rangeRequests[3], 500);
+
+      vi.advanceTimersByTime(389);
+      expect(escapeHarness.rangeRequests).toHaveLength(4);
+      vi.advanceTimersByTime(1);
+      expect(escapeHarness.rangeRequests).toHaveLength(5);
+      expect(escapeHarness.rangeRequests[4]).toMatchObject({
+        fromOrdinal: 355,
+        toOrdinal: 374,
+      });
+
+      // Completing an open viewport read drops pressure 3 -> 2 and shortens the settle timer from 1090 to 580.
+      startThreeOpenColdViewportReads(completionHarness);
+      vi.advanceTimersByTime(40);
+      deliverRangeResponse(
+        completionHarness,
+        completionHarness.rangeRequests[0],
+        500,
+      );
+      vi.advanceTimersByTime(59);
+      expect(completionHarness.rangeRequests).toHaveLength(3);
+      vi.advanceTimersByTime(1);
+      expect(completionHarness.rangeRequests).toHaveLength(4);
+      expect(completionHarness.rangeRequests[3]).toMatchObject({
+        fromOrdinal: 355,
+        toOrdinal: 374,
+      });
+      vi.advanceTimersByTime(510);
+      expect(completionHarness.rangeRequests).toHaveLength(4);
+    } finally {
+      escapeHarness.handle.dispose();
+      completionHarness.handle.dispose();
     }
   });
 
