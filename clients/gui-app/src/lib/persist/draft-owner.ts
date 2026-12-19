@@ -1,3 +1,5 @@
+import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
+import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
   recordMapStorageKey,
   recordMapStoragePrefix,
@@ -521,6 +523,55 @@ export function phoneDraftStorage(
     return rows;
   }
 
+  function readRows(name: string, owner: string) {
+    const legacy = parsePhoneRecord(local.getItem(name));
+    const rows = entries(name, owner, legacy);
+    const prefix = recordMapStoragePrefix(recordMapStorageKey(name, owner));
+    for (let i = 0; i < local.length; i++) {
+      const key = local.key(i);
+      if (key === null || !key.startsWith(prefix)) continue;
+      const value = local.getItem(key);
+      if (value === "null") rows.delete(key);
+      else if (value !== null) rows.set(key, value);
+    }
+    return rows;
+  }
+
+  function stillAttached(
+    name: string,
+    owner: string,
+    removed: string,
+  ): boolean {
+    const fences = phoneEntries(
+      parsePhoneRecord(removed),
+      "pendingSubmittedDraftDeletes",
+      owner,
+    );
+    const retiring = new Set<string>();
+    for (const [key, fence] of Object.entries(fences)) {
+      const id = parseStampedDraftKey(key);
+      if (id !== null && isFieldRecord(fence) && fence.retract === false)
+        retiring.add(id.key);
+    }
+    if (retiring.size === 0) return false;
+    // A sibling can write back the submitted ID after hydration. Leave its
+    // newer bytes alone and retain the retry receipt for the next load.
+    for (const [id, raw] of readRows(name, owner)) {
+      const drafts = phoneEntries(parsePhoneRecord(raw), "drafts", owner);
+      for (const [key, draft] of Object.entries(drafts)) {
+        if (!isFieldRecord(draft) || rowKey(name, owner, "drafts", key) !== id)
+          continue;
+        const stamped = parseStampedDraftKey(key);
+        if (stamped === null) continue;
+        const address = chatDraftAddressFromKey(stamped.key);
+        if (address === null) continue;
+        const draftId = persistedComposerDraftId(draft, address.chatId);
+        if (draftId !== null && retiring.has(draftId)) return true;
+      }
+    }
+    return false;
+  }
+
   function save(name: string, raw: string | null): void {
     const lifetime = readDraftOwnerLifetimeSnapshot();
     if (lifetime === null || isDraftOwnerResetting()) return;
@@ -557,18 +608,28 @@ export function phoneDraftStorage(
       observed.set(key, value);
       projected.set(key, value);
     }
-    for (const key of projected.keys()) {
-      if (current.has(key)) continue;
-      for (const original of [key, ...(aliases.get(key) ?? [])]) {
-        if (unchanged(original)) {
-          if (legacy.has(original)) local.setItem(original, "null");
-          else local.removeItem(original);
+    removeMissing();
+
+    function removeMissing(): void {
+      for (const [key, previous] of projected) {
+        if (current.has(key)) continue;
+        if (
+          raw !== null &&
+          name === COMPOSER_DRAFTS_KEY &&
+          stillAttached(name, owner, previous)
+        )
+          continue;
+        for (const original of [key, ...(aliases.get(key) ?? [])]) {
+          if (unchanged(original)) {
+            if (legacy.has(original)) local.setItem(original, "null");
+            else local.removeItem(original);
+          }
+          observed.delete(original);
         }
-        observed.delete(original);
+        aliases.delete(key);
+        detached.delete(key);
+        projected.delete(key);
       }
-      aliases.delete(key);
-      detached.delete(key);
-      projected.delete(key);
     }
   }
 
@@ -579,16 +640,7 @@ export function phoneDraftStorage(
       const { owner } = lifetime;
       beforeRead?.();
       claimPhoneRecordIfDue(local, recordKey, owner);
-      const legacy = parsePhoneRecord(local.getItem(name));
-      const rows = entries(name, owner, legacy);
-      const prefix = recordMapStoragePrefix(recordMapStorageKey(name, owner));
-      for (let i = 0; i < local.length; i++) {
-        const key = local.key(i);
-        if (key === null || !key.startsWith(prefix)) continue;
-        const value = local.getItem(key);
-        if (value === "null") rows.delete(key);
-        else if (value !== null) rows.set(key, value);
-      }
+      const rows = readRows(name, owner);
       lastRead = rows;
       const maps = new Map(
         fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),

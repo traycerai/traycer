@@ -1910,7 +1910,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     ).toBeNull();
   });
 
-  it.each(["edit", "settlement"])(
+  it.each(["edit", "settlement", "sibling"])(
     "recovers a refused detach when %s happens first after restart",
     async (first) => {
       const initial = await loadPhoneModules();
@@ -1924,6 +1924,9 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         initial.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
       if (submittedId === null)
         throw new Error("expected the submitted draft identity");
+      const sibling = first === "sibling" ? await loadPhoneModules() : null;
+      if (sibling !== null)
+        signInVerified(sibling.useAuthStore, ACCT_A, EMAIL_A);
       const rowKey = recordMapStorageKey(
         recordMapStorageKey(COMPOSER_KEY, ACCT_A),
         JSON.stringify(["drafts", stampedKey(ACCT_A, CHAT_KEY)]),
@@ -1975,6 +1978,59 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       expect(
         afterRestart.composerMod.readStoredComposerDraftContent(ADDRESS),
       ).toEqual(typed("submitted text"));
+      if (first === "sibling") {
+        if (sibling === null)
+          throw new Error("expected the preloaded sibling tab");
+        const originalBytes = window.localStorage.getItem(rowKey);
+        expect(originalBytes).not.toBeNull();
+        const selection = { from: 7, to: 7 };
+        sibling.composerMod.useComposerDraftStore
+          .getState()
+          .setSelection(ADDRESS, selection, "host-1");
+        const siblingBytes = window.localStorage.getItem(rowKey);
+        expect(siblingBytes).not.toBeNull();
+        expect(siblingBytes).not.toBe(originalBytes);
+        expect(
+          sibling.composerMod.readComposerDraftSnapshot(ADDRESS).selection,
+        ).toEqual(selection);
+
+        afterRestart.composerMod.useComposerDraftStore
+          .getState()
+          .completeSubmittedDraftDelete(submittedId);
+        const settled = await loadPhoneModules();
+        signInVerified(settled.useAuthStore, ACCT_A, EMAIL_A);
+        expect(
+          settled.composerMod.readComposerDraftSnapshot(ADDRESS),
+        ).toMatchObject({
+          content: typed("submitted text"),
+          selection,
+        });
+        settled.composerMod.useComposerDraftStore
+          .getState()
+          .setSnapshot(ADDRESS, typed("fresh edit after sibling settlement"), {
+            from: 8,
+            to: 8,
+          });
+        const fresh = settled.composerMod.readComposerDraftSnapshot(ADDRESS);
+        expect(fresh.draftId).not.toBeNull();
+        expect(fresh.draftId).not.toBe(submittedId);
+        settled.composerMod.useComposerDraftStore
+          .getState()
+          .completeSubmittedDraftDelete(submittedId);
+        const finalTab = await loadPhoneModules();
+        signInVerified(finalTab.useAuthStore, ACCT_A, EMAIL_A);
+        expect(
+          finalTab.composerMod.readComposerDraftSnapshot(ADDRESS),
+        ).toMatchObject({
+          draftId: fresh.draftId,
+          content: typed("fresh edit after sibling settlement"),
+        });
+        expect(
+          finalTab.composerMod.useComposerDraftStore.getState()
+            .pendingSubmittedDraftDeletes,
+        ).toEqual({});
+        return;
+      }
       if (first === "settlement") {
         afterRestart.composerMod.useComposerDraftStore
           .getState()
