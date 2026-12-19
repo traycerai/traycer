@@ -531,7 +531,7 @@ describe("one-plan-move authn client", () => {
     expect(nonClaimErr).not.toBeInstanceOf(OnePlanMoveAcceptanceAmbiguousError);
   });
 
-  it("classifies a lost commitNow response as ambiguous without an acceptance id", async () => {
+  it("limits ambiguous transport and gateway failures to dispatched commitNow claims", async () => {
     const plan = buildPlanFixture({
       direction: "team_to_local",
       sourceSnapshot: null,
@@ -577,6 +577,32 @@ describe("one-plan-move authn client", () => {
         commitNow: false,
       }),
     ).rejects.toBeInstanceOf(EnvironmentTransportError);
+
+    const gateway = fakeCloud(() => ({
+      status: 504,
+      text: JSON.stringify({ acceptanceId: ACCEPTANCE_ID }),
+    }));
+    await expect(
+      recordOnePlanMoveAcceptance(gateway.cloud, HOST_ID, request),
+    ).rejects.toMatchObject({
+      name: "OnePlanMoveAcceptanceAmbiguousError",
+      acceptanceId: null,
+    });
+    expect(gateway.requests).toHaveLength(1);
+    await expect(
+      recordOnePlanMoveAcceptance(gateway.cloud, HOST_ID, {
+        ...request,
+        commitNow: false,
+      }),
+    ).rejects.toMatchObject({
+      name: "EnvironmentCloudError",
+      kind: "unavailable",
+    });
+
+    const refusal = fakeCloud(() => ({ status: 403, text: "{}" }));
+    await expect(
+      recordOnePlanMoveAcceptance(refusal.cloud, HOST_ID, request),
+    ).rejects.toMatchObject({ kind: "forbidden" });
   });
 
   it("maps 409 E_MOVE_PLAN_STALE to OnePlanMovePlanStaleError and other errors to EnvironmentCloudError", async () => {

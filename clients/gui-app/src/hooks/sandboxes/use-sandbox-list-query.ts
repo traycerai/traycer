@@ -16,6 +16,7 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   noteSandboxListReadStarted,
@@ -28,7 +29,6 @@ const listReadStarts = new WeakMap<
   SandboxListResponse,
   { readonly sentAt: number; readonly sequence: number }
 >();
-let listReadSequence = 0;
 
 /** The exact query answer carries its request's send time, never its arrival time. */
 export function sandboxListReadSentAt(
@@ -39,10 +39,7 @@ export function sandboxListReadSentAt(
     : (listReadStarts.get(data)?.sentAt ?? null);
 }
 
-/** Orders list dispatches within this window, independently of the clock. */
-export function sandboxListReadBoundary(): number {
-  return listReadSequence;
-}
+export { sandboxListReadBoundary } from "@/hooks/sandboxes/record-answered-destroy-state";
 
 export function sandboxListReadSequence(
   data: SandboxListResponse,
@@ -115,16 +112,20 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    queryFn: async () => {
+    queryFn: async (context) => {
       const sentAt = Date.now();
-      const sequence = ++listReadSequence;
-      const readOrder = noteSandboxListReadStarted();
+      const sequence = noteSandboxListReadStarted();
       const result = await auth.listSandboxes();
       if (result.kind === "ok") {
         listReadStarts.set(result.response, { sentAt, sequence });
+        // Read the signal only after the shared request finishes. Consuming
+        // it at start would cancel the read when its last observer leaves.
+        if (userId !== signedInUserId() || context.signal.aborted) {
+          return result.response;
+        }
         releaseAnsweredDestroysCoveredByList(
           result.response.sandboxes,
-          readOrder,
+          sequence,
         );
         recordListedDestroys(result.response.sandboxes);
         return result.response;

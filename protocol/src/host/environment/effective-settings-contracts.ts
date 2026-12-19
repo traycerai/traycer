@@ -55,6 +55,8 @@ export type HostEffectiveProviderAccount = z.infer<
   typeof hostEffectiveProviderAccountSchema
 >;
 
+export const MAX_EFFECTIVE_CLI_CUSTOM_PATHS = 32;
+
 /** Effective CLI selection, custom/PATH binary path, or pinned Managed version. */
 export const hostEffectiveCliSelectionSchema = lazySchema(() =>
   z.object({
@@ -62,7 +64,12 @@ export const hostEffectiveCliSelectionSchema = lazySchema(() =>
     path: z.string().min(1).max(4096).nullable(),
     pinnedVersion: z.string().min(1).max(64).nullable(),
     line: z.union([z.literal(1), z.literal(2)]).optional(),
-    customPaths: z.array(z.string().min(1).max(4096)).max(32).optional(),
+    customPaths: z
+      .array(z.string().min(1).max(4096))
+      .max(MAX_EFFECTIVE_CLI_CUSTOM_PATHS)
+      .optional(),
+    // Only paths explicitly saved on this host survive a reset to Managed.
+    customPathsSource: z.literal("host_override").optional(),
   }),
 );
 export type HostEffectiveCliSelection = z.infer<
@@ -420,6 +427,9 @@ export function computeEffectiveSettingsSnapshotHash(
       ...(cli.line !== undefined ? { line: cli.line } : {}),
       ...(cli.customPaths !== undefined && cli.customPaths.length > 0
         ? { customPaths: [...cli.customPaths].sort(compareCodeUnits) }
+        : {}),
+      ...(cli.customPathsSource !== undefined
+        ? { customPathsSource: cli.customPathsSource }
         : {}),
     };
   }

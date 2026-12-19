@@ -10,8 +10,10 @@ import { useQueryClient, type Mutation } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostMethodVersionUnsatisfiedError,
+  toHostRpcError,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { Package, Plus, Trash2 } from "lucide-react";
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
@@ -71,6 +73,7 @@ import {
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import {
   nativePluginIconParams,
@@ -116,16 +119,16 @@ function pluginCapabilityFlags(
 }
 
 function HostPluginsNotices(props: {
-  readonly sessionNotice: string | null;
+  readonly showSessionNotice: boolean;
   readonly reloadHint: boolean;
   readonly openChatsApplyNextMessage: boolean;
   readonly localError: string | null;
 }): ReactNode {
   return (
     <>
-      {props.sessionNotice !== null ? (
+      {props.showSessionNotice ? (
         <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-ui-xs text-warning-foreground">
-          {props.sessionNotice}
+          {SESSION_TOOLS_NOTICE}
         </div>
       ) : null}
       {props.reloadHint ? (
@@ -529,6 +532,33 @@ function pendingPluginId(mutation: Mutation): string {
   );
 }
 
+function writablePlugin(
+  plugins: readonly ProviderPlugin[],
+  target: ProviderPlugin,
+): boolean {
+  return plugins.some(
+    (plugin) =>
+      plugin.id === target.id &&
+      !plugin.readOnly &&
+      plugin.name === target.name &&
+      plugin.source === target.source &&
+      plugin.version === target.version,
+  );
+}
+
+function checkPluginWrite(
+  allowed: boolean,
+  environmentId: string | null,
+): void {
+  try {
+    if (!allowed) throw new Error(PLUGIN_WRITE_FAILED);
+    if (environmentId !== null)
+      cloudVerdictPreflight("providers.nativeMutate")();
+  } catch (error) {
+    throw markRequestNotSent(toHostRpcError(error, "providers.nativeMutate"));
+  }
+}
+
 function useHostPluginsController(args: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly environmentId: string | null;
@@ -551,6 +581,12 @@ function useHostPluginsController(args: {
   const [reloadHint, setReloadHint] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ProviderPlugin | null>(null);
+  if (
+    removeTarget !== null &&
+    (!args.canRemove || !writablePlugin(args.plugins, removeTarget))
+  ) {
+    setRemoveTarget(null);
+  }
   const listParams = {
     providerId,
     scope: effectiveScope,
@@ -584,16 +620,13 @@ function useHostPluginsController(args: {
     const list = queryClient
       .getQueryCache()
       .get<PluginsListData>(listId)?.state;
-    if (list?.status !== "success" || pressed?.id !== action.id) return false;
-    const current = list.data?.plugins.find(
-      (plugin) => plugin.id === action.id,
-    );
     return (
-      current !== undefined &&
-      !current.readOnly &&
-      current.name === pressed.name &&
-      current.source === pressed.source &&
-      current.version === pressed.version
+      pressed?.id === action.id &&
+      list?.status === "success" &&
+      list.fetchStatus === "idle" &&
+      !list.isInvalidated &&
+      list.data !== undefined &&
+      writablePlugin(list.data.plugins, pressed)
     );
   };
 
@@ -606,9 +639,7 @@ function useHostPluginsController(args: {
     client,
     method: "providers.nativeMutate",
     mapVariables: (action) => {
-      if (!mayWrite(action)) throw new Error(PLUGIN_WRITE_FAILED);
-      if (environmentId !== null)
-        cloudVerdictPreflight("providers.nativeMutate")();
+      checkPluginWrite(mayWrite(action), environmentId);
       return {
         providerId,
         executableWriteGrant: null,
@@ -652,20 +683,39 @@ function useHostPluginsController(args: {
           setRemoveTarget(null);
         }
       },
-      onError: (error) => {
+      onError: async (error, action, targetHostId) => {
+        if (action.action === "remove") setRemoveTarget(null);
+        setLocalError(formatPluginsMutationError(error));
         if (
           isProviderNativeRpcError(error) &&
           error.nativeCode === "environment_mismatch"
         ) {
-          void queryClient.invalidateQueries({
+          await queryClient.invalidateQueries({
             predicate: (query) =>
               hostQueryKeys.matchesMethodOnAnyHost(
                 query.queryKey,
                 "environment.host.list",
               ),
           });
+          return;
         }
-        setLocalError(formatPluginsMutationError(error));
+        if (
+          targetHostId === undefined ||
+          hostWriteFailureOutcome(error, targetHostId) === "not-sent"
+        ) {
+          return;
+        }
+        // The host can fail listing after it writes. Keep the queue held until
+        // a fresh read settles so the next row can be validated against it.
+        const list = {
+          queryKey: providersNativeQueryKeys.pluginsList(
+            targetHostId,
+            listParams,
+          ),
+          exact: true,
+        };
+        await queryClient.cancelQueries(list);
+        await queryClient.invalidateQueries(list);
       },
     },
   });
@@ -894,7 +944,8 @@ function HostPluginsOnlineBody(props: {
     accountReady &&
     !isUnsupportedAccountError(pluginsQuery.error);
   const isReadOnly = !canEdit || !accountReady || capabilityFlags.isReadOnly;
-  const canRemove = !isReadOnly && capabilityFlags.canRemove;
+  const canRemove =
+    !isReadOnly && capabilityFlags.canRemove && !pluginsQuery.isError;
   const controller = useHostPluginsController({
     client,
     environmentId,
@@ -931,9 +982,7 @@ function HostPluginsOnlineBody(props: {
       ) : null}
 
       <HostPluginsNotices
-        sessionNotice={
-          caps.traycerSessionToolsNotice ? SESSION_TOOLS_NOTICE : null
-        }
+        showSessionNotice={caps.traycerSessionToolsNotice}
         reloadHint={controller.reloadHint}
         openChatsApplyNextMessage={caps.openChatsApplyNextMessage === true}
         localError={controller.localError}

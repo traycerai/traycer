@@ -385,12 +385,13 @@ function HostInheritedEnvRow(props: {
   readonly failure: HostOverrideWriteFailure | null;
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly saving: boolean;
   readonly registerInput: (
     varName: string,
     node: HTMLInputElement | null,
   ) => void;
   readonly onDraftChange: (value: string) => void;
-  readonly onSave: () => Promise<boolean>;
+  readonly onSave: (action: "save" | "next") => Promise<boolean>;
   readonly onReset: (revision: string) => void;
 }): ReactNode {
   const { overrideRow, currentValue, effectiveValue, canEdit, pending } = props;
@@ -422,7 +423,8 @@ function HostInheritedEnvRow(props: {
           ref={(node) => props.registerInput(props.varName, node)}
           data-save-and-next-target={`env:${props.providerId}:${props.varName}`}
           value={currentValue}
-          disabled={!canEdit || pending}
+          disabled={pending}
+          readOnly={!canEdit}
           placeholder="value"
           aria-label={`Value for ${props.varName} on ${props.hostDisplayName}`}
           font="mono"
@@ -430,7 +432,7 @@ function HostInheritedEnvRow(props: {
           onChange={(event) => props.onDraftChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && dirty) {
-              void props.onSave();
+              void props.onSave("save");
             }
           }}
         />
@@ -441,17 +443,18 @@ function HostInheritedEnvRow(props: {
                 type="button"
                 size="sm"
                 disabled={pending}
+                aria-busy={props.saving}
                 onClick={() => {
-                  void props.onSave();
+                  void props.onSave("save");
                 }}
               >
-                {pending ? <MutedAgentSpinner /> : null}
+                {props.saving ? <MutedAgentSpinner /> : null}
                 Save
               </Button>
               <SaveAndNextButton
                 field={field}
                 disabled={pending}
-                save={props.onSave}
+                save={() => props.onSave("next")}
               />
             </>
           ) : null}
@@ -495,12 +498,13 @@ function HostAddedEnvRow(props: {
   readonly failure: HostOverrideWriteFailure | null;
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly saving: boolean;
   readonly registerInput: (
     varName: string,
     node: HTMLInputElement | null,
   ) => void;
   readonly onDraftChange: (value: string) => void;
-  readonly onSave: () => Promise<boolean>;
+  readonly onSave: (action: "save" | "next") => Promise<boolean>;
   readonly onRemove: () => void;
 }): ReactNode {
   const { currentValue, effectiveValue, canEdit, pending } = props;
@@ -529,7 +533,8 @@ function HostAddedEnvRow(props: {
           ref={(node) => props.registerInput(props.varName, node)}
           data-save-and-next-target={`env:${props.providerId}:${props.varName}`}
           value={currentValue}
-          disabled={!canEdit || pending}
+          disabled={pending}
+          readOnly={!canEdit}
           placeholder="value"
           aria-label={`Value for ${props.varName} on ${props.hostDisplayName}`}
           font="mono"
@@ -537,7 +542,7 @@ function HostAddedEnvRow(props: {
           onChange={(event) => props.onDraftChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && dirty) {
-              void props.onSave();
+              void props.onSave("save");
             }
           }}
         />
@@ -548,16 +553,18 @@ function HostAddedEnvRow(props: {
                 type="button"
                 size="sm"
                 disabled={pending}
+                aria-busy={props.saving}
                 onClick={() => {
-                  void props.onSave();
+                  void props.onSave("save");
                 }}
               >
+                {props.saving ? <MutedAgentSpinner /> : null}
                 Save
               </Button>
               <SaveAndNextButton
                 field={field}
                 disabled={pending}
-                save={props.onSave}
+                save={() => props.onSave("next")}
               />
             </>
           ) : null}
@@ -587,9 +594,15 @@ function HostAddedEnvRow(props: {
   );
 }
 
-// Compare draft identity on completion so a later edit survives, even for identical text.
+// A refresh must not advance an edit's revision. Null means the edit started
+// without an override. New edits get new identities even for identical text.
+export interface HostOverrideDraft {
+  readonly value: string;
+  readonly revision: string | null;
+}
+
 export type HostOverrideDrafts = Readonly<
-  Partial<Record<string, { readonly value: string }>>
+  Partial<Record<string, HostOverrideDraft>>
 >;
 
 export function HostEnvSegment(props: {
@@ -649,7 +662,7 @@ export function HostEnvSegment(props: {
 
   const putOverride = usePutHostOverrideMutation();
   const deleteOverride = useDeleteHostOverrideMutation();
-  const writeSlot = useWriteSlot<"env-write">();
+  const writeSlot = useWriteSlot<string>();
   const pending =
     writeSlot.holder !== null ||
     putOverride.isPending ||
@@ -705,14 +718,16 @@ export function HostEnvSegment(props: {
       return;
     }
     const signature = `${hostId}\0${providerId}\0${targetFocusName}`;
-    if (lastFocusedSignatureRef.current === signature) return;
+    if (pending || lastFocusedSignatureRef.current === signature) return;
     const node = rowRefs.current.get(targetFocusName);
     if (node !== undefined) {
-      lastFocusedSignatureRef.current = signature;
       node.scrollIntoView({ block: "nearest" });
       node.focus();
+      if (node.ownerDocument.activeElement === node) {
+        lastFocusedSignatureRef.current = signature;
+      }
     }
-  }, [addedRows, envRows, hostId, providerId, targetFocusName]);
+  }, [addedRows, envRows, hostId, pending, providerId, targetFocusName]);
 
   const registerInput = (
     varName: string,
@@ -735,10 +750,44 @@ export function HostEnvSegment(props: {
     );
   };
 
-  const updateRowDraft = (draftKey: string, value: string): void => {
-    setDrafts((prev) => ({ ...prev, [draftKey]: { value } }));
+  const updateDraft = (
+    draftKey: string,
+    value: string,
+    effective: HostOverrideDraft,
+  ): void => {
+    if (!canEdit) return;
+    setDrafts((prev) => {
+      const { revision } = prev[draftKey] ?? effective;
+      // Typing through a refreshed value does not accept its revision.
+      return value === effective.value && revision === effective.revision
+        ? omitRecordKey(prev, draftKey)
+        : { ...prev, [draftKey]: { value, revision } };
+    });
     setFailures((prev) => omitRecordKey(prev, draftKey));
     setSavedHosts((prev) => omitRecordKey(prev, draftKey));
+  };
+
+  const recordSaveRefusal = (
+    pressed: string,
+    key: string,
+    answer: HostOverrideWriteAnswer,
+  ): void => {
+    setFailureIfHere(pressed, key, { kind: "answer", answer });
+    const submitted = drafts[key];
+    if (
+      submitted === undefined ||
+      answer.outcome !== "conflict" ||
+      !scope.matches(pressed)
+    ) {
+      return;
+    }
+    // Only the refusal can supply the revision for a deliberate retry.
+    const revision = answer.current?.revision ?? null;
+    setDrafts((prev) =>
+      prev[key] === submitted
+        ? { ...prev, [key]: { ...submitted, revision } }
+        : prev,
+    );
   };
 
   const clearSubmittedDraft = (key: string): void => {
@@ -754,10 +803,13 @@ export function HostEnvSegment(props: {
     readonly value: string;
     readonly revision: string | null;
     readonly issueKey: string;
+    readonly action: "save" | "next" | "add";
     readonly expectedAddGen: number | null;
   }): Promise<boolean> => {
     if (!canEdit) return false;
-    const release = writeSlot.take("env-write");
+    const release = writeSlot.take(
+      input.action === "next" ? "next" : input.issueKey,
+    );
     if (release === null) return false;
     const pressed = scope.capture();
     const draftKey = `${input.kind}:${input.fullKey}`;
@@ -784,7 +836,7 @@ export function HostEnvSegment(props: {
       });
       if (answer.outcome !== "saved") {
         if (matchesAddDraft()) {
-          setFailureIfHere(pressed, input.issueKey, { kind: "answer", answer });
+          recordSaveRefusal(pressed, input.issueKey, answer);
         }
         if (scope.matches(pressed)) {
           setSavedHosts((prev) => omitRecordKey(prev, draftKey));
@@ -828,7 +880,7 @@ export function HostEnvSegment(props: {
     revision: string,
   ): Promise<void> => {
     if (!canEdit) return;
-    const release = writeSlot.take("env-write");
+    const release = writeSlot.take("remove");
     if (release === null) return;
     const pressed = scope.capture();
     const draftKey = `${kind}:${fullKey}`;
@@ -869,6 +921,7 @@ export function HostEnvSegment(props: {
       value: newValue,
       revision: null,
       issueKey: "add",
+      action: "add",
       expectedAddGen: addGen,
     });
     if (ok && scope.matches(pressed) && addDraftGenRef.current === addGen) {
@@ -924,7 +977,11 @@ export function HostEnvSegment(props: {
                 ? readTextValue(overrideRow.value)
                 : readTextValue(item.value);
             const draftKey = `env_override:${item.key}`;
-            const currentValue = drafts[draftKey]?.value ?? effectiveValue;
+            const effective = {
+              value: effectiveValue,
+              revision: overrideRow?.revision ?? null,
+            };
+            const draft = drafts[draftKey] ?? effective;
             return (
               <HostInheritedEnvRow
                 key={item.key}
@@ -936,21 +993,24 @@ export function HostEnvSegment(props: {
                 environmentName={environmentName}
                 overrideRow={overrideRow}
                 effectiveValue={effectiveValue}
-                currentValue={currentValue}
+                currentValue={draft.value}
                 savedHostLabel={savedLabelFor(draftKey)}
                 failure={failures[draftKey] ?? null}
                 canEdit={canEdit}
                 pending={pending}
+                saving={writeSlot.holder === draftKey}
                 registerInput={registerInput}
-                onDraftChange={(value) => updateRowDraft(draftKey, value)}
-                onSave={() =>
+                onDraftChange={(value) =>
+                  updateDraft(draftKey, value, effective)
+                }
+                onSave={(action) =>
                   saveOverride({
                     kind: "env_override",
                     fullKey: item.key,
                     varName,
-                    value: currentValue,
-                    revision: overrideRow?.revision ?? null,
+                    ...draft,
                     issueKey: draftKey,
+                    action,
                     expectedAddGen: null,
                   })
                 }
@@ -965,7 +1025,11 @@ export function HostEnvSegment(props: {
             const varName = stripPrefix(row.key, prefix);
             const effectiveValue = readTextValue(row.value);
             const draftKey = `host_env_override:${row.key}`;
-            const currentValue = drafts[draftKey]?.value ?? effectiveValue;
+            const effective = {
+              value: effectiveValue,
+              revision: row.revision,
+            };
+            const draft = drafts[draftKey] ?? effective;
             return (
               <HostAddedEnvRow
                 key={`added:${row.key}`}
@@ -975,21 +1039,24 @@ export function HostEnvSegment(props: {
                 providerName={providerName}
                 hostDisplayName={hostDisplayName}
                 effectiveValue={effectiveValue}
-                currentValue={currentValue}
+                currentValue={draft.value}
                 savedHostLabel={savedLabelFor(draftKey)}
                 failure={failures[draftKey] ?? null}
                 canEdit={canEdit}
                 pending={pending}
+                saving={writeSlot.holder === draftKey}
                 registerInput={registerInput}
-                onDraftChange={(value) => updateRowDraft(draftKey, value)}
-                onSave={() =>
+                onDraftChange={(value) =>
+                  updateDraft(draftKey, value, effective)
+                }
+                onSave={(action) =>
                   saveOverride({
                     kind: "host_env_override",
                     fullKey: row.key,
                     varName,
-                    value: currentValue,
-                    revision: row.revision,
+                    ...draft,
                     issueKey: draftKey,
+                    action,
                     expectedAddGen: null,
                   })
                 }
@@ -1033,7 +1100,7 @@ export function HostEnvSegment(props: {
                   setFailures((prev) => omitRecordKey(prev, "add"));
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !locked) void commitAdd();
+                  if (event.key === "Enter" && !pending) void commitAdd();
                 }}
                 placeholder="value"
                 aria-label="Value"
@@ -1048,12 +1115,17 @@ export function HostEnvSegment(props: {
                   size="icon-sm"
                   variant="ghost"
                   aria-label="Apply variable"
-                  disabled={locked || !ENV_KEY_PATTERN.test(newName.trim())}
+                  aria-busy={writeSlot.holder === "add"}
+                  disabled={pending || !ENV_KEY_PATTERN.test(newName.trim())}
                   onClick={() => {
                     void commitAdd();
                   }}
                 >
-                  <Check className="size-3.5" aria-hidden />
+                  {writeSlot.holder === "add" ? (
+                    <MutedAgentSpinner />
+                  ) : (
+                    <Check className="size-3.5" aria-hidden />
+                  )}
                 </Button>
                 <Button
                   type="button"

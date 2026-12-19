@@ -6,7 +6,10 @@ import {
   type HostBatchUpdateReceipt,
   type HostBatchUpdateTarget,
 } from "@/components/settings/hosts/hosts-batch-update";
-import type { HostListRowItem } from "@/components/settings/hosts/hosts-page-model";
+import {
+  compareSemver,
+  type HostListRowItem,
+} from "@/components/settings/hosts/hosts-page-model";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -37,7 +40,15 @@ export function HostsBatchUpdateStatusSummary(props: {
       props.receipt === null
         ? []
         : props.receipt.results
-            .filter((r) => rowsById.get(r.hostId)?.kind !== "sandbox")
+            .filter((r) => {
+              const row = rowsById.get(r.hostId);
+              if (row?.kind !== "sandbox") return true;
+              return (
+                row.sandboxState === "awake" &&
+                r.state.kind !== "failed" &&
+                (compareSemver(row.currentVersion, r.targetVersion) ?? 0) < 0
+              );
+            })
             .map((r) => r.hostId),
     [rowsById, props.receipt],
   );
@@ -149,7 +160,11 @@ function HostsBatchUpdateDialogInner(props: BatchUpdateDialogProps): ReactNode {
     sharedVersion === null
       ? `Update ${count} ${noun}`
       : `Update ${count} ${noun} to Traycer ${sharedVersion}`;
-  const disabled = !props.canEdit || pending || count === 0;
+  const disabled =
+    !props.canEdit ||
+    pending ||
+    count === 0 ||
+    snapshot.targets.some((host) => host.targetVersion.length === 0);
 
   return (
     <Dialog

@@ -26,6 +26,7 @@ import {
   computeEffectiveSettingsSnapshotHash,
   hostEffectiveDeclarativeSettingsSchema,
   hostEffectiveProviderOptionsSchema,
+  MAX_EFFECTIVE_CLI_CUSTOM_PATHS,
   type HostEffectiveCliSelection,
   type HostEffectiveDeclarativeSettings,
   type HostEffectiveMcpServer,
@@ -1204,16 +1205,16 @@ function projectCloudSnapshot(
   };
 }
 
-function subsetLabel(
+function sharedItemDisplay(
   name: string,
   enabledByHarness: Readonly<Record<string, boolean>>,
   harnesses: readonly string[],
-): string {
-  if (harnesses.length === 0) return name;
-  const off = harnesses.filter((id) => enabledByHarness[id] === false);
-  if (off.length === 0) return name;
-  if (off.length === harnesses.length) return `${name} · Off`;
-  return `${name} · Off for ${off.map((id) => harnessName(id)).join(", ")}`;
+): { label: string; state: string } {
+  const state = enablementText(
+    harnesses.map((id) => enabledByHarness[id] !== false),
+    harnesses,
+  );
+  return { label: state === "On" ? name : `${name} · ${state}`, state };
 }
 
 function allHarnessesOrdered(extraKeys: Iterable<string>): readonly string[] {
@@ -1699,16 +1700,24 @@ function collectSourceSnapshotRows(
 
   for (const s of [...d.mcpServers].sort(compareMcpServerByName)) {
     if (s.scope === "environment") {
-      const lbl = subsetLabel(s.name, s.enabledByHarness, activeHarnesses);
-      emit("connector", `conn:${s.name}`, null, lbl, "On");
+      const { label, state } = sharedItemDisplay(
+        s.name,
+        s.enabledByHarness,
+        activeHarnesses,
+      );
+      emit("connector", `conn:${s.name}`, null, label, state);
     } else {
       emitMachine("machine_connector", "xconn", s.harnessId, s.name, s.enabled);
     }
   }
   for (const s of [...d.skills].sort(compareSkillByName)) {
     if (s.scope === "environment") {
-      const lbl = subsetLabel(s.name, s.enabledByHarness, activeHarnesses);
-      emit("skill", `skill:${s.skillKey}`, null, lbl, "On");
+      const { label, state } = sharedItemDisplay(
+        s.name,
+        s.enabledByHarness,
+        activeHarnesses,
+      );
+      emit("skill", `skill:${s.skillKey}`, null, label, state);
     } else {
       emitMachine("machine_skill", "xskill", s.harnessId, s.name, s.enabled);
     }
@@ -1838,13 +1847,13 @@ function diffSharedToggleItem<TSource, TDest>(
 
   if (spec.sourceItem !== undefined && spec.destItem === undefined) {
     if (ctx.isFromLocalToPersonal) {
-      const lbl = subsetLabel(
+      const { label, state } = sharedItemDisplay(
         spec.displayName,
         spec.sourceEnabledByHarness,
         ctx.activeDestHarnesses,
       );
       ctx.rows.push({
-        ...makeRow("move", spec.kind, rowKey, null, lbl, "On", "On"),
+        ...makeRow("move", spec.kind, rowKey, null, label, state, state),
         keys: allKeys,
       });
       spec.onMove(ctx.activeDestHarnesses);
@@ -2082,13 +2091,17 @@ function planPersonalToLocal(
         path: null,
         pinnedVersion: cli.pinnedVersion,
         ...(cli.line !== undefined ? { line: cli.line } : {}),
-        customPaths: [],
+        customPaths:
+          cli.customPathsSource === "host_override"
+            ? [...(cli.customPaths ?? [])]
+            : [],
       };
     } else {
       const customPaths = [...(cli.customPaths ?? [])];
       if (
         cli.selection === "custom" &&
         cli.path !== null &&
+        customPaths.length < MAX_EFFECTIVE_CLI_CUSTOM_PATHS &&
         !customPaths.includes(cli.path)
       ) {
         customPaths.push(cli.path);

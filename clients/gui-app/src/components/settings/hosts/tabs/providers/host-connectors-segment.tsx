@@ -4,6 +4,7 @@ import { Plus } from "lucide-react";
 import { z } from "zod";
 import {
   listMcpServerNames,
+  type HostOverridePut,
   type HostOverrideRow,
   type McpServerName,
 } from "@traycer-clients/shared/environment/host-overrides";
@@ -35,6 +36,10 @@ import {
 } from "@/components/settings/panels/antigravity-account-selection";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
 import { cn } from "@/lib/utils";
+import {
+  HostOverrideWriteNotice,
+  type HostOverrideWriteFailure,
+} from "./host-env-segment";
 import {
   resetHostFormOnSwitch,
   useHostFormScope,
@@ -79,12 +84,17 @@ function resolveTargetConnectorKey(
 function HostConnectorInlineAddForm(props: {
   readonly addName: string;
   readonly addTarget: string;
-  readonly pending: boolean;
+  readonly disabled: boolean;
+  readonly pendingPut: HostOverridePut | null;
+  readonly failure: HostOverrideWriteFailure | null;
   readonly onNameChange: (value: string) => void;
   readonly onTargetChange: (value: string) => void;
   readonly onCommit: () => void;
   readonly onCancel: () => void;
 }): ReactNode {
+  const saving =
+    props.pendingPut?.kind === "host_mcp_server" &&
+    props.pendingPut.revision === null;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const cancelRef = useRef(props.onCancel);
@@ -156,9 +166,11 @@ function HostConnectorInlineAddForm(props: {
         <Button
           type="button"
           size="sm"
-          disabled={props.pending || props.addName.trim().length === 0}
+          disabled={props.disabled || props.addName.trim().length === 0}
+          aria-busy={saving}
           onClick={props.onCommit}
         >
+          {saving ? <MutedAgentSpinner /> : null}
           Add
         </Button>
         <Button
@@ -170,6 +182,7 @@ function HostConnectorInlineAddForm(props: {
           Cancel
         </Button>
       </div>
+      <HostOverrideWriteNotice failure={props.failure} />
     </div>
   );
 }
@@ -251,9 +264,11 @@ export function HostConnectorsSegment(props: {
   const deleteOverride = useDeleteHostOverrideMutation();
   const pending = putOverride.isPending || deleteOverride.isPending;
 
-  const [draft, setDraft] = useState<{ name: string; target: string } | null>(
-    null,
-  );
+  const [draft, setDraft] = useState<{
+    name: string;
+    target: string;
+    failure: HostOverrideWriteFailure | null;
+  } | null>(null);
   const addTriggerRef = useRef<HTMLButtonElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const lastFocusedSignatureRef = useRef<string | null>(null);
@@ -263,6 +278,7 @@ export function HostConnectorsSegment(props: {
   );
   const [writeScope, setWriteScope] = useState<string | null>(null);
   const locked = writeLocksScope(scope, pending, writeScope);
+  const addDisabled = !canEdit || locked;
   resetHostFormOnSwitch(scope, () => setDraft(null));
 
   const toggleOverrideByServerId = useMemo(() => {
@@ -355,10 +371,16 @@ export function HostConnectorsSegment(props: {
         revision: null,
       },
       {
-        onSuccess: (answer) => {
-          if (answer.outcome === "saved") {
-            setDraft((current) => (current === draft ? null : current));
-          }
+        onSettled: (answer, error) => {
+          setDraft((current) => {
+            if (current !== draft) return current;
+            if (answer?.outcome === "saved") return null;
+            const failure: HostOverrideWriteFailure =
+              answer === undefined
+                ? { kind: "error", error }
+                : { kind: "answer", answer };
+            return { ...draft, failure };
+          });
         },
       },
     );
@@ -386,10 +408,12 @@ export function HostConnectorsSegment(props: {
           type="button"
           variant={isCloudHost ? "outline" : "default"}
           size="sm"
-          disabled={!canEdit || locked}
+          disabled={addDisabled}
           data-testid="host-add-connector-button"
           onClick={() => {
-            setDraft((current) => current ?? { name: "", target: "" });
+            setDraft(
+              (current) => current ?? { name: "", target: "", failure: null },
+            );
           }}
         >
           <Plus className="size-3.5" aria-hidden />
@@ -401,9 +425,15 @@ export function HostConnectorsSegment(props: {
         <HostConnectorInlineAddForm
           addName={draft.name}
           addTarget={draft.target}
-          pending={locked || !canEdit}
-          onNameChange={(name) => setDraft({ ...draft, name })}
-          onTargetChange={(target) => setDraft({ ...draft, target })}
+          disabled={addDisabled}
+          pendingPut={
+            locked && putOverride.isPending ? putOverride.variables : null
+          }
+          failure={draft.failure}
+          onNameChange={(name) => setDraft({ ...draft, name, failure: null })}
+          onTargetChange={(target) =>
+            setDraft({ ...draft, target, failure: null })
+          }
           onCommit={commitAdd}
           onCancel={cancelAdd}
         />

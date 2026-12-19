@@ -49,7 +49,10 @@ import {
   useSampledNow,
 } from "@/lib/relative-time";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import {
+  useCanEditConfiguration,
+  useCanEditConfigurationNow,
+} from "@/components/settings/environment/configuration-source";
 
 /**
  * Settings ▸ Worktrees ▸ Automatic cleanup — the per-HOST opt-in, as ONE chip
@@ -225,6 +228,7 @@ function AutoCleanupPolicyChip(props: {
 }): ReactNode {
   const { client, onOpenHistory } = props;
   const canEdit = useCanEditConfiguration();
+  const canEditNow = useCanEditConfigurationNow();
   const policyQuery = useWorktreeAutoCleanupPolicy(client, true);
   const setPolicy = useWorktreeSetAutoCleanupPolicy(client);
   const policy = policyQuery.data ?? null;
@@ -256,25 +260,25 @@ function AutoCleanupPolicyChip(props: {
 
   const setEnabled = useCallback(
     (next: boolean) => {
-      if (policy === null) return;
+      if (policy === null || !canEditNow()) return;
       setPolicy.mutate({
         enabled: next,
         inactivityDays: policy.inactivityDays,
         expectedRevision: policy.revision,
       });
     },
-    [policy, setPolicy],
+    [canEditNow, policy, setPolicy],
   );
   const commitDays = useCallback(
     (days: number) => {
-      if (policy === null) return;
+      if (policy === null || !canEditNow()) return;
       setPolicy.mutate({
         enabled: policy.enabled,
         inactivityDays: days,
         expectedRevision: policy.revision,
       });
     },
-    [policy, setPolicy],
+    [canEditNow, policy, setPolicy],
   );
   const openHistory = useCallback(() => {
     setOpen(false);

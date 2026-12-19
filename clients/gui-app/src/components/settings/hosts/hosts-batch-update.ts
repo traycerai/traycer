@@ -5,7 +5,7 @@ import type {
   HostVersionPolicyResult,
   UpdateHostVersionPolicyFetchResult,
 } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
-import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   compareSemver,
   normalizeSemver,
@@ -271,15 +271,13 @@ async function updateSingleBatchTarget(
   );
 }
 
-export function useHostsBatchUpdateMutation(): UseMutationResult<
-  HostBatchUpdateReceipt,
-  Error,
-  HostBatchUpdateRequest
-> {
+export function useHostsBatchUpdateMutation(
+  canConfirmBatch: boolean,
+): UseMutationResult<HostBatchUpdateReceipt, Error, HostBatchUpdateRequest> {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const canEditNow = useCanEditConfigurationNow();
+  const canConfirmNow = useLiveFlag(canConfirmBatch);
   const press = useAuthSavePress(binding === null ? null : binding.auth);
 
   return usePressCapturedMutation<
@@ -298,14 +296,17 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
           if (binding === null) {
             throw new Error("Sign in to update these hosts.");
           }
-          if (!canEditNow()) {
+          if (!canConfirmNow()) {
             throw new Error("You don't have permission to update these hosts.");
           }
           const { targets, targetVersion } = request;
-          const signInEnded = (): boolean => pressedSignInEnded(pressed);
+          const sameSignIn = (): boolean =>
+            !pressedSignInEnded(pressed) &&
+            (useAuthStore.getState().contextMetadata?.userId ?? null) ===
+              userId;
           const blockedReason = (): string | null => {
-            if (signInEnded()) return SIGN_IN_ENDED_DETAIL;
-            return canEditNow()
+            if (!sameSignIn()) return SIGN_IN_ENDED_DETAIL;
+            return canConfirmNow()
               ? null
               : "You don't have permission to update this host.";
           };
@@ -314,10 +315,7 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
               queryClient,
               hostId,
               policy,
-              () =>
-                !signInEnded() &&
-                (useAuthStore.getState().contextMetadata?.userId ?? null) ===
-                  userId,
+              sameSignIn,
             );
           };
           const eligible = targets.filter((target) =>
@@ -384,20 +382,25 @@ function classifyBatchReceiptItem(
   if ((compareSemver(liveRow?.currentVersion, item.targetVersion) ?? -1) >= 0) {
     return { kind: "updated" };
   }
-  if (item.state.kind === "queued-resume") {
-    return liveRow?.sandboxBucket === "awake"
-      ? { kind: "updating" }
-      : item.state;
+  if (
+    item.state.kind === "queued-resume" &&
+    liveRow?.sandboxBucket !== "awake"
+  ) {
+    return item.state;
   }
-  return classifyInstallProgress(item, view);
+  return classifyInstallProgress(item, view, liveRow?.kind === "sandbox");
 }
 
 function classifyInstallProgress(
   item: HostBatchUpdateTargetResult,
   view: FleetUpdateView,
+  isSandbox: boolean,
 ): HostBatchUpdateState {
-  // An already-running attempt may be installing a different release.
+  const fallback: HostBatchUpdateState =
+    item.state.kind === "queued-resume" ? { kind: "updating" } : item.state;
+  // Policy writes and already-running installs may refer to another attempt.
   if (
+    isSandbox ||
     item.state.kind === "already-updating" ||
     item.state.kind === "queued-checkin"
   ) {
@@ -405,7 +408,7 @@ function classifyInstallProgress(
       view.qualified ||
       normalizeSemver(view.targetVersion) !== item.targetVersion
     ) {
-      return item.state;
+      return fallback;
     }
     if (view.kind === "updating" || warrantsFastPoll(view)) {
       return { kind: "updating" };
@@ -417,7 +420,7 @@ function classifyInstallProgress(
   if (view.kind === "failed") {
     return { kind: "failed", detail: "Update failed on host" };
   }
-  return item.state;
+  return fallback;
 }
 
 function formatBatchSummaryParts(counts: {

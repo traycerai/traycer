@@ -672,11 +672,13 @@ export function applyPlanOperationsToEffectiveSnapshot(input: {
     };
   }
 
-  const baseDest: MoveCloudEnvironmentSnapshot =
-    input.destSnapshot ?? makeCloudSnapshot({});
-  const state = collectCloudOperations(baseDest, input.operations);
   const bind = input.operations.find(
     (op) => op.op === "bind_host_to_environment",
+  );
+  if (bind === undefined) throw new Error("Missing bind_host_to_environment");
+  const state = collectCloudOperations(
+    input.destSnapshot ?? makeCloudSnapshot({}),
+    input.operations,
   );
   const providerAccounts: HostEffectiveProviderAccount[] =
     state.providerKeys.map((entry) => ({
@@ -717,8 +719,8 @@ export function applyPlanOperationsToEffectiveSnapshot(input: {
   );
 
   return {
-    boundTargetKind: bind?.targetKind ?? baseDest.kind,
-    boundEnvironmentId: bind?.targetEnvironmentId ?? baseDest.environmentId,
+    boundTargetKind: bind.targetKind,
+    boundEnvironmentId: bind.targetEnvironmentId,
     declarative: {
       providerAccounts,
       providerEnabled: directives.providerEnabled,

@@ -15,6 +15,7 @@ import {
   Server,
   Users,
 } from "lucide-react";
+import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import {
   useEnvironmentPickerModel,
   type EnvironmentPickerStatusModel,
@@ -39,6 +40,7 @@ import {
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { SettingsMasterDetail } from "@/components/settings/settings-master-detail";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -94,6 +96,7 @@ import {
   resolveThisMacEnvironment,
   SEARCH_HOSTS_CAP,
   sortPreviewHosts,
+  teamHostCount,
   TEAMS_COLLAPSED_COUNT,
   TEAMS_COLLAPSED_THRESHOLD,
   type EnvironmentHostPreviewItem,
@@ -202,6 +205,7 @@ function previewTrailingStateText(
 interface HostInventory {
   readonly hosts: ReadonlyArray<EnvironmentHostPreviewItem>;
   readonly state: "loading" | "failed" | "ready";
+  readonly hasExactCount: boolean;
   readonly retry: () => void;
 }
 
@@ -223,13 +227,7 @@ interface EnvironmentsFleetData {
 function useEnvironmentsFleetData(input: {
   readonly globalScope: HostScope;
   readonly status: EnvironmentPickerStatusModel;
-  readonly personalRunningHosts: ReadonlyArray<{
-    readonly hostId: string;
-    readonly name: string;
-    readonly hostName: string;
-    readonly kind: "personal" | "sandbox";
-    readonly isThisComputer: boolean;
-  }>;
+  readonly personal: HostsRunningConfiguration;
   readonly rawEnvironments:
     | ReadonlyArray<{
         readonly environmentId: string;
@@ -240,7 +238,8 @@ function useEnvironmentsFleetData(input: {
       }>
     | undefined;
 }): EnvironmentsFleetData {
-  const { globalScope, status, personalRunningHosts, rawEnvironments } = input;
+  const { globalScope, status, personal, rawEnvironments } = input;
+  const personalRunningHosts = personal.hosts;
 
   const scopeByHostId = useMemo(() => {
     const map = new Map<string, HostScopeOption>();
@@ -429,18 +428,20 @@ function useEnvironmentsFleetData(input: {
       resolveThisMacEnvironment({
         scope: globalScope,
         status,
+        personal,
         teamLabelById,
       }),
-    [globalScope, status, teamLabelById],
+    [globalScope, status, personal, teamLabelById],
   );
 
   const countedTeams = useMemo(
     () =>
       teams.map((team) => ({
         ...team,
-        hostCount:
-          teamHostsById.get(team.environmentId)?.length ??
-          (team.hostCount === 0 ? null : team.hostCount),
+        hostCount: teamHostCount(
+          teamHostsById.get(team.environmentId)?.length,
+          team.hostCount,
+        ),
       })),
     [teams, teamHostsById],
   );
@@ -566,7 +567,7 @@ export function EnvironmentsPage(): ReactNode {
   const fleet = useEnvironmentsFleetData({
     globalScope,
     status,
-    personalRunningHosts: personalRunning.hosts,
+    personal: personalRunning,
     rawEnvironments: envListQuery.data?.environments,
   });
 
@@ -622,6 +623,8 @@ export function EnvironmentsPage(): ReactNode {
     matchingLocal.length > 0 ||
     matchingCloudHosts.length > 0;
 
+  const personalCountKnown =
+    personalRunning.state === "ready" && !personalRunning.thisComputerUnread;
   const inventoryForEnv = (env: ConfigurationPick): HostInventory => {
     if (env.kind === "team") {
       const hosts = fleet.teamHostsById.get(env.environmentId);
@@ -631,12 +634,14 @@ export function EnvironmentsPage(): ReactNode {
       return {
         hosts: hosts ?? [],
         state: hosts === undefined ? unreadState : "ready",
+        hasExactCount: hosts !== undefined,
         retry: fleet.retryFailed,
       };
     }
     return {
       hosts: fleet.personalHosts,
       state: personalRunning.state,
+      hasExactCount: personalCountKnown,
       retry: personalRunning.retry,
     };
   };
@@ -712,7 +717,7 @@ export function EnvironmentsPage(): ReactNode {
       isSearching={normalizedQuery.length > 0}
       anySearchMatch={anySearchMatch}
       personalMatches={personalMatches}
-      personalReady={personalRunning.state === "ready"}
+      personalCountKnown={personalCountKnown}
       personalFailed={personalRunning.state === "failed"}
       onRetryPersonalHosts={personalRunning.retry}
       personalHostCount={fleet.personalHosts.length}
@@ -820,6 +825,7 @@ function EnvironmentsMasterDetailFrame(props: {
 
 interface QueryStatusHandle {
   readonly isError: boolean;
+  readonly errorUpdateCount: number;
   readonly isPending: boolean;
   readonly isEnabled: boolean;
   readonly isFetching: boolean;
@@ -832,7 +838,7 @@ function EnvironmentsListPane(props: {
   readonly isSearching: boolean;
   readonly anySearchMatch: boolean;
   readonly personalMatches: boolean;
-  readonly personalReady: boolean;
+  readonly personalCountKnown: boolean;
   readonly personalFailed: boolean;
   readonly onRetryPersonalHosts: () => void;
   readonly personalHostCount: number;
@@ -911,7 +917,7 @@ function EnvironmentsListPane(props: {
             title="Personal"
             shortId={null}
             subtitle={
-              props.personalReady
+              props.personalCountKnown
                 ? `Cloud · ${formatHostsCountWord(props.personalHostCount)}`
                 : "Cloud"
             }
@@ -995,11 +1001,14 @@ interface TeamsListSectionProps {
 
 function TeamsListSection(props: TeamsListSectionProps): ReactNode {
   const results = [props.envListQuery, props.invitationsQuery];
+  // A retry without cached data goes back to pending until it answers.
   const unread = results.filter(
-    (result) => result.isError || (result.isPending && !result.isEnabled),
+    (result) =>
+      result.isError ||
+      (result.isPending && (!result.isEnabled || result.errorUpdateCount > 0)),
   );
   const loading = results.some(
-    (result) => result.isPending && result.isEnabled,
+    (result) => result.isPending && !unread.includes(result),
   );
   const visible = props.isSearching
     ? props.matchingTeams.length > 0
@@ -1115,6 +1124,7 @@ function TeamsUnreadNotice(props: {
   readonly unread: ReadonlyArray<QueryStatusHandle>;
   readonly onOpenAddHost: () => void;
 }): ReactNode {
+  const retrying = props.unread.some((result) => result.isFetching);
   return (
     <div
       className="flex flex-col items-start gap-1.5 rounded-md border border-border/60 bg-foreground/5 p-2.5 text-ui-xs"
@@ -1129,7 +1139,8 @@ function TeamsUnreadNotice(props: {
           variant="outline"
           size="xs"
           data-testid="environments-teams-retry"
-          disabled={props.unread.some((result) => result.isFetching)}
+          disabled={retrying}
+          aria-busy={retrying}
           onClick={() => {
             for (const result of props.unread) {
               void result.refetch();
@@ -1137,6 +1148,13 @@ function TeamsUnreadNotice(props: {
           }}
         >
           Try again
+          {retrying ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="environments-teams-retrying"
+              variant={undefined}
+            />
+          ) : null}
         </Button>
         <Button
           type="button"
@@ -1708,7 +1726,7 @@ function CloudEnvironmentDetailView(props: {
   const { envName, metaLine } = buildCloudDetailMetaLine({
     env,
     team,
-    hosts: inventory.state === "ready" || hosts.length > 0 ? hosts : undefined,
+    hosts: inventory.hasExactCount ? hosts : undefined,
     memberCount,
   });
 
@@ -1762,7 +1780,8 @@ function CloudEnvironmentDetailView(props: {
         <CloudHostsPreviewSection
           envName={envName}
           isCurrentEnv={props.isCurrentEnv}
-          totalHosts={hosts.length}
+          knownHostCount={hosts.length}
+          hasExactCount={inventory.hasExactCount}
           previewHosts={previewHosts}
           selectedHostId={selectedHostId}
           onPreviewHost={props.onPreviewHost}
@@ -1807,12 +1826,14 @@ function CloudHostsNotice(props: {
   }
   return (
     <div
-      data-testid="environments-no-hosts"
+      data-testid={
+        inventory.hasExactCount ? "environments-no-hosts" : undefined
+      }
       className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-foreground/5 px-3.5 py-3 text-ui-sm"
     >
       <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
         <Monitor className="size-4 shrink-0" aria-hidden />
-        <span>No hosts yet</span>
+        <span>{inventory.hasExactCount ? "No hosts yet" : "Hosts"}</span>
       </span>
       <Button
         type="button"
@@ -1884,15 +1905,19 @@ function CloudDetailPrimaryAction(props: {
 function CloudHostsPreviewSection(props: {
   readonly envName: string;
   readonly isCurrentEnv: boolean;
-  readonly totalHosts: number;
+  readonly knownHostCount: number;
+  readonly hasExactCount: boolean;
   readonly previewHosts: ReadonlyArray<EnvironmentHostPreviewItem>;
   readonly selectedHostId: string | null;
   readonly onPreviewHost: (hostId: string) => void;
   readonly onOpenAllHosts: () => void;
 }): ReactNode {
+  const hostsLabel = props.hasExactCount
+    ? `${props.knownHostCount} hosts`
+    : "hosts";
   const allLabel = props.isCurrentEnv
-    ? `All ${props.totalHosts} hosts`
-    : `Open ${props.envName}'s ${props.totalHosts} hosts`;
+    ? `All ${hostsLabel}`
+    : `Open ${props.envName}'s ${hostsLabel}`;
   return (
     <section
       data-testid="environments-hosts-preview"
@@ -1902,7 +1927,7 @@ function CloudHostsPreviewSection(props: {
         <h3 className="font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
           Hosts
         </h3>
-        {props.totalHosts > props.previewHosts.length ? (
+        {props.knownHostCount > props.previewHosts.length ? (
           <Button
             type="button"
             variant="ghost"

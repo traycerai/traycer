@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { ArrowLeft, ChevronRight, Cloud, Laptop, Users } from "lucide-react";
@@ -16,17 +16,21 @@ import { useHostsRunningPersonal } from "@/components/settings/environment/use-h
 import {
   formatHostsCountWord,
   resolveThisMacEnvironment,
+  teamHostCount,
 } from "@/components/settings/environments/environments-page-model";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { buildHostsPageRows } from "@/components/settings/hosts/hosts-page-model";
 import type {
   SettingsSidebarMode,
   SettingsSidebarVariant,
 } from "@/components/settings/settings-sidebar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useEnvironmentStatusPlacementLists } from "@/hooks/environment/use-environment-status-lifecycle";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   environmentPickValue,
   type EnvironmentPick,
@@ -70,10 +74,15 @@ export function EnvironmentSidebarGroupTop(props: {
   readonly mode: SettingsSidebarMode;
   readonly variant: SettingsSidebarVariant;
 }): ReactNode {
-  useEnvironmentStatusPlacementLists();
+  const envList = useEnvironmentListQuery(true);
+  const environments = envList.data?.environments ?? [];
+  // Keep all placement sources mounted, even when only one team is shown.
+  const { hostsByEnvironmentId } = useEnvironmentHostLists(
+    environments.map((entry) => entry.environmentId),
+    true,
+  );
   const status = useEnvironmentPickerModel(props.globalScope);
   const running = useHostsRunningPersonal(true);
-  const envList = useEnvironmentListQuery(true);
   const heldDefault = status.moved;
   const pick = useSettingsEnvironmentPickStore(
     (state) => state.pick ?? heldDefault ?? status.picker.defaultPick,
@@ -86,7 +95,24 @@ export function EnvironmentSidebarGroupTop(props: {
     (state) => state.clearAfterSwitch,
   );
 
-  const environments = envList.data?.environments ?? [];
+  const teamRecords =
+    pick.kind === "team"
+      ? hostsByEnvironmentId.get(pick.environmentId)
+      : undefined;
+  const sandboxList = useSandboxList(false).data ?? null;
+  const visibleTeamHostCount = useMemo(() => {
+    if (teamRecords === undefined) return undefined;
+    return buildHostsPageRows({
+      isTeamEnvironment: true,
+      envRecords: teamRecords,
+      fallbackMembers: [],
+      stillLocalRows: [],
+      scopeHosts: props.globalScope.hosts,
+      listedSandboxes:
+        sandboxList === null ? null : listedSandboxRows(sandboxList),
+      summaryByHostId: null,
+    }).envHosts.length;
+  }, [props.globalScope.hosts, sandboxList, teamRecords]);
   const teamLabelById = new Map<string, string>();
   for (const entry of environments) {
     if (entry.ownerKind === "organization") {
@@ -97,6 +123,7 @@ export function EnvironmentSidebarGroupTop(props: {
   const thisMac = resolveThisMacEnvironment({
     scope: props.globalScope,
     status,
+    personal: running,
     teamLabelById,
   });
   const returnTarget =
@@ -108,7 +135,8 @@ export function EnvironmentSidebarGroupTop(props: {
 
   const display = useSwitcherDisplay({
     pick,
-    personalReady: running.state === "ready",
+    visibleTeamHostCount,
+    personalReady: running.state === "ready" && !running.thisComputerUnread,
     personalHostCount: running.hosts.length,
     environments,
     localRows: status.picker.localRows,
@@ -157,6 +185,7 @@ export function EnvironmentSidebarGroupTop(props: {
 
 function useSwitcherDisplay(input: {
   readonly pick: EnvironmentPick;
+  readonly visibleTeamHostCount: number | undefined;
   readonly personalReady: boolean;
   readonly personalHostCount: number;
   readonly environments: ReadonlyArray<EnvironmentDescriptorV11>;
@@ -209,10 +238,11 @@ function useSwitcherDisplay(input: {
     const viewOnly =
       teamDescriptor !== undefined &&
       !mayChangeConfiguration(configurationRoleOf(teamDescriptor));
-    const countPart =
-      teamDescriptor === undefined
-        ? ""
-        : ` · ${formatHostsCountWord(teamDescriptor.hostCount)}`;
+    const count = teamHostCount(
+      input.visibleTeamHostCount,
+      teamDescriptor?.hostCount ?? null,
+    );
+    const countPart = count === null ? "" : ` · ${formatHostsCountWord(count)}`;
     return {
       tileKind: "team",
       titleNode:
@@ -338,8 +368,17 @@ function EnvironmentSwitcherRouteLink(props: {
         props.pick.kind === "unresolved" ? "Choose settings" : undefined
       }
       aria-current={active ? "page" : undefined}
-      onClick={() => {
-        props.onPrepareOpen(currentSection);
+      onClick={(event) => {
+        if (
+          event.button === 0 &&
+          !event.defaultPrevented &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          !event.altKey
+        ) {
+          props.onPrepareOpen(currentSection);
+        }
         Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
           source: "direct_ui",
           section: "environments",

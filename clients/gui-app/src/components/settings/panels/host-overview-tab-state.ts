@@ -17,6 +17,7 @@ import {
   hostOverviewTabForIntent,
   type HostOverviewTab,
 } from "@/components/settings/panels/host-overview.definitions";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
@@ -73,7 +74,7 @@ export interface HostOverviewTabSelection {
 function useSyncHostTabSelection(
   scope: HostScope,
   tab: HostOverviewTab,
-  selectTab: HostOverviewSelectTab,
+  setTab: HostOverviewSelectTab,
 ): HostOverviewTabSelection {
   const intent = useSettingsOpenIntent("host");
   const retiredTab = useContext(SettingsRetiredHostTabContext);
@@ -83,24 +84,15 @@ function useSyncHostTabSelection(
   const [appliedRetiredTab, setAppliedRetiredTab] =
     useState<HostOverviewTab | null>(null);
 
-  let effectiveTab = tab;
-
+  let requested: HostOverviewTab | null = null;
   if (retiredTab !== appliedRetiredTab) {
     setAppliedRetiredTab(retiredTab);
-    if (retiredTab !== null && effectiveTab !== retiredTab) {
-      effectiveTab = retiredTab;
-      selectTab(retiredTab);
-    }
+    requested = retiredTab;
   }
-
   // A tab this page does not have is ignored; the intent is still spent.
   if (intent !== null && intent.id !== appliedIntentId) {
     setAppliedIntentId(intent.id);
-    const intentTab = hostOverviewTabForIntent(intent.tab);
-    if (intentTab !== null && effectiveTab !== intentTab) {
-      effectiveTab = intentTab;
-      selectTab(intentTab);
-    }
+    requested = hostOverviewTabForIntent(intent.tab) ?? requested;
   }
   // A page result (`anchor: null`) names no tab and moves nothing.
   if (
@@ -109,12 +101,10 @@ function useSyncHostTabSelection(
     pendingReveal.requestedAt !== appliedRevealAt
   ) {
     setAppliedRevealAt(pendingReveal.requestedAt);
-    const revealTab = hostOverviewTabForAnchor(pendingReveal.anchor);
-    if (revealTab !== null && effectiveTab !== revealTab) {
-      effectiveTab = revealTab;
-      selectTab(revealTab);
-    }
+    requested = hostOverviewTabForAnchor(pendingReveal.anchor) ?? requested;
   }
+  if (requested !== null) setTab(requested);
+
   // The intent's machine becomes the Settings scope before paint, and the
   // intent is spent. LAYOUT, so the page never paints a frame of the previous
   // machine under an intent that named another.
@@ -130,8 +120,8 @@ function useSyncHostTabSelection(
   const scopePending =
     intent !== null && intent.hostId !== null && intent.hostId !== scope.hostId;
   return {
-    tab: effectiveTab,
-    selectTab,
+    tab: requested ?? tab,
+    selectTab: setTab,
     scopePending,
   };
 }
@@ -155,5 +145,19 @@ export function useHostsPageTabSelection(
 ): HostOverviewTabSelection {
   const tab = useHostsPageStore((state) => state.tab);
   const selectTab = useHostsPageStore((state) => state.selectTab);
-  return useSyncHostTabSelection(scope, tab, selectTab);
+  const isMobile = useIsMobileViewport();
+  const detailOpen = useHostsPageStore((state) => state.mobileDetailOpen);
+  const [pending, setPending] = useState<HostOverviewTab | null>(null);
+  const needsDetail = isMobile && !detailOpen;
+  if (pending === tab && !needsDetail) setPending(null);
+
+  // A suspended render can choose its body, but only a committed one can
+  // change the shared selection or clear a provider's focus key.
+  const selection = useSyncHostTabSelection(scope, pending ?? tab, setPending);
+  useLayoutEffect(() => {
+    if (pending === null) return;
+    if (pending !== tab) selectTab(pending);
+    if (needsDetail) useHostsPageStore.getState().openMobileDetail();
+  }, [pending, tab, selectTab, needsDetail]);
+  return { ...selection, selectTab };
 }

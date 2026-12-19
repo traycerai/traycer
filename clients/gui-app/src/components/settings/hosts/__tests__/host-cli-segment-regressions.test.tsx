@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -527,9 +528,187 @@ describe("HostCliSegment regressions", () => {
     );
   });
 
+  it("blocks only confirmed outdated Antigravity candidates", async () => {
+    const harness = await mountCli({});
+    const candidate = {
+      kind: "path",
+      path: "/opt/old",
+      version: "1.5.30",
+      available: true,
+      versionPending: false,
+    } as const;
+    const liveState = {
+      ...providerState("antigravity", null),
+      candidates: [
+        candidate,
+        { ...candidate, path: "/opt/checking", versionPending: true },
+        { ...candidate, path: "/opt/current", version: "1.5.31" },
+      ],
+    };
+    const user = userEvent.setup();
+    render(
+      <HostCliSegment
+        {...cliProps}
+        providerId="antigravity"
+        readiness={{
+          ...OFFLINE_READINESS,
+          liveReadable: true,
+          client: requireTeamHostClient(),
+          offlineNote: null,
+        }}
+        liveState={liveState}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const selected = {
+      ...cliOverride("/opt/current", [], "1"),
+      key: "antigravity",
+      value: { selection: "path", path: "/opt/current", customPaths: [] },
+    };
+    harness.cloudResponses.set(PUT_PATH, () =>
+      jsonEnvironmentAnswer({ override: selected }),
+    );
+    const old = screen.getByRole("radio", { name: "Use /opt/old" });
+    expect(old).toHaveProperty("disabled", true);
+    expect(
+      screen.getByRole("radio", { name: "Use /opt/checking" }),
+    ).toHaveProperty("disabled", false);
+    await user.click(old);
+    await user.click(screen.getByRole("radio", { name: "Use /opt/current" }));
+    await waitFor(() =>
+      expect(pathWrites(harness)).toEqual([
+        { key: "antigravity", revision: null, value: selected.value },
+      ]),
+    );
+  });
+
+  it("keeps saved paths on Managed reset and deletes only the last inherited entry", async () => {
+    const harness = await mountPersonalProviders(false);
+    const paths = ["/opt/first", "/opt/second"];
+    const initial = {
+      ...cliOverride("/opt/first", paths, "1"),
+      hostId: NEXT_HOST_ID,
+    };
+    const base = "/api/v3/environments/env-personal/host-overrides";
+    const endpoint = `${base}/${NEXT_HOST_ID}/cli_path`;
+    let rows: HostOverrideRow[] = [initial];
+    let revision = 1;
+    harness.cloudResponses.set(`GET ${base}`, () =>
+      jsonEnvironmentAnswer({ overrides: rows }),
+    );
+    harness.cloudResponses.set(`PUT ${endpoint}`, (request) => {
+      const { value } = z.object({ value: z.json() }).parse(request.body);
+      revision += 1;
+      const override = { ...initial, value, revision: String(revision) };
+      rows = [override];
+      return jsonEnvironmentAnswer({ override });
+    });
+    harness.cloudResponses.set(`DELETE ${endpoint}`, () => {
+      rows = [];
+      return jsonEnvironmentAnswer({});
+    });
+    render(
+      <HostProvidersTab
+        environmentId={PERSONAL_ENVIRONMENT_ID}
+        hostId={NEXT_HOST_ID}
+        canEdit
+        providerId="claude-code"
+        segment="cli"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const user = userEvent.setup();
+    await screen.findByRole("radio", { name: "Use /opt/first", checked: true });
+    const managed = screen.getByRole("radio", {
+      name: "Managed Claude Code CLI",
+    });
+    await user.click(managed);
+    const removeFirst = screen.getByRole("button", {
+      name: "Remove /opt/first",
+    });
+    await waitFor(() => expect(removeFirst).toHaveProperty("disabled", false));
+    expect(managed).toHaveProperty("checked", true);
+    await user.click(removeFirst);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("radio", { name: "Use /opt/first" }),
+      ).toBeNull(),
+    );
+    const removeLast = screen.getByRole("button", {
+      name: "Remove /opt/second",
+    });
+    await waitFor(() => expect(removeLast).toHaveProperty("disabled", false));
+    expect(managed).toHaveProperty("checked", true);
+    await user.click(removeLast);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("radio", { name: "Use /opt/second" }),
+      ).toBeNull(),
+    );
+    expect(
+      harness.cloudRequests
+        .filter((request) => request.url.endsWith(endpoint))
+        .map(({ method, body }) => ({ method, body })),
+    ).toEqual([
+      {
+        method: "PUT",
+        body: {
+          key: "claude",
+          revision: "1",
+          value: { selection: "inherit", customPaths: paths },
+        },
+      },
+      {
+        method: "PUT",
+        body: {
+          key: "claude",
+          revision: "2",
+          value: { selection: "inherit", customPaths: ["/opt/second"] },
+        },
+      },
+      { method: "DELETE", body: { key: "claude", revision: "3" } },
+    ]);
+  });
+
+  it("keeps the selected path when an inherited selection is refused", async () => {
+    const harness = await mountCli({});
+    const paths = ["/opt/first", "/opt/second"];
+    const row = cliOverride("/opt/first", paths, "5");
+    harness.cloudResponses.set(PUT_PATH, () => ({ status: 403, text: "{}" }));
+    render(<HostCliSegment {...cliProps} overrides={[row]} />, {
+      wrapper: harness.Wrapper,
+    });
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Use Acme's value" }));
+    await screen.findByText(/no longer have access/);
+    expect(
+      harness.cloudRequests
+        .filter((request) => request.url.endsWith("/cli_path"))
+        .map(({ method, body }) => ({ method, body })),
+    ).toEqual([
+      {
+        method: "PUT",
+        body: {
+          key: "claude",
+          revision: "5",
+          value: { selection: "inherit", customPaths: paths },
+        },
+      },
+    ]);
+    expect(
+      screen.getByRole("radio", { name: "Use /opt/first" }),
+    ).toHaveProperty("checked", true);
+  });
+
   it("reports a refused reset inline and keeps the selected path", async () => {
     const harness = await mountCli({});
-    const row = cliOverride("/opt/claude", ["/opt/claude"], "1");
+    const row = {
+      ...cliOverride("/opt/claude", [], "1"),
+      value: { selection: "path", path: "/opt/claude" },
+    };
     render(<HostCliSegment {...cliProps} overrides={[row]} />, {
       wrapper: harness.Wrapper,
     });

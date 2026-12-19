@@ -998,7 +998,6 @@ export function SandboxDestroyAllIdleDialog(props: {
   return props.open ? (
     <SandboxDestroyAllIdleConfirmation
       mode="idle"
-      canEdit
       targets={props.targets}
       shortIds={null}
       onOpenChange={props.onOpenChange}
@@ -1024,11 +1023,9 @@ export function SandboxRemoveOfflineDialog(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
-  const canEdit = useCanEditConfiguration();
   return props.open ? (
     <SandboxDestroyAllIdleConfirmation
       mode="offline"
-      canEdit={canEdit}
       targets={props.targets.map((target) => target.sandbox)}
       shortIds={
         new Map(
@@ -1052,7 +1049,6 @@ function batchPrimaryLabel(
 /** The enumerated set and its per-target outcomes stay fixed across retries. */
 function SandboxDestroyAllIdleConfirmation(props: {
   readonly mode: "idle" | "offline";
-  readonly canEdit: boolean;
   readonly targets: readonly SandboxSummary[];
   /** Each target's short id by sandbox id, so two of one name can be told apart; `null` lists names only. */
   readonly shortIds: ReadonlyMap<string, string> | null;
@@ -1100,7 +1096,8 @@ function SandboxDestroyAllIdleConfirmation(props: {
       return next;
     });
   }, []);
-  const { canEdit, onOpenChange } = props;
+  const canEdit = useCanEditConfiguration();
+  const { onOpenChange } = props;
   useLayoutEffect(() => {
     if (!canEdit && write.holder === null && results === null) {
       onOpenChange(false);

@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
@@ -24,6 +24,7 @@ import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-o
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import { SetForOneHostButton } from "@/components/settings/environment/environment-host-controls";
 import { HostConnectorsSegment } from "@/components/settings/hosts/tabs/providers/host-connectors-segment";
+import { HostEnvSegment } from "@/components/settings/hosts/tabs/providers/host-env-segment";
 import { HostCliSegment } from "@/components/settings/hosts/tabs/providers/host-cli-segment";
 import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/host-skills-segment";
 import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
@@ -32,6 +33,8 @@ import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variable
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import { hostOverrideSummaryOf } from "@/hooks/environment/use-host-overrides-summary-query";
+import * as sandboxWake from "@/lib/sandboxes/sandbox-wake";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   hostOverrideMutationKeys,
   hostOverrideQueryKeys,
@@ -274,29 +277,18 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     ];
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => items),
-      "environment.host.list": () => ({
-        hosts: [
-          {
-            ...reachableHost,
-            hostId: "host-offline",
-            hostLabel: "Offline Mac",
-            reachable: false,
-          },
-          {
-            ...reachableHost,
-            hostId: "sb-suspended",
-            hostLabel: "Sleeping Sandbox",
-            kind: "sandbox" as const,
-            reachable: true,
-          },
-        ],
-      }),
       "providers.list": countRpc,
       "providers.detectVersion": countRpc,
       "providers.listModelProviders": countRpc,
     });
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
+    const wake = vi.spyOn(sandboxWake, "startSandboxWake");
+    const verb = vi.spyOn(harness.auth, "runSandboxVerb");
+    onTestFinished(() => {
+      wake.mockRestore();
+      verb.mockRestore();
+    });
     harness.cloudResponses.set(
       "GET /api/v3/environments/env-a/hosts",
       (req) => {
@@ -304,12 +296,12 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
           return jsonEnvironmentAnswer({
             hosts: [
               {
-                hostId: "host-offline",
+                hostId: "host-a",
                 purgePending: false,
                 sandboxState: null,
               },
               {
-                hostId: "sb-suspended",
+                hostId: "host-b",
                 purgePending: false,
                 sandboxState: "suspended",
               },
@@ -319,7 +311,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         return jsonEnvironmentAnswer({
           hosts: [
             {
-              hostId: "host-offline",
+              hostId: "host-a",
               hostName: "Offline Mac",
               hostPlatform: "darwin",
               enrolledByUserId: "u-1",
@@ -332,7 +324,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
               items: [],
             },
             {
-              hostId: "sb-suspended",
+              hostId: "host-b",
               hostName: "Sleeping Sandbox",
               hostPlatform: "linux",
               enrolledByUserId: "u-1",
@@ -356,9 +348,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "GET /api/v3/environments/env-a/model-provider-keys",
       () => jsonEnvironmentAnswer({ modelProviderKeys: [] }),
     );
-    seedOverridesEndpoint(harness, () => [
+    const overrides = [
       overrideRow({
-        hostId: "host-offline",
+        hostId: "host-a",
         kind: "cli_path",
         key: "claude",
         value: {
@@ -369,53 +361,59 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         revision: "1",
       }),
       overrideRow({
-        hostId: "host-offline",
+        hostId: "host-a",
         kind: "host_env_override",
         key: "opencode:TOKEN",
         value: { value: "local" },
         revision: "1",
       }),
       overrideRow({
-        hostId: "sb-suspended",
+        hostId: "host-b",
         kind: "host_env_override",
         key: "opencode:SB_VAR",
         value: { value: "sandbox-only" },
         revision: "1",
       }),
-    ]);
+    ];
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      (request) => {
+        const id = new URL(request.url).searchParams.get("hostId");
+        return jsonEnvironmentAnswer({
+          overrides: overrides.filter((row) => row.hostId === id),
+        });
+      },
+    );
 
     function HarnessSegments({ hostId }: { readonly hostId: string }) {
       const [providerId, setProviderId] = useState("opencode");
       const [segment, setSegment] = useState<HostProviderSegment>("cli");
       return (
-        <HostProvidersTab
-          environmentId="env-a"
-          hostId={hostId}
-          canEdit
-          providerId={providerId}
-          segment={segment}
-          focusKey={null}
-          onSelect={(nextP, nextS) => {
-            setProviderId(nextP);
-            setSegment(nextS);
-          }}
-        />
+        <>
+          <HostProvidersTab
+            environmentId="env-a"
+            hostId={hostId}
+            canEdit
+            providerId={providerId}
+            segment={segment}
+            focusKey={null}
+            onSelect={(nextP, nextS) => {
+              setProviderId(nextP);
+              setSegment(nextS);
+            }}
+          />
+          <HostVariablesTab
+            environmentId="env-a"
+            hostId={hostId}
+            canEdit
+            focusKey={null}
+          />
+        </>
       );
     }
 
     const user = userEvent.setup();
-    render(
-      <>
-        <HarnessSegments hostId="host-offline" />
-        <HostVariablesTab
-          environmentId="env-a"
-          hostId="host-offline"
-          canEdit
-          focusKey={null}
-        />
-      </>,
-      { wrapper: harness.Wrapper },
-    );
+    render(<HarnessSegments hostId="host-a" />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByTestId("host-cli-offline-note")).toBeTruthy();
     expect(screen.getByTestId("host-cli-offline-note").textContent).toContain(
@@ -462,44 +460,117 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       screen.getByTestId("host-cli-version-check-offline").textContent,
     ).toBe("Version check runs when online");
 
-    // Walk every remaining segment while offline.
-    for (const seg of [
-      "env",
-      "permissions",
-      "model-providers",
-      "connectors",
-      "plugins",
-      "skills",
-    ] as const) {
-      await user.click(screen.getByTestId(`host-provider-segment-${seg}`));
+    async function walkRemainingSegments(variable: string) {
+      for (const segment of [
+        "env",
+        "permissions",
+        "model-providers",
+        "connectors",
+        "plugins",
+        "skills",
+      ]) {
+        await user.click(
+          screen.getByTestId(`host-provider-segment-${segment}`),
+        );
+        if (segment === "env") {
+          expect(await screen.findByDisplayValue(variable)).toBeTruthy();
+          expect(
+            document.querySelector("[data-host-override-only-tag]"),
+          ).not.toBeNull();
+        } else if (
+          segment === "skills" ||
+          segment === "plugins" ||
+          segment === "model-providers"
+        ) {
+          expect(
+            screen.getByTestId(`host-${segment}-offline-note`),
+          ).toBeTruthy();
+        }
+      }
     }
-    expect(screen.getByTestId("host-skills-offline-note")).toBeTruthy();
-    await user.click(screen.getByTestId("host-provider-segment-plugins"));
-    expect(screen.getByTestId("host-plugins-offline-note")).toBeTruthy();
-    await user.click(
-      screen.getByTestId("host-provider-segment-model-providers"),
-    );
-    expect(
-      screen.getByTestId("host-model-providers-offline-note"),
-    ).toBeTruthy();
-    expect(rpcCalls).toBe(0);
 
-    // Suspended sandbox also never dials/wakes and renders cloud overrides + suspended note.
+    await walkRemainingSegments("TOKEN");
+    expect(rpcCalls).toBe(0);
     cleanup();
-    render(<HarnessSegments hostId="sb-suspended" />, {
-      wrapper: harness.Wrapper,
-    });
+    render(<HarnessSegments hostId="host-b" />, { wrapper: harness.Wrapper });
     await waitFor(() => {
       expect(screen.getByTestId("host-cli-offline-note").textContent).toContain(
         "Sandbox is suspended",
       );
     });
-    await user.click(screen.getByTestId("host-provider-segment-env"));
-    expect(await screen.findByDisplayValue("SB_VAR")).toBeTruthy();
+    await walkRemainingSegments("SB_VAR");
+
+    // The messenger records open before looking up the RPC handler.
+    const targetRequests = new Set(
+      harness.messenger.calls
+        .filter(({ authority }) =>
+          ["host-a", "host-b"].includes(authority.endpoint.hostId),
+        )
+        .map((call) => call.requestId),
+    );
     expect(
-      document.querySelector("[data-host-override-only-tag]"),
-    ).not.toBeNull();
+      harness.messenger.phases.filter(
+        (phase) => phase.kind === "open" && targetRequests.has(phase.requestId),
+      ),
+    ).toEqual([]);
+    expect(wake).not.toHaveBeenCalled();
+    expect(verb).not.toHaveBeenCalled();
     expect(rpcCalls).toBe(0);
+  });
+
+  it("shows every remaining provider when an open menu refreshes from nine enabled providers to eight", async () => {
+    // These six join the three providers enabled by default.
+    let items = ["opencode", "cursor", "grok", "qwen", "kiro", "droid"].map(
+      (key) =>
+        configurationItem({
+          kind: "provider_enabled",
+          key,
+          value: { enabled: true },
+        }),
+    );
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    const user = userEvent.setup();
+    render(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId={reachableHost.hostId}
+        canEdit
+        providerId="codex"
+        segment="cli"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    await user.click(await screen.findByTestId("host-provider-menu-trigger"));
+    await user.type(
+      await screen.findByLabelText("Search providers"),
+      "OpenCode",
+    );
+    expect(screen.getAllByRole("menuitem")).toEqual([
+      screen.getByRole("menuitem", { name: /^OpenCode/ }),
+    ]);
+
+    items = items.filter((item) => item.key !== "opencode");
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: environmentCloudQuery(
+          "environment.configuration.items",
+          { environmentId: "env-a" },
+          TEAM_TEST_VIEWER,
+          ["host-overrides-env-items"],
+        ).queryKey,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Search providers")).toBeNull();
+      expect(screen.getAllByRole("menuitem")).toHaveLength(8);
+    });
   });
 
   it("renders 7 ordered segments with badges, menu search > 8 providers, Antigravity bar, combined skills, OpenCode model providers, and Cloud vs Local labels", async () => {
@@ -1417,6 +1488,491 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "value",
       "new",
     );
+  });
+
+  it("keeps the first revision of variable, Env and Shell drafts through refresh and conflict", async () => {
+    const hostId = mockLocalHostEntry.hostId;
+    const fields = [
+      { kind: "variable", key: "DB_HOST", revision: "1" },
+      { kind: "variable", key: "BIND_PORT", revision: null },
+      { kind: "host_variable", key: "LOCAL", revision: "2" },
+      { kind: "shell", key: "shell", revision: "3" },
+      { kind: "env_override", key: "opencode:PORT", revision: "4" },
+      { kind: "host_env_override", key: "opencode:EXTRA", revision: "5" },
+      { kind: "env_override", key: "opencode:NEW", revision: null },
+    ] as const;
+    const items = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "opencode",
+        value: { enabled: true },
+      }),
+      ...fields.flatMap(({ kind, key }) =>
+        kind === "variable" || kind === "env_override"
+          ? [
+              configurationItem({
+                kind,
+                key,
+                os: "any",
+                value: { value: "team" },
+              }),
+            ]
+          : [],
+      ),
+    ];
+    let overrides = fields.flatMap(({ kind, key, revision }) =>
+      revision === null
+        ? []
+        : [
+            overrideRow({
+              hostId,
+              kind,
+              key,
+              revision,
+              value:
+                kind === "shell"
+                  ? { path: "/bin/zsh", args: ["-l"] }
+                  : { value: "old" },
+            }),
+          ],
+    );
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId, hostLabel: "Local Mac" }],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => overrides);
+    const user = userEvent.setup();
+    render(
+      <>
+        <HostVariablesTab
+          environmentId="env-a"
+          hostId={hostId}
+          canEdit
+          focusKey={null}
+        />
+        <HostProvidersTab
+          environmentId="env-a"
+          hostId={hostId}
+          canEdit
+          providerId="opencode"
+          segment="env"
+          focusKey={null}
+          onSelect={() => undefined}
+        />
+      </>,
+      { wrapper: harness.Wrapper },
+    );
+    await screen.findByLabelText("Value for EXTRA on Mock Mac");
+    await screen.findByLabelText("Value for NEW on Mock Mac");
+    await screen.findByLabelText("Value for LOCAL on Mock Mac");
+    const drafts = fields.map(({ kind, key, revision }) => {
+      const label =
+        kind === "shell"
+          ? "Shell path"
+          : `Value for ${key.replace("opencode:", "")}`;
+      const input = screen.getByLabelText(`${label} on Mock Mac`);
+      const row = input.closest("[data-save-and-next-editor]");
+      if (!(row instanceof HTMLElement)) throw new Error("Missing editor");
+      fireEvent.change(input, {
+        target: { value: kind === "shell" ? "/bin/ba" : "80" },
+      });
+      return { kind, key, revision, input, row };
+    });
+    overrides = fields.map(({ kind, key }, index) =>
+      overrideRow({
+        hostId,
+        kind,
+        key,
+        revision: String(20 + index),
+        value:
+          kind === "shell"
+            ? { path: "/bin/bash", args: ["-l"] }
+            : { value: "808" },
+      }),
+    );
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    await flushQueryUpdates();
+    expect(drafts.at(-1)?.row.hasAttribute("data-host-override-row")).toBe(
+      true,
+    );
+
+    const basePath = `/api/v3/environments/env-a/host-overrides/${hostId}`;
+    for (const { input, row, kind, key, revision } of drafts) {
+      const path = `${basePath}/${kind}`;
+      const reply = createDeferredAnswer<EnvironmentTransportAnswer>();
+      const requests: unknown[] = [];
+      let response = reply.promise;
+      harness.cloudResponses.set(`PUT ${path}`, (request) => {
+        requests.push(request.body);
+        return response;
+      });
+      const current = overrides.find((entry) => entry.key === key);
+      if (current === undefined) throw new Error("Missing refreshed override");
+      const intermediate = kind === "shell" ? "/bin/bash" : "808";
+      const edited = `${intermediate}0`;
+      fireEvent.change(input, { target: { value: intermediate } });
+      fireEvent.change(input, { target: { value: edited } });
+      const save = within(row).getByRole("button", { name: "Save" });
+      await user.click(save);
+      if (kind === "host_env_override") {
+        expect(save.getAttribute("aria-busy")).toBe("true");
+      }
+      const refusedAt = key === "opencode:PORT" ? null : current;
+      const conflict = (latest: HostOverrideRow | null) => ({
+        status: 409,
+        text: JSON.stringify({ code: "revision_conflict", current: latest }),
+      });
+      // The read triggered by the refusal may already see another writer.
+      const movedAgain = key === "DB_HOST" || key === "opencode:PORT";
+      const newer = { ...current, revision: "99", value: { value: "900" } };
+      if (movedAgain) {
+        overrides = overrides.map((entry) =>
+          entry.key === key ? newer : entry,
+        );
+      }
+      reply.resolve(conflict(refusedAt));
+      const notice = "Changed by another member a moment ago";
+      await within(row).findByText(notice);
+      await waitFor(() =>
+        expect(
+          harness.queryClient.isFetching({
+            queryKey: hostOverrideQueryKeys.environment("env-a"),
+          }),
+        ).toBe(0),
+      );
+      await flushQueryUpdates();
+      expect(input).toHaveProperty("value", edited);
+      expect(requests).toEqual([expect.objectContaining({ key, revision })]);
+
+      const retry = { key, revision: refusedAt?.revision ?? null };
+      if (movedAgain) {
+        response = Promise.resolve({
+          status: kind === "variable" ? 403 : 503,
+          text: "{}",
+        });
+        await user.click(save);
+        await within(row).findByText(
+          kind === "variable"
+            ? /no longer have access/
+            : /Cloud service is temporarily unavailable/,
+        );
+        expect(requests[1]).toMatchObject(retry);
+        response = Promise.resolve(conflict(newer));
+        await user.click(save);
+        await within(row).findByText(notice);
+        expect(requests[2]).toMatchObject(retry);
+        expect(input).toHaveProperty("value", edited);
+      } else {
+        const saved = overrideRow({
+          hostId,
+          kind,
+          key,
+          revision: "100",
+          value:
+            kind === "shell"
+              ? { path: edited, args: ["-l"] }
+              : { value: edited },
+        });
+        overrides = overrides.map((entry) =>
+          entry.key === key ? saved : entry,
+        );
+        response = Promise.resolve(jsonEnvironmentAnswer({ override: saved }));
+        await user.click(save);
+        await waitFor(() => expect(within(row).queryByText(notice)).toBeNull());
+        expect(requests[1]).toMatchObject(retry);
+        expect(input).toHaveProperty("value", edited);
+      }
+    }
+  });
+
+  async function mountShellEditor(
+    overrides: () => readonly HostOverrideRow[],
+  ): Promise<TeamPageHarness> {
+    const hostId = mockLocalHostEntry.hostId;
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => [
+        configurationItem({
+          kind: "shell",
+          key: "shell",
+          os: "any",
+          value: { path: "/bin/sh", args: ["-i"] },
+        }),
+      ]),
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId, hostLabel: "Local Mac" }],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, overrides);
+    render(
+      <HostVariablesTab
+        environmentId="env-a"
+        hostId={hostId}
+        canEdit
+        focusKey={null}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    return harness;
+  }
+
+  it.each(["override", "inheritance"])(
+    "retries Shell with matching %s arguments while the conflict refresh is held",
+    async (source) => {
+      const hostId = mockLocalHostEntry.hostId;
+      const first = overrideRow({
+        hostId,
+        kind: "shell",
+        key: "shell",
+        revision: "1",
+        value: { path: "/bin/zsh", args: ["-l"] },
+      });
+      const current =
+        source === "override"
+          ? {
+              ...first,
+              revision: "2",
+              value: { path: "/bin/bash", args: ["--noprofile"] },
+            }
+          : null;
+      const harness = await mountShellEditor(() => [first]);
+      const input = await screen.findByDisplayValue("/bin/zsh");
+      await waitFor(() => expect(input).toHaveProperty("disabled", false));
+      const user = userEvent.setup();
+      const held = createDeferredAnswer<EnvironmentTransportAnswer>();
+      const base = "/api/v3/environments/env-a/host-overrides";
+      const reads = vi.fn(() => held.promise);
+      harness.cloudResponses.set(`GET ${base}`, reads);
+      const puts: unknown[] = [];
+      harness.cloudResponses.set(`PUT ${base}/${hostId}/shell`, (request) => {
+        puts.push(request.body);
+        return puts.length === 1
+          ? {
+              status: 409,
+              text: JSON.stringify({ code: "revision_conflict", current }),
+            }
+          : { status: 403, text: "{}" };
+      });
+
+      fireEvent.change(input, { target: { value: "/bin/fish" } });
+      const save = screen.getByRole("button", { name: "Save" });
+      await user.click(save);
+      await screen.findByText("Changed by another member a moment ago");
+      await waitFor(() => expect(reads).toHaveBeenCalled());
+      expect(puts).toEqual([
+        {
+          key: "shell",
+          revision: "1",
+          value: { path: "/bin/fish", args: ["-l"] },
+        },
+      ]);
+      await user.click(save);
+      await screen.findByText(/no longer have access/);
+      expect(puts[1]).toEqual({
+        key: "shell",
+        revision: current?.revision ?? null,
+        value: {
+          path: "/bin/fish",
+          args: source === "override" ? ["--noprofile"] : ["-i"],
+        },
+      });
+      held.resolve(
+        jsonEnvironmentAnswer({ overrides: current === null ? [] : [current] }),
+      );
+      await waitFor(() =>
+        expect(
+          harness.queryClient.isFetching({
+            queryKey: hostOverrideQueryKeys.environment("env-a"),
+          }),
+        ).toBe(0),
+      );
+      await flushQueryUpdates();
+      expect(input).toHaveProperty("value", "/bin/fish");
+    },
+  );
+
+  it("requires another Save for each Shell override change after clearing the path", async () => {
+    const hostId = mockLocalHostEntry.hostId;
+    let overrides: HostOverrideRow[] = [];
+    const harness = await mountShellEditor(() => overrides);
+    const input = await screen.findByDisplayValue("/bin/sh");
+    await waitFor(() => expect(input).toHaveProperty("disabled", false));
+    const user = userEvent.setup();
+    await user.clear(input);
+    const appeared = overrideRow({
+      hostId,
+      kind: "shell",
+      key: "shell",
+      revision: "2",
+      value: { path: "/bin/zsh", args: ["-l"] },
+    });
+    overrides = [appeared];
+    const newer = { ...appeared, revision: "3" };
+    const deletes: unknown[] = [];
+    harness.cloudResponses.set(
+      `DELETE /api/v3/environments/env-a/host-overrides/${hostId}/shell`,
+      (request) => {
+        deletes.push(request.body);
+        if (deletes.length === 1) {
+          return {
+            status: 409,
+            text: JSON.stringify({ code: "revision_conflict", current: newer }),
+          };
+        }
+        overrides = [];
+        return jsonEnvironmentAnswer({});
+      },
+    );
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    await flushQueryUpdates();
+    await screen.findByRole("button", { name: "Use Acme's value" });
+    const save = screen.getByRole("button", { name: "Save" });
+    await user.click(save);
+    await screen.findByText("Changed by another member a moment ago");
+    expect(deletes).toEqual([]);
+    expect(input).toHaveProperty("value", "");
+
+    overrides = [newer];
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    await flushQueryUpdates();
+    await user.click(save);
+    await waitFor(() => {
+      const deletion = harness.queryClient.getMutationCache().find({
+        mutationKey: hostOverrideMutationKeys.delete(),
+      });
+      expect(deletion?.state.data).toMatchObject({ outcome: "conflict" });
+    });
+    await flushQueryUpdates();
+    expect(deletes).toEqual([{ key: "shell", revision: "2" }]);
+    await user.click(save);
+    await waitFor(() => expect(input).toHaveProperty("value", "/bin/sh"));
+    expect(deletes[1]).toEqual({ key: "shell", revision: "3" });
+  });
+
+  it("retries a failed Variables read and focuses read-only viewer destinations", async () => {
+    const hostId = mockLocalHostEntry.hostId;
+    const harness = mountSignedInTeamPage(poolSource("viewer"), {
+      ...providerHandlers(() => []),
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId, hostLabel: "Local Mac" }],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () => ({ status: 503, text: "{}" }),
+    );
+    const tab = (focusKey: string) => (
+      <HostVariablesTab
+        environmentId="env-a"
+        hostId={hostId}
+        canEdit={false}
+        focusKey={focusKey}
+      />
+    );
+    const view = render(tab("LOCAL"), { wrapper: harness.Wrapper });
+    await screen.findByText("Couldn't load variables and shell.");
+    expect(screen.queryByText("No variables.")).toBeNull();
+    seedOverridesEndpoint(harness, () => [
+      overrideRow({
+        hostId,
+        kind: "host_variable",
+        key: "LOCAL",
+        value: { value: "local" },
+        revision: "1",
+      }),
+    ]);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    const variable = await screen.findByLabelText(
+      "Value for LOCAL on Mock Mac",
+    );
+    expect(variable).toHaveProperty("readOnly", true);
+    await waitFor(() => expect(document.activeElement).toBe(variable));
+    view.rerender(tab("control:shell"));
+    const shell = screen.getByLabelText("Shell path on Mock Mac");
+    expect(shell).toHaveProperty("readOnly", true);
+    await waitFor(() => expect(document.activeElement).toBe(shell));
+  });
+
+  it("keeps Apply disabled across an Env scope switch until the held write settles", async () => {
+    const hostId = mockLocalHostEntry.hostId;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      providerHandlers(() => []),
+    );
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    const held = createDeferredAnswer<EnvironmentTransportAnswer>();
+    const path = `PUT /api/v3/environments/env-a/host-overrides/${hostId}/host_env_override`;
+    harness.cloudResponses.set(path, () => held.promise);
+    const segment = (providerId: "opencode" | "codex") => (
+      <HostEnvSegment
+        hostId={hostId}
+        hostDisplayName="Mock Mac"
+        hostOs={null}
+        environmentId="env-a"
+        environmentName="Acme"
+        providerId={providerId}
+        canEdit
+        focusKey={null}
+        envItems={[]}
+        overrides={[]}
+      />
+    );
+    const user = userEvent.setup();
+    const view = render(segment("opencode"), { wrapper: harness.Wrapper });
+    const add = async (name: string) => {
+      await user.click(screen.getByRole("button", { name: "Add a variable" }));
+      await user.type(screen.getByLabelText("New variable name"), name);
+      await user.type(screen.getByLabelText("Value"), "local");
+      return screen.getByRole("button", { name: "Apply variable" });
+    };
+    const first = await add("FIRST");
+    await user.click(first);
+    await waitFor(() =>
+      expect(harness.cloudRequests.some((req) => req.method === "PUT")).toBe(
+        true,
+      ),
+    );
+    expect(first.getAttribute("aria-busy")).toBe("true");
+    view.rerender(segment("codex"));
+    const second = await add("SECOND");
+    expect(second).toHaveProperty("disabled", true);
+    held.resolve({ status: 403, text: "{}" });
+    await waitFor(() => expect(second).toHaveProperty("disabled", false));
+    expect(screen.getByLabelText("New variable name")).toHaveProperty(
+      "value",
+      "SECOND",
+    );
+    const saved = overrideRow({
+      hostId,
+      kind: "host_env_override",
+      key: "codex:SECOND",
+      value: { value: "local" },
+      revision: "1",
+    });
+    harness.cloudResponses.set(path, () =>
+      jsonEnvironmentAnswer({ override: saved }),
+    );
+    await user.click(second);
+    await waitFor(() =>
+      expect(screen.queryByLabelText("New variable name")).toBeNull(),
+    );
+    const puts = harness.cloudRequests.filter((req) => req.method === "PUT");
+    expect(puts.at(-1)?.body).toMatchObject({ key: saved.key, revision: null });
   });
 
   it("preserves transferred focus through deferred menu close on HostProvidersTab and SetForOneHostButton onCloseAutoFocus", async () => {
@@ -3395,7 +3951,37 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     await flushQueryUpdates();
     expect(document.activeElement).toBe(addSkillBtn);
 
-    // 3. Click offscreen model_provider_config difference -> scrolls & focuses Show DeepSeek in Traycer switch once.
+    // Native discovery has already found DeepSeek, but the shared key list
+    // must answer before the editable switch can receive the Overview focus.
+    const { modelProvidersQueryKeys } =
+      await import("@/lib/query-keys/model-providers-query-keys");
+    harness.queryClient.setQueryData(
+      modelProvidersQueryKeys.list(localHostId, "opencode"),
+      {
+        result: {
+          ok: true,
+          providers: [
+            {
+              id: "deepseek",
+              name: "DeepSeek",
+              source: "api",
+              hasStoredCredential: true,
+              canDisconnect: true,
+              connected: true,
+              methods: [],
+              configDeclaredCustom: false,
+              custom: null,
+              origin: "local_native",
+            },
+          ],
+        },
+      },
+    );
+    const keysPath = "GET /api/v3/environments/env-a/model-provider-keys";
+    const sharedKeys = harness.cloudResponses.get(keysPath);
+    if (sharedKeys === undefined) throw new Error("Missing shared key fixture");
+    const heldKeys = createDeferredAnswer<EnvironmentTransportAnswer>();
+    harness.cloudResponses.set(keysPath, () => heldKeys.promise);
     scrollSpy.mockClear();
     await user.click(
       screen.getByRole("button", { name: /OpenCode · deepseek/ }),
@@ -3403,7 +3989,20 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const deepseekSwitch = await screen.findByRole("switch", {
       name: "Show DeepSeek in Traycer",
     });
+    const keysQuery = hostOverrideQueryKeys.modelProviderKeys(
+      "env-a",
+      TEAM_TEST_VIEWER,
+    );
     await waitFor(() => {
+      expect(harness.queryClient.getQueryState(keysQuery)?.fetchStatus).toBe(
+        "fetching",
+      );
+    });
+    expect(deepseekSwitch).toHaveProperty("disabled", true);
+    expect(document.activeElement).not.toBe(deepseekSwitch.closest("li"));
+    heldKeys.resolve(jsonEnvironmentAnswer({ modelProviderKeys: [] }));
+    await waitFor(() => {
+      expect(deepseekSwitch).toHaveProperty("disabled", false);
       expect(document.activeElement).toBe(deepseekSwitch);
     });
     expect(scrollSpy).toHaveBeenCalled();
@@ -3411,8 +4010,12 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const searchInput = screen.getByTestId("model-providers-search-input");
     await user.click(searchInput);
     expect(document.activeElement).toBe(searchInput);
+    harness.cloudResponses.set(keysPath, sharedKeys);
     await harness.queryClient.invalidateQueries();
     await flushQueryUpdates();
+    expect(
+      screen.getByRole("switch", { name: "Show DeepSeek in Traycer" }),
+    ).toHaveProperty("disabled", false);
     expect(document.activeElement).toBe(searchInput);
 
     // 4. Warm invalidated [] on return from Overview: seed [] in cache, unmount Providers tab, invalidate inactive host query, then click CLI path with refetch deferred.

@@ -131,16 +131,13 @@ export function onePlanMoveMode(input: {
   readonly scopeStatus: HostScopeStatus;
 }): OnePlanMoveMode {
   const { direction, readsSnapshot, executes, scopeStatus } = input;
-  // The last handshake stays recorded after the computer goes away, so a
-  // team departure must claim from stored settings before that live path.
-  if (
-    direction === "team_to_local" &&
-    (scopeStatus === "unreachable" || scopeStatus === "vanished")
-  )
-    return "stored";
-  if (readsSnapshot === true && executes === true) return "live";
-  const known = readsSnapshot !== null && executes !== null;
+  // A handshake outlives the connection. Only a Team to Local claim
+  // can be reviewed from stored settings.
   const away = scopeStatus === "unreachable" || scopeStatus === "vanished";
+  if (away && direction === "team_to_local") return "stored";
+  if (readsSnapshot === true && executes === true)
+    return away ? "unreachable" : "live";
+  const known = readsSnapshot !== null && executes !== null;
   if (direction === "team_to_local") return known ? "stored" : "waiting";
   if (known)
     return direction === "local_to_personal" ||

@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitForElementToBeRemoved,
   within,
 } from "@testing-library/react";
 import {
@@ -20,6 +21,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "@/../__tests__/create-fake-runner-host";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import * as runnerErrors from "@/lib/runner-error-toast";
 import { setMobileApp } from "@/lib/mobile-app";
 import type {
   DesktopAppUpdateChannelChange,
@@ -223,8 +225,13 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
       "settings-general-check-app-updates",
     );
     expect(checkButton.textContent).toContain("Check for updates");
+    const started = Promise.withResolvers<DesktopAppUpdateCheckIntent>();
+    harness.checkForUpdates.mockImplementationOnce((intent) => {
+      started.resolve(intent);
+      return harness.bridge.getSnapshot();
+    });
     fireEvent.click(checkButton);
-    expect(harness.checkForUpdates).toHaveBeenCalledWith("manual");
+    expect(await started.promise).toBe("manual");
     harness.emit(
       makeUpdateSnapshot({
         sequence: 1,
@@ -234,7 +241,12 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
       }),
     );
     const spinner = "settings-general-check-app-updates-spinner";
-    expect(await within(checkButton).findByTestId(spinner)).not.toBeNull();
+    expect(
+      await screen.findByText("Version 1.9.0 · Checking for updates…"),
+    ).not.toBeNull();
+    const finished = waitForElementToBeRemoved(
+      within(checkButton).getByTestId(spinner),
+    );
     expect(checkButton.hasAttribute("disabled")).toBe(true);
 
     harness.emit(
@@ -248,8 +260,39 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
     expect(
       await screen.findByText("Version 1.9.0 · Up to date"),
     ).not.toBeNull();
+    await finished;
     const ready = screen.getByRole("button", { name: "Check for updates" });
-    expect(within(ready).queryByTestId(spinner)).toBeNull();
+    expect(ready.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("reports a rejected manual check and releases the button without a snapshot change", async () => {
+    const harness = makeFakeAppUpdatesBridge(
+      makeUpdateSnapshot({
+        sequence: 0,
+        status: "idle",
+        currentVersion: "1.9.0",
+        latestVersion: null,
+      }),
+    );
+    const failure = new Error("Check failed");
+    const result = Promise.withResolvers<DesktopAppUpdateSnapshot>();
+    harness.checkForUpdates.mockReturnValueOnce(result.promise);
+    const toast = vi
+      .spyOn(runnerErrors, "toastFromRunnerError")
+      .mockImplementation(() => undefined);
+    renderGeneralPanel(makeRunnerHostWithUpdates(harness.bridge));
+    await screen.findByText("Version 1.9.0");
+    const button = screen.getByRole("button", { name: "Check for updates" });
+    fireEvent.click(button);
+    const spinner = await within(button).findByTestId(
+      "settings-general-check-app-updates-spinner",
+    );
+    expect(button.hasAttribute("disabled")).toBe(true);
+    const finished = waitForElementToBeRemoved(spinner);
+    result.reject(failure);
+    await finished;
+    expect(toast).toHaveBeenCalledWith(failure, "Couldn't check for updates.");
+    expect(button.hasAttribute("disabled")).toBe(false);
   });
 
   it("renders HostOverviewDesktopAppRow active update UI when status is available or ready", async () => {

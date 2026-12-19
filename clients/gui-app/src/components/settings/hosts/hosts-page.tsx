@@ -8,10 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowLeft, CircleArrowUp, Plus } from "lucide-react";
-import {
-  hostOsOfPlatform,
-  type HostOs,
-} from "@traycer/protocol/host/environment/host-os";
+import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import {
   useCanEditConfiguration,
   useConfigurationEnvironmentId,
@@ -58,6 +55,7 @@ import {
   type SaveAndNextArrivalContextValue,
 } from "@/components/settings/hosts/tabs/providers/host-env-segment";
 import {
+  buildHostOsById,
   buildHostsListPresentation,
   buildHostsPageRows,
   compareSemver,
@@ -94,6 +92,7 @@ import {
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
   readNotedDetailHostId,
@@ -390,16 +389,10 @@ function useHostsPageInventory(
     if (localHost !== null) byId.set(localHost.hostId, localHost.name);
     return byId;
   }, [globalScope.hosts, envHosts, stillLocalHosts, localHost]);
-  const hostOsById = useMemo(() => {
-    const byId = new Map<string, HostOs | null>();
-    for (const host of globalScope.hosts) {
-      byId.set(host.hostId, hostOsOfPlatform(host.platform));
-    }
-    for (const record of hostListQuery.data?.hosts ?? []) {
-      byId.set(record.hostId, hostOsOfPlatform(record.hostPlatform ?? null));
-    }
-    return byId;
-  }, [globalScope.hosts, hostListQuery.data?.hosts]);
+  const hostOsById = useMemo(
+    () => buildHostOsById(globalScope.hosts, hostListQuery.data?.hosts ?? []),
+    [globalScope.hosts, hostListQuery.data?.hosts],
+  );
 
   const personalEmptyAnswered = isPersonalEmptyAnswered({
     isPersonalPick,
@@ -462,6 +455,7 @@ function findActiveStillLocalRow(input: {
 }
 
 function useConsumeHostReveal(input: {
+  readonly mobileDetailVisible: boolean;
   readonly inventory: HostsPageInventoryData;
   readonly presentation: HostsListPresentation;
   readonly rowById: ReadonlyMap<string, HostListRowItem>;
@@ -472,6 +466,7 @@ function useConsumeHostReveal(input: {
   readonly localOfflineShown: boolean;
 }): void {
   const {
+    mobileDetailVisible,
     inventory,
     presentation,
     rowById,
@@ -492,8 +487,9 @@ function useConsumeHostReveal(input: {
   useEffect(() => {
     if (reveal === null) return;
     seenRevealRef.current = reveal;
+    if (mobileDetailVisible || presentation.isFiltered) return;
     const targetRow = rowById.get(reveal.hostId);
-    if (targetRow === undefined || presentation.isFiltered) return;
+    if (targetRow === undefined) return;
     if (handledRevealRef.current !== reveal) {
       handledRevealRef.current = reveal;
       revealRowInBuckets({
@@ -515,6 +511,7 @@ function useConsumeHostReveal(input: {
     inventory.envHosts,
     listSegment,
     localOfflineShown,
+    mobileDetailVisible,
     offlineShown,
     presentation.isFiltered,
     presentation.virtualItems,
@@ -599,6 +596,7 @@ function useStillLocalSelectionState(input: {
 }
 
 function useHostsSelectionAndDetailScope(input: {
+  readonly mobileDetailVisible: boolean;
   readonly scope: SettingsHostScope;
   readonly inventory: HostsPageInventoryData;
   readonly presentation: HostsListPresentation;
@@ -736,6 +734,7 @@ function useHostsSelectionAndDetailScope(input: {
   }, [differs, selectedRow, setStickHostId, stickHostId]);
 
   useConsumeHostReveal({
+    mobileDetailVisible: input.mobileDetailVisible,
     inventory,
     presentation,
     rowById,
@@ -1180,8 +1179,15 @@ function HostsPageDescription(props: {
   );
 }
 
+interface ScopedBatchReceipt {
+  readonly owner: string;
+  readonly receipt: HostBatchUpdateReceipt;
+}
+
 function HostsPageHeaderActions(props: {
-  readonly batchReceipt: HostBatchUpdateReceipt | null;
+  readonly batchScope: string;
+  readonly batchReceipt: ScopedBatchReceipt | null;
+  readonly hasRelease: boolean;
   readonly envHosts: readonly HostListRowItem[];
   readonly updatableCount: number;
   readonly canEdit: boolean;
@@ -1192,10 +1198,14 @@ function HostsPageHeaderActions(props: {
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <HostsBatchUpdateStatusSummary
-        receipt={props.batchReceipt}
+        receipt={
+          props.batchReceipt?.owner === props.batchScope
+            ? props.batchReceipt.receipt
+            : null
+        }
         envHosts={props.envHosts}
       />
-      {props.updatableCount >= 2 ? (
+      {props.hasRelease && props.updatableCount >= 2 ? (
         <Button
           type="button"
           variant="outline"
@@ -1424,6 +1434,7 @@ function HostsPageBody(props: {
 
   const { rowById, selectedHostId, selectedRow, detailScope, selectHostById } =
     useHostsSelectionAndDetailScope({
+      mobileDetailVisible: isMobile && mobileDetailOpen,
       scope: props.scope,
       inventory,
       presentation,
@@ -1495,7 +1506,14 @@ function HostsPageBody(props: {
     [bumpNavigationGeneration, clearArrival, openMobileDetail, selectHostById],
   );
 
-  const [batchUpdateOpen, setBatchUpdateOpen] = useState(false);
+  const viewerId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const batchScope = JSON.stringify([
+    viewerId,
+    inventory.resolvedEnvironmentId,
+  ]);
+  const [batchOwner, setBatchOwner] = useState<string | null>(null);
+  const batchUpdateOpen = batchOwner !== null;
+  const canConfirmBatch = inventory.canEdit && batchOwner === batchScope;
   const batchLife = useRef(0);
   useLayoutEffect(() => {
     if (!batchUpdateOpen) return;
@@ -1503,20 +1521,35 @@ function HostsPageBody(props: {
       batchLife.current += 1;
     };
   }, [batchUpdateOpen]);
-  const [batchReceipt, setBatchReceipt] =
-    useState<HostBatchUpdateReceipt | null>(null);
+  const [batchReceipt, setBatchReceipt] = useState<ScopedBatchReceipt | null>(
+    null,
+  );
   const [removeOfflineOpen, setRemoveOfflineOpen] = useState(false);
-  const batchUpdate = useHostsBatchUpdateMutation();
-  if (batchUpdateOpen && !inventory.canEdit && !batchUpdate.isPending) {
-    setBatchUpdateOpen(false);
+  const batchUpdate = useHostsBatchUpdateMutation(canConfirmBatch);
+  if (batchUpdateOpen && !canConfirmBatch && !batchUpdate.isPending) {
+    setBatchOwner(null);
   }
 
   const updatableHosts = useMemo(
     () =>
-      (presentation.filteredRows ?? inventory.envHosts).filter(
-        (host) => !host.isStillLocal && host.canUpdate,
-      ),
-    [inventory.envHosts, presentation.filteredRows],
+      (presentation.filteredRows ?? inventory.envHosts).filter((host) => {
+        if (host.isStillLocal || !host.canUpdate) return false;
+        // A cleared row stays visible for inspection, outside the filter.
+        if (!differs || host.hostId !== stickHostId) return true;
+        if (hostFilter === null) return host.hasDifferences;
+        return (
+          hostFilter.includes(host.hostId) &&
+          (inventory.summaryByHostId === null || host.hasDifferences)
+        );
+      }),
+    [
+      differs,
+      hostFilter,
+      inventory.envHosts,
+      inventory.summaryByHostId,
+      presentation.filteredRows,
+      stickHostId,
+    ],
   );
   const batchTargetVersion = useMemo(
     () =>
@@ -1549,13 +1582,15 @@ function HostsPageBody(props: {
 
   const headerAction = inventory.isLocalPick ? undefined : (
     <HostsPageHeaderActions
+      batchScope={batchScope}
       batchReceipt={batchReceipt}
       envHosts={inventory.envHosts}
+      hasRelease={batchTargetVersion.length > 0}
       updatableCount={updatableHosts.length}
       canEdit={inventory.canEdit}
       batchPending={batchUpdate.isPending}
       knownHostIds={inventory.knownHostIds}
-      onOpenBatchUpdate={() => setBatchUpdateOpen(true)}
+      onOpenBatchUpdate={() => setBatchOwner(batchScope)}
     />
   );
 
@@ -1629,17 +1664,18 @@ function HostsPageBody(props: {
         open={batchUpdateOpen}
         targets={updatableHosts}
         targetVersion={batchTargetVersion}
-        canEdit={inventory.canEdit}
-        onOpenChange={setBatchUpdateOpen}
+        canEdit={canConfirmBatch}
+        onOpenChange={(open) => setBatchOwner(open ? batchScope : null)}
         onConfirm={async (targets, targetVersion) => {
+          if (!canConfirmBatch) return;
           const life = batchLife.current;
           const receipt = await batchUpdate.mutateAsync({
             targets,
             targetVersion,
           });
           if (batchLife.current !== life) return;
-          setBatchReceipt(receipt);
-          setBatchUpdateOpen(false);
+          setBatchReceipt({ owner: batchScope, receipt });
+          setBatchOwner(null);
         }}
       />
       <SandboxRemoveOfflineDialog

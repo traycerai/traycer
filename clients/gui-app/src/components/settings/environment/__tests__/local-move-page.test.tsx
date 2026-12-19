@@ -113,7 +113,7 @@ function renderPage(
   });
   clientMock.current = client;
   recordNegotiatedHostManifest(HOST_ID, {
-    "environment.status": { major: 1, minor: 1 },
+    "environment.status": { major: 1, minor: 4 },
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },

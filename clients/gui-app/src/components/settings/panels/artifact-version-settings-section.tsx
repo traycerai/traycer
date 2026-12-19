@@ -143,6 +143,8 @@ export function ArtifactVersionSettingsSection(props: {
     readonly response: ArtifactVersionSettingsCommandResponse;
   } | null>(null);
   const [confirm, setConfirm] = useState<PendingConfirmation | null>(null);
+  // A reconnect can resume the same review. Losing edit access ends it.
+  if (!canEdit && confirm !== null) setConfirm(null);
   const [retentionDraft, setRetentionDraft] = useState<RetentionDraft | null>(
     null,
   );
@@ -264,7 +266,7 @@ export function ArtifactVersionSettingsSection(props: {
     setEnabled.isPending || setRetention.isPending || clearHistory.isPending;
 
   const commitRetention = (): void => {
-    if (retentionDraft?.hostId !== props.hostId) return;
+    if (!writable || retentionDraft?.hostId !== props.hostId) return;
     setConfirm(null);
     setRetention.mutate({
       retentionDays: draft.retentionDays,
@@ -290,6 +292,7 @@ export function ArtifactVersionSettingsSection(props: {
               disabled={!writable || pending}
               aria-label="Capture artifact versions"
               onCheckedChange={(checked) => {
+                if (!writable) return;
                 if (checked) setEnabled.mutate({ enabled: true });
                 else setConfirm({ hostId: props.hostId, action: "disable" });
               }}
@@ -420,7 +423,7 @@ export function ArtifactVersionSettingsSection(props: {
               variant={confirmForHost === "clear" ? "destructive" : "default"}
               disabled={pending}
               onClick={() => {
-                if (confirm?.hostId !== props.hostId) return;
+                if (!writable || confirm?.hostId !== props.hostId) return;
                 if (confirm.action === "disable") {
                   setConfirm(null);
                   setEnabled.mutate({ enabled: false });

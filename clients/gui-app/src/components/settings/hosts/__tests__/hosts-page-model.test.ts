@@ -1,52 +1,42 @@
 import { describe, expect, it } from "vitest";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
+  buildHostOsById,
   buildHostsListPresentation,
+  buildHostsPageRows,
   compareSemver,
   type BuildHostsPageRowsInput,
-  type HostListRowItem,
   type HostsListPresentation,
 } from "@/components/settings/hosts/hosts-page-model";
 
-function row(hostId: string, hasDifferences: boolean): HostListRowItem {
-  return {
-    hostId,
-    name: hostId,
-    shortId: hostId.slice(0, 4),
-    isDuplicateName: false,
-    displayLabel: hostId,
-    kind: "computer",
-    isStillLocal: false,
-    isThisMac: false,
-    platformLabel: null,
-    dotTone: "online",
-    isOnline: true,
-    statusWord: null,
-    sandboxState: null,
-    sandboxBucket: null,
-    isAutomationSandbox: false,
-    sandboxSummary: null,
-    currentVersion: null,
-    desiredVersion: null,
-    latestAvailableVersion: null,
-    updatesExternallyManaged: false,
-    policyRoute: { kind: "registry" },
-    canUpdate: false,
-    isQueuedForUpdate: false,
-    versionFacts: null,
-    overrideEntries: [],
-    hasDifferences,
-  };
-}
+const OVERRIDE = {
+  kind: "variable",
+  key: "EDITOR",
+  label: "EDITOR",
+  tab: "variables",
+  segment: null,
+  harnessId: null,
+} as const;
 
 function presentation(input: {
-  readonly envHosts: readonly HostListRowItem[];
+  readonly hostIds: readonly string[];
   readonly hostFilter: readonly string[] | null;
   readonly stickHostId: string | null;
   readonly summaryByHostId: BuildHostsPageRowsInput["summaryByHostId"];
 }): HostsListPresentation {
+  const { envHosts } = buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: input.hostIds.map((hostId) => ({ ...reachableHost, hostId })),
+    fallbackMembers: [],
+    stillLocalRows: [],
+    scopeHosts: [],
+    listedSandboxes: [],
+    summaryByHostId: input.summaryByHostId,
+  });
   return buildHostsListPresentation({
     envName: "Personal",
-    envHosts: input.envHosts,
+    envHosts,
     stillLocalHosts: [],
     query: "",
     differs: true,
@@ -78,7 +68,7 @@ function hostIds(result: HostsListPresentation): string[] {
 describe("buildHostsListPresentation differs counts", () => {
   it("keeps a narrowed host visible and uncounted after its last difference clears", () => {
     const result = presentation({
-      envHosts: [row("host-a", false)],
+      hostIds: ["host-a"],
       hostFilter: ["host-a"],
       stickHostId: "host-a",
       summaryByHostId: new Map(),
@@ -94,7 +84,7 @@ describe("buildHostsListPresentation differs counts", () => {
 
   it("keeps a narrowed host visible before the summary has loaded", () => {
     const result = presentation({
-      envHosts: [row("host-a", false)],
+      hostIds: ["host-a"],
       hostFilter: ["host-a"],
       stickHostId: null,
       summaryByHostId: null,
@@ -107,7 +97,7 @@ describe("buildHostsListPresentation differs counts", () => {
 
   it("omits the narrowed host when the loaded summary is empty and no host is sticky", () => {
     const result = presentation({
-      envHosts: [row("host-a", false)],
+      hostIds: ["host-a"],
       hostFilter: ["host-a"],
       stickHostId: null,
       summaryByHostId: new Map(),
@@ -119,32 +109,26 @@ describe("buildHostsListPresentation differs counts", () => {
   });
 
   it("leaves a cleared host out of an unfiltered Differs list unless it is stuck", () => {
-    const envHosts = [row("host-a", true), row("host-b", false)];
-    const open = presentation({
-      envHosts,
+    const input = {
+      hostIds: ["host-a", "host-b"],
       hostFilter: null,
-      stickHostId: null,
-      summaryByHostId: new Map(),
-    });
+      summaryByHostId: new Map([["host-a", [OVERRIDE]]]),
+    };
+    const open = presentation({ ...input, stickHostId: null });
     expect(hostIds(open)).toEqual(["host-a"]);
     expect(countText(open)).toBe("1");
 
-    const stuck = presentation({
-      envHosts,
-      hostFilter: null,
-      stickHostId: "host-b",
-      summaryByHostId: new Map(),
-    });
+    const stuck = presentation({ ...input, stickHostId: "host-b" });
     expect(hostIds(stuck)).toEqual(["host-a", "host-b"]);
     expect(countText(stuck)).toBe("1");
   });
 
   it("counts only the host that still differs when a narrowed sibling has cleared", () => {
     const result = presentation({
-      envHosts: [row("host-a", true), row("host-b", false)],
+      hostIds: ["host-a", "host-b"],
       hostFilter: ["host-a", "host-b"],
       stickHostId: "host-b",
-      summaryByHostId: new Map(),
+      summaryByHostId: new Map([["host-a", [OVERRIDE]]]),
     });
     expect(countText(result)).toBe("1 of 1");
     expect(hostIds(result)).toEqual(["host-a", "host-b"]);
@@ -158,10 +142,10 @@ describe("buildHostsListPresentation differs counts", () => {
 
   it("counts a narrowed host whose summary is loaded and still differs", () => {
     const result = presentation({
-      envHosts: [row("host-a", true)],
+      hostIds: ["host-a"],
       hostFilter: ["host-a"],
       stickHostId: null,
-      summaryByHostId: new Map([["host-a", []]]),
+      summaryByHostId: new Map([["host-a", [OVERRIDE]]]),
     });
     expect(countText(result)).toBe("1 of 1");
     expect(hostIds(result)).toEqual(["host-a"]);
@@ -169,20 +153,52 @@ describe("buildHostsListPresentation differs counts", () => {
 
   it("offers Show all when a scoped list excludes a differing host", () => {
     const result = presentation({
-      envHosts: [
-        row("host-a", true),
-        row("host-b", true),
-        row("host-c", false),
-      ],
+      hostIds: ["host-a", "host-b", "host-c"],
       hostFilter: ["host-a"],
       stickHostId: "host-c",
-      summaryByHostId: new Map(),
+      summaryByHostId: new Map([
+        ["host-a", [OVERRIDE]],
+        ["host-b", [OVERRIDE]],
+      ]),
     });
     expect(result.virtualItems[0]).toMatchObject({
       countText: "1 of 2",
       showAllTotal: 2,
     });
   });
+});
+
+it("keeps the scope OS for Save and next unless the directory knows the platform", () => {
+  const byId = buildHostOsById(
+    [
+      hostScopeOptionFixture({ hostId: "a", platform: "darwin-arm64" }),
+      hostScopeOptionFixture({ hostId: "b", platform: "linux-x64" }),
+    ],
+    [
+      { ...reachableHost, hostId: "a", hostPlatform: null },
+      { ...reachableHost, hostId: "b", hostPlatform: "win32" },
+    ],
+  );
+  expect(byId.get("a")).toBe("macos");
+  expect(byId.get("b")).toBe("windows");
+});
+
+it("keeps a host's own update signal when its directory release is missing", () => {
+  const { envHosts } = buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: [reachableHost],
+    fallbackMembers: [],
+    stillLocalRows: [],
+    scopeHosts: [
+      hostScopeOptionFixture({
+        hostId: reachableHost.hostId,
+        updateState: "available",
+      }),
+    ],
+    listedSandboxes: [],
+    summaryByHostId: null,
+  });
+  expect(envHosts[0]?.canUpdate).toBe(true);
 });
 
 describe("compareSemver", () => {

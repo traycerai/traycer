@@ -271,10 +271,13 @@ export function EnvironmentProviderSource(): ReactNode {
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const [os, setOs] = useState<EnvironmentOs>("any");
-  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
-  const writes = useConfigurationItemWrites(query, (result) =>
-    setIssue(configurationWriteIssue(result)),
-  );
+  const [feedback, setFeedback] = useState<ProviderWriteIssue | null>(null);
+  const onIssue = (issue: ConfigurationWriteIssue): void => {
+    setFeedback(issue === null ? null : { providerId, issue });
+  };
+  const onOutcome = (result: EnvironmentConfigurationItemWriteResponse): void =>
+    onIssue(configurationWriteIssue(result));
+  const writes = useConfigurationItemWrites(query, onOutcome);
   const [userPicked, setUserPicked] = useState(false);
   const onSignInIntent = useCallback(
     (request: TeamSignInRequest): void => {
@@ -388,8 +391,6 @@ export function EnvironmentProviderSource(): ReactNode {
     computers.find(
       (computer) => computer.hostId === scope.viewingHost?.hostId,
     ) ?? null;
-  const onOutcome = (result: EnvironmentConfigurationItemWriteResponse): void =>
-    setIssue(configurationWriteIssue(result));
   const viewingProviderState = liveViewingProviderState(
     viewingComputer,
     providerId,
@@ -522,7 +523,7 @@ export function EnvironmentProviderSource(): ReactNode {
         headerAction={headerAction}
       >
         <div className="flex flex-col md:h-full md:min-h-0">
-          <TeamProviderWriteFeedback issue={issue} />
+          <ProviderWriteFeedback feedback={feedback} selected={providerId} />
           {read.pending || listing.waiting ? <MutedAgentSpinner /> : null}
           {read.failed ? (
             <ConfigurationReadFailed page="providers" onRetry={read.retry} />
@@ -552,7 +553,7 @@ export function EnvironmentProviderSource(): ReactNode {
                         enabled={selectedEnabled}
                         isLastEnabled={isLastEnabled}
                         canEdit={canEdit}
-                        onIssue={setIssue}
+                        onIssue={onIssue}
                       />
                     )
                   }
@@ -599,6 +600,30 @@ export function EnvironmentProviderSource(): ReactNode {
         }}
       />
     </TeamProviderRecordsContext.Provider>
+  );
+}
+
+interface ProviderWriteIssue {
+  readonly providerId: ProviderId;
+  readonly issue: NonNullable<ConfigurationWriteIssue>;
+}
+
+function ProviderWriteFeedback(props: {
+  readonly feedback: ProviderWriteIssue | null;
+  readonly selected: ProviderId;
+}): ReactNode {
+  const { feedback, selected } = props;
+  if (feedback === null) return null;
+  if (feedback.providerId === selected) {
+    return <TeamProviderWriteFeedback issue={feedback.issue} />;
+  }
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2">
+      <span className="text-ui-sm font-medium only:hidden">
+        {PROVIDER_DISPLAY_NAMES[feedback.providerId]}
+      </span>
+      <TeamProviderWriteFeedback issue={feedback.issue} />
+    </div>
   );
 }
 
@@ -834,16 +859,18 @@ function EnvironmentProviderGeneralSection(props: {
           selectedOs="any"
         />
       </div>
-      {props.packId !== null ? (
+      {props.packId !== null || props.cliPathDiffingIds.length > 0 ? (
         <div className="flex flex-col gap-2">
-          <TeamPackItem
-            key={props.packId}
-            providerName={props.providerName}
-            packId={props.packId}
-            item={props.pack}
-            host={props.hostMenu}
-            onOutcome={props.onOutcome}
-          />
+          {props.packId !== null ? (
+            <TeamPackItem
+              key={props.packId}
+              providerName={props.providerName}
+              packId={props.packId}
+              item={props.pack}
+              host={props.hostMenu}
+              onOutcome={props.onOutcome}
+            />
+          ) : null}
           {props.cliPathDiffingIds.length > 0 ? (
             <div>
               <DiffersOnLink

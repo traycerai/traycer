@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -83,10 +84,10 @@ export interface SaveAndNextQueue {
   readonly readNavigationGeneration: () => number;
   readonly claimAdvance: (fromHostId: string) => (() => void) | null;
   readonly isAdvancePending: boolean;
-  readonly prepareArrival: (
+  readonly tryPrepareArrival: (
     toHostId: string,
     field: SaveAndNextField | null,
-  ) => void;
+  ) => boolean;
   readonly registerEditor: (
     registration: SaveAndNextShortcutRegistration,
   ) => () => void;
@@ -385,6 +386,13 @@ export function SaveAndNextQueueProvider(props: {
     [envItems, hostOsById, summaryByHostId],
   );
 
+  // A successful save can unmount the button before its continuation runs.
+  // Keep the pressed destination, but check the latest committed field list.
+  const currentHostHasField = useRef(hostHasField);
+  useLayoutEffect(() => {
+    currentHostHasField.current = hostHasField;
+  }, [hostHasField]);
+
   useEffect(() => {
     if (!enabled || detailContainer === null) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
@@ -409,7 +417,18 @@ export function SaveAndNextQueueProvider(props: {
             readNavigationGeneration,
             claimAdvance,
             isAdvancePending,
-            prepareArrival,
+            tryPrepareArrival: (hostId, field) => {
+              // CLI checks the destination's provider in its save callback.
+              if (
+                field !== null &&
+                field.kind !== "cli_path" &&
+                !currentHostHasField.current(hostId, field)
+              ) {
+                return false;
+              }
+              prepareArrival(hostId, field);
+              return true;
+            },
             registerEditor,
           }
         : null,
@@ -533,7 +552,12 @@ export function SaveAndNextButton(props: SaveAndNextButtonProps): ReactNode {
         ) {
           return;
         }
-        queue?.prepareArrival(result.press.toHostId, result.press.field);
+        if (
+          queue !== null &&
+          !queue.tryPrepareArrival(result.press.toHostId, result.press.field)
+        ) {
+          return;
+        }
         navigation.selectHost(result.press.toHostId);
       })
       .catch(() => undefined)

@@ -42,6 +42,7 @@ import {
   EnvironmentScopedMatchContext,
   OS_LABEL,
   entryMatchesScopedRules,
+  firstByHostId,
   formatDiffersLabel,
   formatHostOverrideFieldSummary,
   resolveOverrideLandingTarget,
@@ -57,15 +58,12 @@ const HOST_MENU_SEARCH_LIMIT = 8;
 
 function confirmedPlacementForHost(
   source: ConfigurationSource,
-  hosts: readonly Pick<EnvironmentOverrideHost, "hostId" | "name">[],
-  hostId: string,
+  match: EnvironmentOverrideHost | undefined,
 ): {
   readonly configuration: ConfigurationPick;
   readonly hostName: string;
 } | null {
-  if (source.kind !== "pool") return null;
-  const match = hosts.find((host) => host.hostId === hostId);
-  if (match === undefined) return null;
+  if (source.kind !== "pool" || match === undefined) return null;
   const configuration: ConfigurationPick =
     source.configuration === "team"
       ? { kind: "team", environmentId: source.environmentId }
@@ -97,7 +95,9 @@ function HostKindIcon(props: {
 
 /** Inline `Differs on … ›` link on a row that one or more hosts override. */
 export function DiffersOnLink(props: {
-  readonly hosts: readonly EnvironmentOverrideHost[];
+  readonly hosts:
+    | readonly EnvironmentOverrideHost[]
+    | ReadonlyMap<string, EnvironmentOverrideHost>;
   readonly diffingHostIds: readonly string[];
   readonly tab: HostPageTab;
   readonly providerId: string | null;
@@ -109,14 +109,15 @@ export function DiffersOnLink(props: {
   readonly className: string | undefined;
 }): ReactNode {
   const source = useConfigurationSource();
-  const memberIds = new Set(props.hosts.map((host) => host.hostId));
+  const members =
+    "get" in props.hosts ? props.hosts : firstByHostId(props.hosts);
   const activeDiffingIds =
     source.kind === "pool"
-      ? props.diffingHostIds.filter((id) => memberIds.has(id))
+      ? props.diffingHostIds.filter((id) => members.has(id))
       : props.diffingHostIds;
   if (activeDiffingIds.length === 0) return null;
   const firstHostId = activeDiffingIds[0];
-  const label = formatDiffersLabel(props.hosts, activeDiffingIds);
+  const label = formatDiffersLabel(members, activeDiffingIds);
   return (
     <button
       type="button"
@@ -126,8 +127,7 @@ export function DiffersOnLink(props: {
       onClick={() => {
         const confirmedPlacement = confirmedPlacementForHost(
           source,
-          props.hosts,
-          firstHostId,
+          members.get(firstHostId),
         );
         if (source.kind === "pool" && confirmedPlacement === null) return;
         if (confirmedPlacement !== null) {
@@ -415,7 +415,7 @@ function SetForOneHostDropdown(props: {
   const pendingNavigation = useRef(false);
 
   const searchable = candidateHosts.length > HOST_SEARCH_THRESHOLD;
-  const normalizedQuery = query.trim().toLowerCase();
+  const normalizedQuery = searchable ? query.trim().toLowerCase() : "";
   const filteredHosts =
     normalizedQuery.length === 0
       ? candidateHosts
@@ -458,7 +458,7 @@ function SetForOneHostDropdown(props: {
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="end"
-          className="w-80 max-w-[min(22rem,calc(100vw-2rem))]"
+          className="w-[min(var(--radix-dropdown-menu-content-available-width),20rem)] min-w-0"
           onCloseAutoFocus={(event) => {
             if (pendingNavigation.current) {
               pendingNavigation.current = false;
@@ -605,7 +605,10 @@ export function SetForOneHostButton(props: SetForOneHostProps): ReactNode {
       (props.segment === "connectors" || props.segment === "skills"
         ? landing.focusKey
         : null);
-    const confirmedPlacement = confirmedPlacementForHost(source, hosts, hostId);
+    const confirmedPlacement = confirmedPlacementForHost(
+      source,
+      hosts.find((host) => host.hostId === hostId),
+    );
     if (confirmedPlacement === null) return;
     useSettingsEnvironmentPickStore.getState().endFollows();
     openHostPage({

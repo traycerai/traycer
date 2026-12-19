@@ -170,12 +170,11 @@ export function diffingHostIdsForKeySuffix(
 
 /** Formats `"Differs on Linux VM"` or `"Differs on 11 hosts"` (short ID on duplicate names). */
 export function formatDiffersLabel(
-  hosts: readonly Pick<EnvironmentOverrideHost, "hostId" | "displayName">[],
+  hosts: ReadonlyMap<string, Pick<EnvironmentOverrideHost, "displayName">>,
   diffingIds: readonly string[],
 ): string {
   if (diffingIds.length === 1) {
-    const soleId = diffingIds[0];
-    const match = hosts.find((host) => host.hostId === soleId);
+    const match = hosts.get(diffingIds[0]);
     if (match !== undefined) return `Differs on ${match.displayName}`;
     return "Differs on 1 host";
   }
@@ -387,23 +386,42 @@ export function resolveOverrideLandingTarget(
   };
 }
 
-/**
- * Deterministic `ProviderId` for a connector row's `Differs on … ›` link on
- * `hostId`, selecting the highest-priority provider in `ORDERED_PROVIDERS`.
- */
-export function resolveConnectorRowProviderId(
+export interface ConnectorDifference {
+  readonly hostIds: readonly string[];
+  readonly providerId: ProviderId | null;
+}
+
+/** Rank providers only within the first confirmed host in summary order. */
+export function connectorDifferencesByServer(
   summary: readonly HostOverrideSummaryHostRead[] | undefined,
-  hostId: string | undefined,
-  serverId: string,
-): ProviderId | null {
-  if (summary === undefined || hostId === undefined) return null;
-  const host = summary.find((row) => row.hostId === hostId);
-  if (host === undefined) return null;
-  const suffix = `:${serverId}`;
-  const matching = host.entries.filter(
-    (entry) => entry.kind === "mcp_server_toggle" && entry.key.endsWith(suffix),
-  );
-  return resolveOverrideLandingTarget(matching).providerId;
+  members: ReadonlyMap<string, EnvironmentOverrideHost>,
+): ReadonlyMap<string, ConnectorDifference> {
+  const differences = new Map<
+    string,
+    { hostIds: string[]; providerId: ProviderId | null }
+  >();
+  for (const host of summary ?? []) {
+    if (!members.has(host.hostId)) continue;
+    const byServer = Map.groupBy(
+      host.entries.filter(
+        (entry) =>
+          entry.kind === "mcp_server_toggle" && entry.key.includes(":"),
+      ),
+      (entry) => overrideKeyName(entry.kind, entry.key),
+    );
+    for (const [serverId, entries] of byServer) {
+      const existing = differences.get(serverId);
+      if (existing === undefined) {
+        differences.set(serverId, {
+          hostIds: [host.hostId],
+          providerId: resolveOverrideLandingTarget(entries).providerId,
+        });
+      } else {
+        existing.hostIds.push(host.hostId);
+      }
+    }
+  }
+  return differences;
 }
 
 function hostStatusLabel(args: {
@@ -445,7 +463,7 @@ function resolveFallbackOverrideName(args: {
   return args.host.name;
 }
 
-function firstByHostId<T extends { readonly hostId: string }>(
+export function firstByHostId<T extends { readonly hostId: string }>(
   rows: readonly T[],
 ): ReadonlyMap<string, T> {
   const map = new Map<string, T>();
@@ -453,51 +471,6 @@ function firstByHostId<T extends { readonly hostId: string }>(
     if (!map.has(row.hostId)) map.set(row.hostId, row);
   }
   return map;
-}
-
-function resolveFallbackMemberIdentity(args: {
-  readonly host: RunningHost;
-  readonly baseIdentityHosts: readonly {
-    readonly hostId: string;
-    readonly name: string;
-  }[];
-  readonly scopeById: ReadonlyMap<string, HostScopeOption>;
-  readonly sandboxById: ReadonlyMap<string, SandboxSummary>;
-  readonly recordById: ReadonlyMap<
-    string,
-    BuildHostsPageRowsInput["envRecords"][number]
-  >;
-}): {
-  readonly name: string;
-  readonly shortId: string;
-  readonly duplicateName: boolean;
-  readonly displayName: string;
-} {
-  const name = resolveFallbackOverrideName({
-    host: args.host,
-    scopeById: args.scopeById,
-    sandboxById: args.sandboxById,
-    recordById: args.recordById,
-  });
-  const fallbackIds = buildShortHostIds(
-    deduplicateNamedHosts([
-      ...args.baseIdentityHosts,
-      { hostId: args.host.hostId, name },
-    ]),
-  );
-  const fallbackInfo = fallbackIds.get(args.host.hostId);
-  const shortId = fallbackInfo?.shortId ?? args.host.hostId.slice(0, 4);
-  const duplicateName = fallbackInfo?.isDuplicateName ?? false;
-  return {
-    name,
-    shortId,
-    duplicateName,
-    displayName: formatHostDisplayName({
-      name,
-      shortId,
-      isDuplicateName: duplicateName,
-    }),
-  };
 }
 
 function buildOverrideHostEntries(args: {
@@ -527,37 +500,46 @@ function buildOverrideHostEntries(args: {
     summaryByHostId: null,
   });
   const pageRowById = new Map(envHosts.map((row) => [row.hostId, row]));
-  const baseIdentityHosts = [
-    ...envHosts.map((row) => ({ hostId: row.hostId, name: row.name })),
-    ...args.scopeHosts.map((scopeHost) => ({
-      hostId: scopeHost.hostId,
-      name: scopeHost.name,
-    })),
-  ];
-  return uniqueMembers.map((host) => {
-    const record = byId.get(host.hostId);
-    const inv = invById.get(host.hostId);
+  const members = uniqueMembers.map((host) => {
     const pageRow = pageRowById.get(host.hostId);
-    const identity =
-      pageRow !== undefined
-        ? {
-            name: pageRow.name,
-            shortId: pageRow.shortId,
-            duplicateName: pageRow.isDuplicateName,
-            displayName: pageRow.displayLabel,
-          }
-        : resolveFallbackMemberIdentity({
-            host,
-            baseIdentityHosts,
-            scopeById,
-            sandboxById,
-            recordById: byId,
-          });
+    const name =
+      pageRow?.name ??
+      resolveFallbackOverrideName({
+        host,
+        scopeById,
+        sandboxById,
+        recordById: byId,
+      });
+    return { hostId: host.hostId, name, host, pageRow };
+  });
+  // A sandbox can still be a member after it leaves the Hosts page.
+  const fallbackIds = members.some(({ pageRow }) => pageRow === undefined)
+    ? buildShortHostIds(
+        deduplicateNamedHosts([...envHosts, ...args.scopeHosts, ...members]),
+      )
+    : null;
+  return members.map(({ hostId, name, host, pageRow }) => {
+    const record = byId.get(hostId);
+    const inv = invById.get(hostId);
+    const { shortId, isDuplicateName: duplicateName } = pageRow ??
+      fallbackIds?.get(hostId) ?? {
+        shortId: hostId.slice(0, 4),
+        isDuplicateName: false,
+      };
     const kind = host.kind === "sandbox" ? "sandbox" : "computer";
-    const os = hostOsOfPlatform(record?.hostPlatform ?? null);
+    const os =
+      hostOsOfPlatform(record?.hostPlatform ?? null) ??
+      hostOsOfPlatform(scopeById.get(hostId)?.platform ?? null);
     return {
-      hostId: host.hostId,
-      ...identity,
+      hostId,
+      name,
+      shortId,
+      duplicateName,
+      displayName: formatHostDisplayName({
+        name,
+        shortId,
+        isDuplicateName: duplicateName,
+      }),
       kind,
       isThisComputer: host.isThisComputer,
       os,
@@ -573,8 +555,8 @@ function buildOverrideHostEntries(args: {
 }
 
 /**
- * The hosts of the current cloud environment, enriched with OS and status from
- * authn only (zero host dials, zero sandbox wakes).
+ * The hosts of the current cloud environment, with known OS and status
+ * (zero host dials, zero sandbox wakes).
  */
 export function useEnvironmentOverrideHosts(): readonly EnvironmentOverrideHost[] {
   const source = useConfigurationSource();

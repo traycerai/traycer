@@ -47,6 +47,7 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { handlers as providerHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
 import { altLabel, altSpokenLabel } from "@/lib/keybindings/platform";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -701,7 +702,7 @@ describe("Save and next queue", () => {
     restoreVirtual = installVirtualLayout(scrollTops);
     const user = userEvent.setup();
 
-    await mountRealEditorsQueue({
+    const { harness } = await mountRealEditorsQueue({
       hosts: [
         {
           hostId: "0101-runner",
@@ -809,8 +810,19 @@ describe("Save and next queue", () => {
     await user.type(input0203, "staging-3");
     expect(screen.queryByTestId("hosts-save-and-next")).toBeNull();
 
-    // Alt+ArrowDown on the final row must not wrap to 0101.
-    fireEvent.keyDown(input0203, { key: "ArrowDown", altKey: true });
+    const putCount = () =>
+      harness.cloudRequests.filter((req) => req.method === "PUT").length;
+    const beforeShortcut = putCount();
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(input0203, { key: "ArrowDown", altKey: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(putCount()).toBe(beforeShortcut);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(
       screen.getByLabelText(
         "Value for NODE_ENV on bot-connectors-runner-74 · 0203",
@@ -823,6 +835,7 @@ describe("Save and next queue", () => {
         screen.getByText("Saved on bot-connectors-runner-74 · 0203"),
       ).toBeTruthy();
     });
+    expect(putCount()).toBe(beforeShortcut + 1);
     expect(
       screen.getByLabelText(
         "Value for NODE_ENV on bot-connectors-runner-74 · 0203",
@@ -967,6 +980,66 @@ describe("Save and next queue", () => {
     expect(betaBaseUrlInput.selectionStart).toBe(0);
     expect(betaBaseUrlInput.selectionEnd).toBe(
       "https://api.openai.com/v1".length,
+    );
+  });
+
+  it("stays on Alpha if Beta loses the host-only field during save", async () => {
+    restoreVirtual = installVirtualLayout([]);
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<void>();
+    const alpha = makeQueueOverride({
+      hostId: "host-a",
+      kind: "host_variable",
+      key: "REGION",
+      value: "east",
+      revision: "1",
+    });
+    const { harness, setHostOverrides } = await mountRealEditorsQueue({
+      hosts: [
+        { hostId: "host-a", label: "Alpha", platform: "linux" },
+        { hostId: "host-b", label: "Beta", platform: "linux" },
+      ],
+      items: [],
+      initialOverrides: {
+        "host-a": [alpha],
+        "host-b": [{ ...alpha, hostId: "host-b" }],
+      },
+      initialQuery: "a",
+      initialDiffers: false,
+      initialTab: "variables",
+      initialProviderId: null,
+      initialSegment: null,
+      onPut: async ({ body, hostId, setHostOverrides: saveRows }) => {
+        await pending.promise;
+        const saved = { ...alpha, value: body.value, revision: "2" };
+        saveRows(hostId, [saved]);
+        return jsonEnvironmentAnswer({ override: saved });
+      },
+    });
+
+    const input = await screen.findByLabelText("Value for REGION on Alpha");
+    await user.clear(input);
+    await user.type(input, "west");
+    await user.click(await screen.findByTestId("hosts-save-and-next"));
+    await screen.findByTestId("hosts-save-and-next-pending");
+
+    setHostOverrides("host-b", []);
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: hostOverrideQueryKeys.summary("env-a", TEAM_TEST_VIEWER),
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("hosts-save-and-next")).toBeNull(),
+    );
+    pending.resolve();
+    await waitFor(() => {
+      expect(harness.queryClient.isMutating()).toBe(0);
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    });
+    expect(screen.getByLabelText("Value for REGION on Alpha")).toHaveProperty(
+      "value",
+      "west",
     );
   });
 

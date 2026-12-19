@@ -26,6 +26,7 @@ import type { HostPageTarget } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { CloudModelProvidersSection } from "@/components/settings/environment/cloud-model-providers-section";
+import { CloudProviderPermissionsSection } from "@/components/settings/environment/cloud-provider-permissions-section";
 import { CloudProviderOptionsGroups } from "@/components/settings/environment/cloud-provider-options-groups";
 import {
   ConfigurationSourceContext,
@@ -487,17 +488,13 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     cleanup();
     resetTeamPageHarness();
     const sharedPackHarness = await mountProvidersPage({
-      items: () => [
-        configurationItem({
-          kind: "provider_enabled",
-          key: "openrouter",
-          value: { enabled: true },
-          revision: 1,
-        }),
-      ],
+      items: () => [enabledOn("openrouter", 1), enabledOn("cursor", 1)],
       extraHandlers: {
         "environment.host.list": () => ({
-          hosts: [{ ...reachableHost, hostId: "host-pack", hostLabel: "Box" }],
+          hosts: [
+            { ...reachableHost, hostId: "host-pack", hostLabel: "Box" },
+            { ...reachableHost, hostId: "host-path", hostLabel: "Studio" },
+          ],
         }),
       },
     });
@@ -511,6 +508,13 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
               overrideRevision: "5",
               entries: [
                 { kind: "cli_path", key: "traycer", effectiveEnvOs: null },
+              ],
+            },
+            {
+              hostId: "host-path",
+              overrideRevision: "1",
+              entries: [
+                { kind: "cli_path", key: "cursor", effectiveEnvOs: null },
               ],
             },
           ],
@@ -532,6 +536,20 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       hostId: "host-pack",
       tab: "providers",
       providerId: "openrouter",
+      segment: "cli",
+      focusKey: "cli_path",
+    });
+
+    await userEvent.click(railButton("Cursor"));
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    expect(screen.queryByTestId("environment-cli-managed")).toBeNull();
+    const cursorDiffLink = await screen.findByTestId("differs-on-link");
+    expect(cursorDiffLink.textContent).toContain("Differs on Studio");
+    await userEvent.click(cursorDiffLink);
+    expect(openHostCalls.calls[1]).toMatchObject({
+      hostId: "host-path",
+      tab: "providers",
+      providerId: "cursor",
       segment: "cli",
       focusKey: "cli_path",
     });
@@ -791,6 +809,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(within(managed).getByText("Latest")).toBeTruthy(),
     );
     expect(harness.paramsOf("providers.installPackVersion")).toEqual([]);
+    expect(harness.paramsOf("providers.removePackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.usePackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.setPackPolicy")).toEqual([]);
   });
@@ -877,6 +896,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       }),
     ];
     let revisionSeq = 4;
+    let refuseJudge = true;
     const harness = await mountProvidersPage({
       items: () => items,
       extraHandlers: {
@@ -885,6 +905,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         }),
         "environment.configuration.items.put": (raw) => {
           const put = environmentConfigurationItemPutRequestSchema.parse(raw);
+          if (put.kind === "provider_auto_judge" && refuseJudge) {
+            return { outcome: "forbidden" as const };
+          }
           revisionSeq += 1;
           const idx = items.findIndex(
             (row) => row.kind === put.kind && row.key === put.key,
@@ -906,6 +929,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       },
     });
 
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides/summary",
+      () => jsonEnvironmentAnswer({ hosts: [] }),
+    );
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await waitFor(() => {
       expect(railButton("Claude Code")).toBeTruthy();
@@ -999,29 +1026,94 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
     expect(screen.getByTestId("set-for-one-host-button")).toBeTruthy();
 
-    await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
-    await userEvent.click(
-      await screen.findByRole("option", { name: "Claude Code's classifier" }),
-    );
-    await waitFor(() => {
-      expect(
-        harness.paramsOf("environment.configuration.items.put"),
-      ).toContainEqual(
-        expect.objectContaining({
-          kind: "provider_auto_judge",
-          key: "claude",
-          value: { autoJudge: "provider" },
-        }),
+    const selectClassifier = async () => {
+      await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
+      await userEvent.click(
+        await screen.findByRole("option", { name: "Claude Code's classifier" }),
       );
-    });
-    expect(screen.getByTestId("provider-auto-judge-help").textContent).toBe(
-      "Faster and free, but your rules don't apply to it, and it replaces Traycer's judge for this provider's conversations.",
+    };
+    await selectClassifier();
+    const refusal = "You no longer have access to change these settings.";
+    await screen.findByText(refusal);
+    expect(screen.getByTestId("provider-auto-judge-select").textContent).toBe(
+      "Traycer's judge",
     );
+
+    refuseJudge = false;
+    await selectClassifier();
+    await waitFor(() => {
+      expect(screen.getByTestId("provider-auto-judge-help").textContent).toBe(
+        "Faster and free, but your rules don't apply to it, and it replaces Traycer's judge for this provider's conversations.",
+      );
+      expect(screen.queryByText(refusal)).toBeNull();
+    });
+    expect(
+      harness.paramsOf("environment.configuration.items.put").at(-1),
+    ).toMatchObject({
+      kind: "provider_auto_judge",
+      key: "claude",
+      value: { autoJudge: "provider" },
+    });
 
     await userEvent.click(railButton("Codex"));
     await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     expect(screen.getByTestId("provider-auto-judge-readonly")).toBeTruthy();
     expect(screen.queryByTestId("set-for-one-host-button")).toBeNull();
+  });
+
+  it("reports a host judge conflict and a refused reset without changing the selected judge", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [],
+      extraHandlers: {},
+    });
+    const path =
+      "/api/v3/environments/env-a/host-overrides/host-a/provider_auto_judge";
+    harness.cloudResponses.set(`PUT ${path}`, () => ({
+      status: 409,
+      text: JSON.stringify({ code: "revision_conflict", current: null }),
+    }));
+    harness.cloudResponses.set(`DELETE ${path}`, () => ({
+      status: 403,
+      text: null,
+    }));
+    render(
+      <CloudProviderPermissionsSection
+        environmentId="env-a"
+        providerId="claude-code"
+        items={[]}
+        canEdit
+        mode={{
+          kind: "host",
+          hostId: "host-a",
+          hostDisplayName: "Mac",
+          environmentName: "Acme",
+          focusJudge: false,
+          overrideRow: {
+            hostId: "host-a",
+            kind: "provider_auto_judge",
+            key: "claude",
+            value: { autoJudge: "provider" },
+            revision: "3",
+            updatedAt: "2026-12-01T00:00:00Z",
+          },
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const select = screen.getByTestId("provider-auto-judge-select");
+    await userEvent.click(select);
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Traycer's judge" }),
+    );
+    await screen.findByText("Changed by another member a moment ago");
+    expect(select.textContent).toBe("Claude Code's classifier");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Use Acme's value" }),
+    );
+    await screen.findByText(
+      "You no longer have access to change these settings.",
+    );
+    expect(select.textContent).toBe("Claude Code's classifier");
   });
 
   it("supports Cloud Model Providers search, filter, PUT/DELETE API keys, and visibility toggle on OpenCode", async () => {
@@ -1301,10 +1393,18 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(within(section).queryByLabelText("OpenAI API key")).toBeNull();
     expect(keyPuts()).toHaveLength(0);
 
-    // 2. Settle empty GET, open OpenAI draft, then simulate a warm refresh introducing opencode/openai before render (Save & Enter send 0 PUTs).
+    expect(within(section).getByRole("status").textContent).toContain(
+      "Couldn't read model provider keys.",
+    );
     keysMode = "live";
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Retry" }),
+    );
+    await waitFor(() => {
+      expect(harness.queryClient.getQueryState(modelKeys)?.status).toBe(
+        "success",
+      );
+      expect(keyPuts()).toHaveLength(0);
     });
     const connectOpenAiWarm = await within(section).findByRole("button", {
       name: "Connect OpenAI",
@@ -1612,11 +1712,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       screen.getByRole("switch", { name: "Claude Code enabled" }),
     ).toBeTruthy();
     refusal.resolve({ outcome: "forbidden" });
-    expect(
-      await screen.findByText(
-        "You no longer have access to change these settings.",
-      ),
-    ).toBeTruthy();
+    const refusalMessage = await screen.findByText(
+      "You no longer have access to change these settings.",
+    );
+    expect(refusalMessage.previousElementSibling?.textContent).toBe("OpenCode");
   });
 
   function enabledOn(
@@ -1865,6 +1964,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       });
     });
     expect(screen.queryByText(message)).not.toBeNull();
+    await userEvent.click(railButton("OpenCode"));
+    expect(screen.getByText(message).previousElementSibling?.textContent).toBe(
+      "Droid",
+    );
   });
 
   it("mirrors authn's provider_options rule: a template is a string or absent, and a timeout is 1..300", () => {

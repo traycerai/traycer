@@ -1928,8 +1928,11 @@ export class TabNavigationController {
       !(HISTORY_ENVELOPE_KEY in location.state)
     ) {
       const tab = location.state.retiredHostTab;
-      if (tab === "diagnostics" || tab === "worktrees")
-        useHostsPageStore.getState().selectTab(tab);
+      if (tab === "diagnostics" || tab === "worktrees") {
+        const hosts = useHostsPageStore.getState();
+        hosts.selectTab(tab);
+        if (isMobileViewport()) hosts.openMobileDetail();
+      }
     }
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);

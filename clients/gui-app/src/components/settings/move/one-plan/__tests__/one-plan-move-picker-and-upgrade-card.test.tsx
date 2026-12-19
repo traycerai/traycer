@@ -22,7 +22,11 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { MoveDirection } from "@traycer/protocol/environment/move-plan";
+import type {
+  OnePlanMovePlan,
+  OnePlanMoveTarget,
+} from "@traycer-clients/shared/environment/one-plan-move";
+import type { MoveCloudEnvironmentSnapshot } from "@traycer/protocol/environment/move-plan";
 import type {
   EnvironmentDescriptorV11,
   EnvironmentMembersResponseV12,
@@ -337,7 +341,13 @@ function MemberCacheSeeder(props: {
   return <div data-testid="member-cache-seeded" />;
 }
 
+interface PickerPlan {
+  readonly requestedTeamId: string | null;
+  readonly plan: OnePlanMovePlan;
+}
+
 interface MountedHarness {
+  readonly plans: readonly PickerPlan[];
   readonly memberRequests: string[];
   readonly executeCalls: Array<Record<string, unknown>>;
   readonly queryClient: QueryClient;
@@ -346,17 +356,29 @@ interface MountedHarness {
 function handlePickerMovePlanRequest(
   rawBody: unknown,
   ctx: {
-    readonly planIndex: number;
+    readonly plans: PickerPlan[];
     readonly registeredOwner: HostListItem["owner"];
     readonly environments: readonly EnvironmentDescriptorV11[];
     readonly personalHostCount: number;
   },
 ) {
-  const body = rawBody as {
-    readonly direction: MoveDirection;
-    readonly sourceSnapshot: HostEffectiveSettingsSnapshot | null;
-    readonly isThisHost: boolean;
-  };
+  const body = rawBody as OnePlanMoveTarget;
+  let destSnapshot: MoveCloudEnvironmentSnapshot | null = null;
+  if (body.direction.endsWith("_to_team")) {
+    const team = ctx.environments.find(
+      (env) => env.kind === "team" && env.ownerId === body.targetTeamId,
+    );
+    if (team === undefined) throw new Error("Unknown destination team");
+    destSnapshot = makeCloudSnapshot({
+      kind: "team",
+      environmentId: team.environmentId,
+      teamId: team.ownerId,
+      label: team.label,
+      hostCount: team.hostCount,
+    });
+  } else if (body.direction.endsWith("_to_personal")) {
+    destSnapshot = makeCloudSnapshot({ hostCount: ctx.personalHostCount });
+  }
   const owner = ctx.registeredOwner;
   const sourceEnv =
     owner?.kind === "team"
@@ -365,7 +387,7 @@ function handlePickerMovePlanRequest(
         )
       : undefined;
   const built = buildServerMovePlanResponse({
-    planIndex: ctx.planIndex,
+    planIndex: ctx.plans.length + 1,
     hostId: TEST_HOST_ID,
     hostName: TEST_HOST_NAME,
     sourceHostOs: "macos",
@@ -376,17 +398,12 @@ function handlePickerMovePlanRequest(
     sourceTeamId:
       body.sourceSnapshot?.teamId ?? (owner?.kind === "team" ? owner.id : null),
     sourceSnapshot: body.sourceSnapshot,
-    destSnapshot:
-      body.direction === "personal_to_local"
-        ? null
-        : makeCloudSnapshot({
-            environmentId: TEST_PERSONAL_ENV_ID,
-            hostCount: ctx.personalHostCount,
-          }),
+    destSnapshot,
     storedSourceTeamSnapshot: null,
     isThisHost: body.isThisHost,
     sourceOnline: true,
   });
+  ctx.plans.push({ requestedTeamId: body.targetTeamId, plan: built.response });
   return jsonEnvironmentAnswer(built.response);
 }
 
@@ -442,7 +459,7 @@ function mountPickerAndCardHarness(input: {
 }): MountedHarness {
   const memberRequests: string[] = [];
   const executeCalls: Array<Record<string, unknown>> = [];
-  let planIndex = 0;
+  const plans: PickerPlan[] = [];
 
   const { client } = buildEnvironmentClient({
     hostId: TEST_HOST_ID,
@@ -501,9 +518,8 @@ function mountPickerAndCardHarness(input: {
         memberRequests.push(pathname);
       }
       if (request.method === "POST" && pathname.endsWith("/move-plan")) {
-        planIndex += 1;
         return handlePickerMovePlanRequest(request.body, {
-          planIndex,
+          plans,
           registeredOwner: input.registeredOwner,
           environments: input.environments,
           personalHostCount: input.personalHosts.length,
@@ -575,7 +591,7 @@ function mountPickerAndCardHarness(input: {
     </RunnerHostProvider>,
   );
 
-  return { memberRequests, executeCalls, queryClient };
+  return { memberRequests, executeCalls, queryClient, plans };
 }
 
 function openFor(args: OpenMoveDialogArgs): void {
@@ -678,7 +694,9 @@ describe("Move review", () => {
       render(<TeamTransferWarning />);
       const mark = screen.getByRole("button", { name: "Details" });
       fireEvent.pointerEnter(mark, { pointerType: "mouse" });
-      const disclosure = screen.getByRole("dialog");
+      const disclosure = screen.getByRole("dialog", {
+        name: "What the team receives",
+      });
       fireEvent.pointerLeave(mark, { pointerType: "mouse" });
       act(() => {
         vi.advanceTimersByTime(100);
@@ -1611,7 +1629,7 @@ describe("<MoveDestinationPicker />", () => {
       }),
     );
 
-    mountPickerAndCardHarness({
+    const harness = mountPickerAndCardHarness({
       localHostId: TEST_HOST_ID,
       probeHostId: null,
       registeredHosts: [localRegistered],
@@ -1648,6 +1666,16 @@ describe("<MoveDestinationPicker />", () => {
 
     fireEvent.click(screen.getByTestId(`move-destination-team:${zetaTeamId}`));
     await screen.findByTestId("one-plan-move-confirm");
+    expect(harness.plans).toMatchObject([
+      {
+        requestedTeamId: zetaTeamId,
+        plan: {
+          direction: "local_to_team",
+          targetTeamId: zetaTeamId,
+          targetEnvironmentId: "env-team-zeta",
+        },
+      },
+    ]);
     expect(screen.getByTestId("one-plan-move-dialog").textContent).toContain(
       "Zeta Platform",
     );

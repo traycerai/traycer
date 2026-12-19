@@ -21,6 +21,7 @@ import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import type {
   DesktopAppUpdateSnapshot,
+  DesktopAppUpdatesBridge,
   DesktopJsonValue,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
@@ -210,7 +211,16 @@ function formatDesktopAppStatus(
 
 function GeneralDesktopAppSection() {
   const { bridge, snapshot } = useDesktopAppUpdates();
+  const check = useMutation({
+    mutationKey: runnerMutationKeys.checkForAppUpdates(),
+    mutationFn: (updates: DesktopAppUpdatesBridge) =>
+      updates.checkForUpdates("manual"),
+    onError: (error) => {
+      toastFromRunnerError(error, "Couldn't check for updates.");
+    },
+  });
   if (bridge === null) return null;
+  const checking = check.isPending || snapshot.status === "checking";
   const activeCard = hasActiveDesktopAppUpdateCard(snapshot);
   return (
     <SettingsGroup
@@ -234,15 +244,10 @@ function GeneralDesktopAppSection() {
               variant="outline"
               size="sm"
               data-testid="settings-general-check-app-updates"
-              disabled={
-                snapshot.status === "checking" ||
-                snapshot.status === "unavailable"
-              }
-              onClick={() => {
-                void bridge.checkForUpdates("manual");
-              }}
+              disabled={checking || snapshot.status === "unavailable"}
+              onClick={() => check.mutate(bridge)}
             >
-              {snapshot.status === "checking" ? (
+              {checking ? (
                 <AgentSpinningDots
                   className={undefined}
                   testId="settings-general-check-app-updates-spinner"

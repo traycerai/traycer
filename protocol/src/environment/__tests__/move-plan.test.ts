@@ -18,6 +18,7 @@ import {
 } from "@traycer/protocol/environment/move-plan";
 import {
   computeEffectiveSettingsSnapshotHash,
+  hostEffectiveDeclarativeSettingsSchema,
   type HostEffectiveDeclarativeSettings,
   type HostEffectiveSettingsSnapshot,
   type HostEffectiveTelemetry,
@@ -546,6 +547,24 @@ describe("computeMovePlan — local_to_personal", () => {
     });
 
     // Shared MCP (`mcp_server` + `offFor`) and shared skills (`stage_environment_skill` + `skill_provider_toggle`)
+    expect(
+      plan.rows.filter(
+        (row) => row.settingKind === "connector" || row.settingKind === "skill",
+      ),
+    ).toMatchObject([
+      {
+        category: "move",
+        label: "linear · Off for Codex",
+        before: "Off for Codex",
+        after: "Off for Codex",
+      },
+      {
+        category: "move",
+        label: "Code Review · Off for Codex",
+        before: "Off for Codex",
+        after: "Off for Codex",
+      },
+    ]);
     expect(plan.operations).toContainEqual({
       op: "put_environment_item",
       environmentId: "env-personal",
@@ -912,7 +931,7 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           mcpServerId: "mcp-gh",
           transport: "http",
           url: "https://mcp.github.com",
-          enabledByHarness: { claude: true, codex: true },
+          enabledByHarness: { claude: true, codex: false },
         },
         {
           scope: "machine_only",
@@ -976,6 +995,10 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       "keep:cli:codex",
       "keep:mprov:opencode::openai",
     ]);
+    expect(plan.rows.find((row) => row.key === "conn:github")).toMatchObject({
+      before: "Off for Codex",
+      after: "Off for Codex",
+    });
     expect(plan.operations).toContainEqual({
       op: "delete_all_host_overrides",
       environmentId: "env-personal",
@@ -1028,6 +1051,57 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         op: "unbind_host_to_local",
         keepLocal: false,
       }),
+    );
+  });
+
+  it("personal_to_local: keeps explicitly saved Managed paths and a selected custom path outside a full list", () => {
+    const unmarked = makeDeclarative({
+      cliSelections: {
+        claude: {
+          selection: "bundled",
+          path: null,
+          pinnedVersion: null,
+          customPaths: ["/opt/claude-a", "/opt/claude-b"],
+        },
+        codex: {
+          selection: "custom",
+          path: "/opt/selected",
+          pinnedVersion: null,
+          customPaths: Array.from(
+            { length: 32 },
+            (_, i) => `/opt/codex-${String(i)}`,
+          ),
+        },
+      },
+    });
+    const source = hostEffectiveDeclarativeSettingsSchema.parse({
+      ...unmarked,
+      cliSelections: {
+        ...unmarked.cliSelections,
+        claude: {
+          ...unmarked.cliSelections.claude,
+          customPathsSource: "host_override",
+        },
+      },
+    });
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        null,
+        makeContext({
+          direction: "personal_to_local",
+          sourceEnvironmentId: "env-personal",
+        }),
+      ),
+    );
+    expect(plan.sourceSnapshotHash).not.toBe(
+      computeEffectiveSettingsSnapshotHash(unmarked),
+    );
+    const materialize = plan.operations.find(
+      (op) => op.op === "materialize_local_settings",
+    );
+    expect(materialize?.declarative.cliSelections).toEqual(
+      unmarked.cliSelections,
     );
   });
 
@@ -1357,7 +1431,12 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           scope: "environment",
           skillKey: "triage",
           name: "Triage",
-          enabledByHarness: { claude: true },
+          enabledByHarness: {
+            claude: false,
+            codex: false,
+            opencode: false,
+            antigravity: false,
+          },
         },
       ],
       modelProviders: [
@@ -1395,6 +1474,8 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
     expect(onlinePlan.rows.filter((r) => r.category === "depart").length).toBe(
       6,
     );
+    const triage = onlinePlan.rows.find((row) => row.key === "skill:triage");
+    expect(triage).toMatchObject({ before: "Off", after: null });
     expect(onlinePlan.operations).toEqual([
       {
         op: "delete_all_host_overrides",
@@ -2448,6 +2529,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     const SECRET_SRC_TOKEN = "SECRET_SRC_QUERY_TOKEN_991";
     const SECRET_DEST_TOKEN = "SECRET_DEST_QUERY_TOKEN_992";
     const SECRET_HEADER_ARG = "Authorization: Bearer SECRET_BEARER_993";
+    const skillKey = "store:11111111-1111-4111-8111-111111111119";
 
     const source = makeDeclarative({
       providerEnabled: {
@@ -2536,8 +2618,8 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       skills: [
         {
           scope: "environment",
-          skillKey: "grouped-skill",
-          name: "Grouped Skill",
+          skillKey,
+          name: "Local Skill",
           enabledByHarness: { claude: true, codex: true, antigravity: true },
         },
       ],
@@ -2548,7 +2630,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       environmentId: "env-personal",
       label: "Personal",
       hostCount: 0,
-      skills: [{ skillKey: "grouped-skill", name: "Grouped Skill" }],
+      skills: [{ skillKey, name: "Grouped Skill" }],
       items: [
         {
           kind: "provider_enabled",
@@ -2649,7 +2731,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         },
         {
           kind: "skill_provider_toggle",
-          key: "codex:builtin:grouped-skill",
+          key: `codex:${skillKey}`,
           os: "any",
           value: { enabled: false },
         },
@@ -2738,17 +2820,17 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         after: "Off",
       }),
     );
-    expect(plan.rows).toContainEqual(
-      expect.objectContaining({
+    const skillRows = plan.rows.filter((row) => row.settingKind === "skill");
+    expect(skillRows).toMatchObject([
+      {
         category: "replaced",
-        settingKind: "skill",
-        key: "skill:codex::grouped-skill",
+        key: `skill:codex::${skillKey}`,
         harnessId: "codex",
         label: "Codex · Grouped Skill",
         before: "On",
         after: "Off",
-      }),
-    );
+      },
+    ]);
 
     // Zero raw URLs, args, headers, tool names, or secret tokens in rows, and zero mcp_server overwrite ops
     const serializedRows = canonicalJsonStringify([rawPlan.rows, plan.rows]);
