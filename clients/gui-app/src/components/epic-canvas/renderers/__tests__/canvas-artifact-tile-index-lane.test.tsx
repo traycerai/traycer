@@ -25,7 +25,6 @@ import {
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import type { ArtifactDocumentOptions } from "@/lib/sandbox/artifact-serving/artifact-document";
 import {
   ArtifactServer,
   type ArtifactReadSpanResult,
@@ -35,6 +34,7 @@ import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin"
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import {
+  DOCUMENT_OPTIONS,
   confirmedHead,
   holdReadsOf,
   localHead,
@@ -60,19 +60,6 @@ const A_PATH = "boards/a.html";
 const B_PATH = "boards/b.html";
 const FIRST_BOARD_BYTES = Array.from(BOARD_A.slice(0, 8));
 const SIGNAL = new AbortController().signal;
-
-const DOCUMENT_OPTIONS: ArtifactDocumentOptions = {
-  policySource: "traycer-sandbox:",
-  csp: null,
-  nonce: "n-1",
-  shortcuts: [],
-  theme: {
-    appliesToRoot: true,
-    colorScheme: "dark",
-    background: null,
-    variables: {},
-  },
-};
 
 interface EditorProps {
   readonly sourceForBoard: (path: string) => SandboxSource | null;

@@ -78,3 +78,84 @@ export function indexArtifactSourcePaths(
         : "index.html",
   };
 }
+
+/** Where a saved page of a pinned html artifact mounts. */
+export interface IndexPageMount {
+  readonly treePath: string;
+  readonly entryPath: string;
+  /**
+   * The artifact's own mount folder on the row, where its links check it
+   * still is: a page keyed under an outer folder mounts there, but its
+   * artifact stays where the index holds it. `null` for a page whose entry
+   * no longer sits in the entry file's folder, whose relative links name
+   * no place the artifact is.
+   */
+  readonly placedAt: string | null;
+}
+
+/**
+ * The key of a saved page's entry in `files`: the innermost tail of the
+ * entry file's path that `files` names, else a file-layout page's one file,
+ * named as it was saved (a restore can give the artifact another name).
+ */
+function savedEntryKey(
+  row: EpicIndexPinnedRow,
+  files: Readonly<Record<string, unknown>>,
+  file: readonly string[],
+): string | null {
+  for (let cut = file.length - 1; cut >= 0; cut -= 1) {
+    const key = file.slice(cut).join("/");
+    if (Object.hasOwn(files, key)) return key;
+  }
+  const keys = Object.keys(files);
+  return row.artifact.layout === "file" && keys.length === 1 ? keys[0] : null;
+}
+
+/**
+ * The folder a page's keys are relative to when they no longer meet the
+ * entry file's folders (it moved since the page was saved): the nearest
+ * artifact the row sits under, which a file-layout artifact's keys are
+ * spelled from, or the root.
+ */
+function savedPageBase(row: EpicIndexPinnedRow): readonly string[] {
+  const segments = indexArtifactTreeSegments(row) ?? [];
+  const nearest = row.ancestors.findLastIndex(
+    (step) => step.step === "artifact",
+  );
+  return segments.slice(0, nearest + 1);
+}
+
+/**
+ * Where a page with `files` mounts on a pinned html artifact. A page saved
+ * with its own entry key (a chosen version) opens that key; a page without
+ * one (a chat turn's capture) opens the key {@link savedEntryKey} finds. The
+ * page mounts under the folder from which its key's folders end where the
+ * entry file's folders do, keeping a page keyed under an outer folder, or
+ * saved under another file name, in the folder its links were written from;
+ * else under {@link savedPageBase}. `null` for a path the index cannot name,
+ * or a page whose entry `files` does not tell.
+ */
+export function indexArtifactMountFor(
+  row: EpicIndexPinnedRow,
+  files: Readonly<Record<string, unknown>>,
+  entryPath: string | null,
+): IndexPageMount | null {
+  const paths = indexArtifactSourcePaths(row);
+  if (paths === null) return null;
+  const folder = paths.treePath === "" ? [] : paths.treePath.split("/");
+  const file = [...folder, ...paths.entryPath.split("/")];
+  const entry = entryPath ?? savedEntryKey(row, files, file);
+  if (entry === null) return null;
+  const entryFolders = entry.split("/").slice(0, -1);
+  const fileFolders = file.slice(0, -1);
+  const cut = fileFolders.length - entryFolders.length;
+  const meets =
+    cut >= 0 &&
+    entryFolders.every((name, at) => fileFolders[cut + at] === name);
+  const base = meets ? fileFolders.slice(0, cut) : savedPageBase(row);
+  return {
+    treePath: base.join("/"),
+    entryPath: entry,
+    placedAt: meets ? paths.treePath : null,
+  };
+}

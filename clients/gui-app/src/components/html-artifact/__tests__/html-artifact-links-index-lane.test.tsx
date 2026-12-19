@@ -648,6 +648,86 @@ describe("a link in an html artifact page, on a task read through the index lane
       expect(spies.toast).not.toHaveBeenCalled();
     });
 
+    describe("a rooted link, which names the same place from any folder", () => {
+      const ROOTED = "/research/top/";
+      const TOP = "research/top";
+
+      it("asks and opens though the page does not hold its placement", async () => {
+        answerPaths({ [TOP]: pageArtifact("top-html", "html") });
+        await mountWith({
+          ...FIRST_PAGE,
+          pagePlacement: placementHolding(() => false),
+        });
+
+        click(ROOTED);
+
+        await openedOnce();
+        expect(openedNode()).toMatchObject({ id: "top-html" });
+        expect(asked()).toEqual([askedFor(TOP)]);
+        expect(spies.toast).not.toHaveBeenCalled();
+      });
+
+      it("opens an answer that arrives after the page stopped holding its placement", async () => {
+        let placed = true;
+        answerPaths({ [TOP]: pageArtifact("top-html", "html") });
+        const held = rig.questions.holdNext("resolvePaths");
+        await mountWith({
+          ...FIRST_PAGE,
+          pagePlacement: placementHolding(() => placed),
+        });
+        click(ROOTED);
+        await requestsSeen(1);
+
+        placed = false;
+        await act(async () => {
+          held.release({
+            kind: "answer",
+            paths: [{ path: TOP, resolved: pageArtifact("held-top", "html") }],
+          });
+          await waitFor(() => {
+            expect(rig.queryClient.isFetching()).toBe(0);
+          });
+        });
+
+        await openedOnce();
+        expect(openedNode()).toMatchObject({ id: "held-top" });
+      });
+
+      it("asks and opens though the placement's signal was ended before the ask", async () => {
+        answerPaths({ [TOP]: pageArtifact("top-html", "html") });
+        await mountWith({
+          ...FIRST_PAGE,
+          pagePlacement: {
+            holds: () => true,
+            retireOnLoss: () => AbortSignal.abort(),
+          },
+        });
+
+        click(ROOTED);
+
+        await openedOnce();
+        expect(openedNode()).toMatchObject({ id: "top-html" });
+        expect(asked()).toEqual([askedFor(TOP)]);
+      });
+
+      it("opens nothing for a click whose document has ended", async () => {
+        answerPaths({ [TOP]: pageArtifact("top-html", "html") });
+        await mountWith({
+          ...FIRST_PAGE,
+          pagePlacement: placementHolding(() => false),
+        });
+        if (frame.document === null)
+          throw new Error("the frame never rendered");
+        frame.document.abort();
+
+        click(ROOTED);
+
+        expect(asked()).toEqual([]);
+        expect(spies.openTile).not.toHaveBeenCalled();
+        expect(spies.toast).not.toHaveBeenCalled();
+      });
+    });
+
     it("opens the destination as before while the page stays current", async () => {
       answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
       await mountWith({
