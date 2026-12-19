@@ -37,7 +37,10 @@ import {
 import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
+import {
+  useStableOutsideReferenceResolver,
+  type OutsideLookup,
+} from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -48,6 +51,7 @@ import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-supp
 import type { ArtifactDocumentOptions } from "@/lib/sandbox/artifact-serving/artifact-document";
 import {
   ArtifactServer,
+  type ArtifactOutsideReference,
   type ArtifactOutsideReferenceResolver,
   type ArtifactServeResult,
 } from "@/lib/sandbox/artifact-serving/artifact-server";
@@ -164,6 +168,8 @@ const session: {
 
 /** `epic.index.resolvePaths` asks the session's requester was handed. */
 const submitted: { count: number } = { count: 0 };
+/** While set, a path ask waits here before the client sends it, as a queued one does. */
+const dispatchHold: { gate: Promise<void> | null } = { gate: null };
 
 const own: { reads: Array<{ offset: number; length: number }> } = {
   reads: [],
@@ -205,7 +211,14 @@ function sessionRequester(
         return value;
       return (method: string, params: unknown, options: unknown): unknown => {
         if (method !== "epic.readArtifactObject") {
-          if (method === "epic.index.resolvePaths") submitted.count += 1;
+          if (method === "epic.index.resolvePaths") {
+            submitted.count += 1;
+            const held = dispatchHold.gate;
+            if (held !== null)
+              return held.then((): unknown =>
+                Reflect.apply(value, target, [method, params, options]),
+              );
+          }
           return Reflect.apply(value, target, [method, params, options]);
         }
         const request = epicReadArtifactObjectRequestSchema.parse(params);
@@ -266,7 +279,19 @@ function Probe(props: { readonly artifacts: ArtifactsSlice }): ReactNode {
   const resolver = useStableOutsideReferenceResolver(
     props.artifacts,
     EPIC_ID,
-    true,
+    "live",
+  );
+  useEffect(() => {
+    probe.resolver = resolver;
+  });
+  return null;
+}
+
+function SteppedProbe(props: { readonly lookup: OutsideLookup }): ReactNode {
+  const resolver = useStableOutsideReferenceResolver(
+    { byId: {}, allIds: [] },
+    EPIC_ID,
+    props.lookup,
   );
   useEffect(() => {
     probe.resolver = resolver;
@@ -296,6 +321,36 @@ async function mountResolver(artifacts: ArtifactsSlice): Promise<void> {
   await waitFor(() => {
     expect(probe.resolver).not.toBeNull();
   });
+}
+
+/** Mounts the resolver in `live` lookup and returns how to change its lookup. */
+async function mountSteppedResolver(): Promise<
+  (lookup: OutsideLookup) => void
+> {
+  const tree = (lookup: OutsideLookup) => (
+    <rig.Wrapper>
+      <WhenSessionOpen>
+        <SteppedProbe lookup={lookup} />
+      </WhenSessionOpen>
+    </rig.Wrapper>
+  );
+  const view = render(tree("live"));
+  await confirmedSession();
+  await waitFor(() => {
+    expect(probe.resolver).not.toBeNull();
+  });
+  return (lookup) => view.rerender(tree(lookup));
+}
+
+/** A resolved reference's currency, which only a bound or missing one has. */
+function currencyOf(reference: ArtifactOutsideReference): () => boolean {
+  if (
+    reference === null ||
+    reference === "unavailable" ||
+    !("isCurrent" in reference)
+  )
+    throw new Error("expected a reference that can lapse");
+  return reference.isCurrent;
 }
 
 /** The task's own question hook, mounted on the key the sandbox reads under. */
@@ -438,6 +493,7 @@ describe("an outside reference from a mounted page, on a task read through the i
     session.answer = (read) => Promise.resolve(bytesAnswer(read));
     own.reads = [];
     submitted.count = 0;
+    dispatchHold.gate = null;
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
     spies.hostClient = sessionRequester(rig.questions.hostClient);
     setTestEpicSessionHostClientResolver(() => spies.hostClient);
@@ -477,6 +533,64 @@ describe("an outside reference from a mounted page, on a task read through the i
     expect(own.reads).toHaveLength(1);
     expect(rig.questions.requests("resolvePaths")).toEqual([
       { epicId: EPIC_ID, paths: [OUTSIDE_PATH] },
+    ]);
+  });
+
+  it("keeps its resolver through a paused lookup, answers nothing while paused, lapses what was resolved before, and resumes on the lane", async () => {
+    answerWith(outsideObject("local"));
+    const setLookup = await mountSteppedResolver();
+    const resolver = probe.resolver;
+    if (resolver === null) throw new Error("no resolver mounted");
+    const signal = new AbortController().signal;
+    const before = await resolver(OUTSIDE_PATH, signal);
+    const beforeIsCurrent = currencyOf(before);
+    expect(beforeIsCurrent()).toBe(true);
+
+    setLookup("paused");
+
+    expect(probe.resolver).toBe(resolver);
+    expect(await resolver("other.bin", signal)).toBe("unavailable");
+    expect(rig.questions.requests("resolvePaths")).toEqual([
+      { epicId: EPIC_ID, paths: [OUTSIDE_PATH] },
+    ]);
+    expect(beforeIsCurrent()).toBe(false);
+
+    setLookup("live");
+
+    expect(probe.resolver).toBe(resolver);
+    expect(beforeIsCurrent()).toBe(false);
+    expect(currencyOf(await resolver("other.bin", signal))()).toBe(true);
+    expect(rig.questions.requests("resolvePaths")).toContainEqual({
+      epicId: EPIC_ID,
+      paths: ["other.bin"],
+    });
+  });
+
+  it("sends no ask for a lookup still queued when its lookup is paused, and sends a new one once live again", async () => {
+    answerWith(outsideObject("local"));
+    const setLookup = await mountSteppedResolver();
+    const resolver = probe.resolver;
+    if (resolver === null) throw new Error("no resolver mounted");
+    const release = Promise.withResolvers<void>();
+    dispatchHold.gate = release.promise;
+    const signal = new AbortController().signal;
+    const queued = resolver(OUTSIDE_PATH, signal);
+    await waitFor(() => {
+      expect(submitted.count).toBe(1);
+    });
+
+    setLookup("paused");
+    release.resolve();
+
+    // However the lookup ends, no ask was sent for it.
+    await Promise.allSettled([queued]);
+    expect(rig.questions.requests("resolvePaths")).toEqual([]);
+
+    dispatchHold.gate = null;
+    setLookup("live");
+    await resolver("other.bin", signal);
+    expect(rig.questions.requests("resolvePaths")).toEqual([
+      { epicId: EPIC_ID, paths: ["other.bin"] },
     ]);
   });
 

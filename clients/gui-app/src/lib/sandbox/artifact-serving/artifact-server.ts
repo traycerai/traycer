@@ -36,6 +36,25 @@ export type ArtifactReadSpan = (
   signal: AbortSignal,
 ) => Promise<ArtifactReadSpanResult>;
 
+const readSpanFences = new WeakMap<
+  ArtifactReadSpan,
+  (sha256: string) => boolean
+>();
+
+/**
+ * Fences what a server serves from `readSpan`'s objects: bytes it read
+ * through it, or keeps from such a read, are handed to the shell only while
+ * `isCurrent` holds for their object, checked before they are served and
+ * again at the hand-off.
+ */
+export function fenceArtifactReadSpan(
+  readSpan: ArtifactReadSpan,
+  isCurrent: (sha256: string) => boolean,
+): ArtifactReadSpan {
+  readSpanFences.set(readSpan, isCurrent);
+  return readSpan;
+}
+
 interface BoundOutsideReference {
   readonly entry: ArtifactManifestEntry;
   readonly readSpan: ArtifactReadSpan;
@@ -273,12 +292,19 @@ export class ArtifactServer {
     if (resolved === "unavailable") return this.outsideUnavailable(request);
     if (resolved === null) return this.outsideMissing(request);
     const missing = "kind" in resolved;
-    const isCurrent = missing ? resolved.isCurrent : resolved.bound?.isCurrent;
+    const isCurrent = missing ? resolved.isCurrent : this.currencyOf(resolved);
     if (isCurrent?.() === false) return this.outsideUnavailable(request);
     const reply = missing
       ? this.outsideMissing(request)
       : await this.serveFile(request, resolved, lifetime);
     return isCurrent === undefined ? reply : { ...reply, isCurrent };
+  }
+
+  /** What a file's bytes are served under: its reference's, or the own fence. */
+  private currencyOf(file: ResolvedFile): (() => boolean) | undefined {
+    if (file.bound !== null) return file.bound.isCurrent;
+    const fence = readSpanFences.get(this.options.readSpan);
+    return fence === undefined ? undefined : () => fence(file.entry.sha256);
   }
 
   private serveFile(

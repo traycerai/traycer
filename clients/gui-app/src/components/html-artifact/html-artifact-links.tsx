@@ -17,6 +17,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useArtifactTreeOnlyOpener } from "@/components/epic-canvas/renderers/use-artifact-link-opener";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
 import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { displayTitle } from "@/lib/display-title";
@@ -242,6 +243,14 @@ function authoredTreeLinkFor(link: SandboxArtifactLink): {
 export function HtmlArtifactLinks(props: {
   readonly epicId: string;
   readonly viewTabId: string | null;
+  /**
+   * Where the page is held to be, so its relative links resolve against the
+   * folder its artifact is in now: a link is opened only while the page
+   * holds it, its request ends the first time it doesn't, and its
+   * destination is taken only while it still does. `null` where the page's
+   * place needs no check.
+   */
+  readonly pagePlacement: PagePlacement | null;
   readonly children: ReactNode;
 }): ReactNode {
   const tileHost = use(TabHostContext);
@@ -254,6 +263,7 @@ export function HtmlArtifactLinks(props: {
         epicId={props.epicId}
         viewTabId={props.viewTabId}
         source={source}
+        pagePlacement={props.pagePlacement}
       >
         {props.children}
       </IndexedTreeLinks>
@@ -301,6 +311,7 @@ interface IndexedLinkView {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly source: IndexArtifactPathSource;
+  readonly pagePlacement: PagePlacement | null;
   pending: AbortController | null;
 }
 
@@ -308,11 +319,13 @@ function IndexedTreeLinks({
   epicId,
   viewTabId,
   source,
+  pagePlacement,
   children,
 }: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly source: IndexArtifactPathSource;
+  readonly pagePlacement: PagePlacement | null;
   readonly children: ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -322,13 +335,19 @@ function IndexedTreeLinks({
 
   useLayoutEffect(() => {
     if (!visible) return;
-    const view: IndexedLinkView = { epicId, viewTabId, source, pending: null };
+    const view: IndexedLinkView = {
+      epicId,
+      viewTabId,
+      source,
+      pagePlacement,
+      pending: null,
+    };
     current.current = view;
     return () => {
       view.pending?.abort();
       current.current = null;
     };
-  }, [epicId, viewTabId, source, visible]);
+  }, [epicId, viewTabId, source, pagePlacement, visible]);
 
   const openPageLink = useCallback(
     (link: SandboxArtifactLink, documentSignal: AbortSignal): void => {
@@ -338,7 +357,8 @@ function IndexedTreeLinks({
         view === null ||
         view.epicId !== epicId ||
         view.viewTabId !== viewTabId ||
-        view.source !== source
+        view.source !== source ||
+        view.pagePlacement !== pagePlacement
       ) {
         return;
       }
@@ -349,49 +369,59 @@ function IndexedTreeLinks({
         target === null
           ? null
           : deriveArtifactPathLayoutRootAgnostic(target.lookup, epicId);
-      if (layout === null || source.session.epicId !== epicId) {
+      // A page no longer where its artifact is would name the wrong place.
+      const placed = pagePlacement?.holds() ?? true;
+      if (layout === null || !placed || source.session.epicId !== epicId) {
         toast("Couldn't open link");
         return;
       }
 
       const request = new AbortController();
       view.pending = request;
-      const signal = AbortSignal.any([request.signal, documentSignal]);
+      const opened = AbortSignal.any([request.signal, documentSignal]);
+      const signal =
+        pagePlacement === null ? opened : pagePlacement.retireOnLoss(opened);
       const path = [...layout.parentSegments, layout.folderName].join("/");
-      void resolveIndexArtifactPath(queryClient, source, path, signal).then(
-        (result) => {
-          if (view.pending === request) view.pending = null;
-          if (signal.aborted) return;
-          if (result.kind === "superseded") return;
-          if (result.kind !== "answer") {
-            toast("Couldn't open link");
-            return;
-          }
-          if (!result.isCurrent()) return;
-          if (result.path.result !== "artifact") {
-            toast("Couldn't open link");
-            return;
-          }
-          const { artifactId, artifactKind, title } = result.path;
-          openTile(
-            tileIntent(
-              {
-                id: artifactId,
-                instanceId: uuidv4(),
-                type: artifactKind,
-                name: displayTitle(title, artifactKind),
-                hostId: result.hostId,
-              },
-              { tabId: viewTabId },
-              "single",
-              "direct_ui",
-            ),
-            "user",
-          );
-        },
-      );
+      const settled = resolveIndexArtifactPath(
+        queryClient,
+        source,
+        path,
+        signal,
+      ).then((result) => {
+        if (view.pending === request) view.pending = null;
+        if (signal.aborted) return;
+        if (result.kind === "superseded") return;
+        if (result.kind !== "answer") {
+          toast("Couldn't open link");
+          return;
+        }
+        if (!result.isCurrent() || pagePlacement?.holds() === false) return;
+        if (result.path.result !== "artifact") {
+          toast("Couldn't open link");
+          return;
+        }
+        const { artifactId, artifactKind, title } = result.path;
+        openTile(
+          tileIntent(
+            {
+              id: artifactId,
+              instanceId: uuidv4(),
+              type: artifactKind,
+              name: displayTitle(title, artifactKind),
+              hostId: result.hostId,
+            },
+            { tabId: viewTabId },
+            "single",
+            "direct_ui",
+          ),
+          "user",
+        );
+      });
+      // A settled link holds nothing, its watch on the page's placement
+      // included.
+      void settled.finally(() => request.abort());
     },
-    [epicId, viewTabId, source, queryClient, openTile],
+    [epicId, viewTabId, source, pagePlacement, queryClient, openTile],
   );
 
   return (

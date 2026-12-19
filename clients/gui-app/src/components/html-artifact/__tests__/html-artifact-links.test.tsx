@@ -116,7 +116,11 @@ function mountFrame(options: {
     <QueryClientProvider client={queryClient}>
       <TabHostContext value={options.tileHost}>
         <EpicSessionContext value={options.epicSession ? epicSession : null}>
-          <HtmlArtifactLinks epicId="epic-1" viewTabId={options.viewTabId}>
+          <HtmlArtifactLinks
+            epicId="epic-1"
+            viewTabId={options.viewTabId}
+            pagePlacement={null}
+          >
             <Frame />
           </HtmlArtifactLinks>
         </EpicSessionContext>

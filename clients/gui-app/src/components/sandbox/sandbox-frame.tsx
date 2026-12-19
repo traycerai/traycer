@@ -82,6 +82,7 @@ import {
   type ArtifactReadSpan,
   type ArtifactOutsideReferenceResolver,
 } from "@/lib/sandbox/artifact-serving";
+import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { mountArtifact } from "@/lib/sandbox/artifact-serving/mount-registry";
 import { SandboxLinkConfirm } from "./sandbox-link-confirm";
 
@@ -156,6 +157,8 @@ interface ServedFrame {
   readonly url: string;
   /** The mount's address for another page of the same artifact. */
   readonly pageUrl: (path: string) => string;
+  /** Whether `pageUrl` can address the page where the artifact now sits. */
+  readonly fits: (path: string) => boolean;
   readonly nonce: string;
   readonly theme: SandboxTheme;
   readonly forwardedShortcuts: readonly ForwardedShortcut[];
@@ -394,10 +397,17 @@ function useServedPage({
 }): void {
   const path = pageNavigation?.path ?? null;
   const visit = pageNavigation?.visit ?? 0;
+  const reportMissing = useEffectEvent(() => pageNavigation?.onPageMissing());
   useLayoutEffect(() => {
     const iframe = frameRef.current;
     if (served === null || path === null || iframe === null) return;
     if (path === showingPageRef.current) return;
+    // A page with no address where the artifact now sits can't be opened;
+    // the frame stays on the page it shows.
+    if (!served.fits(path)) {
+      reportMissing();
+      return;
+    }
     bridgeRef.current?.cancelArtifactLinkReads();
     showingPageRef.current = path;
     iframe.src = served.pageUrl(path);
@@ -676,9 +686,21 @@ export function SandboxFrame(props: SandboxFrameProps) {
       inputs.runnerHost.sandboxArtifacts === null
     )
       return;
+    // A remount (new bytes, new theme) keeps the reader on the page they were
+    // reading rather than sending them back to the entry page, unless that
+    // page no longer fits where the artifact is now.
+    const { artifactId, treePath } = inputs.source;
+    const fits = (path: string): boolean =>
+      isArtifactPath(pageTreePath(treePath, path === "" ? "index.html" : path));
+    const kept = inputs.pageNavigation?.path ?? null;
+    const page = kept !== null && fits(kept) ? kept : inputs.source.entryPath;
+    if (!fits(page)) {
+      onStatus("crashed");
+      return;
+    }
     const nonce = crypto.randomUUID();
     const server = new ArtifactServer({
-      treePath: inputs.source.treePath,
+      treePath,
       manifest: inputs.source.manifest,
       readSpan: inputs.source.readSpan,
       resolveOutsideReference: inputs.source.resolveOutsideReference,
@@ -695,10 +717,9 @@ export function SandboxFrame(props: SandboxFrameProps) {
     const mount = mountArtifact(inputs.runnerHost, server);
     mountedServer.current = server;
     const origin = inputs.runnerHost.sandboxArtifacts.artifactOrigin({
-      artifactId: inputs.source.artifactId,
+      artifactId,
       mountId: mount.mountId,
     });
-    const { artifactId, treePath } = inputs.source;
     const pageUrl = (path: string): string =>
       buildArtifactAddress({
         origin,
@@ -708,9 +729,6 @@ export function SandboxFrame(props: SandboxFrameProps) {
         // An empty entry path names the folder's index page.
         path: pageTreePath(treePath, path === "" ? "index.html" : path),
       });
-    // A remount (new bytes, new theme) keeps the reader on the page they were
-    // reading rather than sending them back to the entry page.
-    const page = inputs.pageNavigation?.path ?? inputs.source.entryPath;
     showingPageRef.current = page;
     const url = pageUrl(page);
     let active = true;
@@ -721,6 +739,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
             generation: frameGeneration,
             url,
             pageUrl,
+            fits,
             nonce,
             theme: inputs.theme,
             forwardedShortcuts: inputs.forwardedShortcuts,

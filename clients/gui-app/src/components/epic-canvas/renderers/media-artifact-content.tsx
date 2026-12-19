@@ -13,12 +13,19 @@ import {
   notePictureInPictureEntered,
   PICTURE_IN_PICTURE_SETTLE_MS,
 } from "@/lib/picture-in-picture-return";
-import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
+import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
+import {
+  guardedObjectQuery,
+  answeredObjectResponse,
+  objectAccess,
+  type ArtifactObjectGuard,
+} from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import {
   ArtifactServer,
   type ArtifactReadSpan,
@@ -33,7 +40,7 @@ import { ReturnToVideoTileContext } from "./return-to-video-tile-context";
 
 type MediaKind = "audio" | "video";
 type MediaObject = Pick<
-  ArtifactObjectRef,
+  EpicIndexLocalObjectRef,
   "sha256" | "byteLength" | "mediaType" | "status"
 >;
 
@@ -43,11 +50,22 @@ export function MediaArtifactContent(props: {
   readonly object: MediaObject;
   readonly kind: MediaKind;
   readonly readSpan: ArtifactReadSpan;
+  /**
+   * What `readSpan` and the media's own address requests are held to, `null`
+   * for the tile's own host. An address got under another scope is not
+   * reused.
+   */
+  readonly guard: ArtifactObjectGuard | null;
 }) {
   const runnerHost = useRunnerHostOrNull();
   const bridge = runnerHost?.sandboxArtifacts ?? null;
   const source = useMediaSource(props, bridge !== null);
-  if (source === null) return <MediaStatus loading />;
+  if (source === null)
+    return objectAccess(props.guard, props.object.sha256) === "refused" ? (
+      <MediaUnavailable />
+    ) : (
+      <MediaStatus loading />
+    );
   return source === "host" && runnerHost !== null && bridge !== null ? (
     <NativeMediaContent {...props} runnerHost={runnerHost} />
   ) : (
@@ -82,6 +100,7 @@ function useMediaSource(
     readonly epicId: string;
     readonly hostId: string;
     readonly object: MediaObject;
+    readonly guard: ArtifactObjectGuard | null;
   },
   hasBridge: boolean,
 ): MediaSource | null {
@@ -93,34 +112,56 @@ function useMediaSource(
     if (props.object.status !== "published") return "host";
     return localHostId !== null && !isLocalHost ? "cloud" : null;
   });
-  const client = useHostClientForHostId(props.hostId);
+  const { guard } = props;
+  const { sha256 } = props.object;
+  const hostClient = useHostClientForHostId(props.hostId);
+  // Under a guard, a probe is sent only on an answer naming the object, and
+  // while none does the choice waits rather than falling to the cloud.
+  const mayProbe = objectAccess(guard, sha256) === "send";
   // Each viewing asks afresh: an earlier viewing's cached answer, or its probe
   // still in flight, says nothing about whether the file is on disk now.
   const [probeViewing] = useState(() => crypto.randomUUID());
-  const probe = useHostQuery({
-    client,
+  const probe = useHostQueryWithResponseMap({
+    client: guard?.client ?? hostClient,
     method: "epic.readArtifactObject",
     params: {
       epicId: props.epicId,
-      sha256: props.object.sha256,
+      sha256,
       want: { kind: "range", offset: 0, length: 1 },
     },
     cacheKeyIdentity: [probeViewing],
-    options: { enabled: source === null && isLocalHost, staleTime: 0 },
+    ...guardedObjectQuery(guard, sha256),
+    mapResponse: answeredObjectResponse<EpicReadArtifactObjectResponse>(
+      guard,
+      sha256,
+    ),
+    options: {
+      enabled: source === null && isLocalHost && mayProbe,
+      staleTime: 0,
+      // The first answer settles the choice, so the probe is not polled.
+      // Unpolled, a failed probe is asked once more, and at once: the host
+      // may hold it together with another viewing's identical probe, sent
+      // only if that viewing's answer allows it, and withdraw both unsent.
+      // A retry after the deadline would find the choice already made.
+      poll: false,
+      retryDelay: 0,
+    },
   });
   useEffect(() => {
-    if (source !== null) return;
+    if (source !== null || !mayProbe) return;
     const timer = setTimeout(() => setSource("cloud"), PROBE_DEADLINE_MS);
     return () => clearTimeout(timer);
-  }, [source]);
-  // Latched during render from the first answer: the method's policy keeps
-  // polling a `downloading` answer, and a later "bytes" must not move a
-  // playing element off the cloud.
+  }, [source, mayProbe]);
+  // Latched during render from the first answer: a later "bytes" must not
+  // move a playing element off the cloud.
   const answer = probe.data?.kind;
   if (source === null) {
     if (localHostId !== null && !isLocalHost) {
       setSource("cloud");
-    } else if (isLocalHost && (answer !== undefined || probe.isError)) {
+    } else if (
+      isLocalHost &&
+      (answer !== undefined || (probe.isError && mayProbe))
+    ) {
       setSource(answer === "bytes" ? "host" : "cloud");
     }
   }
@@ -203,20 +244,32 @@ function CloudMediaContent(props: {
   readonly hostId: string;
   readonly object: MediaObject;
   readonly kind: MediaKind;
+  readonly guard: ArtifactObjectGuard | null;
 }) {
-  const client = useHostClientForHostId(props.hostId);
+  const { guard } = props;
+  const { sha256, status } = props.object;
+  const access = objectAccess(guard, sha256);
+  const hostClient = useHostClientForHostId(props.hostId);
   const viewerUserId = useCloudChatViewerId();
-  const query = useHostQuery({
-    client,
+  const query = useHostQueryWithResponseMap({
+    client: guard?.client ?? hostClient,
     method: "epic.readArtifactObject",
     params: {
       epicId: props.epicId,
-      sha256: props.object.sha256,
+      sha256,
       want: { kind: "url" },
     },
-    cacheKeyIdentity: [viewerUserId],
+    cacheKeyIdentity: [viewerUserId, guard?.scope ?? null],
+    ...guardedObjectQuery(guard, sha256),
+    mapResponse: answeredObjectResponse<EpicReadArtifactObjectResponse>(
+      guard,
+      sha256,
+    ),
     options: {
-      enabled: props.object.status === "published",
+      // Under a guard, an address is asked for only on an answer naming the
+      // object: while the answer is awaited, this waits too, and while the
+      // current answer does not name it, the file shows as unavailable.
+      enabled: status === "published" && access === "send",
       staleTime: 0,
     },
   });
@@ -230,24 +283,52 @@ function CloudMediaContent(props: {
     );
     return () => clearTimeout(timer);
   }, [expiresAt, refetch]);
-  return query.data?.kind === "url" ? (
-    <MediaElement
-      kind={props.kind}
-      url={query.data.url}
-      onRetry={async () => {
-        if (showHostUpdateNeededForGesture(props.hostId)) return;
-        await refetch({ throwOnError: true });
-      }}
-    />
-  ) : (
+  const url = heldUrl(query.data, guard, sha256);
+  if (url !== null)
+    return (
+      <MediaElement
+        kind={props.kind}
+        url={url}
+        onRetry={async () => {
+          if (showHostUpdateNeededForGesture(props.hostId)) return;
+          await refetch({ throwOnError: true });
+        }}
+      />
+    );
+  if (access === "refused") return <MediaUnavailable />;
+  return (
     <MediaStatus
       loading={
-        (query.isPending &&
-          props.object.status !== "local-only" &&
-          props.object.status !== "failed") ||
+        // A reply that arrived while the answer is awaited was discarded;
+        // the address is asked for again once the answer names the object.
+        ((query.isPending || access === "wait") &&
+          status !== "local-only" &&
+          status !== "failed" &&
+          // An object whose upload state its computer cannot know may never
+          // be published here.
+          status !== "unknown") ||
         query.data?.kind === "downloading"
       }
     />
+  );
+}
+
+/** The stream address to play: only while what it was got for holds. */
+function heldUrl(
+  answer: EpicReadArtifactObjectResponse | undefined,
+  guard: ArtifactObjectGuard | null,
+  sha256: string,
+): string | null {
+  if (answer?.kind !== "url" || guard?.holds(sha256) === false) return null;
+  return answer.url;
+}
+
+/** Media the current answer for it does not name: it plays once one does. */
+function MediaUnavailable() {
+  return (
+    <p role="status" className="p-4 text-muted-foreground">
+      This file isn't available right now.
+    </p>
   );
 }
 

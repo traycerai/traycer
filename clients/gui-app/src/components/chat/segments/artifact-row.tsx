@@ -18,6 +18,7 @@ import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
+  projectedHtmlArtifactSelection,
   selectedHtmlVersion,
   useHtmlArtifactVersion,
 } from "@/hooks/epic/use-epic-html-artifact-version";
@@ -145,7 +146,7 @@ function shownCardVersion(
               },
               entryPath: location.entryPath,
             },
-            location.artifact,
+            projectedHtmlArtifactSelection(location.artifact),
           ),
           manifest: state.manifest,
           entryPath: null,
@@ -163,7 +164,10 @@ function shownCardVersion(
           outsideReferences: true,
         };
   }
-  const selected = selectedHtmlVersion(pick.version, location.artifact);
+  const selected = selectedHtmlVersion(
+    pick.version,
+    projectedHtmlArtifactSelection(location.artifact),
+  );
   return {
     selected,
     manifest: pick.version.manifest,
@@ -352,7 +356,7 @@ function useCardSource(props: {
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     props.artifacts,
     scope.epicId,
-    props.shown?.outsideReferences ?? false,
+    props.shown?.outsideReferences === true ? "live" : "none",
   );
   const treePath = props.location?.treePath;
   const entryPath = props.shown?.entryPath ?? props.location?.entryPath;
@@ -423,7 +427,11 @@ function CardPage(props: {
     // only the version the artifact serves now takes one, and an older one
     // keeps the toggle in its place, unavailable.
     return (
-      <HtmlArtifactLinks epicId={scope.epicId} viewTabId={viewTabId}>
+      <HtmlArtifactLinks
+        epicId={scope.epicId}
+        viewTabId={viewTabId}
+        pagePlacement={null}
+      >
         <HtmlArtifactCommentSurface
           draftOwner={tileInstanceId}
           commentCardId={props.toolCallId}
@@ -460,7 +468,11 @@ function CardPage(props: {
   return (
     <ArtifactExpansion title={stamp.title} commentsInline>
       {caption}
-      <HtmlArtifactLinks epicId={scope.epicId} viewTabId={null}>
+      <HtmlArtifactLinks
+        epicId={scope.epicId}
+        viewTabId={null}
+        pagePlacement={null}
+      >
         <ArtifactPagesFrame
           source={source}
           title={stamp.title}
@@ -493,7 +505,8 @@ function CardVersionPicker(props: {
   const version = useHtmlArtifactVersion({
     epicId: props.epicId,
     artifactId: props.artifactId,
-    artifact: props.artifact,
+    html: props.artifact?.kind === "html",
+    live: projectedHtmlArtifactSelection(props.artifact),
     pinned: props.shown,
     onSelect: props.onPick,
   });
