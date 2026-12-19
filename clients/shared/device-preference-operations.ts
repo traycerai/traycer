@@ -220,6 +220,7 @@ export function devicePreferenceOperationKey(
     case "theme-reset":
       return "traycer-gui-app:theme-library";
     case "draft-fences-move":
+    case "composer-drafts-scope":
       return COMPOSER_DRAFTS_KEY;
   }
 }

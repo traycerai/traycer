@@ -469,6 +469,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
           const hostReoffer: DraftDocument = {
             draftId,
             kind: "chat-composer",
+            opening: null,
             target: { ...draftAddress, blockId: null },
             revision: Math.max(1, savedDraft.revision),
             lastTouchedAt: Date.now(),

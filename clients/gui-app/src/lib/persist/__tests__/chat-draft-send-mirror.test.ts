@@ -97,6 +97,7 @@ it.each([
     await sibling.mirror.applyIncomingDraftDocument({
       draftId,
       kind: "chat-composer",
+      opening: null,
       target: { ...address, blockId: null },
       revision: 1,
       lastTouchedAt: 1,

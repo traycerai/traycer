@@ -101,6 +101,7 @@ it.each(["preferences", "host list with saved run settings"] as const)(
         lastTouchedAt: patch.lastTouchedAt,
         workspace: patch.workspace,
         supersedes: null,
+        opening: null,
         content,
         selection: patch.selection,
         runSettings: PICKED_SETTINGS,

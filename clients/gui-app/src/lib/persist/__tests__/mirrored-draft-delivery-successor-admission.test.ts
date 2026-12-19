@@ -163,6 +163,7 @@ it("keeps a newer edit after Clear and refuses the previously taken host draft",
     sibling.composer.applyComposerHostDocument({
       draftId,
       kind: "chat-composer",
+      opening: null,
       target: { ...address, blockId: null },
       revision: 2,
       lastTouchedAt: 1,

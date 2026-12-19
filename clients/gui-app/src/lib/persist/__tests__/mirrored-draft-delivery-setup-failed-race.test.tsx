@@ -9,14 +9,21 @@ import {
 import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import type { LandingSendsTestMain } from "./landing-sends-test-main";
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftAddressFromKey,
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   address,
   base,
+  composerDoc,
   dispatchCaptured,
+  durableChatKey,
   identity,
   publishDraftProjection,
+  savedComposerState,
   savedLease,
   setupFailedEvent,
   target,
@@ -71,6 +78,25 @@ function rejectedAck(renderer: Renderer, clientActionId: string): void {
     code: WORKTREE_CREATE_FAILED,
     backgroundStopTaskIds: [],
     token: null,
+  });
+}
+
+function acceptSend(renderer: Renderer, messageId: string): void {
+  renderer.session.callbacks().onMessageAccepted({
+    ...base,
+    kind: "messageAccepted",
+    message: {
+      role: "user",
+      messageId,
+      sender: { type: "user", userId: target.accountId },
+      message: {
+        kind: "user",
+        content: MESSAGE_CONTENT,
+        browserAnnotations: [],
+      },
+      timestamp: 2,
+      sessionAnchor: null,
+    },
   });
 }
 
@@ -335,22 +361,7 @@ it("a setup recovery main refuses leaves the failure unhandled and the send's re
   const { act } = await import("@testing-library/react");
   // The host confirmed the message, so the recovery is the driver's to write.
   act(() => {
-    renderer.session.callbacks().onMessageAccepted({
-      ...base,
-      kind: "messageAccepted",
-      message: {
-        role: "user",
-        messageId,
-        sender: { type: "user", userId: target.accountId },
-        message: {
-          kind: "user",
-          content: MESSAGE_CONTENT,
-          browserAnnotations: [],
-        },
-        timestamp: 2,
-        sessionAnchor: null,
-      },
-    });
+    acceptSend(renderer, messageId);
   });
   let staleClear = true;
   renderer.port.installDesktopLandingSends({
@@ -391,6 +402,77 @@ it("a setup recovery main refuses leaves the failure unhandled and the send's re
     renderer.session.handle.store.getState().pendingActions[clientActionId]
       ?.restore ?? null,
   ).toBeNull();
+});
+
+it("claims a legacy composer when its first write restores a setup failure", async () => {
+  const { main, ledger, renderer } = await start();
+  const { messageId } = await sentWithTake(renderer);
+  const leasedId = await leasedDraftId(main);
+  const { act } = await import("@testing-library/react");
+  act(() => acceptSend(renderer, messageId));
+
+  const canonical = chatDraftKey(address);
+  const untouched = chatDraftKey({
+    ...address,
+    chatId: "untouched-setup-draft",
+  });
+  const legacyContent = composerDoc("legacy draft before setup failure");
+  const legacyRow = JSON.stringify({
+    draftId: leasedId,
+    content: legacyContent,
+    selection: null,
+  });
+  await main.service.setItem({
+    requestId: "seed-setup-restore-legacy-row",
+    id: { key: "traycer-gui-app:composer-drafts-by-task", accountId: null },
+    value: {
+      version: 1,
+      state: {
+        drafts: {
+          [canonical]: legacyRow,
+          [untouched]: JSON.stringify({
+            draftId: "untouched-legacy-setup",
+            content: legacyContent,
+            selection: null,
+          }),
+        },
+        draftSlotsByAddress: { [canonical]: { draftId: leasedId, used: true } },
+      },
+    },
+  });
+  await main.flush();
+  await renderer.composer.useComposerDraftStore.persist.rehydrate();
+  const before = await savedComposerState(main);
+  expect(before.drafts[canonical]).toBe(legacyRow);
+  expect(before.drafts[durableChatKey]).toBeUndefined();
+  expect(renderer.composer.readComposerDraftSnapshot(address).content).toEqual(
+    legacyContent,
+  );
+
+  await mountSetupDriver(renderer);
+  act(() => appendSetupFailed(renderer, messageId));
+  const after = await savedComposerState(main);
+  expect(
+    Object.keys(after.drafts).filter((key) => chatDraftAddressFromKey(key)),
+  ).toEqual([untouched]);
+  expect(after.drafts[durableChatKey]).toContain(
+    "legacy draft before setup failure",
+  );
+  expect(after.drafts[durableChatKey]).toContain("fix the login bug");
+  expect(after.draftSlotsByAddress[durableChatKey]).toEqual({
+    draftId: leasedId,
+    used: true,
+  });
+
+  const reloaded = await harness.openRendererForAccount(
+    main,
+    ledger,
+    "setup-reload-b",
+    "account-b",
+  );
+  const drafts = reloaded.composer.useComposerDraftStore.getState().drafts;
+  expect(drafts[canonical]).toBeUndefined();
+  expect(drafts[untouched]?.content).toEqual(legacyContent);
 });
 
 it("reload whose only composer cannot yet resolve its slot: the take waits, then the composer going away gives the person the prompt to copy", async () => {

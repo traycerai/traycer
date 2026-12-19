@@ -11,9 +11,10 @@ import {
 } from "./draft-mirror-write-lifetime";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
+import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   DRAFTS_LIST_NAMED_IDS_MAX,
-  draftsSubscribeServerFrameSchemaV11,
+  draftsSubscribeServerFrameSchemaV12,
   type DraftDocument,
   type DraftHeldRevisionState,
   type DraftListTombstone,
@@ -21,7 +22,7 @@ import {
   type DraftsDeleteResponse,
   type DraftsRetractResponse,
   type DraftsListResponse,
-  type DraftsSubscribeServerFrameV11,
+  type DraftsSubscribeServerFrameV12,
   type DraftsUpsertResponse,
 } from "@traycer/protocol/host";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -715,8 +716,9 @@ export class DraftMirrorSession {
   private openSubscribe(): void {
     if (this.closed || this.capabilityMissing) return;
     this.streamSession?.close();
-    // Major 1 keeps the released decoder. The transport can negotiate either
-    // its 1.1 scope frame or the 1.0 floor with the serving peer.
+    // The requested minor is a floor. `{1, 0}` still lets the transport
+    // negotiate 1.1 or 1.2. Raising it to 1.2 would stop ordinary draft sync
+    // on a host whose subscribe canonical minor is below 2.
     const session = this.streamClient.subscribeAtVersion?.(
       "drafts.subscribe",
       { major: 1, minor: 0 },
@@ -747,7 +749,7 @@ export class DraftMirrorSession {
     readonly [key: string]: unknown;
   }): Promise<void> {
     if (this.closed || this.capabilityMissing) return;
-    const parsed = draftsSubscribeServerFrameSchemaV11.safeParse(envelope);
+    const parsed = draftsSubscribeServerFrameSchemaV12.safeParse(envelope);
     if (!parsed.success) {
       // A shape this client version does not accept stops convergence with
       // no other signal at all - the drafts simply stop moving. Name it in
@@ -771,7 +773,7 @@ export class DraftMirrorSession {
   }
 
   private async applySubscribeFrame(
-    frame: DraftsSubscribeServerFrameV11,
+    frame: DraftsSubscribeServerFrameV12,
   ): Promise<void> {
     if (frame.kind !== "upsert" && frame.kind !== "delete") return;
     // Before anything is read OR written: this frame belongs to whoever this
@@ -1002,6 +1004,15 @@ export class DraftMirrorSession {
       if (!draftMirrorWriteIsCurrent(signal)) return;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
+        return;
+      }
+      // The computer cannot store an opening. One attempt per edit and per
+      // bootstrap; retrying would refuse the same write again.
+      if (error instanceof HostMethodVersionUnsatisfiedError) {
+        appLogger.warn(
+          "[draft-mirror] drafts.upsert needs a newer computer; staying local",
+          { error: describeLogError(error) },
+        );
         return;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {

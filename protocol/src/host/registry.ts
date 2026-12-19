@@ -771,9 +771,11 @@ import {
   draftsListV10,
   draftsListV20,
   draftsListV21,
+  draftsListV22,
   draftsListUpgradeV10ToV20,
   draftsListUpgradeV20ToV21,
-  draftsListDowngradeV21ToV10,
+  draftsListUpgradeV21ToV22,
+  draftsListDowngradeV22ToV10,
   draftsMutateWholeV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
@@ -786,10 +788,13 @@ import {
   draftsRetractV10,
   draftsSubscribeV10,
   draftsSubscribeV11,
+  draftsSubscribeV12,
   draftsUpsertV10,
   draftsUpsertV20,
+  draftsUpsertV21,
   draftsUpsertUpgradeV10ToV20,
-  draftsUpsertDowngradeV20ToV10,
+  draftsUpsertUpgradeV20ToV21,
+  draftsUpsertDowngradeV21ToV10,
 } from "@traycer/protocol/host/drafts/contracts";
 import {
   chatLocateRowV10,
@@ -14275,15 +14280,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: draftsUpsertV20,
           upgradeFromPreviousVersion: draftsUpsertUpgradeV10ToV20,
         },
+        1: {
+          contract: draftsUpsertV21,
+          upgradeFromPreviousVersion: draftsUpsertUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: draftsUpsertDowngradeV20ToV10,
+        1: draftsUpsertDowngradeV21ToV10,
       },
     },
   },
@@ -14313,7 +14322,7 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: draftsListV20,
@@ -14323,9 +14332,13 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
           contract: draftsListV21,
           upgradeFromPreviousVersion: draftsListUpgradeV20ToV21,
         },
+        2: {
+          contract: draftsListV22,
+          upgradeFromPreviousVersion: draftsListUpgradeV21ToV22,
+        },
       },
       downgradePathsFromLatest: {
-        1: draftsListDowngradeV21ToV10,
+        1: draftsListDowngradeV22ToV10,
       },
     },
   },
@@ -17225,17 +17238,20 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // drafts (same as the unary `drafts.*` degrade). Never add it to the
   // unary released floor — that list is fail-closed on the name set.
   //
-  // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
-  // minor whose `upsert` may carry a draft naming a later harness.
+  // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 may name a
+  // later harness; @1.2 may carry `opening`.
   "drafts.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: draftsSubscribeV10,
         },
         1: {
           contract: draftsSubscribeV11,
+        },
+        2: {
+          contract: draftsSubscribeV12,
         },
       },
     },

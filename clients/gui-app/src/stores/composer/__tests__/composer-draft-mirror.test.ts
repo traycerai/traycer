@@ -101,6 +101,7 @@ describe("composer draft host-mirror bookkeeping", () => {
           publication: null,
           chatTitle: null,
           epicTitle: null,
+          opening: null,
         },
       },
     });
@@ -191,6 +192,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
           publication: null,
           chatTitle: null,
           epicTitle: null,
+          opening: null,
         },
       },
     });
@@ -218,6 +220,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
           publication: null,
           chatTitle: null,
           epicTitle: null,
+          opening: null,
         },
       },
     });
@@ -252,6 +255,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
           publication: null,
           chatTitle: null,
           epicTitle: null,
+          opening: null,
         },
       },
     });
@@ -335,6 +339,7 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       publication: null,
       chatTitle: null,
       epicTitle: null,
+      opening: null,
       // `supersedes` names the ancestor a fork-only draft replaces (#1913);
       // this fixture is an ordinary draft, which never has one.
       supersedes: null,

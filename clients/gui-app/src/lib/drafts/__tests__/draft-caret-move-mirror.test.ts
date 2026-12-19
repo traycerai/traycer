@@ -360,6 +360,7 @@ const STORES: ReadonlyArray<MirroredStore> = [
     document: {
       ...ROW,
       kind: "chat-composer",
+      opening: null,
       target: { ...ADDRESS, blockId: null },
     },
     mount: () => bindComposerDraftHost(ADDRESS, HOST_ID),

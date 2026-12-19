@@ -43,3 +43,17 @@ export const draftHeadSchemaVersionSchemaV11 = lazySchema(() =>
     minor: z.literal(DRAFT_HEAD_SCHEMA_VERSION_V11.minor),
   }),
 );
+
+/**
+ * Ordinary computer-owned composer head that carries an `opening`. Not an
+ * upgrade of the pool-owned 1.1 whole-draft codec: a 1.0 decoder must keep
+ * refusing it, and a 1.1 decoder must keep refusing it.
+ */
+export const DRAFT_HEAD_SCHEMA_VERSION_V12 = { major: 1, minor: 2 } as const;
+
+export const draftHeadSchemaVersionSchemaV12 = lazySchema(() =>
+  z.strictObject({
+    major: z.literal(DRAFT_HEAD_SCHEMA_VERSION_V12.major),
+    minor: z.literal(DRAFT_HEAD_SCHEMA_VERSION_V12.minor),
+  }),
+);

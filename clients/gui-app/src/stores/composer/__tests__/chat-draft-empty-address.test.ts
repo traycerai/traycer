@@ -131,6 +131,7 @@ function composerHostDocument(address: ChatDraftAddress): DraftDocument {
     ...HOST_DOCUMENT_BASE,
     draftId: "composer-doc",
     kind: "chat-composer",
+    opening: null,
     target: { ...address, blockId: null },
     portable: {
       content: TEXT,

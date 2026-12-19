@@ -9,7 +9,10 @@ import { z } from "zod";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftKey,
+  scopedComposerDraftKey,
+} from "@/lib/drafts/chat-draft-address";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
   DesktopStateTestAuthSession,
@@ -200,7 +203,9 @@ it("saves no row for a caret placed in a chat with no row, and saves the typed t
 
   const row = renderer.composer.readComposerDraftSnapshot(address);
   expect(JSON.stringify(row.content)).toContain("typed");
-  expect(await savedKeys(main)).toEqual([key(identity.chatId)]);
+  expect(await savedKeys(main)).toEqual([
+    scopedComposerDraftKey(identity.userId, key(identity.chatId)),
+  ]);
   const text = await readFile(join(main.directory, COMPOSER_FILE), "utf8");
   expect(text).toContain("typed");
 });
@@ -246,7 +251,11 @@ it("drops rows an earlier build saved for a caret alone from what two windows ho
   });
   await main.flush();
 
-  expect(await savedKeys(main)).toEqual(typedKeys);
+  expect(await savedKeys(main)).toEqual([
+    scopedComposerDraftKey(identity.userId, key("t1")),
+    key("t2"),
+    key("t3"),
+  ]);
   const after = second.composer.useComposerDraftStore.getState().drafts;
   expect(Object.keys(after).sort()).toEqual(typedKeys);
   for (const chatId of ["t2", "t3"])

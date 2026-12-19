@@ -7,6 +7,7 @@ import {
 import type { StateCreator, StoreMutatorIdentifier } from "zustand/vanilla";
 import {
   preferenceStorage,
+  withComposerDraftRead,
   registerRoutedBaseline,
   withPreferenceBaseline,
   type PreferenceJson,
@@ -84,6 +85,18 @@ export function routedRecordStorage<S>(): PersistStorage<S> {
     },
   };
   recordStorages.add(storage);
+  return storage;
+}
+
+export function routedComposerDraftStorage<S>(
+  readLegacy: (key: string) => string | undefined,
+): PersistStorage<S> {
+  const storage = routedRecordStorage<S>();
+  const write = storage.setItem.bind(storage);
+  storage.setItem = (key, value) =>
+    withComposerDraftRead(readLegacy, () => {
+      void write(key, value);
+    });
   return storage;
 }
 

@@ -5,6 +5,7 @@ import {
   type MethodVersionRegistry,
   type SchemaVersion,
 } from "../../framework/index";
+import { openingUpsertDowngradeMessage } from "@traycer/protocol/host/drafts/opening-downgrade";
 import { HostRpcError } from "./rpc-types";
 
 export interface PreparedRequest<Payload> {
@@ -30,6 +31,20 @@ export function prepareRequestPayload<Payload>(
       throw new HostRpcError({
         code: "RPC_ERROR",
         message: `No installed contract for method '${method}' ${hostCanonical.major}.${hostCanonical.minor}`,
+        requestId,
+        method,
+        fatalDetails: null,
+      });
+    }
+    const openingRefusal = openingUpsertDowngradeMessage(
+      method,
+      hostCanonical,
+      params,
+    );
+    if (openingRefusal !== null) {
+      throw new HostRpcError({
+        code: "DOWNGRADE_UNSUPPORTED",
+        message: openingRefusal,
         requestId,
         method,
         fatalDetails: null,

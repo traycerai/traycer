@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
+import { draftTestWritePress } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
-import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { composerDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
@@ -19,6 +19,8 @@ import {
   address,
   base,
   dispatchCaptured,
+  durableChatKey,
+  holdComposerProjections,
   mountEchoHost,
   parkComposerProjection,
   savedComposerState,
@@ -71,7 +73,7 @@ async function syncedChat(sendFirst: boolean) {
 
 /** The test chat's row in main's saved composer record. */
 async function savedRow(main: Parameters<typeof savedComposerState>[0]) {
-  const raw = (await savedComposerState(main)).drafts[chatDraftKey(address)];
+  const raw = (await savedComposerState(main)).drafts[durableChatKey];
   return raw === undefined
     ? null
     : (JSON.parse(raw) as { draftId: string | null; content: unknown });
@@ -349,4 +351,109 @@ it("saves a host document for another id that lands in a never-sent chat's compo
 
   expect(draftIdOf(renderer)).toBe("host-row-2");
   expect((await savedRow(main))?.draftId).toBe("host-row-2");
+});
+
+it.each([
+  ["first-send-transfer", "discard"],
+  ["first-send-transfer", "undo"],
+  ["first-send-transfer", "replace"],
+  ["setup-interruption", "discard"],
+] as const)(
+  "does not replay a locally deleted %s after restart (%s)",
+  async (kind, fate) => {
+    const { main, ledger, renderer } = await start();
+    const words = typedAfter("transferred edit");
+    const claim = {
+      ...address,
+      ...target,
+      kind,
+      id: "restored-draft-delete",
+    } as const;
+    expect(renderer.composer.retainTransferredOpening(claim, words, [])).toBe(
+      true,
+    );
+    await main.flush();
+    const draftId =
+      renderer.composer.readComposerDraftSnapshot(address).draftId;
+    if (draftId === null) throw new Error("expected the transferred edit");
+
+    const { deleteComposerDraftRow } =
+      await import("@/lib/drafts/draft-inventory-actions");
+    const deleted = deleteComposerDraftRow(
+      { ...address, draftId, ownerHostId: null, foreign: false },
+      null,
+    );
+    if (!deleted.deleted || deleted.undo === null)
+      throw new Error("expected an undoable local deletion");
+    if (fate === "undo") expect(deleted.undo(draftTestWritePress())).toBe(true);
+    if (fate === "replace") {
+      renderer.composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, typedAfter("new edit"), null);
+      renderer.composer.recordComposerAuthoredEdit(address);
+      expect(deleted.undo(draftTestWritePress())).toBe(false);
+    }
+    const expected = renderer.composer.readComposerDraftSnapshot(address);
+    expect(expected.draftId).not.toBe(draftId);
+    await main.flush();
+    await ledger.close();
+    await main.quit();
+
+    const restarted = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    harness.preferences = restarted;
+    const reopened = await LandingSendsTestMain.attach(
+      restarted.service,
+      restarted.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = reopened;
+    const fresh = await openRenderer(restarted, reopened, "after-local-delete");
+    expect(fresh.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: expected.draftId,
+      content: expected.content,
+    });
+    if (kind === "first-send-transfer") {
+      // Custody still has proof to finish without installing the destination again.
+      expect(fresh.composer.readComposerTransferReceipt(claim)).toBe("claimed");
+    }
+  },
+);
+
+it("reads the latest source from main while a sibling's composer projection is held", async () => {
+  const { main, ledger, renderer: writer } = await start();
+  const initial = typedAfter("original text");
+  await type(main, writer, initial);
+  const projections = holdComposerProjections(main, "stale-sibling");
+  try {
+    const sibling = await openRenderer(main, ledger, "stale-sibling");
+    expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
+      initial,
+    );
+    projections.hold();
+
+    const updated = typedAfter("newer text saved in main");
+    await type(main, writer, updated);
+    expect(projections.count()).toBeGreaterThan(0);
+    expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
+      initial,
+    );
+
+    const authoritative =
+      sibling.composer.refreshComposerRecoverySource(address);
+    expect(authoritative).toMatchObject({
+      draftId: draftIdOf(writer),
+      draftEditId:
+        writer.composer.readComposerDraftSnapshot(address).draftEditId,
+      content: updated,
+    });
+    expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
+      updated,
+    );
+  } finally {
+    projections.release();
+  }
 });

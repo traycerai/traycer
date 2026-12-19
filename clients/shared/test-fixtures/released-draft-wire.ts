@@ -4,6 +4,7 @@ import {
   draftsListV20,
   draftsRetractV10,
   draftsSubscribeV11,
+  draftsUpsertUpgradeV20ToV21,
   draftsUpsertV20,
 } from "@traycer/protocol/host/drafts/index";
 
@@ -105,7 +106,12 @@ export const releasedDraftWireCases = [
   return peers.map(({ label, peer, expected }) => ({
     label: `${contract.method} to ${label}`,
     method: contract.method,
-    params: contract.requestSchema.parse(params),
+    params:
+      contract.method === "drafts.upsert"
+        ? draftsUpsertUpgradeV20ToV21.upgradeRequest(
+            contract.requestSchema.parse(params),
+          )
+        : contract.requestSchema.parse(params),
     result: contract.responseSchema.parse(result),
     callerContract,
     peer,

@@ -6,6 +6,7 @@ import {
 } from "@/lib/drafts/chat-draft-address";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
+import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
 import type { PoolDraft } from "./pool-drafts";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -69,6 +70,9 @@ export type DraftInventoryRow =
       readonly kind: "chat";
       readonly chatId: string;
       readonly chatTitle: string;
+      /** Set while the row is a New bot or New thread nothing has sent. */
+      readonly opening: DraftOpening | null;
+      readonly accountId?: string | null | undefined;
     })
   | (ChatDraftRowFields & { readonly kind: "new-chat" });
 
@@ -224,7 +228,10 @@ function poolChatRow(
   const key = chatDraftKey({ epicId, chatId });
   const local = input.composer[key];
   const titles = local?.draftId === draftId ? local : null;
-  const chatTitle = titles?.chatTitle ?? CHAT_TITLE_FALLBACK;
+  const chatTitle = recordedChatTitle({
+    chatTitle: titles?.chatTitle ?? null,
+    opening: draft.opening,
+  });
   return {
     ...fields,
     kind: "chat",
@@ -232,6 +239,7 @@ function poolChatRow(
     open: input.openChatDraftKeys.has(key),
     chatId,
     chatTitle,
+    opening: draft.opening,
     epicTitle: titles?.epicTitle ?? EPIC_TITLE_FALLBACK,
   };
 }
@@ -247,8 +255,10 @@ export function draftInventoryOwnerHostIds(
 ): ReadonlyArray<string> {
   const hostIds = new Set<string>();
   for (const draft of Object.values(composer)) {
-    if (draft === undefined || draft.ownerHostId === null) continue;
-    hostIds.add(draft.ownerHostId);
+    if (draft === undefined) continue;
+    const hostId = draft.ownerHostId ?? draft.routeHostId ?? null;
+    if (hostId === null) continue;
+    hostIds.add(hostId);
   }
   for (const [epicId, patch] of Object.entries(newChat)) {
     if (patch === undefined) continue;
@@ -303,15 +313,14 @@ function chatRows(
   for (const [key, draft] of Object.entries(input.composer)) {
     if (draft === undefined) continue;
     const address = chatDraftAddressFromKey(key);
-    const { draftId, ownerHostId } = draft;
+    const { draftId } = draft;
+    const ownerHostId = draft.ownerHostId ?? draft.routeHostId ?? null;
     if (address === null || draftId === null || ownerHostId === null) {
       continue;
     }
     if (!input.liveSessionHostIds.has(ownerHostId)) continue;
     if (isEmptyLandingDraftContent(draft.content)) continue;
-    // A textless chat draft falls back to the chat it belongs to - which is
-    // itself `Chat` when no local composer has named it yet.
-    const chatTitle = draft.chatTitle ?? CHAT_TITLE_FALLBACK;
+    const chatTitle = recordedChatTitle(draft);
     rows.push({
       kind: "chat",
       ...commonFields(draftId, draft.content, draft.lastTouchedAt, chatTitle),
@@ -321,6 +330,10 @@ function chatRows(
       epicId: address.epicId,
       ownerHostId,
       chatTitle,
+      opening: draft.opening,
+      ...(typeof draft.accountId === "string"
+        ? { accountId: draft.accountId }
+        : {}),
       epicTitle: draft.epicTitle ?? EPIC_TITLE_FALLBACK,
     });
   }
@@ -356,6 +369,20 @@ function newChatRows(
     });
   }
   return rows;
+}
+
+/**
+ * Titles are not on the wire. A New bot or New thread with no recorded chat
+ * title is named from its opening; a recorded title wins once the chat
+ * exists.
+ */
+function recordedChatTitle(draft: {
+  readonly chatTitle: string | null;
+  readonly opening: DraftOpening | null;
+}): string {
+  if (draft.chatTitle !== null) return draft.chatTitle;
+  if (draft.opening === null) return CHAT_TITLE_FALLBACK;
+  return draft.opening.thread === null ? "New bot" : "New thread";
 }
 
 function commonFields(

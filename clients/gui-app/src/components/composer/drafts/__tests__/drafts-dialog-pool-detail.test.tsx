@@ -1,4 +1,13 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as poolHooks from "@/hooks/drafts/use-pool-drafts";
+import {
+  installSurface,
+  openingFixture,
+  openings,
+  surface,
+  withPool,
+} from "@/lib/drafts/__tests__/opening-pool-test-support";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
 import {
@@ -61,20 +70,11 @@ vi.mock("@/lib/host/serving-decision", () => ({
 }));
 vi.mock("@/hooks/drafts/use-pool-drafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/drafts/use-pool-drafts")>()),
-  useSavePoolDraft: () => ({
-    capture: seams.capture,
-    mutateAsync: seams.save,
-    refresh: seams.refresh,
-  }),
   useDeletePoolDraft: () => ({ mutate: seams.remove }),
-  usePoolDraftEditableHere: () =>
-    useSyncExternalStore(
-      (listener) => {
-        seams.listeners.add(listener);
-        return () => seams.listeners.delete(listener);
-      },
-      () => seams.editable,
-    ),
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({ hostClient: surface.client }),
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -95,7 +95,7 @@ const save = seams.save as Mock<
 const capture = seams.capture as Mock<() => PoolDraftSavePress>;
 const refresh = seams.refresh as Mock<() => void>;
 
-function poolDraft(): PoolDraft {
+function poolDraft(): Extract<PoolDraft, { kind: "chat-composer" }> {
   const draft = composerDocument("pool-1", 1, {
     epicId: "epic-1",
     chatId: "chat-1",
@@ -104,7 +104,7 @@ function poolDraft(): PoolDraft {
   return draft;
 }
 
-function poolRow(): PoolDraftRow {
+function poolRow(): Extract<PoolDraftRow, { kind: "chat" }> {
   return {
     kind: "chat",
     id: "pool-1",
@@ -118,6 +118,7 @@ function poolRow(): PoolDraftRow {
     ownerHostId: OWNER,
     chatTitle: "Sibling chat",
     epicTitle: "Payments",
+    opening: null,
     poolDraft: poolDraft(),
   };
 }
@@ -146,17 +147,21 @@ const savedTexts = (): string[] =>
 let user: UserEvent;
 let onClose: Mock<() => void>;
 let openedRow: PoolDraftRow;
+let queryClient: QueryClient;
+let startingStatus = useAuthStore.getState().status;
 let startingAuth: AuthContextMetadata | null;
 
 async function openRowDetail(): Promise<void> {
   onClose = vi.fn();
   render(
-    <DraftsDialog
-      entryPoint="menu"
-      hostId="host-a"
-      activeEpicId={null}
-      onClose={onClose}
-    />,
+    <QueryClientProvider client={queryClient}>
+      <DraftsDialog
+        entryPoint="menu"
+        hostId="host-a"
+        activeEpicId={null}
+        onClose={onClose}
+      />
+    </QueryClientProvider>,
   );
   await user.click(screen.getByRole("option"));
 }
@@ -176,6 +181,24 @@ async function pastDebounce(): Promise<void> {
 }
 
 beforeEach(() => {
+  startingStatus = useAuthStore.getState().status;
+  queryClient = new QueryClient();
+  vi.spyOn(poolHooks, "useSavePoolDraft").mockImplementation(() => ({
+    capture,
+    mutateAsync: save,
+    refresh,
+  }));
+  vi.spyOn(poolHooks, "usePoolDraftEditableHere").mockImplementation(
+    function useEditable() {
+      return useSyncExternalStore(
+        (listener) => {
+          seams.listeners.add(listener);
+          return () => seams.listeners.delete(listener);
+        },
+        () => seams.editable,
+      );
+    },
+  );
   vi.useFakeTimers({ shouldAdvanceTime: true });
   user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   vi.spyOn(Analytics.getInstance(), "track").mockImplementation(() => true);
@@ -205,7 +228,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useAuthStore.setState({ contextMetadata: startingAuth });
+  queryClient.clear();
+  useAuthStore.setState({
+    status: startingStatus,
+    contextMetadata: startingAuth,
+  });
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -222,6 +249,50 @@ describe("Drafts dialog: a pool draft opened in place", () => {
     expect(screen.queryByRole("button", { name: /send/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
   });
+
+  it.each(openings)(
+    "edits and autosaves an offline $chip with its opening",
+    async ({ chip, thread, anchorTitle }) => {
+      vi.mocked(poolHooks.usePoolDraftEditableHere).mockRestore();
+      vi.mocked(poolHooks.useSavePoolDraft).mockRestore();
+      withPool(true);
+      useAuthStore.setState({ status: "signed-in" });
+      const { headRequest, poolRequest } = installSurface(null);
+      const { draft, outcome } = await openingFixture(thread, anchorTitle);
+      headRequest.mockResolvedValue({ outcome });
+      seams.rows = [
+        {
+          ...poolRow(),
+          id: draft.draftId,
+          chatTitle: chip,
+          content: draft.portable.content,
+          opening: draft.opening,
+          poolScopeId: "scp_test",
+          poolDraft: draft,
+        },
+      ];
+      await openRowDetail();
+      expect(screen.getByText(`Payments · ${chip}`)).toBeTruthy();
+      await waitFor(() =>
+        expect(editor().getAttribute("contenteditable")).toBe("true"),
+      );
+      await typeMore(" more");
+      await pastDebounce();
+      const writes = poolRequest.mock.calls.filter(
+        ([method]) => method === "drafts.upsert",
+      );
+      expect(writes).toHaveLength(1);
+      expect(writes[0][1].draft).toMatchObject({
+        draftId: draft.draftId,
+        kind: "chat-composer",
+        opening: draft.opening,
+      });
+      const saved = writes[0][1].draft;
+      if (saved?.kind !== "chat-composer")
+        throw new Error("Missing composer write");
+      expect(textOf(saved.portable.content)).toContain("more");
+    },
+  );
 
   it("still closes the dialog when a non-pool row is opened", async () => {
     seams.rows = [ordinaryRow()];

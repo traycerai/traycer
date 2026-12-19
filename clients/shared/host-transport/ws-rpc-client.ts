@@ -95,6 +95,7 @@ import {
   type HostDoorObserver,
   type InstanceDoor,
 } from "./host-door-state";
+import { openingUpsertDowngradeMessage } from "@traycer/protocol/host/drafts/opening-downgrade";
 import { isRpcRequestTimeout } from "./rpc-request-timeout";
 import { dialPriorityForMethod } from "./dial-priority";
 import { backoffFor } from "./backoff";
@@ -2677,6 +2678,20 @@ export function prepareRequestPayload<Payload>(
       throw new HostRpcError({
         code: "RPC_ERROR",
         message: `No installed contract for method '${method}' ${hostCanonical.major}.${hostCanonical.minor}`,
+        requestId,
+        method,
+        fatalDetails: null,
+      });
+    }
+    const openingRefusal = openingUpsertDowngradeMessage(
+      method,
+      hostCanonical,
+      params,
+    );
+    if (openingRefusal !== null) {
+      throw new HostRpcError({
+        code: "DOWNGRADE_UNSUPPORTED",
+        message: openingRefusal,
         requestId,
         method,
         fatalDetails: null,

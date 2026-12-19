@@ -47,9 +47,13 @@ import {
   base,
   dispatchCaptured,
   identity,
+  mountEchoHost,
   parkComposerProjection,
+  savedComposerState,
   target,
 } from "./mirrored-draft-delivery-test-support";
+import { scopedComposerDraftKey } from "@traycer-clients/shared/chat-draft-address";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 it.each([
   ["present", "bound"],
@@ -826,4 +830,195 @@ it("confirms a resumed task-chat take still queued after restart instead of rest
   expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
     editedContent,
   );
+});
+
+const accountB = "account-b";
+const composerSlot = (accountId: string, chat: typeof address) => ({
+  kind: "chat-composer" as const,
+  key: scopedComposerDraftKey(accountId, chatDraftKey(chat)),
+});
+
+/** This window's sign-in, as a switch of accounts in one window does it. */
+async function signInAs(accountId: string): Promise<void> {
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: accountId, username: accountId },
+    profile: {
+      userId: accountId,
+      userName: accountId,
+      email: `${accountId}@example.test`,
+    },
+  });
+}
+
+it("hands a refused chat draft back to the account that sent it while another account holds a draft at the same chat address", async () => {
+  const { main, ledger, renderer } = await start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  await main.flush();
+  const original = renderer.composer.readComposerDraftSnapshot(address);
+  dispatchCaptured(renderer);
+  const frame = renderer.session.sent.find((action) => action.kind === "send");
+  if (frame === undefined) throw new Error("expected the original Send");
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  await main.flush();
+
+  await signInAs(accountB);
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  await main.flush();
+  const second = renderer.composer.readComposerDraftSnapshot(address);
+
+  renderer.session.callbacks().onActionAck({
+    ...base,
+    kind: "actionAck",
+    action: "send",
+    status: "rejected",
+    reason: "try again",
+    code: "SEND_REFUSED",
+    clientActionId: frame.clientActionId,
+    token: null,
+    backgroundStopTaskIds: [],
+  });
+  await main.flush();
+  ledger.clock.advance(1_000);
+
+  // The other account's draft is untouched, in the window and in main's record.
+  expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: editedContent,
+    draftId: second.draftId,
+  });
+  const saved = await savedComposerState(main);
+  const rowOf = (accountId: string) => {
+    const raw = saved.drafts[composerSlot(accountId, address).key];
+    return raw === undefined
+      ? null
+      : (JSON.parse(raw) as { draftId: string; content: unknown });
+  };
+  expect(rowOf(accountB)).toMatchObject({
+    draftId: second.draftId,
+    content: editedContent,
+  });
+  // The sender's draft goes to the sender's slot, as a fresh row.
+  expect(rowOf(target.accountId)).toMatchObject({ content: MESSAGE_CONTENT });
+  expect(rowOf(target.accountId)?.draftId).not.toBe(original.draftId);
+  expect(rowOf(target.accountId)?.draftId).not.toBe(second.draftId);
+
+  await signInAs(target.accountId);
+  expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: MESSAGE_CONTENT,
+  });
+});
+
+it("resolves a chat address's draft slot only to the account that owns the row, and still to an unowned legacy row", async () => {
+  const unowned = { epicId: address.epicId, chatId: "unowned-chat" };
+  window.localStorage.clear();
+  window.localStorage.setItem(
+    "traycer-gui-app:composer-drafts-by-task",
+    JSON.stringify({
+      state: {
+        drafts: {
+          [chatDraftKey(address)]: {
+            content: MESSAGE_CONTENT,
+            selection: null,
+            draftId: "draft-owned-by-a",
+            accountId: target.accountId,
+          },
+          [chatDraftKey(unowned)]: {
+            content: editedContent,
+            selection: null,
+            draftId: "draft-unowned",
+          },
+        },
+      },
+      version: 1,
+    }),
+  );
+  const main = await DesktopStateTestMain.create();
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attach(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = ledger;
+  await openRenderer(main, ledger, "w1");
+
+  const slotId = (accountId: string, chat: typeof address) =>
+    main.service.currentDraftSlotId(composerSlot(accountId, chat));
+  expect(slotId(target.accountId, address)).toBe("draft-owned-by-a");
+  expect(slotId(accountB, address)).toBeNull();
+  expect(slotId(target.accountId, unowned)).toBe("draft-unowned");
+  expect(slotId(accountB, unowned)).toBe("draft-unowned");
+});
+
+it("releases a host-deleted draft's slot for its own account only, at an address two accounts share", async () => {
+  const { main, renderer } = await start();
+  renderer.mirror.bindComposerDraftHost(address, target.hostId);
+  const host = mountEchoHost(renderer, target.hostId);
+  await host.subscribed;
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const deleted = renderer.composer.readComposerDraftSnapshot(address).draftId;
+  if (deleted === null) throw new Error("typing minted no draft id");
+  await host.session.flush([deleted]);
+  await main.flush();
+
+  await signInAs(accountB);
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const kept = renderer.composer.readComposerDraftSnapshot(address).draftId;
+  if (kept === null) throw new Error("typing minted no draft id");
+
+  // A session closes with its account: A's next one is where the delete arrives.
+  await signInAs(target.accountId);
+  expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: MESSAGE_CONTENT,
+    draftId: deleted,
+  });
+  const reopenedHost = mountEchoHost(renderer, target.hostId);
+  await reopenedHost.subscribed;
+  await reopenedHost.session.flush([deleted]);
+  reopenedHost.emitDelete(deleted, 5);
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  await main.flush();
+
+  expect(main.service.currentDraftSlotId(composerSlot(accountB, address))).toBe(
+    kept,
+  );
+  const scopedA = composerSlot(target.accountId, address).key;
+  expect(
+    (await savedComposerState(main)).draftSlotsByAddress[scopedA],
+  ).toMatchObject({
+    draftId: deleted,
+    released: true,
+  });
+
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const replacement = renderer.composer.readComposerDraftSnapshot(address);
+  expect(replacement.draftId).toBeTruthy();
+  expect(replacement.draftId).not.toBe(deleted);
+  expect(
+    main.service.currentDraftSlotId(composerSlot(target.accountId, address)),
+  ).toBe(replacement.draftId);
+  await signInAs(accountB);
+  expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: editedContent,
+    draftId: kept,
+  });
 });

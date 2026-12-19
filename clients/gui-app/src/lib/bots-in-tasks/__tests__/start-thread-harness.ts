@@ -123,10 +123,12 @@ export interface App {
   readonly dispose: () => void;
 }
 
-async function bootApp(): Promise<App> {
-  vi.resetModules();
-  globalThis.indexedDB = new IDBFactory();
-  mockChatDraftStoreCreate();
+async function bootApp(freshGraph: boolean): Promise<App> {
+  if (freshGraph) {
+    vi.resetModules();
+    globalThis.indexedDB = new IDBFactory();
+    mockChatDraftStoreCreate();
+  }
   const [
     manifests,
     startThread,
@@ -307,7 +309,17 @@ async function bootApp(): Promise<App> {
 const booted: App[] = [];
 
 export async function boot(): Promise<App> {
-  const app = await bootApp();
+  const app = await bootApp(true);
+  booted.push(app);
+  return app;
+}
+
+/**
+ * The app over the module graph and IndexedDB now loaded, which a desktop
+ * window's launch set up; the caller registered `mockChatDraftStoreCreate`.
+ */
+export async function bootOnCurrentGraph(): Promise<App> {
+  const app = await bootApp(false);
   booted.push(app);
   return app;
 }

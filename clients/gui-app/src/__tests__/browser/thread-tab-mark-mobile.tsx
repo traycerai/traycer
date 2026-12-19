@@ -22,10 +22,8 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  editChatDraft,
-  readChatDraft,
-} from "@/stores/task-bots/chat-draft-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { readChatDraft } from "@/stores/task-bots/chat-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -326,12 +324,14 @@ window.__threadMarkProbe = {
     if (tile?.ref.type !== "chat-draft") throw new Error("no draft in front");
     const draft = await readChatDraft(OWNER_ID, tile.ref.id);
     if (draft === undefined) throw new Error("the draft was not saved");
-    await editChatDraft(draft, {
-      content: {
+    useComposerDraftStore.getState().replaceDraft(
+      { epicId: draft.epicId, chatId: draft.chatId },
+      {
         type: "doc",
         content: [{ type: "paragraph", content: [{ type: "text", text }] }],
       },
-    });
+      null,
+    );
   },
   showFront: (tileId) => {
     const tile = TILES.find(

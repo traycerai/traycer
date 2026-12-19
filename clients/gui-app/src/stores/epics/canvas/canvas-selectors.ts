@@ -8,6 +8,7 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { chatIdOfChatDraftTile } from "@/stores/task-bots/chat-draft-store";
 import type { EpicNodeRecord } from "@/lib/artifacts/node-display";
 import {
   type EpicCanvasTileRef,
@@ -562,13 +563,19 @@ function collectOpenChatDraftKeyList(
     if (canvas === undefined || epicId === undefined) continue;
     for (const pane of collectPanes(canvas.root)) {
       for (const instanceId of pane.tabInstanceIds) {
-        const ref = canvas.tilesByInstanceId[instanceId];
-        if (ref === undefined || ref.type !== "chat") continue;
-        keys.add(chatDraftKey({ epicId, chatId: ref.id }));
+        const chatId = openDraftChatId(canvas.tilesByInstanceId[instanceId]);
+        if (chatId !== null) keys.add(chatDraftKey({ epicId, chatId }));
       }
     }
   }
   return [...keys].sort();
+}
+
+/** The chat whose draft a tile edits. A New bot or New thread tab names the chat its text is for. */
+function openDraftChatId(ref: EpicCanvasTileRef | undefined): string | null {
+  if (ref?.type === "chat") return ref.id;
+  if (ref?.type === "chat-draft") return chatIdOfChatDraftTile(ref.id);
+  return null;
 }
 
 /** {@link selectOpenChatDraftKeys} as a hook, stable by CONTENTS across renders. */

@@ -5,6 +5,7 @@ import type {
   DraftTakeSource,
 } from "@traycer-clients/shared/draft-take-operations";
 import { authoredDraftEditId } from "@traycer-clients/shared/draft-take-operations";
+import { scopedComposerDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import type {
   ChatDraftRestoreClaim,
   DraftRestoreExpectation,
@@ -94,7 +95,9 @@ export function occupyComposerDraft(address: DraftTakeAddress): void {
   const accountId = useAuthStore.getState().profile?.userId;
   if (accountId !== undefined)
     occupyDesktopDraftSlot(
-      address,
+      address.kind === "chat-composer"
+        ? { ...address, key: scopedComposerDraftKey(accountId, address.key) }
+        : address,
       preferenceStorage.editClearRevision(),
       accountId,
     );
@@ -127,9 +130,13 @@ export function releaseDeletedDraftSlot(
 export function restoredDesktopDraft(
   address: DraftTakeAddress,
   row: Readonly<Record<string, unknown>> & { readonly draftId: string },
-  expected: DraftRestoreExpectation,
+  observed: {
+    readonly expected: DraftRestoreExpectation;
+    readonly legacyComposerRow: string | undefined;
+  },
   claim: ChatDraftRestoreClaim | null,
 ): DesktopDraftRestore {
+  const { expected, legacyComposerRow } = observed;
   const accountId = useAuthStore.getState().profile?.userId;
   if (accountId === undefined) return { kind: "refused" };
   editorId ??= uuid();
@@ -142,6 +149,7 @@ export function restoredDesktopDraft(
     sequence: nextEdit,
     clearRevision: preferenceStorage.editClearRevision(),
     row: JSON.stringify({ ...row, draftId }),
+    ...(legacyComposerRow === undefined ? {} : { legacyComposerRow }),
   };
   const answer = restoreDesktopDraft(edit, accountId, expected, claim);
   if (answer.kind === "restored")
@@ -158,6 +166,7 @@ export function authoredDesktopDraft(
   address: DraftTakeAddress,
   draftId: string | null,
   row: Readonly<Record<string, unknown>>,
+  legacyComposerRow: string | undefined,
 ): string | null {
   if (draftId === null || !desktopLandingSends()) return null;
   const accountId = useAuthStore.getState().profile?.userId;
@@ -171,6 +180,7 @@ export function authoredDesktopDraft(
     sequence: nextEdit,
     clearRevision: preferenceStorage.editClearRevision(),
     row: JSON.stringify(row),
+    ...(legacyComposerRow === undefined ? {} : { legacyComposerRow }),
   };
   const admittedId = authorDesktopDraft(edit, accountId);
   lastEdits.set(JSON.stringify(address), {
@@ -186,10 +196,12 @@ export function desktopDraftTakeSource(
   address: DraftTakeAddress,
   draftId: string | null,
   row: Readonly<Record<string, unknown>>,
+  legacyComposerRow: string | undefined,
 ): DraftTakeSource | undefined {
   if (draftId === null || !desktopLandingSends()) return undefined;
   const clearRevision = preferenceStorage.editClearRevision();
   const latest = lastEdits.get(JSON.stringify(address));
+  const legacy = legacyComposerRow === undefined ? {} : { legacyComposerRow };
   const projectedEditId =
     typeof row.draftEditId === "string" ? row.draftEditId : null;
   if (
@@ -204,6 +216,7 @@ export function desktopDraftTakeSource(
       draftId: latest.admittedId ?? draftId,
       row: JSON.stringify(row),
       clearRevision,
+      ...legacy,
       observedEditId:
         latest.admittedId === null
           ? projectedEditId
@@ -216,6 +229,7 @@ export function desktopDraftTakeSource(
     draftId,
     row: JSON.stringify(row),
     clearRevision,
+    ...legacy,
     observedEditId: projectedEditId,
   };
 }

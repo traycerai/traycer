@@ -26,6 +26,7 @@ import {
   draftsListV10,
   draftsListV20,
   draftsListV21,
+  draftsListV22,
   draftsPutBlobRequestSchema,
   draftsPutBlobResponseSchema,
   draftsPutBlobV10,
@@ -40,6 +41,7 @@ import {
   draftsSubscribeServerFrameSchemaV10,
   draftsSubscribeV10,
   draftsSubscribeV11,
+  draftsSubscribeV12,
   draftsUpsertRequestSchema,
   draftsUpsertV10,
   draftSubscribeFrameApplies,
@@ -211,15 +213,15 @@ describe("drafts unary contracts", () => {
     // ADVERTISED minor moving.
     //
     // `drafts.upsert` and `drafts.list` carry a harness id in their host->client
-    // response, so `commandcode` opened major 2 on those two (1.0 frozen, with
-    // parse-or-refuse / row-dropping bridges); the rest stay on major 1.
+    // response, so `commandcode` opened major 2 on those two. `@2.1` / `@2.2`
+    // are the lines that carry `opening`; the rest stay on major 1.
     const CANONICAL_LINE: Record<
       (typeof UNARY_METHODS)[number],
       { major: number; minor: number }
     > = {
-      "drafts.upsert": { major: 2, minor: 0 },
+      "drafts.upsert": { major: 2, minor: 1 },
       "drafts.delete": { major: 1, minor: 0 },
-      "drafts.list": { major: 2, minor: 1 },
+      "drafts.list": { major: 2, minor: 2 },
       "drafts.retract": { major: 1, minor: 0 },
       "drafts.putBlob": { major: 1, minor: 2 },
       "drafts.readBlob": { major: 1, minor: 1 },
@@ -280,9 +282,10 @@ describe("drafts wire documents", () => {
 
   it("handles drafts.list@2.1 optional draftIds, cap, upgrades, and downgrades", () => {
     const registry = hostRpcRegistry["drafts.list"];
-    expect(registry[2].latestMinor).toBe(1);
+    expect(registry[2].latestMinor).toBe(2);
     expect(registry[2].versions[0].contract).toBe(draftsListV20);
     expect(registry[2].versions[1].contract).toBe(draftsListV21);
+    expect(registry[2].versions[2].contract).toBe(draftsListV22);
 
     expect(draftsListRequestSchemaV21.parse({})).toEqual({});
     expect(
@@ -475,16 +478,19 @@ describe("drafts.subscribe@1.0 contract", () => {
         STREAM_METHOD
       ],
     ).toEqual({
-      // 1.1 is canonical: it binds the live server frame (Command Code ids)
-      // above the frozen 1.0 that the released hosts shipped.
+      // 1.2 is canonical: it binds the live server frame (opening) above
+      // 1.1 (Command Code ids) and the frozen 1.0 the released hosts shipped.
       major: 1,
-      minor: 1,
+      minor: 2,
     });
     expect(hostStreamRpcRegistry[STREAM_METHOD][1].versions[0].contract).toBe(
       draftsSubscribeV10,
     );
     expect(hostStreamRpcRegistry[STREAM_METHOD][1].versions[1].contract).toBe(
       draftsSubscribeV11,
+    );
+    expect(hostStreamRpcRegistry[STREAM_METHOD][1].versions[2].contract).toBe(
+      draftsSubscribeV12,
     );
   });
 

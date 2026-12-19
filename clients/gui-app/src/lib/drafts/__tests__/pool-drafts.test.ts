@@ -63,7 +63,7 @@ function rpcError(code: "update-required" | "RPC_ERROR"): HostRpcError {
   });
 }
 
-function chatDraft(): PoolDraft {
+function chatDraft(): Extract<PoolDraft, { kind: "chat-composer" }> {
   const draft = composerDocument("draft-1", 4, {
     epicId: "epic-1",
     chatId: "chat-1",
@@ -92,6 +92,27 @@ describe("pool drafts", () => {
         revision: 4,
         portable: { content: typed("edited"), selection: null },
       },
+    ]);
+  });
+
+  it("sends an unsent New bot's opening unchanged, and null for an ordinary draft", async () => {
+    const opening = {
+      messageId: "message-1",
+      clientActionId: "action-1",
+      thread: null,
+      fork: null,
+    };
+    const opened: PoolDraft = { ...chatDraft(), opening };
+    const sentOpening = pool({ listed: [opened] });
+    await savePoolDraft(sentOpening.client, opened, typed("edited"));
+    const sentOrdinary = pool({ listed: [chatDraft()] });
+    await savePoolDraft(sentOrdinary.client, chatDraft(), typed("edited"));
+
+    expect(sentOpening.upserted).toMatchObject([
+      { kind: "chat-composer", opening },
+    ]);
+    expect(sentOrdinary.upserted).toMatchObject([
+      { kind: "chat-composer", opening: null },
     ]);
   });
 
