@@ -186,12 +186,18 @@ describe("task move cloud routes", () => {
           folderPath: "/code/notes",
           reason: "no-remote-to-person",
         },
+        {
+          sourceHostId: "host-3",
+          folderPath: "/code/api",
+          reason: "no-common-owner",
+        },
         { sourceHostId: "host-2", folderPath: "/code/web", reason: "later" },
       ],
       reposNeededOnTarget: [{ owner: "acme", repo: "web" }],
     });
     expect(preview.foldersNotBrought?.map((folder) => folder.reason)).toEqual([
       "no-remote-to-person",
+      "no-common-owner",
       "unknown",
     ]);
     expect(preview.reposNeededOnTarget).toEqual([

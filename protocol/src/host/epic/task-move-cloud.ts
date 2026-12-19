@@ -262,13 +262,17 @@ const taskMoveAccessLossSchema = lazySchema(() =>
  *   computer of the person moving the task or one of the team's.
  * - `no-remote-to-person`: a move to a person brings only repositories with a
  *   remote; this folder has none.
+ * - `no-common-owner`: its computer and the target computer share no owner
+ *   and no team seat between them, so no code package can be sealed from one
+ *   to the other. Its unpushed work stays; its pushed code still comes by
+ *   the target's own clone. A folder with no remote stays whole.
  */
 const taskMoveFolderNotBroughtSchema = lazySchema(() =>
   z.object({
     sourceHostId: idSchema,
     folderPath: pathSchema,
     reason: lenient(
-      ["other-members-computer", "no-remote-to-person"],
+      ["other-members-computer", "no-remote-to-person", "no-common-owner"],
       "unknown",
     ),
   }),
@@ -280,8 +284,9 @@ const taskMoveFolderNotBroughtSchema = lazySchema(() =>
  * `attachmentBytes`: the moving chats' images and files, in total. `repos`:
  * per repo of a brought folder, whether the target team's GitHub connection
  * covers it; an uncovered repo's folders move without code.
- * `foldersNotBrought`: folders the plan offered that the move does not bring;
- * their agents move without the code. `reposNeededOnTarget` (a move to a
+ * `foldersNotBrought`: folders the plan offered that the move does not bring
+ * (their agents move without the code), or, for `no-common-owner`, whose
+ * unpushed work it does not bring. `reposNeededOnTarget` (a move to a
  * person only): repos the person's computer must already have; a folder of
  * one it does not have moves without its code. Both are absent from an older
  * server.
