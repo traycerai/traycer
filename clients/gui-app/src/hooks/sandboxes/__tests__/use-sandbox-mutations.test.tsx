@@ -564,11 +564,17 @@ describe("useSandboxVerb", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
 
-      const press = server.startPress();
+      const firstPress = server.startPress();
       await vi.advanceTimersByTimeAsync(0);
 
       expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
-      await expect(press).resolves.toEqual({ kind: "observed" });
+      await expect(firstPress).resolves.toEqual({ kind: "observed" });
+
+      const secondPress = server.startPress();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(3);
+      await expect(secondPress).resolves.toEqual({ kind: "observed" });
       expect(state.toastFromAuthError).not.toHaveBeenCalled();
       expect(state.toastError).not.toHaveBeenCalled();
 
@@ -597,6 +603,47 @@ describe("useSandboxVerb", () => {
       expect(server.transitions).toEqual([
         { operationId: WAKE_OPERATION_ID, waitForCapacity: true },
       ]);
+    });
+
+    it("reuses a held Send's capacity-wait request on a retry Send after an early-answer Start settled", async () => {
+      const server = createSingleWakeServer({
+        secondEarlyMode: "conflict",
+        holdFirstEarly: false,
+      });
+      let listedRow: SandboxSummary = server.summary;
+      server.binding.auth.listSandboxes.mockImplementation(() =>
+        Promise.resolve({
+          kind: "ok",
+          response: { sandboxes: [listedRow] },
+        }),
+      );
+
+      const firstSend = server.sendWake("send");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+      const press = server.startPress();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+      await expect(press).resolves.toEqual({ kind: "observed" });
+
+      await vi.advanceTimersByTimeAsync(WAKE_TIMEOUT_MS);
+      await expect(firstSend).resolves.toMatchObject({ kind: "failed" });
+
+      const retrySend = server.sendWake("send");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+
+      listedRow = {
+        ...server.summary,
+        state: "awake",
+        lastTransitionAt: server.summary.lastTransitionAt + 2,
+        wakeOperationId: WAKE_OPERATION_ID,
+      };
+      server.completeWake();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(retrySend).resolves.toEqual({ kind: "awake" });
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
     });
 
     it("shares a pending Settings Start's early-answer request when a Send arrives after it", async () => {

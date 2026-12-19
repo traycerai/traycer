@@ -722,6 +722,37 @@ describe("useSandboxWakeForOpenedTile", () => {
         ],
       ]);
     });
+
+    it("reports a timeout once when the read still out at its end rejects", async () => {
+      const list = { answer: listed(resting) };
+      const { auth } = await openTab(list);
+      list.answer = listed(waiting);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(113_000);
+      });
+      const held = Promise.withResolvers<SandboxListFetchResult>();
+      auth.listSandboxes.mockImplementation(() => held.promise);
+      // The wake's time ends at 120 s with that read out.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_000);
+      });
+      expect(auth.signInCurrent(auth.chosenSignIn())).toBe(true);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+
+      await act(async () => {
+        held.reject(new Error("ipc transport rejected"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(auth.signInCurrent(auth.chosenSignIn())).toBe(true);
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+    });
   });
 });
 

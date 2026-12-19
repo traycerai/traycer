@@ -12,16 +12,31 @@ import { pressSignIn } from "@/lib/auth/press-sign-in";
 
 interface WakeRequest {
   readonly previousOperationId: string | undefined;
-  readonly answerOnceRecorded: boolean;
   readonly current: () => boolean;
   readonly answer: Promise<SandboxLifecycleVerbFetchResult>;
 }
 
-/** Pending requests, one per sandbox and capacity-wait choice. */
-const requests = new WeakMap<AuthService, Map<string, WakeRequest>>();
+interface WakeRequestSlot {
+  early: WakeRequest | null;
+  full: WakeRequest | null;
+}
+
+/** Pending requests, per sandbox and capacity-wait choice. */
+const requests = new WeakMap<AuthService, Map<string, WakeRequestSlot>>();
 
 function requestKey(sandboxId: string, waitForCapacity: boolean): string {
   return JSON.stringify([sandboxId, waitForCapacity]);
+}
+
+function matchingRequest(
+  request: WakeRequest | null,
+  wakeOperationId: string | undefined,
+): WakeRequest | null {
+  return request !== null &&
+    request.current() &&
+    request.previousOperationId === wakeOperationId
+    ? request
+    : null;
 }
 
 /** Whether a request with this capacity-wait choice is unanswered for the sandbox. */
@@ -30,11 +45,10 @@ export function sandboxWakeRequestPending(
   sandboxId: string,
   waitForCapacity: boolean,
 ): boolean {
+  const slot = requests.get(auth)?.get(requestKey(sandboxId, waitForCapacity));
   return (
-    requests
-      .get(auth)
-      ?.get(requestKey(sandboxId, waitForCapacity))
-      ?.current() === true
+    slot !== undefined &&
+    (slot.early?.current() === true || slot.full?.current() === true)
   );
 }
 
@@ -43,9 +57,10 @@ export function sandboxWakeRequestPending(
  * caller joins a pending request only when that request made the same
  * capacity-wait choice: the server queues only a request that opted in. A
  * press that asks the server to answer once the transition is recorded sends
- * its own request when the pending one did not ask for that early answer; a
- * caller that does not ask for the early answer still reuses an early-answer
- * request already in flight.
+ * its own request when the pending one did not ask for that early answer,
+ * without replacing that pending request; a caller that does not ask for the
+ * early answer reuses an early-answer request already in flight or the pending
+ * non-early request.
  */
 export function requestSandboxWake(input: {
   readonly auth: AuthService;
@@ -66,42 +81,76 @@ export function requestSandboxWake(input: {
     answerOnceRecorded,
   } = input;
   const { id: sandboxId, wakeOperationId } = row;
-  const active = requests.get(auth) ?? new Map<string, WakeRequest>();
+  const active = requests.get(auth) ?? new Map<string, WakeRequestSlot>();
   const key = requestKey(sandboxId, waitForCapacity);
-  const previous = active.get(key);
-  if (
-    previous?.current() &&
-    previous.previousOperationId === wakeOperationId &&
-    (!answerOnceRecorded || previous.answerOnceRecorded)
-  )
-    return previous.answer;
+  const existing = active.get(key);
+  const early = matchingRequest(existing?.early ?? null, wakeOperationId);
+  const shared = answerOnceRecorded
+    ? early
+    : (early ?? matchingRequest(existing?.full ?? null, wakeOperationId));
+  if (shared !== null) return shared.answer;
   const { isCurrent } = pressSignIn(auth);
-  const answer =
-    waitForCapacity || answerOnceRecorded
-      ? auth.runSandboxVerb(
-          sandboxId,
-          verb,
-          {
-            gesture,
-            ...(waitForCapacity ? { waitForCapacity: true } : {}),
-            ...(answerOnceRecorded
-              ? { [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true }
-              : {}),
-          },
-          timeoutMs,
-        )
-      : auth.runSandboxVerb(sandboxId, verb, gesture, timeoutMs);
+  const answer = sendWakeRequest(auth, sandboxId, verb, {
+    gesture,
+    timeoutMs,
+    waitForCapacity,
+    answerOnceRecorded,
+  });
   const request: WakeRequest = {
     answer,
-    answerOnceRecorded,
     current: isCurrent,
     previousOperationId: wakeOperationId,
   };
-  active.set(key, request);
+  const slot: WakeRequestSlot = existing ?? { early: null, full: null };
+  if (answerOnceRecorded) slot.early = request;
+  else slot.full = request;
+  active.set(key, slot);
   requests.set(auth, active);
   const release = (): void => {
-    if (active.get(key) === request) active.delete(key);
+    releaseWakeSlot(active, key, slot, request);
   };
   void answer.then(release, release);
   return answer;
+}
+
+function sendWakeRequest(
+  auth: AuthService,
+  sandboxId: string,
+  verb: SandboxWakeVerb,
+  options: {
+    readonly gesture: SandboxVerbGesture | null;
+    readonly timeoutMs: number;
+    readonly waitForCapacity: boolean;
+    readonly answerOnceRecorded: boolean;
+  },
+): Promise<SandboxLifecycleVerbFetchResult> {
+  const { gesture, timeoutMs, waitForCapacity, answerOnceRecorded } = options;
+  if (!waitForCapacity && !answerOnceRecorded) {
+    return auth.runSandboxVerb(sandboxId, verb, gesture, timeoutMs);
+  }
+  return auth.runSandboxVerb(
+    sandboxId,
+    verb,
+    {
+      gesture,
+      ...(waitForCapacity ? { waitForCapacity: true } : {}),
+      ...(answerOnceRecorded
+        ? { [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true }
+        : {}),
+    },
+    timeoutMs,
+  );
+}
+
+function releaseWakeSlot(
+  active: Map<string, WakeRequestSlot>,
+  key: string,
+  slot: WakeRequestSlot,
+  request: WakeRequest,
+): void {
+  if (slot.early === request) slot.early = null;
+  if (slot.full === request) slot.full = null;
+  if (slot.early === null && slot.full === null && active.get(key) === slot) {
+    active.delete(key);
+  }
 }

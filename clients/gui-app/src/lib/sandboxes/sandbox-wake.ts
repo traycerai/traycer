@@ -154,10 +154,15 @@ const WAKE_TERMS_CHANGED: SandboxWakeOutcome = {
 
 /** What a wake's list reads showed, for a tab open's report at its end. */
 interface WakeListObservation {
-  /** Whether the last read to answer showed a capacity wait. */
-  capacityWaitListed: boolean;
-  /** Settles once the latest read has answered or failed. */
-  lastRead: Promise<void>;
+  /**
+   * Resolves to whether the latest list read answered with a capacity wait;
+   * a failed or rejected read resolves to `false`.
+   */
+  lastRead: Promise<boolean>;
+}
+
+function rowListsCapacityWait(row: SandboxSummary | null | undefined): boolean {
+  return row !== undefined && row !== null && sandboxCapacityWait(row) !== null;
 }
 
 async function wakeSandboxHost(
@@ -166,12 +171,6 @@ async function wakeSandboxHost(
   origin: WakeOrigin & { readonly gesture: SandboxVerbGesture | null },
   observed: WakeListObservation,
 ): Promise<SandboxWakeOutcome> {
-  // Only a read's answer changes this; a read that failed (`undefined`)
-  // showed no wait.
-  const note = (row: SandboxSummary | null | undefined): void => {
-    observed.capacityWaitListed =
-      row !== undefined && row !== null && sandboxCapacityWait(row) !== null;
-  };
   const first = await readSandboxFacts(auth, hostId, origin.current);
   // The directory already said this host is a sandbox, so a failed first
   // read is a failure to retry, never "it no longer exists".
@@ -181,7 +180,7 @@ async function wakeSandboxHost(
   if (first.facts === null) {
     return { kind: "not-wakeable", state: null };
   }
-  note(first.facts);
+  observed.lastRead = Promise.resolve(rowListsCapacityWait(first.facts));
   if (origin.acceptsPick?.(first.facts) === false) return WAKE_TERMS_CHANGED;
   const initial = first.facts;
   const supportsCapacityWait =
@@ -194,9 +193,7 @@ async function wakeSandboxHost(
   const readListRow = async (): Promise<SandboxSummary | null | undefined> => {
     if (list === null) {
       const read = await readSandboxFacts(auth, hostId, origin.current);
-      const row = read.kind === "unread" ? undefined : read.facts;
-      note(row);
-      return row;
+      return read.kind === "unread" ? undefined : read.facts;
     }
     assertStillSignedIn(origin.current);
     const answer = await origin.client
@@ -204,9 +201,7 @@ async function wakeSandboxHost(
       .catch(() => undefined);
     assertStillSignedIn(origin.current);
     if (answer === undefined || answer === null) return undefined;
-    const row = answer.sandboxes.find((item) => item.hostId === hostId) ?? null;
-    note(row);
-    return row;
+    return answer.sandboxes.find((item) => item.hostId === hostId) ?? null;
   };
   const controller = new AbortController();
   const unsubscribe = useAuthStore.subscribe(() => {
@@ -243,10 +238,7 @@ async function wakeSandboxHost(
     },
     readFacts: () => {
       const read = readListRow();
-      observed.lastRead = read.then(
-        () => undefined,
-        () => undefined,
-      );
+      observed.lastRead = read.then(rowListsCapacityWait, () => false);
       return read;
     },
     sleep,
@@ -313,8 +305,7 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
     });
   }
   const observed: WakeListObservation = {
-    capacityWaitListed: false,
-    lastRead: Promise.resolve(),
+    lastRead: Promise.resolve(false),
   };
   const answer = wakeSandboxHost(
     auth,
@@ -356,22 +347,19 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
 
 /**
  * Whether the list showed a capacity wait when the wake ended. A read still
- * out then decides by its answer; one that has not answered within
+ * out then decides by its answer; one that rejects or has not answered within
  * {@link SANDBOX_LIST_READ_LIMIT_MS} counts as failed.
  */
-async function waitListedAtEnd(
-  observed: WakeListObservation,
-): Promise<boolean> {
-  const answered = await new Promise<boolean>((resolve) => {
+function waitListedAtEnd(observed: WakeListObservation): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
       resolve(false);
     }, SANDBOX_LIST_READ_LIMIT_MS);
-    void observed.lastRead.then(() => {
+    void observed.lastRead.then((listed) => {
       clearTimeout(timer);
-      resolve(true);
+      resolve(listed);
     });
   });
-  return answered && observed.capacityWaitListed;
 }
 
 /**
