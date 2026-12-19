@@ -483,16 +483,15 @@ export async function readyTaskSandbox(
   switch (answer.kind) {
     case "awake": {
       const host = await waitForTaskHost(cloud, hostId);
-      const current = await read(null);
-      if (
-        current?.id !== initial.id ||
-        current.lastTransitionAt < last.lastTransitionAt ||
-        current.state !== "awake" ||
-        current.frozen ||
-        (setupReported && current.guestConfigured === null)
-      )
+      const row = await read(null);
+      if (row?.id !== initial.id) throw unreachableTaskHost();
+      if (row.lastTransitionAt < last.lastTransitionAt)
         throw unreachableTaskHost();
-      if (current.guestConfigured === false) {
+      if (isSandboxTerminalState(row.state)) throw terminalSandboxError(row);
+      if (row.frozen || row.state !== "awake") throw unreachableTaskHost();
+      if (setupReported && row.guestConfigured === null)
+        throw unreachableTaskHost();
+      if (row.guestConfigured === false) {
         throw sandboxError(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );

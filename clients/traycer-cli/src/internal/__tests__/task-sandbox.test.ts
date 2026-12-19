@@ -41,7 +41,7 @@ import type { CommandContext } from "../../runner/runner";
 import { flushStdio, writeStderr } from "../../runner/std-write";
 import { noopLogger } from "../../logger";
 import type { TaskSandboxPlan } from "../../store/task-create-keys";
-import { waitForTaskHost } from "../task-placement";
+import { unreachableTaskHost, waitForTaskHost } from "../task-placement";
 import {
   createTaskSandbox,
   planTaskSandbox,
@@ -689,6 +689,94 @@ describe("readyTaskSandbox", () => {
         listMock.mock.invocationCallOrder[1],
       );
     });
+
+    it("keeps the host timeout without rereading the last failed heartbeat", async () => {
+      const initial = summary({ state: "awake", guestConfigured: false });
+      answerRows([initial]);
+      const timeout = unreachableTaskHost();
+      waitMock.mockRejectedValueOnce(timeout);
+
+      await expect(
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          initial.hostId,
+          initial,
+          null,
+        ),
+      ).rejects.toBe(timeout);
+      expect(waitMock).toHaveBeenCalledTimes(1);
+      expect(listMock).not.toHaveBeenCalled();
+    });
+
+    it.each(["failed", "destroying", "destroyed"] as const)(
+      "requires a fresh create key when the connected sandbox is now %s",
+      async (state) => {
+        const initial = summary({ state: "awake", guestConfigured: true });
+        answerRows([
+          {
+            ...initial,
+            state,
+            frozen: state !== "failed",
+            guestConfigured: state === "failed" ? false : null,
+            failureCode: state === "failed" ? "create:boot-failed" : null,
+            lastTransitionAt:
+              initial.lastTransitionAt + (state === "failed" ? 0 : 1),
+          },
+        ]);
+        const error = await rejection(() =>
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        );
+        expect(waitMock).toHaveBeenCalledBefore(listMock);
+        expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+        expect(error.message).toContain(
+          state === "failed"
+            ? "the sandbox failed (create:boot-failed)."
+            : "the sandbox is no longer available.",
+        );
+      },
+    );
+
+    it.each(["replaced", "wrong host", "regressed"])(
+      "keeps the create key for a %s terminal row after connecting",
+      async (reason) => {
+        const initial = summary({ state: "resuming", guestConfigured: true });
+        const awake = {
+          ...initial,
+          state: "awake" as const,
+          lastTransitionAt: initial.lastTransitionAt + 2,
+        };
+        answerRows([
+          awake,
+          {
+            ...awake,
+            state: "destroyed",
+            id: reason === "replaced" ? "replacement" : awake.id,
+            hostId: reason === "wrong host" ? "different-host" : awake.hostId,
+            lastTransitionAt:
+              reason === "regressed"
+                ? awake.lastTransitionAt - 1
+                : awake.lastTransitionAt,
+          },
+        ]);
+        const error = await rejection(() =>
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        );
+        expect(waitMock).toHaveBeenCalledTimes(1);
+        expect(listMock).toHaveBeenCalledTimes(2);
+        expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+        expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+      },
+    );
 
     it("rejects a final row whose transition regresses behind polled evidence", async () => {
       const initial = summary({ state: "resuming", guestConfigured: false });

@@ -1247,10 +1247,18 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   it("holds setup across Settings, Details and overview after a connected list refresh fails", async () => {
+    await expectConnectedRefresh(false);
+  });
+
+  it("holds failed settings on a connected list refresh error without a setup guard", async () => {
+    await expectConnectedRefresh(true);
+  });
+
+  async function expectConnectedRefresh(guestConfigured: boolean) {
     const original = row("connected", {
       state: "awake",
       phase: "ready",
-      guestConfigured: false,
+      guestConfigured,
     });
     const fresh = { ...original };
     mocks.realActions = true;
@@ -1258,7 +1266,10 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.entry = sandboxHostEntry(original.hostId, null);
     observeSandboxSetup([mocks.entry], new Set());
     recordNegotiatedHostManifest(original.hostId, {
-      "host.sandbox.repairGuestConfiguration": { major: 1, minor: 0 },
+      "host.sandbox.repairGuestConfiguration": {
+        major: 1,
+        minor: guestConfigured ? 1 : 0,
+      },
     });
     mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
     const binding = createFakeSandboxBinding();
@@ -1267,13 +1278,6 @@ describe("<SandboxesSettingsPanel />", () => {
       getSandboxCost: () => Promise.resolve(refusal(404, "sandbox_not_found")),
     });
     const reads = binding.auth.listSandboxes;
-    reads
-      .mockResolvedValueOnce({
-        kind: "ok",
-        response: { sandboxes: [original] },
-      })
-      .mockResolvedValueOnce(refusal(503, "provider-error"))
-      .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [fresh] } });
     const { queryClient } = hostPage();
     const userId = AUTHENTICATED_USER_FIXTURE_ID;
     useAuthStore.setState({
@@ -1283,6 +1287,13 @@ describe("<SandboxesSettingsPanel />", () => {
     const queryKey = sandboxQueryKeys.list(binding.auth, userId);
     // Match the app's freshness window when the repair button mounts.
     queryClient.setQueryDefaults(queryKey, { staleTime: 60_000 });
+    reads
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [original] },
+      })
+      .mockResolvedValueOnce(refusal(503, "provider-error"))
+      .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [fresh] } });
     const cached = () =>
       queryClient.getQueryData<SandboxListResponse>(queryKey)?.sandboxes[0];
     const refresh = () =>
@@ -1300,13 +1311,21 @@ describe("<SandboxesSettingsPanel />", () => {
 
     function expectSetupVisible() {
       expect(rowOf(original.id).textContent).toContain("SBX-0520");
+      expect(
+        screen.getByTestId("sandbox-details-settings-delivery").textContent,
+      ).toContain("SBX-0520");
+      if (guestConfigured) {
+        expect(screen.getByTestId("sandbox-row-retry-applying")).toBeTruthy();
+        expect(
+          screen.queryByTestId("sandbox-card-guest-config-failure"),
+        ).toBeNull();
+        expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+        return;
+      }
       expect(screen.getByTestId("sandbox-row-repair-setup")).toBeTruthy();
       expect(
         screen.getByTestId("sandbox-details-status").textContent,
       ).toContain("didn't apply");
-      expect(
-        screen.getByTestId("sandbox-details-settings-delivery"),
-      ).toBeTruthy();
       expect(
         screen.getByTestId("sandbox-card-guest-config-failure"),
       ).toBeTruthy();
@@ -1315,6 +1334,12 @@ describe("<SandboxesSettingsPanel />", () => {
 
     await waitFor(expectSetupVisible);
     expect(cached()).toBe(original);
+    if (guestConfigured) {
+      // Keep the cached row but start without the in-memory setup guard.
+      act(() => useSetupAfter.setState(new Map(), true));
+      expectSetupVisible();
+      expect(useSetupAfter.getState().has(original.hostId)).toBe(false);
+    }
     expect(reads).toHaveBeenCalledTimes(1);
     await refresh();
     expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
@@ -1349,7 +1374,7 @@ describe("<SandboxesSettingsPanel />", () => {
     await waitFor(expectSetupVisible);
     expect(cached()).toBe(fresh);
     expect(reads).toHaveBeenCalledTimes(3);
-  });
+  }
 
   it("holds stale setup and cached settings repairs while preserving Stop and withdrawal", () => {
     mocks.realActions = true;
