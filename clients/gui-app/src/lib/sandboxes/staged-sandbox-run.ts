@@ -1,3 +1,4 @@
+import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -255,7 +256,7 @@ export function stagedRunActive(surfaceKey: string): boolean {
 
 /**
  * Creates or wakes the staged sandbox and waits until it is awake, its
- * settings applied (`guestConfigured !== false`) and its host connected.
+ * guest ready, settings applied and its host connected.
  * Then it pins the surface and moves the stage to `handoff`: a pending send's
  * task driver delivers it, or a composer-owned action resubmits there.
  *
@@ -639,10 +640,12 @@ async function drivePreparedRun(
   );
   if (started === null) return;
   let budgetFrom = prepared.startedAt;
+  // A recovery restarts the budget, and a reload during it must find the restart.
+  const { failure } = stage;
   if (
     stage.target.kind === "new" &&
-    stage.failure?.kind === "failed" &&
-    stage.failure.code === "wake"
+    ((run.resume && preparingDraft(stage) && failure?.kind === "settings") ||
+      (failure?.kind === "failed" && failure.code === "wake"))
   ) {
     budgetFrom = deps.now();
     useStagedSandboxStore.getState().report(surfaceKey, {
@@ -1560,13 +1563,23 @@ async function settleSettings(
   input: SandboxSettlement,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
+  const after = setup.setupFor(started.hostId);
+  const proof = after?.proof;
+  if (!after?.stamp || after.report?.id !== started.sandboxId) return "waiting";
   const settings = await deps.readSettings(started.hostId);
   if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
   if (settings === null) return "waiting";
+  if (setup.setupFor(started.hostId)?.stamp !== after.stamp) return "waiting";
   if (settings !== "unsupported") {
     const { ready, failure } = sandboxSettingsReadiness(settings);
     if (failure !== null) {
-      fail(surfaceKey, { kind: "settings", code: "SBX-0520", steps: failure });
+      const problem: StagedSandboxFailure = {
+        kind: "settings",
+        code: "SBX-0520",
+        steps: failure,
+      };
+      proof?.add(problem);
+      fail(surfaceKey, problem);
       return "finished";
     }
     if (!ready) return "waiting";
@@ -1585,6 +1598,7 @@ async function readRow(
   started: StartedSandbox,
   surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
+  const before = readStagedSandbox(surfaceKey);
   const response = await deps.queryClient
     .fetchQuery({
       ...sandboxListQueryOptions(deps.auth, deps.userId, true),
@@ -1592,9 +1606,12 @@ async function readRow(
     })
     .catch(() => undefined);
   if (response === undefined || response === null) return undefined;
-  if (!listIsCurrent(response, started)) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
+  if (!listIsCurrent(response, started, row)) {
+    reportAwakeBeforeAdmission(surfaceKey, before, row, deps.now());
+    return undefined;
+  }
   const sentAt = sandboxListReadSentAt(response);
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (
@@ -1624,16 +1641,31 @@ async function readRow(
     : row;
 }
 
+/** Awake but not yet admitted: the line shows the woken sandbox while the run drives it; nothing hands off. */
+function reportAwakeBeforeAdmission(
+  surfaceKey: string,
+  before: StagedSandbox | null,
+  row: SandboxSummary | null,
+  now: number,
+): void {
+  const requestId = before?.clientRequestId;
+  if (!before || !requestId || !stillCurrent(surfaceKey, requestId)) return;
+  if (row?.hostId === before.createdHostId && setup.needsSetup(row))
+    report(surfaceKey, "applying", now);
+}
+
 function listIsCurrent(
   response: SandboxListResponse,
   started: StartedSandbox,
+  row: SandboxSummary | null,
 ): boolean {
+  if (row) {
+    if (row.hostId !== started.hostId) return false;
+    return !setup.needsSetup(row) || setup.admitted(row);
+  }
   if (started.missingRowAfter === null) return true;
   const sequence = sandboxListReadSequence(response);
-  return (
-    (sequence !== null && sequence > started.missingRowAfter) ||
-    response.sandboxes.some((item) => item.id === started.sandboxId)
-  );
+  return sequence !== null && sequence > started.missingRowAfter;
 }
 
 type SettleVerdict =

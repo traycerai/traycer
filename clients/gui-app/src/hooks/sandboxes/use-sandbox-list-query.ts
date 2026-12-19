@@ -1,3 +1,4 @@
+import * as setup from "./use-sandbox-setup-held";
 import {
   queryOptions,
   useQuery,
@@ -21,7 +22,7 @@ const listReadStarts = new WeakMap<
   SandboxListResponse,
   { readonly sentAt: number; readonly sequence: number }
 >();
-let listReadSequence = 0;
+export { sandboxListReadBoundary } from "./use-sandbox-setup-held";
 
 /** The exact query answer carries its request's send time, never its arrival time. */
 export function sandboxListReadSentAt(
@@ -32,16 +33,14 @@ export function sandboxListReadSentAt(
     : (listReadStarts.get(data)?.sentAt ?? null);
 }
 
-/** Orders list dispatches within this window, independently of the clock. */
-export function sandboxListReadBoundary(): number {
-  return listReadSequence;
-}
-
 export function sandboxListReadSequence(
   data: SandboxListResponse,
 ): number | null {
   return listReadStarts.get(data)?.sequence ?? null;
 }
+
+// Each account's latest read: another account's read never supersedes it.
+const latestReadByUser = new Map<string | null, number>();
 
 function sandboxRowAnswerUpdate(
   client: QueryClient,
@@ -108,12 +107,19 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    queryFn: async () => {
+    // The signal is read only after the answer, so an unmount lets the read finish.
+    queryFn: async (context) => {
       const sentAt = Date.now();
-      const sequence = ++listReadSequence;
+      const sequence = setup.nextListRead();
+      latestReadByUser.set(userId, sequence);
       const result = await auth.listSandboxes();
+      if (context.signal.aborted || sequence !== latestReadByUser.get(userId))
+        return null;
       if (result.kind === "ok") {
         listReadStarts.set(result.response, { sentAt, sequence });
+        const owner = useAuthStore.getState().contextMetadata?.userId ?? null;
+        if (userId === owner)
+          setup.recordSetupRead(result.response.sandboxes, sequence);
         recordListedDestroys(result.response.sandboxes);
         return result.response;
       }

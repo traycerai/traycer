@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   afterEach,
   beforeEach,
@@ -195,6 +196,9 @@ interface CapturedMutationArgs {
     redispatch: () => Promise<CreateChatResponseV12>,
     press: WritePress,
   ) => Promise<CreateChatResponseV12>;
+  readonly dispatchSignalFor?: (
+    variables: PendingChatMutationInput,
+  ) => object | undefined;
 }
 
 const capturedMutations: Partial<Record<string, CapturedMutationArgs>> = {};
@@ -1061,6 +1065,18 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     return { dispatchHost, mapVariables, resolveResponse };
   }
 
+  function getCapturedMutationAfter(
+    mount: () => {
+      readonly resolveResponse: NonNullable<
+        CapturedMutationArgs["resolveResponse"]
+      >;
+    },
+  ) {
+    const { resolveResponse } = mount();
+    const { dispatchSignalFor } = getCapturedMutation("epic.createChat");
+    return { resolveResponse, dispatchSignalFor };
+  }
+
   const MISSING_BYTES = {
     chatId: "chat-2",
     refusal: {
@@ -1092,6 +1108,54 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     );
 
     expect(redispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-uploads nothing and sends no second create once the claimed send is no longer current at the attachment redispatch", async () => {
+    const { resolveResponse } = mountPendingCreate("user-1", "user-1");
+    const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
+
+    await expect(
+      resolveResponse(
+        MISSING_BYTES,
+        { ...pendingCreateVariables(), issueCurrent: () => false },
+        redispatch,
+        currentPress(),
+      ),
+    ).rejects.toBeInstanceOf(HostRequestAbortedError);
+
+    expect(putDraftBlobs).not.toHaveBeenCalled();
+    expect(redispatch).not.toHaveBeenCalled();
+  });
+
+  it("holds the redispatched create at the transport when the claimed send stops being current during the re-upload", async () => {
+    const mutation = getCapturedMutationAfter(() =>
+      mountPendingCreate("user-1", "user-1"),
+    );
+    let current = true;
+    const variables: PendingChatMutationInput = {
+      ...pendingCreateVariables(),
+      issueCurrent: () => current,
+    };
+    putDraftBlobs.mockImplementationOnce(() => {
+      current = false;
+      return Promise.resolve();
+    });
+    const redispatched: (object | undefined)[] = [];
+    const redispatch = vi.fn(() => {
+      redispatched.push(mutation.dispatchSignalFor?.(variables));
+      return Promise.resolve({ chatId: "chat-2" });
+    });
+
+    await mutation.resolveResponse(
+      MISSING_BYTES,
+      variables,
+      redispatch,
+      currentPress(),
+    );
+
+    expect(putDraftBlobs).toHaveBeenCalledTimes(1);
+    expect(redispatched).toHaveLength(1);
+    expect(hostDispatchIsCurrent(redispatched[0] ?? null)).toBe(false);
   });
 
   it("does not report the terminal refusal after the requester leaves its queue owner while the viewer press remains live", async () => {

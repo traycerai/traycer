@@ -48,6 +48,15 @@ export function sandboxHostEntry(
   };
 }
 
+export function offlineSandboxHost(hostId: string): RemoteHostDirectoryEntry {
+  const entry = sandboxHostEntry(hostId, null);
+  return {
+    ...entry,
+    transportDialability: "not-dialable",
+    remoteStatus: { ...entry.remoteStatus, connectivity: "offline" },
+  };
+}
+
 export function sandboxHostEntryWithoutOwner(
   hostId: string,
 ): RemoteHostDirectoryEntry {

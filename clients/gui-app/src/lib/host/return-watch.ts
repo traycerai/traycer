@@ -1,3 +1,5 @@
+import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
@@ -119,6 +121,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     const authEpoch = authEpochFor(context.credentials);
     const wanted = new Map<string, WantedWatch>();
     const snapshot = options.kernel.snapshot();
+    const offline = new Set<string>();
     const watched = new Set(snapshot.returnWatchHostIds ?? []);
     // A computer whose lease is dead `offline` while its row still reads
     // reachable reads unreachable to every surface bound to it
@@ -127,11 +130,13 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     // computer that comes back would stay unreachable until a reload.
     for (const lease of snapshot.leases) {
       if (lease.status !== "dead" || lease.dead.reason !== "offline") continue;
+      offline.add(lease.hostId);
       const row = options.directory.findById(lease.hostId);
       if (row !== null && hostUnavailability(row) !== "offline") {
         watched.add(lease.hostId);
       }
     }
+    observeSandboxSetup(options.directory.snapshot(), offline);
     for (const hostId of watched) {
       const row = options.directory.findById(hostId);
       if (
@@ -151,8 +156,13 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     return wanted;
   };
 
+  let owner: string | undefined;
   const reconcile = (retryFatal: boolean): void => {
     const context = disposed ? null : options.requestContextProvider.current();
+    if (owner !== context?.identity.userId) {
+      owner = context?.identity.userId;
+      setup.useSetupAfter.setState(new Map(), true);
+    }
     const wanted =
       context === null
         ? new Map<string, WantedWatch>()
@@ -212,4 +222,29 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       update(false);
     },
   };
+}
+
+/** Directory omission cannot clear a known outage. Only a new list can retire it. */
+export function observeSandboxSetup(
+  entries: readonly HostDirectoryEntry[],
+  dead: ReadonlySet<string>,
+) {
+  const next = new Map(setup.useSetupAfter.getState());
+  const since = setup.sandboxListReadBoundary();
+  for (const host of dead)
+    if (!hasReadyRemoteSession(host)) next.set(host, { since, proof: null });
+  for (const entry of entries) {
+    if (!isRemoteHostDirectoryEntry(entry) || !entry.sandbox) continue;
+    const { hostId } = entry;
+    const old = next.get(hostId);
+    const ready = hasReadyRemoteSession(hostId);
+    if (!ready && (dead.has(hostId) || hostUnavailability(entry) === "offline"))
+      next.set(hostId, { since, proof: null });
+    else if (
+      old?.proof === null &&
+      (ready || entry.transportDialability === "dialable")
+    )
+      next.set(hostId, { ...old, since, proof: new WeakSet() });
+  }
+  setup.useSetupAfter.setState(next, true);
 }

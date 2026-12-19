@@ -165,7 +165,9 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
         }),
         lists: [
           listOf(queuedSummary),
-          listOf(row({ state: "awake", guestConfigured: true })),
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
         ],
       },
       true,

@@ -41,6 +41,8 @@ function awakeRow(): SandboxSummary {
     id: SANDBOX_ID,
     hostId: SANDBOX_HOST,
     state: "awake",
+    guestConfigured: true,
+    phase: "ready",
     environmentId: PERSONAL_ENVIRONMENT_ID,
   });
 }

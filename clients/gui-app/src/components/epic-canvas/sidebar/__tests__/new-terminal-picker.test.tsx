@@ -118,6 +118,7 @@ import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
 import {
   created,
   harness as stagedSandboxHarness,
+  LEGACY_READY_SETTINGS,
   listOf,
   PERSONAL_NEW,
   row,
@@ -1020,11 +1021,16 @@ describe("<NewTerminalPicker />", () => {
     const tabId = openPicker();
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
     const settingsRequested = Promise.withResolvers<void>();
-    const settingsAnswer = Promise.withResolvers<"unsupported">();
-    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const settingsAnswer =
+      Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
+    onTestFinished(() => settingsAnswer.resolve(LEGACY_READY_SETTINGS));
     const { auth, deps } = stagedSandboxHarness(
       {
-        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+        lists: [
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
+        ],
       },
       true,
       Date.now(),
@@ -1077,7 +1083,7 @@ describe("<NewTerminalPicker />", () => {
     );
 
     await act(async () => {
-      settingsAnswer.resolve("unsupported");
+      settingsAnswer.resolve(LEGACY_READY_SETTINGS);
       await running;
     });
 
@@ -1729,11 +1735,16 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
     expect(screen.queryByTestId("new-terminal-picker-popover")).not.toBeNull();
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
     const settingsRequested = Promise.withResolvers<void>();
-    const settingsAnswer = Promise.withResolvers<"unsupported">();
-    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const settingsAnswer =
+      Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
+    onTestFinished(() => settingsAnswer.resolve(LEGACY_READY_SETTINGS));
     const { auth, deps } = stagedSandboxHarness(
       {
-        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+        lists: [
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
+        ],
       },
       true,
       Date.now(),
@@ -1768,7 +1779,7 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
     );
     expect(stop).not.toHaveBeenCalled();
     await act(async () => {
-      settingsAnswer.resolve("unsupported");
+      settingsAnswer.resolve(LEGACY_READY_SETTINGS);
       await running;
     });
     await vi.waitFor(() => {

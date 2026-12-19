@@ -1,3 +1,4 @@
+import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
@@ -519,6 +520,18 @@ export function useStagedSandboxSend(input: {
   );
 
   const facts = useSetupLineFacts(stage);
+  // Only the owning draft can resume preparation without another gesture.
+  useEffect(() => {
+    if (
+      facts?.setupHeld === "recovered" &&
+      stage?.phase === "creating" &&
+      stage.ownerId === ownerId &&
+      preparingDraft(stage) &&
+      surfaceKey !== null &&
+      readStagedSandbox(surfaceKey) === stage
+    )
+      runner(surfaceKey, false, { taskId, resume: true });
+  }, [facts?.setupHeld, ownerId, runner, stage, surfaceKey, taskId]);
   // A sandbox that rested on its own ends the wait with the draft kept, as
   // Cancel and keep the draft does: the next send wakes it.
   const rested =
@@ -651,6 +664,7 @@ export function useSetupLineFacts(
     stageSandboxId === null
       ? undefined
       : sandboxes?.find((candidate) => candidate.id === stageSandboxId);
+  const setupHeld = useSandboxSetupHeld(stageRow, sandboxList, stage);
   const sandboxAwake =
     stageRow === undefined ? null : stageRow.state === "awake";
   const sandboxResting =
@@ -701,6 +715,7 @@ export function useSetupLineFacts(
         shapeLabel: "",
         smallerShapeAffordable: false,
         sandboxAwake,
+        setupHeld,
         sandboxStoppable,
         sandboxResting,
         sandboxWakeRefusalMessage,
@@ -745,6 +760,7 @@ export function useSetupLineFacts(
           smallest.awakeMcPerHour,
         ),
       sandboxAwake,
+      setupHeld,
       sandboxStoppable,
       sandboxResting,
       sandboxWakeRefusalMessage,
@@ -755,6 +771,7 @@ export function useSetupLineFacts(
     readinessLine,
     existingPrice,
     sandboxAwake,
+    setupHeld,
     sandboxResting,
     sandboxStoppable,
     sandboxWakeRefusalMessage,
