@@ -240,6 +240,7 @@ export interface LandingSendsLedger {
     | null;
   installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
+  sealRetiredDraftSlot?(address: DraftTakeAddress, draftId: string): void;
   reinstallDraftRestore?(
     restored: {
       readonly address: DraftTakeAddress;
@@ -562,24 +563,21 @@ export class LandingSendStore {
     if (this.retiredAccounts.size === 0) return true;
     const { state } = this.status;
     const deliveries = withoutConfirmedDeleteTargets(state);
-    // A queued sandbox send needs its reservation when its owner signs in again.
+    // A queued sandbox send needs its reservation when its owner signs in
+    // again. Saved restores stay too: they answer the account's own claims
+    // when it returns.
     const chatSends = state.chatSends.filter(
       ({ accountId, sandboxReservation }) =>
         sandboxReservation !== undefined || !this.isRetiredAccount(accountId),
     );
-    // A retired account's saved restore would put its prompt back on launch.
-    const restoreReceipts = state.restoreReceipts.filter(
-      ({ claim }) => !this.isRetiredAccount(claim.accountId),
-    );
     if (
       deliveries === state.deliveries &&
-      chatSends.length === state.chatSends.length &&
-      restoreReceipts.length === state.restoreReceipts.length
+      chatSends.length === state.chatSends.length
     )
       return true;
     if (
       this.commitAtGeneration(
-        { ...state, deliveries, chatSends, restoreReceipts },
+        { ...state, deliveries, chatSends },
         "retire-account",
         fence.generation,
       )
@@ -1427,7 +1425,8 @@ export class LandingSendStore {
    * restore is put back keeps all its receipts until a later start finds that
    * restore in the preference file: the put-back is queued there, and the
    * earlier ones name what it may be put back over again if it does not land.
-   * A retired account's restores are never put back.
+   * A retired account's restores are kept as they are and not put back while
+   * it is retired in this run.
    */
   private reinstallSavedRestores(): void {
     const state = this.readyState();
@@ -1435,13 +1434,17 @@ export class LandingSendStore {
     if (state.restoreReceipts.length === 0) return;
     const cutoff = ledger.clearFence()?.cutoff ?? 0;
     const live = state.restoreReceipts.filter(
-      (receipt) =>
-        receipt.clearGeneration >= cutoff &&
-        !this.isRetiredAccount(receipt.claim.accountId),
+      (receipt) => receipt.clearGeneration >= cutoff,
     );
     const byRow = new Map<string, RestoreReceipt[]>();
     for (const rawReceipt of live) {
       const receipt = stampedRestoreReceipt(rawReceipt);
+      if (this.isRetiredAccount(receipt.claim.accountId)) {
+        // The receipt still identifies the owner of a pre-update draft even
+        // while sign-out prevents replay of the receipt's saved content.
+        ledger.sealRetiredDraftSlot?.(receipt.address, receipt.draftId);
+        continue;
+      }
       const row = restoreReceiptRow(receipt);
       byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
     }
@@ -1457,6 +1460,7 @@ export class LandingSendStore {
     }
     const kept = live.filter(
       (receipt) =>
+        this.isRetiredAccount(receipt.claim.accountId) ||
         unsaved.has(restoreReceiptRow(stampedRestoreReceipt(receipt))) ||
         !receipt.acknowledged,
     );

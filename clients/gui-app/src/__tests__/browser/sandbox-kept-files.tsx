@@ -336,6 +336,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 
 const PERSONAL_COSTS: HostScopeSandbox = {
   state: "suspended",
+  registryState: "suspended",
   frozen: true,
   summary: PERSONAL_SANDBOX,
   teamOwned: false,

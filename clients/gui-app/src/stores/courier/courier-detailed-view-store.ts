@@ -1,12 +1,6 @@
-import { use } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import {
-  PublishedCloudChatHistoryContext,
-  useResolvedChatHistoryFact,
-} from "@/components/courier/chat-history-fact";
-import { taskChatRole } from "@/components/task-bots/chat-rows";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useResolvedChatHistoryFact } from "@/components/courier/chat-history-fact";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -18,10 +12,11 @@ import { useReservedChatDetailedView } from "@/stores/home/pending-task";
 /**
  * How this device shows each bot chat: the person's own choice of the
  * Detailed view (the full transcript) or the conversation, by chat id. A bot
- * chat the person never chose for opens from its history fact: Focused for
- * `new`, Detailed for `unfolded` or `folded`, and neither while `pending` or
- * `unavailable`. Only chosen chats are kept, so the record grows with the
- * chats a person switched.
+ * chat the person never chose for opens as its conversation, which draws an
+ * old chat's earlier part classic (`old-history-cut.ts`): whole until the
+ * person writes again, folded from then on. `pending` and `unavailable`
+ * histories select neither view. Only chosen chats are kept, so the record
+ * grows with the chats a person switched.
  *
  * A write changes only its own chat, against the record as stored now: two
  * windows that write before either hears of the other keep both choices. A
@@ -288,35 +283,26 @@ function viewChoiceOf(
 }
 
 /**
- * Whether this chat shows the Detailed view on this device: `pending` and
- * `unavailable` histories select neither view; otherwise the person's own
- * choice when they made one, else Detailed for a bot whose history is
- * `unfolded` or `folded` and Focused for `new`.
+ * Whether this chat shows the Detailed view on this device: the person's own
+ * choice when they made one, even while its history is `pending`; else
+ * neither view for a `pending` history; else the view its create reserved,
+ * else the conversation. An `unavailable` history selects neither view.
  */
 export function useCourierDetailedView(chatId: string): boolean {
-  const choice = useCourierDetailedViewStore((state) =>
-    viewChoiceOf(state, chatId),
-  );
+  const choice = useCourierViewChoice(chatId);
   const reserved = useReservedChatDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
-  const cloudContext = use(PublishedCloudChatHistoryContext);
-  const epicIsBot = useMaybeEpicStore(
-    (s) => taskChatRole(s, chatId) === "bot",
-    false,
-  );
-  if (history?.state === "pending" || history?.state === "unavailable") {
-    return false;
-  }
+  if (history?.state === "unavailable") return false;
   if (choice !== null) return choice === "detailed";
-  if (reserved !== null) return reserved;
-  const isBot =
-    epicIsBot ||
-    (cloudContext !== null &&
-      cloudContext.chatId === chatId &&
-      cloudContext.chatKind === "bot");
-  return (
-    isBot && (history?.state === "unfolded" || history?.state === "folded")
-  );
+  if (history?.state === "pending") return false;
+  return reserved ?? false;
+}
+
+/** The view the person chose for this chat on this device, or `null` for none. */
+export function useCourierViewChoice(
+  chatId: string,
+): "detailed" | "conversation" | null {
+  return useCourierDetailedViewStore((state) => viewChoiceOf(state, chatId));
 }
 
 export function setCourierDetailedView(

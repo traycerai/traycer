@@ -1135,6 +1135,7 @@ function listedSandbox(
     connectable: state === "awake",
     sandbox: {
       state,
+      registryState: state,
       frozen: false,
       teamOwned: false,
       ownerKind: "user",
@@ -2263,6 +2264,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       kind: "sandbox",
       sandbox: {
         state: "stopped",
+        registryState: "stopped",
         frozen: true,
         teamOwned: false,
         ownerKind: "user",

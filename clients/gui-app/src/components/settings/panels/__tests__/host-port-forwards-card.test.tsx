@@ -1124,4 +1124,28 @@ describe("<HostPortForwardsCard />", () => {
       });
     });
   });
+
+  it("lists a forward on port 80 and a held lease on port 443", async () => {
+    const fixture = createCardFixture();
+    fixture.setListResponse({
+      owned: [
+        ownedForward({
+          description: "web server",
+          target: { hostId: "host-target", port: 80 },
+          listen: { hostId: HOST_ID, requestedPort: 80, boundPort: 80 },
+        }),
+      ],
+      held: [heldLease({ description: "tls tunnel", port: 443 })],
+    });
+    renderCard(fixture, {});
+
+    const rows = await screen.findAllByRole("listitem");
+    const rowFor = (description: string) => {
+      const row = rows.find((item) => item.textContent.includes(description));
+      if (row === undefined) throw new Error(`no row for ${description}`);
+      return row;
+    };
+    expect(rowFor("web server").textContent).toContain(":80");
+    expect(rowFor("tls tunnel").textContent).toContain(":443");
+  });
 });

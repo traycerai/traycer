@@ -64,6 +64,7 @@ function sandboxHost(
           },
     sandbox: {
       state,
+      registryState: state,
       frozen,
       summary: null,
       ownerKind,

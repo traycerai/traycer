@@ -55,6 +55,14 @@ export interface SeededTask {
   readonly placement: SeededPlacement;
 }
 
+/** Tasks the listing answers as factories; every other one is a task. */
+const seededFactories = new Set<string>();
+
+/** Answers `ids` as factories in every listing seeded after. */
+export function seedFactoryTasks(ids: ReadonlyArray<string>): void {
+  for (const id of ids) seededFactories.add(id);
+}
+
 const VIEWER_ID = "fixture-user";
 const TEAMMATE_ID = "fixture-teammate";
 
@@ -105,7 +113,7 @@ function listed(task: SeededTask): ListTaskLight {
     home: "cloud",
     // A row is placed by its environment first; a shared one names none.
     ...environmentOf(task.placement),
-    kind: "task",
+    kind: seededFactories.has(task.id) ? "factory" : "task",
   };
 }
 

@@ -1261,12 +1261,15 @@ describe("HostOverviewPanel — reason vocabularies are partitioned per wire fie
   /**
    * The `cli-failed` arm's partition, over the CLOSED tuple.
    *
-   * Closed, unlike the indeterminate field: all three are host-minted by name,
+   * Closed, unlike the indeterminate field: every member is host-minted by name,
    * so no fallback row is needed here to be honest — though the arm keeps its
    * generic sentence, because a host newer than this client is still a thing
    * that can happen and the type is not a wire guarantee.
    */
-  const RENDERED_CLI_FAILED: ReadonlySet<string> = new Set(["cli-too-old"]);
+  const RENDERED_CLI_FAILED: ReadonlySet<string> = new Set([
+    "cli-too-old",
+    "setup-not-finished",
+  ]);
 
   const DIAGNOSTIC_ONLY_CLI_FAILED: ReadonlyMap<string, string> = new Map([
     [

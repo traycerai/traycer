@@ -51,13 +51,13 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.12, whose frames state
-    // each row's transfer watermark and end one chat identity per removal.
+    // The manifest names the newest installed minor: @1.13, whose rows state
+    // `firstMessageAt`.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 12 });
+    ).toEqual({ major: 1, minor: 13 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -287,7 +287,7 @@ describe("host.chatRecords.subscribe@1.11 external thread metadata", () => {
       major: 1,
       minor: 11,
     });
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(13);
     expect(line.versions[10]?.contract).toBe(hostChatRecordsSubscribeV110);
     expect(line.versions[11]?.contract).toBe(hostChatRecordsSubscribeV111);
     expect(chatRecordSummaryStreamV111Schema.parse(threadRow)).toEqual(

@@ -70,7 +70,15 @@ import type {
 } from "@/components/sandbox-setup/sandbox-setup-account";
 import type { SandboxSetupData } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxAutomationOpened } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
-import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import {
+  AUTHENTICATED_USER_FIXTURE_ID,
+  createAuthenticatedUserFixture,
+} from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import type {
+  SandboxRowPod,
+  SandboxSessionReport,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import { toast } from "sonner";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -154,6 +162,14 @@ const mocks = vi.hoisted(() => ({
   }[],
   /** `false` while the list query has not answered. */
   listed: true,
+  /** The list read answered with an error. */
+  listFailed: false,
+  /** The signed-in user read; `null` runs the real read. */
+  authUser: null as {
+    readonly data: AuthenticatedUser | undefined;
+    readonly isPending: boolean;
+    readonly isError: boolean;
+  } | null,
   realActions: false,
   /** The Automations read and open run through their real hooks and query. */
   realAutomation: false,
@@ -250,11 +266,22 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
         ? {
             ...query,
             data: mocks.listed ? { sandboxes: mocks.sandboxes } : undefined,
-            isError: false,
+            isError: mocks.listFailed,
             isFetching: false,
             refetch: vi.fn(),
           }
         : query;
+    },
+  };
+});
+vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/hooks/auth/use-auth-user-query")>();
+  return {
+    ...original,
+    useAuthUser: () => {
+      const real = original.useAuthUser();
+      return mocks.authUser ?? real;
     },
   };
 });
@@ -414,6 +441,7 @@ vi.mock(
       ...original,
       SandboxRowActions: (props: {
         summary: SandboxSummary;
+        pod: SandboxRowPod | null;
         configuration: SandboxPageConfiguration;
         credits: SandboxPageConfiguration | null;
         unreachable: boolean;
@@ -622,6 +650,8 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.sandboxes = [];
     mocks.settingsItems = [];
     mocks.listed = true;
+    mocks.listFailed = false;
+    mocks.authUser = null;
     mocks.realActions = false;
     mocks.configurations = [{ kind: "personal" }];
     mocks.personalEnvironmentId = null;
@@ -3545,7 +3575,7 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeGreaterThan(1);
       expect(
         within(automations).getByText(
-          "Runs your long-running shells · agents can't run here · no charge",
+          "Runs your long-running shells · agents can't run here",
         ),
       ).toBeTruthy();
       expect(
@@ -3699,6 +3729,324 @@ describe("<SandboxesSettingsPanel />", () => {
         "account",
         null,
       );
+    });
+  });
+
+  describe("a team's pods", () => {
+    const ACME_ENV = "env-acme";
+    const EPOCH = new Date("2026-01-01T00:00:00Z");
+
+    function podRow(
+      id: string,
+      displayName: string,
+      overrides: Partial<SandboxSummary>,
+    ): SandboxSummary {
+      return row(id, {
+        kind: "automation",
+        environmentId: ACME_ENV,
+        displayName,
+        ...overrides,
+      });
+    }
+
+    function member(teamId: string): AuthenticatedUser {
+      const user = createAuthenticatedUserFixture(undefined);
+      const subscription = {
+        id: "sub-team",
+        userID: AUTHENTICATED_USER_FIXTURE_ID,
+        orgID: null,
+        teamID: teamId,
+        customerId: "cus-team",
+        createdAt: EPOCH,
+        updatedAt: EPOCH,
+        subscriptionExpiry: null,
+        trialEndsAt: null,
+        subscriptionStatus: "ULTRA_1X_V3",
+        hasPaymentMethod: true,
+        rechargeRateSeconds: 60,
+        isInTrial: false,
+        totalPlanCredits: 500,
+        hasActiveBundle: false,
+        bundleSummary: {
+          bundleTotal: 0,
+          bundleConsumed: 0,
+          bundleRemaining: 0,
+        },
+        team: {
+          id: teamId,
+          slug: "acme",
+          avatarUrl: null,
+          privacyMode: false,
+          createdAt: EPOCH,
+          updatedAt: EPOCH,
+        },
+      } satisfies AuthenticatedUser["teamSubscriptions"][number];
+      return { ...user, teamSubscriptions: [subscription] };
+    }
+
+    /** The user read and the signed-in viewer a healthy page has. */
+    const MEMBER_READ = {
+      data: member("t-acme"),
+      isPending: false,
+      isError: false,
+    };
+
+    function mountTeam(
+      sandboxes: readonly SandboxSummary[],
+      slots: readonly { readonly id: string; readonly ordinal: number }[],
+      read: NonNullable<typeof mocks.authUser>,
+      viewerId: string,
+    ): void {
+      mocks.realActions = true;
+      mocks.configurations = [
+        { kind: "personal" },
+        {
+          kind: "team",
+          teamId: "t-acme",
+          teamName: "Acme",
+          environmentId: ACME_ENV,
+        },
+      ];
+      mocks.authUser = read;
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: viewerId, username: "ada" },
+      });
+      mocks.automation = {
+        available: true,
+        sandbox: null,
+        pods: slots.flatMap(({ id, ordinal }) => {
+          const sandbox = sandboxes.find((candidate) => candidate.id === id);
+          return sandbox === undefined
+            ? []
+            : [{ sandbox, ordinal, liveShells: 0, headroom: 1 }];
+        }),
+      };
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ACME_ENV });
+      renderPanel(sandboxes);
+    }
+
+    function nameOf(id: string): string {
+      return within(rowOf(id)).getByTestId("sandboxes-row-name").textContent;
+    }
+
+    /** The pod row's More menu, or `null` when Rename stands alone. */
+    async function menuOf(
+      id: string,
+      label: string,
+    ): Promise<readonly string[] | null> {
+      const more = within(rowOf(id)).queryByRole("button", {
+        name: `More actions for ${label}`,
+      });
+      if (more === null) return null;
+      await userEvent.click(more);
+      return (await screen.findAllByRole("menuitem")).map(
+        (item) => item.textContent,
+      );
+    }
+
+    it("labels each pod by its slot, keeping a gap's number", () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {}), podRow("pod-c", "Auto", {})],
+        [
+          { id: "pod-a", ordinal: 0 },
+          { id: "pod-c", ordinal: 2 },
+        ],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(nameOf("pod-a")).toBe("Auto (Pod 1)");
+      expect(nameOf("pod-c")).toBe("Auto (Pod 3)");
+    });
+
+    it("ends a pod's label by its id when an ordinary sandbox already reads as it, leaving the ordinary name alone", () => {
+      mountTeam(
+        [
+          podRow("pod-111111", "Auto", {}),
+          row("plain", {
+            environmentId: ACME_ENV,
+            displayName: "Auto (Pod 1)",
+          }),
+        ],
+        [{ id: "pod-111111", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(nameOf("pod-111111")).toBe("Auto (Pod ending in 111111)");
+      expect(nameOf("plain")).toBe("Auto (Pod 1)");
+    });
+
+    it("searches a pod by its label, and a filter leaves every label as it was", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {}), podRow("pod-c", "Auto", {})],
+        [
+          { id: "pod-a", ordinal: 0 },
+          { id: "pod-c", ordinal: 2 },
+        ],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      await userEvent.type(screen.getByTestId("sandboxes-search"), "pod  3");
+      expect(names()).toEqual(["Auto (Pod 3)"]);
+    });
+
+    it("gives the viewer a member of the team its lifecycle actions", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Stop",
+        "Destroy",
+      ]);
+    });
+
+    it("withholds lifecycle actions while the list read has an error", async () => {
+      mocks.listFailed = true;
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("withholds lifecycle actions when the membership read failed", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        { data: undefined, isPending: false, isError: true },
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("withholds lifecycle actions when a refetch failed after an earlier answer", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        { data: member("t-acme"), isPending: false, isError: true },
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+    });
+
+    it("withholds lifecycle actions when the viewer's read does not name this team", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        { data: member("t-other"), isPending: false, isError: false },
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+    });
+
+    it("warns of running shells in a released pod's Destroy while the host registry reports it awake", async () => {
+      const pod = podRow("pod-a", "Auto", { state: "released" });
+      // The host's own list, as an awake host answers it.
+      mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+      mocks.entry = sandboxHostEntry(pod.hostId, {
+        id: "t-acme",
+        name: "acme",
+      });
+      mountTeam(
+        [pod],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Start",
+        "Destroy",
+      ]);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain(
+        "Destroying this pod ends any running shells.",
+      );
+      expect(dialog.textContent).not.toContain("Nothing is running on it.");
+    });
+
+    /** A released pod's Settings Destroy while the registry reports `state`. */
+    async function releasedPodDestroy(
+      state: "starting" | "resuming" | "released",
+    ): Promise<HTMLElement> {
+      const pod = podRow("pod-a", "Auto", { state: "released" });
+      mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+      const entry: RemoteHostDirectoryEntry = {
+        ...sandboxHostEntry(pod.hostId, { id: "t-acme", name: "acme" }),
+        sandbox: {
+          state,
+          frozen: false,
+          profile: "automation",
+          ownerTeamName: "acme",
+          ownerTeamId: "t-acme",
+        },
+      };
+      mocks.entry = entry;
+      mountTeam(
+        [pod],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Start",
+        "Destroy",
+      ]);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      return screen.findByRole("dialog");
+    }
+
+    it.each(["starting", "resuming"] as const)(
+      "makes no claim that nothing runs on a released pod's Destroy while the registry is %s",
+      async (state) => {
+        const dialog = await releasedPodDestroy(state);
+        expect(dialog.textContent).toContain(
+          "Destroying this pod ends any running shells.",
+        );
+        expect(dialog.textContent).not.toContain("Nothing is running on it.");
+      },
+    );
+
+    it("says nothing runs on a released pod's Destroy when the registry also has it released (V8)", async () => {
+      const dialog = await releasedPodDestroy("released");
+      expect(dialog.textContent).toContain(
+        "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+      );
+    });
+
+    it("withholds lifecycle actions when the membership read answered for another viewer", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        "someone-else",
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
     });
   });
 });

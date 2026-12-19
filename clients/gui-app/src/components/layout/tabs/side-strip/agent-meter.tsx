@@ -103,11 +103,16 @@ function MeterPipDot(props: {
   );
 }
 
-const ATTENTION_PIP: Readonly<Record<RailBadgeKind, MeterPip>> = {
+/**
+ * What a meter's last pip can say. Never an unread reply: the row says that
+ * with its bold title.
+ */
+type MeterAttention = Exclude<RailBadgeKind, "unread">;
+
+const ATTENTION_PIP: Readonly<Record<MeterAttention, MeterPip>> = {
   approval: "waiting",
   reply: "waiting",
   failed: "failed",
-  unread: "unread",
 };
 
 /**
@@ -116,7 +121,7 @@ const ATTENTION_PIP: Readonly<Record<RailBadgeKind, MeterPip>> = {
  */
 function sideTabMeterLabel(
   agents: SideTabLiveAgents,
-  attention: RailBadgeKind | null,
+  attention: MeterAttention | null,
 ): string {
   const floor = sideTabAgentsAreFloor(agents) ? "+" : "";
   const parts: string[] = [];
@@ -128,11 +133,10 @@ function sideTabMeterLabel(
   return parts.join(", ");
 }
 
-const ATTENTION_LABEL: Readonly<Record<RailBadgeKind, string>> = {
+const ATTENTION_LABEL: Readonly<Record<MeterAttention, string>> = {
   approval: "waiting for your approval",
   reply: "waiting for your reply",
   failed: "failed",
-  unread: "done, unread",
 };
 
 /**
@@ -148,7 +152,7 @@ const ATTENTION_LABEL: Readonly<Record<RailBadgeKind, string>> = {
  */
 export function SideTabMeter(props: {
   readonly agents: SideTabLiveAgents;
-  readonly attention: RailBadgeKind | null;
+  readonly attention: MeterAttention | null;
   readonly size: "tile" | "row";
 }): ReactNode {
   const motionEnabled = useMotionEnabled();

@@ -56,6 +56,7 @@ import {
   LANDING_IMAGE_BUDGET_BYTES,
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -2741,6 +2742,64 @@ describe("useLandingComposerActions", () => {
     expect(useTabsStore.getState().stripOrder).toEqual([draftRef]);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     expect(toast.info).toHaveBeenCalledWith("Task created in the background.");
+    queryClient.clear();
+  });
+
+  it("opens the created task when the draft's model changes between Send and the create's answer", async () => {
+    const initialSettings = buildChatRunSettings(defaultToolbar());
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-model-changed", initialSettings);
+    const draftRef = { kind: "draft" as const, id: draftId };
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+      activeItemId: tabItemId(draftRef),
+      systemTabs: { history: null, settings: null },
+      stripOrder: [draftRef],
+    });
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some(
+          (call) => call[0] === "epic.create",
+        ),
+      ).toBe(true);
+    });
+    act(() => {
+      useLandingDraftStore.getState().setDraftSettings(draftId, {
+        ...initialSettings,
+        model: "gpt-5",
+      });
+    });
+    createGate.resolve({ roomInfo: null });
+
+    await waitFor(() => {
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+    });
+    expect(toast.info).not.toHaveBeenCalledWith(
+      "Task created in the background.",
+    );
     queryClient.clear();
   });
 

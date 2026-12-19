@@ -537,6 +537,23 @@ function startPageSessions(fitOwnerId: string | null): BrowserSessionsState {
   };
 }
 
+function agentHeldSessions(
+  supportsSharedAgentInput: boolean,
+): BrowserSessionsState {
+  const sessions = startPageSessions("another-viewer");
+  return {
+    ...sessions,
+    supportsSharedAgentInput,
+    items: [
+      sessionInfo({
+        sessionId: "session-1",
+        hostId: "host-1",
+        tabs: [tabInfo({ tabId: "tab-1", agentDriven: true })],
+      }),
+    ],
+  };
+}
+
 function renderStartPage(fitOwnerId: string | null): RenderResult {
   state.sessions = startPageSessions(fitOwnerId);
   state.viewportReports.length = 0;
@@ -793,7 +810,7 @@ describe("ElectronTabSurface", () => {
     expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
   });
 
-  it("lets a watcher open the size row on a fixed agent tab, then use Preview scale while the size fields stay disabled", () => {
+  it("lets a viewer the agent's size holds open the size row on a fixed agent tab, then use Preview scale while the size fields stay disabled", () => {
     state.realChrome = true;
     const sessions = startPageSessions("another-viewer");
     state.sessions = {
@@ -820,7 +837,7 @@ describe("ElectronTabSurface", () => {
     };
     renderTile(createRecordingBinding());
 
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     // A fixed size never opens the editor by itself.
     expect(
       screen.queryByRole("spinbutton", { name: "Viewport width" }),
@@ -839,6 +856,30 @@ describe("ElectronTabSurface", () => {
         .matches(":disabled"),
     ).toBe(true);
   });
+
+  it.each([
+    { name: "a host at 2.10", shared: true, held: false },
+    { name: "a host below 2.10", shared: false, held: true },
+  ])(
+    "holds the desktop guest's input and the toolbar only when the host would refuse them while an agent acts on a tab this viewer does not hold ($name)",
+    ({ shared, held }) => {
+      state.realChrome = true;
+      mountGuestForTile();
+      state.sessions = agentHeldSessions(shared);
+      renderTile(createRecordingBinding());
+
+      const webview = queryTileGuestWrapper().querySelector("webview");
+      if (!(webview instanceof HTMLElement))
+        throw new Error("expected the mounted guest webview");
+      expect(webview.style.pointerEvents).toBe(held ? "none" : "");
+      expect(
+        screen
+          .getByRole("textbox", { name: "Browser address" })
+          .hasAttribute("disabled"),
+      ).toBe(held);
+      expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    },
+  );
 
   /**
    * An annotation is captured into a chat in an epic, so a placement that names

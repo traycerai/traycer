@@ -4664,6 +4664,18 @@ export class DesktopStateService {
     return lease?.draftId === draftId && lease.released === true;
   }
 
+  /** Move only a row the receipt identifies. A later edit of the same
+   * draft belongs to that account too, and its bytes must survive intact. */
+  sealRetiredDraftSlot(address: DraftTakeAddress, draftId: string): void {
+    const raw = this.unstampedPreClaimSlot(address);
+    if (raw === null || raw.draftId !== draftId) return;
+    this.installDraftTakeSlot(
+      address,
+      this.draftTakeSlot(address) ?? raw,
+      draftId,
+    );
+  }
+
   /**
    * Before pre-update ownerless draft rows have been claimed, check the raw
    * unstamped slot corresponding to a stamped address so boot-time replay of

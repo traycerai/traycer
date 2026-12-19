@@ -8,7 +8,6 @@ import { ProviderRateLimitBody } from "@/components/settings/panels/provider-rat
 import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
 import { resolveCodexResetCreditAction } from "@/components/settings/panels/codex-reset-credit-availability";
 import { useHostProviderRateLimitsQuery } from "@/hooks/host/use-host-provider-rate-limits-query";
-import { useRefreshProviderRateLimitsOnMount } from "@/hooks/host/use-refresh-provider-rate-limits-on-mount";
 import { useRefreshProviderRateLimitsOnTurn } from "@/hooks/host/use-refresh-provider-rate-limits-on-turn";
 import { useProviderRateLimitRefresh } from "@/hooks/rate-limits/use-provider-rate-limit-refresh";
 import { useRelativeTimestamp } from "@/lib/relative-time";
@@ -137,6 +136,7 @@ export function EmbeddedProviderRateLimitForProvider({
   fetchEligible,
   hostName,
   canResetCredit,
+  manualRefresh,
 }: {
   readonly providerId: ProviderId;
   readonly onSignIn?: (() => void) | null;
@@ -145,6 +145,11 @@ export function EmbeddedProviderRateLimitForProvider({
   readonly fetchEligible: boolean;
   readonly hostName?: string | null;
   readonly canResetCredit: boolean;
+  /**
+   * Whether the card carries its own Refresh. An environment page's does; a
+   * computer's own page reads on open and after each turn only.
+   */
+  readonly manualRefresh: boolean;
 }): ReactNode {
   const version = useHostNegotiatedMethodVersion(
     useHostClient(),
@@ -162,6 +167,7 @@ export function EmbeddedProviderRateLimitForProvider({
       fetchEligible={fetchEligible}
       hostName={hostName ?? null}
       canResetCredit={canResetCredit}
+      manualRefresh={manualRefresh}
     />
   );
 }
@@ -174,6 +180,7 @@ function EmbeddedProviderRateLimitSettingsCard({
   fetchEligible,
   hostName,
   canResetCredit,
+  manualRefresh,
 }: {
   readonly providerId: RateLimitProviderId;
   readonly onSignIn: (() => void) | null;
@@ -182,28 +189,39 @@ function EmbeddedProviderRateLimitSettingsCard({
   readonly fetchEligible: boolean;
   readonly hostName: string | null;
   readonly canResetCredit: boolean;
+  readonly manualRefresh: boolean;
 }): ReactNode {
   const query = useHostProviderRateLimitsQuery(
     providerId,
     profileId,
     fetchEligible,
   );
-  useRefreshProviderRateLimitsOnMount({
+  const { refresh, isRefreshing } = useProviderRateLimitRefresh({
     providerId,
     profileId,
     usageUpdatedAt,
     hasCachedValue: query.data !== undefined && query.data.lastGood !== null,
     fetchEligible,
+    isFetching: query.isFetching,
     refetch: query.refetch,
   });
   useRefreshProviderRateLimitsOnTurn(providerId, profileId, fetchEligible);
 
   return (
     <div className="flex flex-col gap-3 border-t border-border/60 pt-3">
-      <RateLimitsHeading
-        updatedAt={shownReadingAt(query, usageUpdatedAt)}
-        hostName={hostName}
-      />
+      <div className="flex items-center justify-between gap-2">
+        <RateLimitsHeading
+          updatedAt={shownReadingAt(query, usageUpdatedAt)}
+          hostName={hostName}
+        />
+        {manualRefresh && fetchEligible ? (
+          <RefreshIconButton
+            onRefresh={refresh}
+            label="Refresh usage limits"
+            refreshing={isRefreshing}
+          />
+        ) : null}
+      </div>
       <ProviderRateLimitBody
         isPending={query.isPending}
         isFetching={query.isFetching}

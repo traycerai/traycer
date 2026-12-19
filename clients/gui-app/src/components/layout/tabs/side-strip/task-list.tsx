@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
@@ -26,7 +25,6 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { ChevronRight } from "lucide-react";
 import { toast } from "sonner";
-import { useShallow } from "zustand/react/shallow";
 import type {
   ListPinnedTasksResponse,
   ListTaskLight,
@@ -63,23 +61,9 @@ import {
 import { TaskListHeader } from "./task-list-header";
 import { TaskListSectionHeading } from "./task-list-section-heading";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
-import {
-  botsForPane,
-  classifiableChat,
-  classifyTaskChat,
-  type TaskChatCensus,
-} from "@/lib/bots-in-tasks";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
 import { cn } from "@/lib/utils";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import type {
-  ChatProjection,
-  ChatsSlice,
-} from "@/stores/epics/open-epic/types";
 import {
   useActiveEpicId,
   useActiveTabId,
@@ -89,10 +73,6 @@ import {
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import {
-  useNeedsYouPrompts,
-  type NeedsYouPrompt,
-} from "@/stores/task-bots/needs-you-prompts";
 import { tabRefKey } from "@/stores/tabs/layout";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { useHeaderStripItems } from "@/stores/tabs/use-header-tabs";
@@ -128,16 +108,18 @@ import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
 import { TaskListChatIndicatorScope } from "./task-summary-bots";
 import { TaskListTabItem, type TaskListPinnedSlot } from "./task-list-tab-item";
 import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
+import {
+  shownInPanel,
+  useOpenTaskAncestries,
+  useTaskNeedsYouCounts,
+} from "./task-needs-you-counts";
 import { useTaskListEnvironments } from "./use-task-list-environments";
-import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** What a row of the list reads besides its own tab. */
 interface RowContext {
   readonly controller: TabStripController;
   readonly handlers: SideStripHandlers;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
-  /** The tasks whose count includes requests not placed yet: not a number to show. */
-  readonly needsYouUncounted: ReadonlySet<string>;
   readonly workingById: ReadonlyMap<string, number>;
   /** Tabs drawn before each item, for its Alt-digit badge. */
   readonly memberOffsets: ReadonlyMap<string, number>;
@@ -308,17 +290,11 @@ export function TaskList(props: {
   );
   const environmentNames =
     groupBy === "environment" ? NO_ENVIRONMENT_NAMES : allEnvironmentNames;
-  const needsYouPrompts = useNeedsYouPrompts(null);
   const activeEpicId = useActiveEpicId();
   const ancestries = useOpenTaskAncestries(openEpicIds);
-  const needsYou = useMemo(
-    () => needsYouConversationsByEpic(needsYouPrompts, ancestries),
-    [needsYouPrompts, ancestries],
-  );
-  const workingCounts = useEpicsWorkingCounts(
-    openEpicIds,
-    (epicId, agentId) =>
-      placeOf(agentId, ancestries.get(epicId)).kind !== "hidden",
+  const needsYouByEpic = useTaskNeedsYouCounts(ancestries);
+  const workingCounts = useEpicsWorkingCounts(openEpicIds, (epicId, agentId) =>
+    shownInPanel(agentId, ancestries.get(epicId)),
   );
   const workingById = useMemo(() => {
     const map = new Map<string, number>();
@@ -394,8 +370,7 @@ export function TaskList(props: {
   const context: RowContext = {
     controller,
     handlers,
-    needsYouByEpic: needsYou.counts,
-    needsYouUncounted: needsYou.uncounted,
+    needsYouByEpic,
     workingById,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
@@ -1063,11 +1038,7 @@ function PinnedTabItem(props: {
       dropIndicator={null}
       lane={TASK_LIST_PINNED_KEY}
       handlers={context.handlers}
-      needsYouCount={
-        context.needsYouUncounted.has(row.id)
-          ? null
-          : (context.needsYouByEpic.get(row.id) ?? 0)
-      }
+      needsYouCount={context.needsYouByEpic.get(row.id) ?? 0}
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
@@ -1282,11 +1253,7 @@ function TaskListRowItem(props: {
       dropIndicator={props.dropIndicator}
       lane={props.lane}
       handlers={context.handlers}
-      needsYouCount={
-        context.needsYouUncounted.has(row.id)
-          ? null
-          : (context.needsYouByEpic.get(row.id) ?? 0)
-      }
+      needsYouCount={context.needsYouByEpic.get(row.id) ?? 0}
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
@@ -1313,231 +1280,4 @@ function taskListPinForBelowRow(
     };
   }
   return context.pinnedKnown ? { pinned: false, pinnedRow: null } : null;
-}
-
-/** A task's chats: what a request's conversation is found from. */
-interface TaskAncestry {
-  readonly chats: ChatsSlice;
-  /** Whether the task's chat list has answered, so a chat it lacks is not one of its own. */
-  readonly chatsListed: boolean;
-  /** The open task's census, as its panel reads its chats. */
-  readonly census: TaskChatCensus;
-}
-
-interface CachedTaskAncestry {
-  readonly artifactIds: ReadonlyArray<string>;
-  readonly deletedArtifactIds: ReadonlyArray<string>;
-  readonly migrationResult: ChatMigrationResult | null;
-  readonly ancestry: TaskAncestry;
-}
-
-type TaskAncestries = ReadonlyMap<string, TaskAncestry>;
-
-const EMPTY_TASK_ANCESTRIES: TaskAncestries = new Map();
-// Open tasks can share the same empty chat list. Keep each session's
-// snapshot stable even when another task has different ancestry.
-const ancestryByHandle = new WeakMap<OpenEpicStoreHandle, CachedTaskAncestry>();
-
-function readTaskAncestry(handle: OpenEpicStoreHandle): TaskAncestry {
-  const state = handle.store.getState();
-  const cached = ancestryByHandle.get(handle);
-  if (
-    cached !== undefined &&
-    cached.ancestry.chats === state.chats &&
-    cached.ancestry.chatsListed === state.chatRecordListAuthoritative &&
-    cached.artifactIds === state.artifacts.allIds &&
-    cached.deletedArtifactIds === state.deletedArtifacts.allIds &&
-    cached.migrationResult === state.chatMigration.result
-  ) {
-    return cached.ancestry;
-  }
-  const ancestry: TaskAncestry = {
-    chats: state.chats,
-    chatsListed: state.chatRecordListAuthoritative,
-    census: taskChatCensus(state),
-  };
-  ancestryByHandle.set(handle, {
-    artifactIds: state.artifacts.allIds,
-    deletedArtifactIds: state.deletedArtifacts.allIds,
-    migrationResult: state.chatMigration.result,
-    ancestry,
-  });
-  return ancestry;
-}
-
-/** Keep counts current when a task's records and migration result arrive separately. */
-function useOpenTaskAncestries(epicIds: ReadonlyArray<string>): TaskAncestries {
-  const registry = getOpenEpicRegistry();
-  const readHandles = useCallback(
-    () =>
-      epicIds.flatMap((epicId) => {
-        const handle = registry.peek(epicId);
-        return handle === null ? [] : [handle];
-      }),
-    [epicIds, registry],
-  );
-  const subscribe = useCallback(
-    (onChange: () => void): (() => void) => {
-      const subscriptions = new Map<OpenEpicStoreHandle, () => void>();
-      const resync = (): void => {
-        reconcileStoreSubscriptions(readHandles(), subscriptions, (handle) => {
-          let previous = readTaskAncestry(handle);
-          return handle.store.subscribe(() => {
-            const ancestry = readTaskAncestry(handle);
-            if (ancestry === previous) return;
-            previous = ancestry;
-            onChange();
-          });
-        });
-        onChange();
-      };
-      const stopRegistry = registry.subscribe(resync);
-      resync();
-      return () => {
-        stopRegistry();
-        for (const stop of subscriptions.values()) stop();
-      };
-    },
-    [readHandles, registry],
-  );
-  const readAncestries = useShallow(
-    (handles: ReadonlyArray<OpenEpicStoreHandle>): TaskAncestries =>
-      new Map(
-        handles.map((handle) => [handle.epicId, readTaskAncestry(handle)]),
-      ),
-  );
-  return useSyncExternalStore(
-    subscribe,
-    () => readAncestries(readHandles()),
-    () => EMPTY_TASK_ANCESTRIES,
-  );
-}
-
-/**
- * How many conversations wait on the person in each task: a bot or a thread
- * counts once however many requests it holds. In an open task a request from
- * an agent a bot or thread started counts as that conversation's, and one the
- * panel lists no conversation for (an archived bot's) counts for nothing.
- * Requests from chats the task has not placed yet, as while it loads, count
- * as one conversation together: any of them may be another's agent. A task
- * with such requests is `uncounted`: its count says someone waits, not how
- * many.
- */
-function needsYouConversationsByEpic(
-  prompts: ReadonlyArray<NeedsYouPrompt>,
-  ancestries: TaskAncestries,
-): {
-  readonly counts: ReadonlyMap<string, number>;
-  readonly uncounted: ReadonlySet<string>;
-} {
-  const byEpic = new Map<string, NeedsYouPrompt[]>();
-  for (const prompt of prompts) {
-    const group = byEpic.get(prompt.epicId);
-    if (group === undefined) byEpic.set(prompt.epicId, [prompt]);
-    else group.push(prompt);
-  }
-  const counts = new Map<string, number>();
-  const uncounted = new Set<string>();
-  for (const [epicId, group] of byEpic) {
-    const ancestry = ancestries.get(epicId);
-    const conversations = new Set<string>();
-    group.forEach((prompt, index) => {
-      if (prompt.chatId === null) {
-        conversations.add(`request:${String(index)}`);
-        return;
-      }
-      const place = placeOf(prompt.chatId, ancestry);
-      if (place.kind === "conversation") conversations.add(place.id);
-      if (place.kind === "unplaced") conversations.add(UNPLACED_CONVERSATION);
-    });
-    counts.set(epicId, conversations.size);
-    if (conversations.has(UNPLACED_CONVERSATION)) uncounted.add(epicId);
-  }
-  return { counts, uncounted };
-}
-
-/** Where a chat of a task stands in its panel. */
-type ChatPlace =
-  /** It counts toward `id`, a bot or thread the panel lists. */
-  | { readonly kind: "conversation"; readonly id: string }
-  /** The panel lists no conversation it counts toward. */
-  | { readonly kind: "hidden" }
-  /** The task's chats do not say where it belongs yet. */
-  | { readonly kind: "unplaced" };
-
-const HIDDEN: ChatPlace = { kind: "hidden" };
-const UNPLACED: ChatPlace = { kind: "unplaced" };
-
-/** The conversation every unplaced request counts toward, in one task. */
-const UNPLACED_CONVERSATION = "unplaced";
-
-function placeOf(
-  chatId: string,
-  ancestry: TaskAncestry | undefined,
-): ChatPlace {
-  if (ancestry === undefined) return UNPLACED;
-  const {
-    chats: { byId: chats },
-    census,
-  } = ancestry;
-  const id = conversationOf(chatId, chats, census);
-  if (Object.hasOwn(chats, id)) {
-    return isListedConversation(chats[id], chats, census)
-      ? { kind: "conversation", id }
-      : HIDDEN;
-  }
-  return ancestry.chatsListed ? HIDDEN : UNPLACED;
-}
-
-/**
- * Whether the panel lists a chat as a conversation: one of its bots, or an
- * active thread of one.
- */
-function isListedConversation(
-  chat: ChatProjection,
-  chats: ChatsSlice["byId"],
-  census: TaskChatCensus,
-): boolean {
-  if (isListedBot(chat, census)) return true;
-  const record = classifiableChat(chat);
-  if (record.archivedAt !== null || record.threadOf === null) return false;
-  if (classifyTaskChat(record, census) !== "thread") return false;
-  const botId = record.threadOf;
-  return Object.hasOwn(chats, botId) && isListedBot(chats[botId], census);
-}
-
-function isListedBot(chat: ChatProjection, census: TaskChatCensus): boolean {
-  return botsForPane([classifiableChat(chat)], census).length > 0;
-}
-
-/**
- * The bot or thread a chat belongs to, by the panel's own classification:
- * an agent's chat answers to its parent, up to the first chat that is not an
- * agent. Where an agent's parent is a chat, the census decides it, so its
- * artifacts are not needed.
- */
-function conversationOf(
-  chatId: string,
-  chats: ChatsSlice["byId"],
-  census: TaskChatCensus,
-): string {
-  const seen = new Set<string>();
-  let id = chatId;
-  while (!seen.has(id)) {
-    seen.add(id);
-    if (Object.hasOwn(chats, id)) {
-      const chat = chats[id];
-      const parentId = chat.parentId;
-      if (
-        parentId === null ||
-        classifyTaskChat(classifiableChat(chat), census) !== "agent"
-      ) {
-        return id;
-      }
-      id = parentId;
-    } else {
-      return id;
-    }
-  }
-  return id;
 }

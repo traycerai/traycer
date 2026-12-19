@@ -403,6 +403,7 @@ export function TaskBotsSearchList(props: {
         revealActive={false}
         canFocusRow={(key) => focusable.has(key)}
         arrange={(mounted) => inGroups(mounted, places)}
+        regionRef={null}
       />
       <KeyboardSpacer />
     </>

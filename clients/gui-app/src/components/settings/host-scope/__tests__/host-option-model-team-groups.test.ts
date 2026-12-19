@@ -73,6 +73,7 @@ function sandboxRow(
     item: registryItem(hostId, owner),
     sandbox: {
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary:
         summary === null ? null : sandboxSummaryFixture({ hostId, ...summary }),
@@ -269,6 +270,7 @@ describe("groupHostOptions teams", () => {
       item: null,
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({ hostId: "no-item" }),
         ownerKind: "unknown",
@@ -281,6 +283,7 @@ describe("groupHostOptions teams", () => {
       item: null,
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({
           hostId: "no-item-burst",

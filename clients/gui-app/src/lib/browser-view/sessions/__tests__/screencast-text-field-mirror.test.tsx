@@ -2797,6 +2797,8 @@ describe("remote text field mirror", () => {
       controller.noteViewportEpoch(7);
       controller.notePresentedFrame(presentedAt(7));
       controller.noteTextFocusReady(true);
+      // The stream is not open, so the contact queues for the grant.
+      controller.noteStreamLost(false);
       controller.noteNavState("https://example.test/old", false);
       const touch = {
         pointerId: 31,
@@ -2816,6 +2818,7 @@ describe("remote text field mirror", () => {
 
       controller.noteNavState("https://example.test/new", false);
       nativeTouchEnabled = nextMode === "native";
+      controller.noteStreamOpened(false);
       controller.noteArmed(1);
       fireEvent.pointerDown(overlay, touch);
       fireEvent.pointerUp(overlay, { ...touch, buttons: 0 });

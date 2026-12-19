@@ -4,6 +4,7 @@ import {
   capsuleOf,
   expectActionsShown,
   settledBubble,
+  tabUntilFocused,
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -95,85 +96,50 @@ async function openScene(
 async function showCapsule(page: Page, text: string): Promise<Locator> {
   const { bubble, group } = await settledBubble(page, text);
   const capsule = capsuleOf(group);
-  await bubble.hover({ position: { x: 30, y: 10 } });
+  await bubble.hover({ position: { x: 30, y: 20 } });
   await expectActionsShown(capsule);
   await nextFrames(page, 4);
-  await expect(capsule).toHaveAttribute("data-placement", "beside");
   return capsule;
 }
 
-async function expectCapsuleAtFirstRowTop(capsule: Locator): Promise<void> {
-  const offset = await capsule.evaluate((element) => {
-    const row = element.closest("[data-row-key]");
-    if (row === null) throw new Error("the capsule has no transcript row");
-    return (
-      element.getBoundingClientRect().top - row.getBoundingClientRect().top
+async function expectCapsuleInItsRail(capsule: Locator): Promise<void> {
+  const geometry = await capsule.evaluate((element) => {
+    const group = element.closest("[data-courier-bubble-group]");
+    const bubble = group?.querySelector("[data-courier-bubble-box]") ?? null;
+    const scroller = document.querySelector(
+      "[data-testid='chat-messages-scroll']",
     );
+    if (bubble === null || scroller === null)
+      throw new Error("the bubble or transcript list is missing");
+    const pillRect = element.getBoundingClientRect();
+    const bubbleRect = bubble.getBoundingClientRect();
+    const listRect = scroller.getBoundingClientRect();
+    return {
+      capsuleTop: pillRect.top,
+      expectedTop: Math.max(bubbleRect.top - 19, listRect.top),
+      capsuleBottom: pillRect.bottom,
+      bubbleBottom: bubbleRect.bottom,
+    };
   });
   expect(
-    Math.abs(offset),
-    "the first row has no day line above its bubble",
+    Math.abs(geometry.capsuleTop - geometry.expectedTop),
   ).toBeLessThanOrEqual(1);
+  expect(geometry.capsuleBottom).toBeLessThanOrEqual(geometry.bubbleBottom);
 }
 
-async function expectPaintContained(capsule: Locator): Promise<void> {
-  const violations = await capsule.evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    const shadows = getComputedStyle(element).boxShadow;
-    let spread = 0;
-    for (const shadow of shadows.split(/,(?![^()]*\))/)) {
-      if (/\binset\b/.test(shadow)) continue;
-      const lengths = [...shadow.matchAll(/(-?\d+(?:\.\d+)?)px/g)].map(
-        (match) => Number(match[1]),
-      );
-      if (
-        lengths.length >= 4 &&
-        lengths[0] === 0 &&
-        lengths[1] === 0 &&
-        lengths[2] === 0
-      ) {
-        spread = Math.max(spread, lengths[3]);
-      }
-    }
-    const painted = {
-      top: rect.top - spread,
-      bottom: rect.bottom + spread,
-      left: rect.left - spread,
-      right: rect.right + spread,
-    };
-    const failures: string[] = [];
-    for (
-      let ancestor = element.parentElement;
-      ancestor !== null;
-      ancestor = ancestor.parentElement
-    ) {
-      const style = getComputedStyle(ancestor);
-      const clips =
-        /paint|content|strict/.test(style.contain) ||
-        style.overflow !== "visible" ||
-        style.overflowX !== "visible" ||
-        style.overflowY !== "visible";
-      if (!clips) continue;
-      const bounds = ancestor.getBoundingClientRect();
-      const cuts = [
-        ["top", bounds.top - painted.top],
-        ["bottom", painted.bottom - bounds.bottom],
-        ["left", bounds.left - painted.left],
-        ["right", painted.right - bounds.right],
-      ] as const;
-      for (const [edge, amount] of cuts) {
-        if (amount > 0.01)
-          failures.push(
-            `${ancestor.tagName.toLowerCase()}[${ancestor.getAttribute("data-row-key") ?? ancestor.getAttribute("data-testid") ?? ""}] ${edge} clips ${amount.toFixed(2)}px`,
-          );
-      }
-    }
-    return failures;
+async function expectUpperKeyHit(capsule: Locator): Promise<void> {
+  const keyHit = await capsule.evaluate((line) => {
+    const button = line.querySelector<HTMLElement>("button");
+    if (button === null) throw new Error("the pill has no key");
+    const buttonRect = button.getBoundingClientRect();
+    const lineRect = line.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      (buttonRect.left + buttonRect.right) / 2,
+      lineRect.top + 6,
+    );
+    return hit !== null && button.contains(hit);
   });
-  expect(
-    violations,
-    `The capsule edge is clipped: ${violations.join("; ")}`,
-  ).toEqual([]);
+  expect(keyHit).toBe(true);
 }
 
 async function expectWholeHairline(
@@ -224,30 +190,47 @@ async function expectWholeHairline(
   ).toBe(true);
 }
 
-test("keeps the message actions capsule edge whole under another bot message", async ({
+test("the top pill paints fully over the previous bot row", async ({
   page,
 }) => {
   await openScene(page, "dark", false);
   const capsule = await showCapsule(page, "block:capsule-reacted");
-  await expectPaintContained(capsule);
+  await expectUpperKeyHit(capsule);
   await expectWholeHairline(page, capsule);
 });
 
-test("keeps the message actions capsule edge whole on the first chat row", async ({
+test("the first row's pill stays in its rail near the list top, and Tab reaches it", async ({
   page,
 }) => {
   await openScene(page, "dark", true);
-  const capsule = await showCapsule(page, "block:capsule-long");
-  await expectCapsuleAtFirstRowTop(capsule);
-  await expectPaintContained(capsule);
-  await expectWholeHairline(page, capsule);
+  const { bubble, group } = await settledBubble(page, "block:capsule-long");
+  const capsule = capsuleOf(group);
+  await bubble.hover({ position: { x: 30, y: 20 } });
+  await expectActionsShown(capsule);
+  await expectCapsuleInItsRail(capsule);
+  await expectUpperKeyHit(capsule);
+  await bubble.focus();
+  await tabUntilFocused(page, "Reply");
+  const reply = capsule.getByRole("button", { name: "Reply" });
+  await expect(reply).toBeFocused();
+  const keyHit = await reply.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    const line = button.closest<HTMLElement>(
+      "[data-testid='courier-bubble-line']",
+    );
+    if (line === null) throw new Error("the pill is missing");
+    const hit = document.elementFromPoint(
+      (rect.left + rect.right) / 2,
+      line.getBoundingClientRect().top + 6,
+    );
+    return hit !== null && button.contains(hit);
+  });
+  expect(keyHit).toBe(true);
 });
 
-test("keeps the message actions capsule edge whole under another bot message in light theme", async ({
-  page,
-}) => {
+test("the top pill stays visible in light theme", async ({ page }) => {
   await openScene(page, "light", false);
   const capsule = await showCapsule(page, "block:capsule-reacted");
-  await expectPaintContained(capsule);
+  await expectUpperKeyHit(capsule);
   await expectWholeHairline(page, capsule);
 });

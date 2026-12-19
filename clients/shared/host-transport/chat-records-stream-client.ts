@@ -1,9 +1,10 @@
 import {
   hostChatRecordsSubscribeServerFrameSchemaV112,
+  hostChatRecordsSubscribeServerFrameSchemaV113,
   type ChatRecordRemovalReasonV112,
-  type ChatRecordSummaryStreamV112,
+  type ChatRecordSummaryStreamV113,
   type ChatRecordWatermark,
-  type HostChatRecordsSubscribeServerFrameV112,
+  type HostChatRecordsSubscribeServerFrameV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -45,7 +46,7 @@ export type ChatRecordDelta =
        * row with `pendingMove: true`; the upsert that completes the conversion
        * carries the same id with `false`.
        */
-      readonly record: ChatRecordSummaryStreamV112;
+      readonly record: ChatRecordSummaryStreamV113;
     }
   | {
       readonly kind: "remove";
@@ -96,7 +97,7 @@ export interface ChatRecordsStreamClientOptions {
 type ParsedFrame =
   | {
       readonly success: true;
-      readonly data: HostChatRecordsSubscribeServerFrameV112;
+      readonly data: HostChatRecordsSubscribeServerFrameV113;
     }
   | { readonly success: false };
 
@@ -111,31 +112,34 @@ type ParsedFrame =
  * package, and `prepareStreamSubscribeRequest` declares `min(mine, theirs)` off
  * the registry with no reference to this file.
  */
-export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 12;
+export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 13;
 
 function parseNegotiatedFrame(
   negotiated: SchemaVersion | null,
   envelope: StreamFrameEnvelope,
 ): ParsedFrame {
-  // The one minor this build applies, exactly. Below `@1.12` a frame names no
-  // chat's origin or watermark, so the table could not tell which chat it
-  // ends or whether it is older than one already applied, and a host that
-  // old gets the older-Traycer notice instead (`hostRunsOlderTraycer`). Above
-  // it, every schema here is a plain (non-strict) object, so a newer frame
-  // parsed with this arm would SUCCEED with the new minor's fields stripped -
-  // the failure mode that has no symptom. An unsettled handshake (`null`)
-  // states no minor at all. A drop has a symptom (the poll carries the table
-  // meanwhile, per this class's degrade contract), and the pin on the
-  // constant above means a build whose protocol and client moved together
-  // never drops a frame of its own minor.
-  if (
-    negotiated === null ||
-    negotiated.major !== 1 ||
-    negotiated.minor !== CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING
-  ) {
+  // The minors this build applies, each by its own arm. Below `@1.12` a frame
+  // names no chat's origin or watermark, so the table could not tell which
+  // chat it ends or whether it is older than one already applied, and a host
+  // that old gets the older-Traycer notice instead (`hostRunsOlderTraycer`).
+  // `@1.12` is `@1.13` without `firstMessageAt`, which its rows leave absent:
+  // read as written. Above the ceiling, every schema here is a plain
+  // (non-strict) object, so a newer frame parsed with an older arm would
+  // SUCCEED with the new minor's fields stripped - the failure mode that has
+  // no symptom. An unsettled handshake (`null`) states no minor at all. A drop
+  // has a symptom (the poll carries the table meanwhile, per this class's
+  // degrade contract), and the pin on the constant above means a build whose
+  // protocol and client moved together never drops a frame of its own minor.
+  if (negotiated === null || negotiated.major !== 1) {
     return { success: false };
   }
-  return hostChatRecordsSubscribeServerFrameSchemaV112.safeParse(envelope);
+  if (negotiated.minor === CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING) {
+    return hostChatRecordsSubscribeServerFrameSchemaV113.safeParse(envelope);
+  }
+  if (negotiated.minor === 12) {
+    return hostChatRecordsSubscribeServerFrameSchemaV112.safeParse(envelope);
+  }
+  return { success: false };
 }
 
 /**

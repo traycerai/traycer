@@ -295,6 +295,7 @@ function stoppedSandboxOption(hostId: string, name: string): HostScopeOption {
     item,
     sandbox: {
       state: "stopped",
+      registryState: "stopped",
       frozen: false,
       summary: sandboxSummaryFixture({ hostId, state: "stopped" }),
       ownerKind: "user",

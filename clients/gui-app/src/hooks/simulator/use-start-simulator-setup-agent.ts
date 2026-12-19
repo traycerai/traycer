@@ -20,7 +20,7 @@ export function useStartSimulatorSetupAgent(hostId: string | null): {
   const attached = useSelectionAuthorityAttached();
   const hostReachable =
     hostId !== null && canStartHostDraft(hostId, attached, leases, false);
-  const startDraft = useStartHostLandingDraft(hostId, false);
+  const startDraft = useStartHostLandingDraft(hostId, false, undefined);
   const start = useCallback(
     (input: {
       readonly hostName: string;

@@ -17,10 +17,11 @@ import type { OrganizationDialog } from "@/components/organization/organization-
 import { compareLabels } from "@/components/organization/label-order";
 
 /**
- * Every organization edit this app sends: labels and the label catalog. A
- * task's personal appearance and personal groups are not among them: the host
- * still answers both for older apps, and this app neither draws nor edits
- * either.
+ * Every organization edit a control sends through `command`: labels and the
+ * label catalog. A person's Bots order is saved through
+ * `BotOrderEditsContext`. A task's personal appearance and personal groups
+ * are not among them: the host still answers both for older apps, and this
+ * app neither draws nor edits either.
  */
 export type OrganizationCommandAction = Extract<
   OrganizationAction,

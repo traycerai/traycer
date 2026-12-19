@@ -265,7 +265,7 @@ describe("ChatTile T5 access & publication verdicts", () => {
     cleanUpQueueEditTileTest();
   });
 
-  it("holds Send with Checking access and Retry across reconnect until the new epoch snapshot arrives", async () => {
+  it("keeps Send usable across a reconnect, with no Checking access bar, and sends on the reconnected stream", async () => {
     const stream = installTrackedStream({
       autoOpen: true,
       accessPublicationSupported: true,
@@ -286,14 +286,13 @@ describe("ChatTile T5 access & publication verdicts", () => {
     expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
       kind: "allowed",
     });
-    expect(screen.queryByTestId("chat-access-pending")).toBeNull();
     await waitFor(() => {
       const initialSend = screen.getByRole("button", { name: "Send" });
       expect(initialSend.getAttribute("aria-disabled")).toBeNull();
     });
 
-    // Reconnect opens generation 2 before its snapshot arrives: verdict & role
-    // revert to pending and Send stays disabled with "Checking access..." + Retry.
+    // Reconnect opens generation 2 before its snapshot arrives: the last
+    // confirmed verdict and role stay in force, so nothing waits.
     act(() => {
       stream
         .latestCallbacks()
@@ -302,42 +301,19 @@ describe("ChatTile T5 access & publication verdicts", () => {
     });
 
     expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
-      kind: "pending",
+      kind: "allowed",
     });
     expect(effectiveChatRole(handle.store.getState())).toEqual({
-      kind: "pending",
+      kind: "bot",
     });
-    const pendingBar = screen.getByTestId("chat-access-pending");
-    expect(pendingBar.textContent).toContain("Checking access…");
-    const pendingSend = screen.getByRole("button", { name: "Send" });
-    expect(pendingSend.getAttribute("aria-disabled")).toBe("true");
-    expect(pendingSend.hasAttribute("disabled")).toBe(false);
-    fireEvent.focus(pendingSend);
-    expect(screen.getByRole("tooltip").textContent).toContain(
-      "Checking access…",
-    );
-    fireEvent.click(pendingSend);
-    expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(false);
-    expect(stream.sent).toEqual([]);
-
-    const streamsBeforeRetry = stream.openedCount();
-    fireEvent.click(screen.getByTestId("chat-access-retry"));
-    await waitFor(() => {
-      expect(stream.openedCount()).toBe(streamsBeforeRetry + 1);
-    });
-    expect(stream.closedCount()).toBe(1);
-
-    // Wait for the autoOpen snapshot on the retried stream to settle `allowed`.
-    await waitFor(() => {
-      expect(screen.queryByTestId("chat-access-pending")).toBeNull();
-    });
-    const recoveredSend = screen.getByRole("button", { name: "Send" });
-    expect(recoveredSend.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.queryByTestId("chat-access-pending")).toBeNull();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.getAttribute("aria-disabled")).toBeNull();
     expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(true);
     expect(stream.sent.map((frame) => frame.kind)).toEqual(["send"]);
   });
 
-  it("keeps < 1.63 pending on open, hides older-host Update/Clone from viewers, shows older-host for acting owners, and honors 1.52-1.62 personWrite", async () => {
+  it("keeps the last verdict on a < 1.63 reconnect, hides older-host Update/Clone from viewers, shows older-host for acting owners, and honors 1.52-1.62 personWrite", async () => {
     const stream = installTrackedStream({
       autoOpen: true,
       accessPublicationSupported: true,
@@ -355,9 +331,10 @@ describe("ChatTile T5 access & publication verdicts", () => {
       stream.latestCallbacks().onConnectionStatus("open", null, null, null);
     });
 
-    // Open on < 1.63 before snapshot arrives stays pending (no eager older-host).
+    // Open on < 1.63 before its snapshot arrives keeps the last stated verdict
+    // in force (no eager older-host).
     expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
-      kind: "pending",
+      kind: "allowed",
     });
     expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
     expect(screen.queryByTestId("chat-older-computer-update")).toBeNull();
@@ -522,7 +499,7 @@ describe("ChatTile T5 access & publication verdicts", () => {
     expect(submitCapture.onSubmitMessage).toBeNull();
   });
 
-  it("holds opening handoffs and follow-ups on read-only-pool, not-owner, and reconnect pending until allowed on the current epoch", async () => {
+  it("holds opening handoffs and follow-ups on read-only-pool, not-owner, and a reconnect until allowed on the current epoch", async () => {
     const target = listedCloneComputer(CHAT_ARTIFACT.hostId, OWNER_ID);
     liveCloneFixture.current = {
       hostId: CHAT_ARTIFACT.hostId,
@@ -616,7 +593,8 @@ describe("ChatTile T5 access & publication verdicts", () => {
     });
 
     // Reconnect before generation 2's snapshot lands, then transition delivery
-    // to "started": follow-ups must NOT drain while verdict is pending.
+    // to "started": the kept `allowed` keeps the controls usable, but the
+    // follow-ups wait for the new connection's own answer.
     act(() => {
       stream
         .latestCallbacks()

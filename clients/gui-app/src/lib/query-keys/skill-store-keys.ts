@@ -129,10 +129,18 @@ export function isSkillActivityOf(
 }
 
 export const skillStoreMutationKeys = {
+  /** Prefix matching any in-flight single-skill write across skills. */
+  anyWrite: () => ["skillStore.write"] as const,
   /** Every write on one skill, whichever control sent it: how the page knows one is on its way. */
-  onSkill: (skillId: string | null) => ["skillStore.write", skillId] as const,
+  onSkill: (skillId: string | null) =>
+    [...skillStoreMutationKeys.anyWrite(), skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
+  /** Prefix matching any in-flight bulk Accept/Decline across environments. */
+  anyBulkSettle: () => ["skillStore.bulkSettle"] as const,
+  /** Bulk Accept or Decline across selected waiting skills in one environment. */
+  bulkSettle: (environmentId: string) =>
+    [...skillStoreMutationKeys.anyBulkSettle(), environmentId] as const,
   /** Every move of this person's seen moment, in any environment, whichever control sent it. */
   seenBy: (userId: string | null) => ["skillStore.seen", userId] as const,
   /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */

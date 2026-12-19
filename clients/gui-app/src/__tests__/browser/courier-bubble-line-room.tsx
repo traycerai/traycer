@@ -45,6 +45,7 @@ import { readCourierReply } from "@/stores/courier/courier-reply-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type {
   ApprovalSegment,
@@ -115,6 +116,8 @@ declare global {
       readonly setComposerInset: (px: number) => void;
       readonly hasThreadTab: () => boolean;
       readonly hasThreadDraftTab: () => boolean;
+      readonly threadTabInstanceIds: () => ReadonlyArray<string>;
+      readonly threadDraftAnchors: () => ReadonlyArray<string | null>;
     };
   }
 }
@@ -159,7 +162,12 @@ const CAPSULE_CURRENT_REACTION: CourierReactionEmoji =
   new URLSearchParams(window.location.search).get("current") === "party"
     ? "🎉"
     : "👍";
-const HAS_PANE_CHROME = SIDE_SCENE || CAPSULE_SCENE;
+/**
+ * `?scene=widths`: short, medium and long messages of each author, a table and
+ * a code block, in a pane with a header and a composer, `?width=<px>` wide.
+ */
+const WIDTHS_SCENE = SCENE === "widths";
+const HAS_PANE_CHROME = SIDE_SCENE || CAPSULE_SCENE || WIDTHS_SCENE;
 /** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
 const EXTRA_ROWS =
   new URLSearchParams(window.location.search).get("extra") === "1";
@@ -203,19 +211,38 @@ const CAPSULE_REACTIONS: CourierReactions = {
     ],
   ]),
 };
+const WIDTHS_REACTIONS: CourierReactions = {
+  ...NO_COURIER_REACTIONS,
+  personReactionsBySend: new Map([
+    [
+      courierSendKey("record-4", "w-long-bot"),
+      new Map([[VIEWER_REACTION_KEY, "👍" as CourierReactionEmoji]]),
+    ],
+    [
+      courierSendKey("record-6", "w-code"),
+      new Map([[VIEWER_REACTION_KEY, "👍" as CourierReactionEmoji]]),
+    ],
+  ]),
+};
+function sceneReactions(): CourierReactions {
+  if (CAPSULE_SCENE) return CAPSULE_REACTIONS;
+  if (WIDTHS_SCENE) return WIDTHS_REACTIONS;
+  return NO_COURIER_REACTIONS;
+}
 const reactionCalls: Array<{
   onMessageId: string;
   onBlockId: string;
   emoji: string | null;
 }> = [];
 const REACTIONS_VALUE: CourierReactionsValue = {
-  reactions: CAPSULE_SCENE ? CAPSULE_REACTIONS : NO_COURIER_REACTIONS,
+  reactions: sceneReactions(),
   viewerUserId: VIEWER_ID,
-  react: REACT
-    ? (call) => {
-        reactionCalls.push(call);
-      }
-    : null,
+  react:
+    REACT || WIDTHS_SCENE
+      ? (call) => {
+          reactionCalls.push(call);
+        }
+      : null,
 };
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
@@ -593,7 +620,56 @@ function capsuleConversation(): ChatMessage[] {
   ];
 }
 
+/** The bubbles of `?scene=widths`: short, medium and long of each author, a table and a code block. */
+function widthsConversation(): ChatMessage[] {
+  const at = (minutes: number): number => START + minutes * MINUTE_MS;
+  return [
+    personRow(0, at(0), "Local and staging; ask again before production"),
+    botRow(1, at(1), [bubble("w-short-bot", at(1), "All green.")]),
+    personRow(2, at(2), "we will do the prod later after release"),
+    personRow(
+      3,
+      at(3),
+      'btw its better to have an input box whenever giving options. you usually add a "change something" button, thats 2 steps. and when there are longer messages the bubble should use the room it has instead of leaving a gap on both sides, it feels like wasted space when the pane is narrow',
+    ),
+    botRow(4, at(4), [
+      bubble(
+        "w-long-bot",
+        at(4),
+        'Done as a rule: every Slack question with options now comes with a text box, and no more "Change something" button; you type the change right there in one step. The cards are switched on for the team threads (your "Yes, use them"), and all of this is in the Slack skill (fourth change waiting under Settings, Skills). I also checked the two older threads that still used the button and moved them over, so nothing in flight asks you twice.',
+      ),
+    ]),
+    botRow(5, at(5), [
+      bubble(
+        "w-table",
+        at(5),
+        "Here is where each check stands:\n\n| Check | Branch | Result | Time |\n| --- | --- | --- | --- |\n| Lint | focused-widths | passed | 1m 12s |\n| Host tests | focused-widths | passed | 8m 40s |\n| Browser | focused-widths | 2 failing | 11m 3s |",
+      ),
+    ]),
+    botRow(6, at(6), [
+      {
+        ...bubble(
+          "w-code",
+          at(6),
+          "Run this from the app folder:\n\n```sh\nbun run vitest run src/components/courier/__tests__/courier-strip-room.test.tsx\nbunx playwright test browser-tests/courier-bubble-side-actions.spec.ts\n```",
+        ),
+        nextSteps: ["Review the checks", "Open the release"],
+      },
+    ]),
+    personRow(7, at(7), "ok"),
+    botRow(8, at(8), [
+      bubble(
+        "w-medium-bot",
+        at(8),
+        "Merged. The staging train picks it up at 6 PM; I will tell you when it is live.",
+      ),
+    ]),
+    ...(GROUP ? groupRows(at(9)) : []),
+  ];
+}
+
 function conversation(): ChatMessage[] {
+  if (WIDTHS_SCENE) return widthsConversation();
   if (SIDE_SCENE) return sideConversation();
   if (CAPSULE_SCENE) return capsuleConversation();
   if (new URLSearchParams(window.location.search).get("scene") === "tables") {
@@ -723,11 +799,14 @@ function groupRows(at: number): ChatMessage[] {
       senderLabel: TEAMMATE_NAME,
     },
     botRow(TEAMMATE_ROW_INDEX + 1, at + MINUTE_MS, [
-      bubble(
-        "group-reply",
-        at + MINUTE_MS,
-        "Reply to teammate: the changelog matches, and no package needs a follow-up.",
-      ),
+      {
+        ...bubble(
+          "group-reply",
+          at + MINUTE_MS,
+          "Reply to teammate: the changelog matches, and no package needs a follow-up.",
+        ),
+        nextSteps: ["Review the changelog", "Open release notes"],
+      },
       decidedApproval("decided-approval-group", "bun run build"),
     ]),
   ];
@@ -829,6 +908,29 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
+function threadTabInstanceIds(): ReadonlyArray<string> {
+  return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+    (canvas) =>
+      Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
+        tile?.type === "chat" && tile.id === THREAD_CHAT_ID
+          ? [tile.instanceId]
+          : [],
+      ),
+  );
+}
+
+function threadDraftAnchors(): ReadonlyArray<string | null> {
+  const drafts = useChatDrafts.getState();
+  return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+    (canvas) =>
+      Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) => {
+        if (tile?.type !== "chat-draft") return [];
+        const thread = drafts.get(tile.id)?.thread;
+        return thread?.botChatId === CHAT_ID ? [thread.anchorMessageId] : [];
+      }),
+  );
+}
+
 function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(conversation);
   const [editable, setEditable] = useState(false);
@@ -887,27 +989,10 @@ function Conversation(): ReactNode {
           ]),
         ]);
       },
-      hasThreadTab: () => {
-        const store = useEpicCanvasStore.getState();
-        return Object.values(store.canvasByTabId).some(
-          (canvas) =>
-            canvas !== undefined &&
-            Object.values(canvas.tilesByInstanceId).some(
-              (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
-            ),
-        );
-      },
-      hasThreadDraftTab: () => {
-        const store = useEpicCanvasStore.getState();
-        return Object.values(store.canvasByTabId).some(
-          (canvas) =>
-            canvas !== undefined &&
-            Object.values(canvas.tilesByInstanceId).some(
-              (tile) =>
-                tile?.type === "chat-draft" && tile.name === "New thread",
-            ),
-        );
-      },
+      hasThreadTab: () => threadTabInstanceIds().length > 0,
+      hasThreadDraftTab: () => threadDraftAnchors().length > 0,
+      threadTabInstanceIds,
+      threadDraftAnchors,
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>
@@ -1025,7 +1110,7 @@ function Conversation(): ReactNode {
       </div>
     </CourierSkinContext>
   );
-  return REACT || CAPSULE_SCENE ? (
+  return REACT || CAPSULE_SCENE || WIDTHS_SCENE ? (
     <CourierReactionsContext value={REACTIONS_VALUE}>
       {skinned}
     </CourierReactionsContext>

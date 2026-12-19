@@ -20,6 +20,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  type SkillMode,
 } from "./skill-store-test-support";
 
 export const RELEASE = "app-v1";
@@ -212,6 +213,7 @@ export function setAdoptedCopy(
     readonly version: string;
     readonly waiting: ListedSkill["waiting"];
     readonly frozen: boolean;
+    readonly mode?: SkillMode;
   },
 ): void {
   shell.skills = [
@@ -220,6 +222,7 @@ export function setAdoptedCopy(
       builtIn: { name: adopted.name, settled: adopted.version },
       shared: adopted.version,
       frozen: adopted.frozen,
+      ...(adopted.mode === undefined ? {} : { mode: adopted.mode }),
       inUse: null,
       waiting: adopted.waiting,
     }),
@@ -345,8 +348,14 @@ export async function openShippedSkill(
   user: UserEvent,
   name: string,
 ): Promise<HTMLElement> {
-  const rows = await screen.findAllByRole("button", {
-    name: new RegExp(`^${name}`),
+  // The tab panel also reads "Skills" until its count arrives.
+  const list = await screen.findByLabelText("Skills", {
+    selector: "[aria-label]",
+  });
+  const rows = await within(list).findAllByRole("button", {
+    name: new RegExp(
+      `^(?:(?:A change is waiting|Traycer has an update)\\.\\s*)?${name}`,
+    ),
   });
   const row = rows.at(-1);
   if (row === undefined) throw new Error(`No Built-in row for ${name}`);
@@ -365,15 +374,17 @@ export async function confirmRemoval(
   await user.click(within(question).getByRole("button", { name: "Remove" }));
 }
 
-/** Answers the one question every Reset asks, with its button. */
-export async function confirmReset(
+/** Answers the Follow <source> again? confirmation dialog with its confirm button. */
+export async function confirmFollowAgain(
   user: UserEvent,
-  name: string,
+  sourceName: string,
 ): Promise<void> {
   const question = await screen.findByRole("dialog", {
-    name: `Reset ${name}?`,
+    name: `Follow ${sourceName} again?`,
   });
-  await user.click(within(question).getByRole("button", { name: "Reset" }));
+  await user.click(
+    within(question).getByRole("button", { name: `Follow ${sourceName}` }),
+  );
 }
 
 export async function openPendingBuiltIn(

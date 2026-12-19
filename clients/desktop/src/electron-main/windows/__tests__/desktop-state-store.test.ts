@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { hexHashesIn } from "../../draft-images/draft-image-store";
 import type {
   JsonValue,
   PerWindowLandingDraft,
@@ -294,6 +295,95 @@ describe("DesktopStateStore writes", () => {
     }
   });
 
+  it("keeps a retired account's pending legacy claim, for its return alone", async () => {
+    const alice = credentialAccountHash("alice");
+    const bob = credentialAccountHash("bob");
+    const row = draft("legacy-draft");
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    await afterBatch(
+      seed.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        epicTabs: [],
+        activeTabId: null,
+        landingDrafts: [row],
+        activeLandingDraftId: row.id,
+      }),
+    );
+    const mounted = async (hash: string) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      store.isolateLanding();
+      const ledger = unreadLedger();
+      ledger.read({ generation: 0, cutoff: 0 });
+      const stop = store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        hash,
+        () => true,
+        () => true,
+      );
+      return { store, stop };
+    };
+    const holdsLegacy = (store: DesktopStateStore) =>
+      JSON.stringify(store.getWindowSnapshots()).includes(row.id);
+
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    store.isolateLanding();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = store.bindClearFence(ledger);
+    try {
+      // Alice's claim is queued behind the write batch when she retires.
+      const claim = store.claimUnclaimedLanding(alice);
+      const retired = store.retireAccount(alice);
+      await afterBatch(Promise.all([claim, retired]));
+      await store.flush();
+    } finally {
+      stop();
+    }
+
+    expect(
+      JSON.parse(await readFile(filePath, "utf8")).landingByAccount[alice],
+    ).toMatchObject({
+      windows: {
+        "window-a": {
+          landingDrafts: [{ id: row.id }],
+          activeLandingDraftId: row.id,
+        },
+      },
+    });
+
+    await store.mountLandingAccount(
+      bob,
+      () => true,
+      () => true,
+    );
+    expect(holdsLegacy(store)).toBe(false);
+    const coldBob = await mounted(bob);
+    expect(holdsLegacy(coldBob.store)).toBe(false);
+    coldBob.stop();
+    await coldBob.store.flush();
+
+    store.resumeAccount(alice);
+    await store.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    expect(store.getWindowSnapshots()["window-a"]).toMatchObject({
+      landingDrafts: [{ id: row.id }],
+      activeLandingDraftId: row.id,
+    });
+    const coldAlice = await mounted(alice);
+    expect(coldAlice.store.getWindowSnapshots()["window-a"]).toMatchObject({
+      landingDrafts: [{ id: row.id }],
+      activeLandingDraftId: row.id,
+    });
+    coldAlice.stop();
+    await coldAlice.store.flush();
+  });
+
   it("acknowledges a repeated window update with the saved revision and bytes", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
@@ -567,6 +657,50 @@ describe("a window's projection through main to disk", () => {
   });
 });
 
+/** A draft whose content names one image, as a pasted picture does. */
+function draftWithImage(id: string, hash: string): PerWindowLandingDraft {
+  return {
+    ...draft(id),
+    content: {
+      type: "doc",
+      content: [{ type: "image", attrs: { hash } }],
+    },
+  };
+}
+
+/** The image hashes the startup's garbage collection roots through the store. */
+function rootedImageHashes(store: DesktopStateStore): ReadonlySet<string> {
+  const roots = new Set<string>();
+  hexHashesIn(store.allLandingRoots(), roots);
+  return roots;
+}
+
+const ALICE_IMAGE = "a1".repeat(32);
+
+/** Alice's window with one draft naming ALICE_IMAGE, saved to `filePath`. */
+async function seedAliceImageDraft(): Promise<void> {
+  const seed = new DesktopStateStore({ filePath, logger });
+  await seed.load();
+  seed.isolateLanding();
+  const ledger = unreadLedger();
+  ledger.read({ generation: 0, cutoff: 0 });
+  const stop = seed.bindClearFence(ledger);
+  await seed.mountLandingAccount(
+    credentialAccountHash("alice"),
+    () => true,
+    () => true,
+  );
+  await afterBatch(
+    seed.setWindowSnapshot("window-a", {
+      ...snapshotWithTab("alice-tab", "Alice"),
+      landingDrafts: [draftWithImage("alice-draft", ALICE_IMAGE)],
+      activeLandingDraftId: "alice-draft",
+    }),
+  );
+  stop();
+  await seed.flush();
+}
+
 describe("DesktopStateStore across an account switch", () => {
   it("restores each admitted account's tabs, and only its own, after a switch and a cold reload", async () => {
     const alice = credentialAccountHash("alice");
@@ -685,7 +819,7 @@ describe("DesktopStateStore across an account switch", () => {
     await coldAlice.store.flush();
   });
 
-  it("keeps a retired account's task tabs, strip layout, canvases and route for its return while removing its landing drafts and hiding them from other accounts", async () => {
+  it("seals a retired account's task tabs, landing drafts, placements and lineage whole for its return, hidden from other accounts", async () => {
     const alice = credentialAccountHash("alice");
     const bob = credentialAccountHash("bob");
     const epicItem = {
@@ -726,6 +860,20 @@ describe("DesktopStateStore across an account switch", () => {
       tabStripLayout: neutralLayout,
       activeRoute: aliceRoute,
     };
+    const alicePlacement = {
+      ref: { kind: "draft", id: "alice-draft" },
+      index: 1,
+      placement: {},
+    } satisfies JsonValue;
+    const aliceReturned = {
+      epicTabs: expectedTasks.epicTabs,
+      activeTabId: "alice-tab",
+      canvasByTabId: aliceCanvas,
+      tabStripLayout: mixedLayout,
+      landingDrafts: [{ id: "alice-draft" }],
+      activeLandingDraftId: "alice-draft",
+      landingPlacements: [alicePlacement],
+    };
     const emptyWindow = {
       epicTabs: [],
       activeTabId: null,
@@ -761,6 +909,7 @@ describe("DesktopStateStore across an account switch", () => {
             activeRoute: aliceRoute,
             landingDrafts: [draft("alice-draft")],
             activeLandingDraftId: "alice-draft",
+            landingPlacements: [alicePlacement],
           },
         },
         [{ kind: "retire", draftId: "alice-retired-draft" }],
@@ -773,28 +922,25 @@ describe("DesktopStateStore across an account switch", () => {
       emptyWindow,
     );
     const savedAfterRetire = await readFile(filePath, "utf8");
-    expect(savedAfterRetire).not.toContain("alice-draft");
-    expect(savedAfterRetire).not.toContain("alice-retired-draft");
     expect(JSON.parse(savedAfterRetire)).toMatchObject({
       windows: { shared: emptyWindow },
       landingByAccount: {
         [alice]: {
           windows: {
             shared: {
-              tasks: expectedTasks,
-              landingDrafts: [],
-              activeLandingDraftId: null,
-              activeRoute: null,
-              placements: [],
+              tasks: { ...expectedTasks, tabStripLayout: mixedLayout },
+              landingDrafts: [{ id: "alice-draft" }],
+              activeLandingDraftId: "alice-draft",
+              placements: [alicePlacement],
             },
           },
-          lineage: {},
+          lineage: { "alice-retired-draft": { status: "retired" } },
         },
       },
     });
 
     // Closing the window while signed out or while another account is mounted
-    // keeps Alice's task state for Alice alone.
+    // keeps Alice's task state and drafts for Alice alone.
     asAlice.store.deleteWindowSnapshot("shared", false);
     await asAlice.store.flush();
     await asAlice.store.mountLandingAccount(
@@ -806,6 +952,9 @@ describe("DesktopStateStore across an account switch", () => {
       emptyWindow,
     );
     expect(asAlice.store.getRestorableWindowEntries()).toEqual([]);
+    expect(JSON.stringify(asAlice.store.getWindowSnapshots())).not.toContain(
+      "alice-draft",
+    );
     asAlice.store.deleteWindowSnapshot("shared", false);
     await asAlice.store.flush();
 
@@ -820,13 +969,12 @@ describe("DesktopStateStore across an account switch", () => {
         .getRestorableWindowEntries()
         .map(({ windowId }) => windowId),
     ).toEqual(["shared"]);
-    expect(asAlice.store.getWindowSnapshots().shared).toMatchObject({
-      ...expectedTasks,
-      landingDrafts: [],
-      activeLandingDraftId: null,
-      landingPlacements: [],
+    expect(asAlice.store.getWindowSnapshots().shared).toMatchObject(
+      aliceReturned,
+    );
+    expect(asAlice.store.getLandingDraftLineage()).toMatchObject({
+      "alice-retired-draft": { status: "retired" },
     });
-    expect(asAlice.store.getLandingDraftLineage()).toEqual({});
     asAlice.stop();
     await asAlice.store.flush();
 
@@ -835,6 +983,7 @@ describe("DesktopStateStore across an account switch", () => {
     expect(coldBob.store.getWindowSnapshots().shared).toMatchObject(
       emptyWindow,
     );
+    expect(coldBob.store.getLandingDraftLineage()).toEqual({});
     coldBob.stop();
     await coldBob.store.flush();
 
@@ -844,18 +993,90 @@ describe("DesktopStateStore across an account switch", () => {
         .getRestorableWindowEntries()
         .map(({ windowId }) => windowId),
     ).toEqual(["shared"]);
-    expect(coldAlice.store.getWindowSnapshots().shared).toMatchObject({
-      ...expectedTasks,
-      landingDrafts: [],
-      activeLandingDraftId: null,
-      landingPlacements: [],
+    expect(coldAlice.store.getWindowSnapshots().shared).toMatchObject(
+      aliceReturned,
+    );
+    expect(coldAlice.store.getLandingDraftLineage()).toMatchObject({
+      "alice-retired-draft": { status: "retired" },
     });
-    expect(coldAlice.store.getLandingDraftLineage()).toEqual({});
     coldAlice.stop();
     await coldAlice.store.flush();
   });
 
-  it("flushes tasks sealed before retireAccount even when the account had no drafts to strip", async () => {
+  it("never serves a retired account's drafts or images to the next account, and returns them when it signs in again", async () => {
+    const alice = credentialAccountHash("alice");
+    await seedAliceImageDraft();
+
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stopFence = store.bindClearFence(ledger);
+    const session = new DesktopAuthSession();
+    const signIn = (userId: string) =>
+      session.setVerified(
+        {
+          status: "signed-in",
+          token: `synthetic-${userId}`,
+          profile: {
+            userId,
+            userName: userId,
+            email: `${userId}@example.test`,
+          },
+          credentialVersion: 0,
+        },
+        session.beginSet(),
+      );
+    const accounts = new DesktopStateAdmissions(session);
+    const windows = new PerWindowState(store);
+    const stopAccounts = windows.followAccounts(accounts);
+    const bind = async (accountId: string) => {
+      const { admissionId } = accounts.current();
+      expect(accounts.bind("window-a", admissionId, accountId, 0)).toBe(true);
+      expect(
+        await windows.bindLandingAccount("window-a", accountId, admissionId),
+      ).toBe(true);
+    };
+    const holdsAlice = (value: unknown) => {
+      const text = JSON.stringify(value);
+      return text.includes("alice-draft") || text.includes(ALICE_IMAGE);
+    };
+    try {
+      signIn("alice");
+      await bind("alice");
+      expect(windows.get("window-a").landingDrafts).toMatchObject([
+        { id: "alice-draft" },
+      ]);
+
+      await windows.retireAccount(alice);
+      signIn("bob");
+      await bind("bob");
+
+      expect(holdsAlice(windows.get("window-a"))).toBe(false);
+      expect(holdsAlice(windows.landingProjection("window-a"))).toBe(false);
+      expect(holdsAlice(store.getWindowSnapshots())).toBe(false);
+      expect(holdsAlice(store.getRestorableWindowEntries())).toBe(false);
+      expect(rootedImageHashes(store).has(ALICE_IMAGE)).toBe(true);
+
+      store.resumeAccount(alice);
+      signIn("alice");
+      await bind("alice");
+      expect(windows.get("window-a").landingDrafts).toMatchObject([
+        {
+          id: "alice-draft",
+          content: { content: [{ attrs: { hash: ALICE_IMAGE } }] },
+        },
+      ]);
+      expect(rootedImageHashes(store).has(ALICE_IMAGE)).toBe(true);
+    } finally {
+      stopAccounts();
+      accounts.dispose();
+      stopFence();
+      await store.flush();
+    }
+  });
+
+  it("flushes tasks sealed before retireAccount, though the account had no drafts", async () => {
     const alice = credentialAccountHash("alice");
     const bob = credentialAccountHash("bob");
     const aliceTasks = {
@@ -959,7 +1180,7 @@ describe("DesktopStateStore across an account switch", () => {
     await coldAlice.store.flush();
   });
 
-  it("keeps a retired account's task windows while stripping its drafts, placements, lineage and pending markers during unread late-read recovery", async () => {
+  it("keeps a retired account's task windows, drafts, placements, lineage and pending markers through unread late-read recovery", async () => {
     const alice = credentialAccountHash("alice");
     const bob = credentialAccountHash("bob");
     const epicItem = {
@@ -1083,35 +1304,38 @@ describe("DesktopStateStore across an account switch", () => {
     stopRecovery();
 
     const recoveredText = await readFile(filePath, "utf8");
-    for (const removed of [
+    for (const kept of [
       "alice-draft-1",
       "alice-draft-2",
       "alice-lineage-draft",
       "pendingLandingWrites",
       "pendingLineageWrites",
     ])
-      expect(recoveredText).not.toContain(removed);
+      expect(recoveredText).toContain(kept);
     const recoveredJson = JSON.parse(recoveredText);
     expect(Object.hasOwn(recoveredJson.windows, "window-tasks")).toBe(true);
-    expect(Object.hasOwn(recoveredJson.windows, "window-draft-only")).toBe(
-      false,
-    );
-    expect(Object.keys(recoveredJson.landingByAccount[alice].windows)).toEqual([
-      "window-tasks",
-    ]);
+    expect(recoveredJson.windows["window-draft-only"]).toMatchObject({
+      epicTabs: [],
+      landingDrafts: [],
+    });
+    expect(
+      Object.keys(recoveredJson.landingByAccount[alice].windows).sort(),
+    ).toEqual(["window-draft-only", "window-tasks"]);
     expect(recoveredJson).toMatchObject({
       landingByAccount: {
         [alice]: {
           windows: {
             "window-tasks": {
               tasks: expectedTasks,
-              landingDrafts: [],
-              activeLandingDraftId: null,
-              activeRoute: null,
-              placements: [],
+              landingDrafts: [{ id: "alice-draft-1" }],
+              activeLandingDraftId: "alice-draft-1",
+            },
+            "window-draft-only": {
+              landingDrafts: [{ id: "alice-draft-2" }],
+              activeLandingDraftId: "alice-draft-2",
             },
           },
-          lineage: {},
+          lineage: { "alice-lineage-draft": { status: "retired" } },
         },
         [bob]: {
           windows: {
@@ -1134,7 +1358,11 @@ describe("DesktopStateStore across an account switch", () => {
       reopened.isolateLanding();
       const ledger = unreadLedger();
       ledger.read({ generation: 0, cutoff: 0 });
-      const stop = reopened.bindClearFence(ledger);
+      // Alice's pending markers name import writes the ledger still holds.
+      const stop = reopened.bindClearFence({
+        ...ledger,
+        indexWriteWasCleared: () => false,
+      });
       await reopened.mountLandingAccount(
         hash,
         () => true,
@@ -1148,16 +1376,24 @@ describe("DesktopStateStore across an account switch", () => {
       coldAlice.reopened
         .getRestorableWindowEntries()
         .map(({ windowId }) => windowId),
-    ).toEqual(["window-tasks"]);
+    ).toEqual(["window-draft-only", "window-tasks"]);
     expect(
       coldAlice.reopened.getWindowSnapshots()["window-tasks"],
     ).toMatchObject({
-      ...expectedTasks,
-      landingDrafts: [],
-      activeLandingDraftId: null,
-      landingPlacements: [],
+      epicTabs: expectedTasks.epicTabs,
+      activeTabId: "alice-tab",
+      landingDrafts: [{ id: "alice-draft-1" }],
+      activeLandingDraftId: "alice-draft-1",
     });
-    expect(coldAlice.reopened.getLandingDraftLineage()).toEqual({});
+    expect(
+      coldAlice.reopened.getWindowSnapshots()["window-draft-only"],
+    ).toMatchObject({
+      landingDrafts: [{ id: "alice-draft-2" }],
+      activeLandingDraftId: "alice-draft-2",
+    });
+    expect(coldAlice.reopened.getLandingDraftLineage()).toMatchObject({
+      "alice-lineage-draft": { status: "retired" },
+    });
     coldAlice.stop();
     await coldAlice.reopened.flush();
 
@@ -1175,7 +1411,7 @@ describe("DesktopStateStore across an account switch", () => {
     await coldBob.reopened.flush();
   });
 
-  it("keeps a retired account's task state in unreadable archives while stripping its drafts, placements, lineage and pending markers", async () => {
+  it("keeps a retired account's task state, drafts, placements, lineage and pending markers in unreadable archives", async () => {
     const alice = credentialAccountHash("alice");
     const bob = credentialAccountHash("bob");
     const charlie = credentialAccountHash("charlie");
@@ -1290,7 +1526,7 @@ describe("DesktopStateStore across an account switch", () => {
     await afterBatch(store.retireAccount(charlie));
 
     const archiveText = await readFile(archivePath, "utf8");
-    for (const removed of [
+    for (const kept of [
       "alice-draft-1",
       "alice-draft-2",
       "alice-lineage-draft",
@@ -1299,25 +1535,33 @@ describe("DesktopStateStore across an account switch", () => {
       "pendingLandingWrites",
       "pendingLineageWrites",
     ])
-      expect(archiveText).not.toContain(removed);
+      expect(archiveText).toContain(kept);
     const archiveJson = JSON.parse(archiveText);
-    expect(Object.hasOwn(archiveJson.landingByAccount, charlie)).toBe(false);
-    expect(Object.keys(archiveJson.landingByAccount[alice].windows)).toEqual([
-      "window-tasks",
-    ]);
+    expect(
+      Object.keys(archiveJson.landingByAccount[alice].windows).sort(),
+    ).toEqual(["window-draft-only", "window-tasks"]);
     expect(archiveJson).toMatchObject({
       landingByAccount: {
         [alice]: {
           windows: {
             "window-tasks": {
               tasks: expectedTasks,
-              landingDrafts: [],
-              activeLandingDraftId: null,
-              activeRoute: null,
-              placements: [],
+              landingDrafts: [{ id: "alice-draft-1" }],
+              activeLandingDraftId: "alice-draft-1",
+              placements: [{ ref: { kind: "draft", id: "alice-draft-1" } }],
             },
           },
-          lineage: {},
+          lineage: { "alice-lineage-draft": { status: "retired" } },
+          pendingLandingWrites: { "alice-draft-1": pendingMarker },
+          pendingLineageWrites: { "alice-lineage-draft": pendingMarker },
+        },
+        [charlie]: {
+          windows: {
+            "window-charlie": {
+              landingDrafts: [{ id: "charlie-draft" }],
+              activeLandingDraftId: "charlie-draft",
+            },
+          },
         },
         [bob]: {
           windows: {
@@ -2937,7 +3181,69 @@ describe("a Clear of local data", () => {
     });
   });
 
-  it("drops draft-only windows with an empty projected v2 tabStripLayout on retirement and Clear", async () => {
+  it("removes a retired account's drafts and their image roots when a Clear lands while it is signed out", async () => {
+    const alice = credentialAccountHash("alice");
+    const bob = credentialAccountHash("bob");
+    await seedAliceImageDraft();
+
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    store.isolateLanding();
+    const stop = store.bindClearFence(ledger);
+    try {
+      await store.mountLandingAccount(
+        alice,
+        () => true,
+        () => true,
+      );
+      await afterBatch(store.retireAccount(alice));
+      await store.mountLandingAccount(
+        bob,
+        () => true,
+        () => true,
+      );
+      expect(rootedImageHashes(store).has(ALICE_IMAGE)).toBe(true);
+
+      ledger.clear({ generation: 1, cutoff: 1 });
+      await afterBatch(store.flush());
+      expect(rootedImageHashes(store).has(ALICE_IMAGE)).toBe(false);
+    } finally {
+      stop();
+      await store.flush();
+    }
+
+    const saved = await readFile(filePath, "utf8");
+    expect(saved).not.toContain("alice-draft");
+    expect(saved).not.toContain(ALICE_IMAGE);
+    expect(
+      JSON.parse(saved).landingByAccount[alice].windows["window-a"],
+    ).toMatchObject({
+      tasks: {
+        epicTabs: [{ id: "alice-tab", epicId: "epic-a", name: "Alice" }],
+      },
+      landingDrafts: [],
+    });
+
+    const returned = new DesktopStateStore({ filePath, logger });
+    await returned.load();
+    returned.isolateLanding();
+    returned.bindClearFence(ledger);
+    returned.resumeAccount(alice);
+    await returned.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    expect(returned.getWindowSnapshots()["window-a"]).toMatchObject({
+      epicTabs: [{ id: "alice-tab", epicId: "epic-a", name: "Alice" }],
+      landingDrafts: [],
+    });
+    expect(rootedImageHashes(returned).has(ALICE_IMAGE)).toBe(false);
+  });
+
+  it("keeps draft-only windows with an empty projected v2 tabStripLayout through retirement and drops them on Clear", async () => {
     const alice = credentialAccountHash("alice");
     const bob = credentialAccountHash("bob");
     const draftOnlyWindow = (draftId: string): PerWindowSnapshot => ({
@@ -3004,10 +3310,17 @@ describe("a Clear of local data", () => {
     }
 
     const savedAfterRetire = JSON.parse(await readFile(filePath, "utf8"));
-    expect(Object.hasOwn(savedAfterRetire.landingByAccount, alice)).toBe(false);
-    expect(Object.keys(savedAfterRetire.landingByAccount[bob].windows)).toEqual(
-      ["window-bob-tasks"],
-    );
+    expect(savedAfterRetire.landingByAccount[alice]).toMatchObject({
+      windows: {
+        "window-draft-only": { landingDrafts: [{ id: "alice-draft" }] },
+      },
+    });
+    expect(
+      Object.keys(savedAfterRetire.landingByAccount[alice].windows),
+    ).toEqual(["window-draft-only"]);
+    expect(
+      Object.keys(savedAfterRetire.landingByAccount[bob].windows).sort(),
+    ).toEqual(["window-bob-draft", "window-bob-tasks"]);
     expect(
       savedAfterRetire.landingByAccount[bob].windows["window-bob-tasks"].tasks
         .epicTabs,

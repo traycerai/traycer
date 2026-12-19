@@ -29,6 +29,7 @@ import type {
   ChatRecordRemovalReason,
   ChatRecordSummary,
   ChatRecordSummaryV112,
+  ChatRecordSummaryV114,
   ChatRecordWatermark,
   ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -125,6 +126,12 @@ export interface ChatProjection {
    * none, and on a row from a host that predates descriptions.
    */
   readonly description?: string | undefined;
+  /**
+   * When the chat's host first accepted a message into it; `null` when it
+   * never has. Absent on a row from a host that does not say, which reads as
+   * written.
+   */
+  readonly firstMessageAt?: number | null | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly userId: string | null;
@@ -238,7 +245,8 @@ export interface HeldChatRecordRow
       | "oldHistory"
       | "external"
       | "description"
-    > {
+    >,
+    Pick<ChatRecordSummaryV114, "firstMessageAt"> {
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;

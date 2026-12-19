@@ -89,7 +89,7 @@ describe("cloud chat creator attribution on the read surfaces", () => {
     };
 
     const current = v13.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(3);
+    expect(line.latestMinor).toBe(4);
     expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -237,6 +237,60 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
     });
     expect(current.chats[2]).not.toHaveProperty("chatKind");
     expect(current.chats[2]).not.toHaveProperty("threadOf");
+  });
+
+  it("keeps firstMessageAt on 1.4 as a number or null, absent when unsaid, and 1.3 strips it", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+    const stated = {
+      chats: [
+        { ...THREAD_ROW, firstMessageAt: null },
+        { ...BOT_ROW, firstMessageAt: 1_700_000_000_000 },
+        SUMMARY,
+      ],
+    };
+
+    const current = line.versions[4].contract.responseSchema.parse(stated);
+    expect(current.chats.map((chat) => chat.firstMessageAt)).toEqual([
+      null,
+      1_700_000_000_000,
+      undefined,
+    ]);
+    expect(current.chats[2]).not.toHaveProperty("firstMessageAt");
+    expect(
+      line.versions[3].contract.responseSchema.parse(stated).chats[0],
+    ).not.toHaveProperty("firstMessageAt");
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, firstMessageAt: -1 }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps anchorMessageId on 1.4 as an id or null, absent when unsaid, and 1.3 strips it", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+    const stated = {
+      chats: [
+        { ...THREAD_ROW, anchorMessageId: "message-1" },
+        { ...BOT_ROW, anchorMessageId: null },
+        SUMMARY,
+      ],
+    };
+
+    const current = line.versions[4].contract.responseSchema.parse(stated);
+    expect(current.chats.map((chat) => chat.anchorMessageId)).toEqual([
+      "message-1",
+      null,
+      undefined,
+    ]);
+    expect(current.chats[2]).not.toHaveProperty("anchorMessageId");
+    expect(
+      line.versions[3].contract.responseSchema.parse(stated).chats[0],
+    ).not.toHaveProperty("anchorMessageId");
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, anchorMessageId: "" }],
+      }).success,
+    ).toBe(false);
   });
 
   it("refuses a kind the line does not know", () => {

@@ -12,6 +12,7 @@ import {
   sandboxSupportReference,
   type SandboxCost,
   type SandboxMember,
+  type SandboxPod,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -37,7 +38,10 @@ import {
   formatSandboxDollars,
   idleAndRestingLine,
   idleLine,
+  sandboxAfterFailedWake,
   sandboxSizeLabel,
+  STOPPED_UNEXPECTEDLY_VERB,
+  sandboxStoppedUnexpectedly,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
 
@@ -215,6 +219,111 @@ function rowStarter(
     : "others";
 }
 
+/** A plain-text label as it renders: whitespace collapses. */
+export function sandboxVisibleName(name: string): string {
+  return name.trim().replace(/\s+/g, " ");
+}
+
+/** A team pod's row in its team's list. */
+export interface SandboxRowPod {
+  /** The pod's label in the list, which every confirmation names. */
+  readonly name: string;
+  /** The viewer may stop, start and destroy it; the server still decides. */
+  readonly lifecycle: boolean;
+}
+
+/** The name a Settings row shows: a team pod's label, else its own name. */
+export function sandboxRowName(
+  summary: SandboxSummary,
+  pod: SandboxRowPod | null,
+): string {
+  return pod === null ? summary.displayName : pod.name;
+}
+
+interface PodLabelEntry {
+  readonly row: SandboxSummary;
+  /** The row's own name as it renders. */
+  readonly name: string;
+  readonly label: string;
+  /** A pod whose slot the pod list names. */
+  readonly numbered: boolean;
+}
+
+/**
+ * Each team pod's label in its team's list, by sandbox id: `{name} (Pod n)`
+ * from its slot in the environment's pod list, gaps kept, or its name alone
+ * while the list does not name it. A label another row also reads as becomes
+ * `{name} (Pod ending in {id ending})`, the ending lengthened until the
+ * colliding ids differ, then ` (2)`… until no label in the whole list reads
+ * as it. A numbered label keeps its number against an unnumbered pod, which
+ * changes instead. Every other row keeps its own name.
+ */
+export function sandboxPodLabels(
+  rows: readonly SandboxSummary[],
+  pods: readonly SandboxPod[] | null,
+): ReadonlyMap<string, string> {
+  const entries = rows.map((row): PodLabelEntry => {
+    const name = sandboxVisibleName(row.displayName);
+    const slot =
+      row.kind === "automation"
+        ? pods?.find(
+            ({ sandbox }) =>
+              sandbox.id === row.id &&
+              sandbox.environmentId === row.environmentId,
+          )
+        : undefined;
+    return slot === undefined
+      ? { row, name, label: name, numbered: false }
+      : {
+          row,
+          name,
+          label: `${name} (Pod ${slot.ordinal + 1})`,
+          numbered: true,
+        };
+  });
+  const reserved = new Set(entries.map(({ label }) => label));
+  const labels = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.row.kind !== "automation") continue;
+    const peers = entries.filter(
+      (other) =>
+        other.row.id !== entry.row.id &&
+        (entry.numbered
+          ? other.label === entry.label &&
+            (other.row.kind !== "automation" || other.numbered)
+          : other.label === entry.label ||
+            (other.row.kind === "automation" && other.name === entry.label)),
+    );
+    if (peers.length === 0) {
+      labels.set(entry.row.id, entry.label);
+      continue;
+    }
+    const label = podEndingLabel(entry, peers, reserved);
+    reserved.add(label);
+    labels.set(entry.row.id, label);
+  }
+  return labels;
+}
+
+function podEndingLabel(
+  entry: PodLabelEntry,
+  peers: readonly PodLabelEntry[],
+  reserved: ReadonlySet<string>,
+): string {
+  const { id } = entry.row;
+  let length = 6;
+  while (
+    length < id.length &&
+    peers.some((other) => other.row.id.endsWith(id.slice(-length)))
+  )
+    length += 1;
+  const base = `${entry.name} (Pod ending in ${id.slice(-length)})`;
+  let label = base;
+  for (let copy = 2; reserved.has(label); copy += 1)
+    label = `${base} (${copy})`;
+  return label;
+}
+
 export function sandboxRowMatches(
   summary: SandboxSummary,
   filter: SandboxRowFilter,
@@ -232,7 +341,12 @@ export function sandboxRowMatches(
   ) {
     return false;
   }
-  const term = filter.search.trim().toLowerCase();
+  // A pod's displayed label collapses whitespace, and search reads it so.
+  const search =
+    summary.kind === "automation"
+      ? sandboxVisibleName(filter.search)
+      : filter.search.trim();
+  const term = search.toLowerCase();
   if (term.length === 0) return true;
   return (
     summary.displayName.toLowerCase().includes(term) ||
@@ -343,7 +457,7 @@ export function sandboxRowShapeAndCostLine(
   if (summary.kind === "automation") {
     return credits === null
       ? AUTOMATIONS_RUN_NO_AGENTS
-      : automationsShapeLine(credits);
+      : automationsShapeLine(credits, summary);
   }
   const creator = agentCreatorClause(summary);
   if (summary.priceMcPerHour === null) {
@@ -385,13 +499,25 @@ function agentCreatorClause(summary: SandboxSummary): string | null {
 
 const AUTOMATIONS_RUN_NO_AGENTS = "agents can't run here";
 
-/** What the configuration's Automations host is for, and what it costs. */
+/**
+ * What the configuration's Automations host is for, and what it costs. A
+ * personal host costs nothing only while the server leaves it unpriced, which
+ * it does only for a pod it does not meter. `summary` null is a host no shell
+ * has created yet: it states no cost, since the pod its first shell starts
+ * may be charged.
+ */
 export function automationsShapeLine(
   configuration: SandboxPageConfiguration,
+  summary: SandboxSummary | null,
 ): string {
-  return configuration.kind === "team"
-    ? `Runs ${configuration.teamName}'s long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · uses ${configuration.teamName}'s shared credits, not a member's allowance`
-    : `Runs your long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · no charge`;
+  if (configuration.kind === "team") {
+    return `Runs ${configuration.teamName}'s long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · uses ${configuration.teamName}'s shared credits, not a member's allowance`;
+  }
+  const purpose = `Runs your long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS}`;
+  if (summary === null) return purpose;
+  const price = summary.priceMcPerHour;
+  if (price === null) return `${purpose} · no charge`;
+  return `${purpose} · ${costLine(price.awakeMc, price.offer ?? null, configurationCopy(configuration))}`;
 }
 
 const RELEASED_CLAUSE = "files kept · the next shell starts it";
@@ -873,8 +999,25 @@ export function sandboxWakeCancelled(summary: SandboxSummary): boolean {
 }
 
 /**
- * Who or what stopped the row: `Stopped by you`, `Stopped after a failed
- * wake` for a wake rolled back to stopped, else `Stopped`.
+ * A Start that failed and left the row stopped where it was. History reads
+ * it as a failed wake whatever code the failure left, and so does the lead.
+ */
+function startFailedBackToStopped(summary: SandboxSummary): boolean {
+  const operation = summary.operation;
+  return (
+    operation !== null &&
+    operation.fromState === "stopped" &&
+    operation.state === "stopped" &&
+    operation.outcomeCause === "failure" &&
+    !sandboxWakeCancelled(summary)
+  );
+}
+
+/**
+ * Who or what stopped the row: `Stopped by you`, `Stopped unexpectedly` for
+ * a stop nobody asked for (its node deleted, or its provider lost it),
+ * `Stopped after a failed wake` for a wake rolled back to stopped, else
+ * `Stopped`.
  */
 function stoppedLead(
   summary: SandboxSummary,
@@ -882,14 +1025,21 @@ function stoppedLead(
 ): string {
   const word = hostSandboxStateWord(summary.state);
   const operation = summary.operation;
+  if (startFailedBackToStopped(summary)) return sandboxAfterFailedWake(word);
+  // The card keys on the failure code, so the row agrees without an operation.
+  if (
+    sandboxStoppedUnexpectedly(summary.failureCode) ||
+    (operation?.state === "stopped" &&
+      sandboxStoppedUnexpectedly(operation.outcomeDetail))
+  )
+    return STOPPED_UNEXPECTEDLY_VERB;
   if (
     operation === null ||
     operation.state !== "stopped" ||
     sandboxWakeCancelled(summary)
   )
     return word;
-  if (operation.outcomeCause === "failure")
-    return `${word} after a failed wake`;
+  if (operation.outcomeCause === "failure") return sandboxAfterFailedWake(word);
   if (operation.actor === null) return word;
   const who = facingMemberName(operation.actor, viewerUserId);
   if (who === null) return word;

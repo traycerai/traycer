@@ -48,7 +48,7 @@ describe("chat.subscribe@1.62 trigger proposal activation", () => {
   const line = hostStreamRpcRegistry["chat.subscribe"][1];
 
   it("keeps skill changes at 1.61 and adds trigger proposals at 1.62", () => {
-    expect(line.latestMinor).toBe(64);
+    expect(line.latestMinor).toBe(66);
     expect(line.versions[61].contract).toBe(chatSubscribeV161);
     expect(line.versions[62].contract).toBe(chatSubscribeV162);
     expect(chatSubscribeV161.schemaVersion).toEqual({ major: 1, minor: 61 });

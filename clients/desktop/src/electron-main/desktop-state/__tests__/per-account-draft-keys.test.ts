@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { chatDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import { legacyComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
@@ -760,180 +761,278 @@ describe("per-account draft keys (desktop main process)", () => {
     ).toBe(true);
   });
 
-  it("normalizes pre-update unstamped RestoreReceipt.address on upgraded startup without clobbering newer unstamped edits", async () => {
-    const directory = await makeDirectory();
-    const clock = new FakeClock(10_000);
+  it.each(["live A", "retired A"] as const)(
+    "normalizes pre-update restore rows on upgraded startup for %s",
+    async (accountState) => {
+      const directory = await makeDirectory();
+      const clock = new FakeClock(10_000);
 
-    const lostRawKey = chatDraftKey({
-      epicId: "epic-rcpt",
-      chatId: "chat-lost",
-    });
-    const newerRawKey = chatDraftKey({
-      epicId: "epic-rcpt",
-      chatId: "chat-newer",
-    });
+      const lostRawKey = chatDraftKey({
+        epicId: "epic-rcpt",
+        chatId: "chat-lost",
+      });
+      const matchingRawKey = chatDraftKey({
+        epicId: "epic-rcpt",
+        chatId: "chat-matching",
+      });
+      const newerRawKey = chatDraftKey({
+        epicId: "epic-rcpt",
+        chatId: "chat-newer",
+      });
 
-    {
-      const pre = new DesktopStateService({
+      {
+        const pre = new DesktopStateService({
+          directory,
+          routes: DESKTOP_STATE_ROUTES,
+          fs: nodeDesktopStateFs,
+          clock,
+          logger: quiet,
+        });
+        await pre.load();
+        await pre.setItem({
+          requestId: "seed-pre-update-rcpt",
+          id: { key: COMPOSER_KEY, accountId: null },
+          value: {
+            version: 1,
+            state: {
+              drafts: {
+                [matchingRawKey]: JSON.stringify({
+                  draftId: "rcpt-matching-id",
+                  draftEditId: "ed-matching:1",
+                  content: typed("Already-written receipt row"),
+                  selection: { from: 1, to: 1 },
+                  browserAnnotations: [],
+                  resetEpoch: 0,
+                  revision: 1,
+                  hostRevision: 0,
+                  lastTouchedAt: 1_700_000_000_000,
+                  generation: 1,
+                  syncedGeneration: 0,
+                }),
+                [newerRawKey]: JSON.stringify({
+                  draftId: "rcpt-newer-id",
+                  draftEditId: "ed-2:1",
+                  content: typed("Newer pre-update edit"),
+                  selection: { from: 1, to: 1 },
+                  browserAnnotations: [],
+                  resetEpoch: 0,
+                  revision: 2,
+                  hostRevision: 0,
+                  lastTouchedAt: 1_700_000_000_000,
+                  generation: 2,
+                  syncedGeneration: 0,
+                }),
+              },
+            },
+          },
+        });
+        await pre.flush();
+      }
+
+      const preUpdateReceipts = {
+        formatVersion: 2,
+        generation: 0,
+        body: {
+          chatSends: [],
+          restoreReceipts: [
+            {
+              claim: {
+                accountId: ACCT_A,
+                hostId: "host-1",
+                epicId: "epic-rcpt",
+                chatId: "chat-lost",
+                kind: "message-delivery",
+                id: "msg-rcpt-lost",
+              },
+              address: { kind: "chat-composer", key: lostRawKey },
+              draftId: "rcpt-lost-id",
+              editId: "ed-lost:1",
+              row: JSON.stringify({
+                draftId: "rcpt-lost-id",
+                content: typed("Reinstalled from pre-update receipt"),
+                selection: { from: 1, to: 1 },
+                browserAnnotations: [],
+                resetEpoch: 0,
+                revision: 1,
+                hostRevision: 0,
+                lastTouchedAt: 1_700_000_000_000,
+                generation: 1,
+                syncedGeneration: 0,
+              }),
+              clearGeneration: 0,
+              acknowledged: true,
+            },
+            {
+              claim: {
+                accountId: ACCT_A,
+                hostId: "host-1",
+                epicId: "epic-rcpt",
+                chatId: "chat-matching",
+                kind: "message-delivery",
+                id: "msg-rcpt-matching",
+              },
+              address: { kind: "chat-composer", key: matchingRawKey },
+              draftId: "rcpt-matching-id",
+              editId: "ed-matching:1",
+              row: JSON.stringify({
+                draftId: "rcpt-matching-id",
+                content: typed("Already-written receipt row"),
+                selection: { from: 1, to: 1 },
+                browserAnnotations: [],
+                resetEpoch: 0,
+                revision: 1,
+                hostRevision: 0,
+                lastTouchedAt: 1_700_000_000_000,
+                generation: 1,
+                syncedGeneration: 0,
+              }),
+              clearGeneration: 0,
+              acknowledged: false,
+            },
+            {
+              claim: {
+                accountId: ACCT_A,
+                hostId: "host-1",
+                epicId: "epic-rcpt",
+                chatId: "chat-newer",
+                kind: "message-delivery",
+                id: "msg-rcpt-newer",
+              },
+              address: { kind: "chat-composer", key: newerRawKey },
+              draftId: "rcpt-newer-id",
+              editId: "ed-1:1",
+              row: JSON.stringify({
+                draftId: "rcpt-newer-id",
+                content: typed("Older superseded receipt"),
+                selection: { from: 1, to: 1 },
+                browserAnnotations: [],
+                resetEpoch: 0,
+                revision: 1,
+                hostRevision: 0,
+                lastTouchedAt: 1_700_000_000_000,
+                generation: 1,
+                syncedGeneration: 0,
+              }),
+              clearGeneration: 0,
+              acknowledged: false,
+            },
+          ],
+          deliveries: [],
+          deliveryRevision: 0,
+          retirements: { sequence: 0, hardCapActive: false, entries: {} },
+        },
+      };
+      await writeFile(
+        join(directory, "landing-sends.json"),
+        `${JSON.stringify(preUpdateReceipts)}\n`,
+        "utf8",
+      );
+
+      const service = new DesktopStateService({
         directory,
         routes: DESKTOP_STATE_ROUTES,
         fs: nodeDesktopStateFs,
         clock,
         logger: quiet,
       });
-      await pre.load();
-      await pre.setItem({
-        requestId: "seed-pre-update-rcpt",
+      await service.load();
+      const store = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger: quiet,
+        ledger: service,
+      });
+      store.attachWindows(() => ["w1"]);
+      cleanupCallbacks.push(async () => {
+        store.dispose();
+        await service.flush();
+      });
+      if (accountState === "retired A") {
+        const fence = service.clearFence();
+        if (fence === null) throw new Error("expected a readable Clear fence");
+        store.retireAccount(credentialAccountHash(ACCT_A), fence);
+      } else {
+        store.load();
+      }
+      const stopRetirements = service.trackMirroredDraftRetirements(store);
+      cleanupCallbacks.push(() => stopRetirements());
+      await service.flush();
+
+      const afterBoot = await draftsMapFromSnapshot(service, "snap-rcpt-boot");
+      expect(afterBoot[stampedKey(ACCT_A, matchingRawKey)]).toEqual(
+        expect.stringContaining("Already-written receipt row"),
+      );
+      expect(afterBoot[matchingRawKey]).toBeUndefined();
+      if (accountState === "live A") {
+        expect(afterBoot[stampedKey(ACCT_A, lostRawKey)]).toEqual(
+          expect.stringContaining("Reinstalled from pre-update receipt"),
+        );
+        expect(afterBoot[lostRawKey]).toBeUndefined();
+        expect(afterBoot[stampedKey(ACCT_A, newerRawKey)]).toBeUndefined();
+        expect(afterBoot[newerRawKey]).toEqual(
+          expect.stringContaining("Newer pre-update edit"),
+        );
+      } else {
+        expect(afterBoot[stampedKey(ACCT_A, lostRawKey)]).toBeUndefined();
+        expect(afterBoot[lostRawKey]).toBeUndefined();
+        expect(afterBoot[stampedKey(ACCT_A, newerRawKey)]).toEqual(
+          expect.stringContaining("Newer pre-update edit"),
+        );
+        expect(afterBoot[newerRawKey]).toBeUndefined();
+        const saved: {
+          body: { restoreReceipts: { claim: { id: string } }[] };
+        } = JSON.parse(
+          await readFile(join(directory, "landing-sends.json"), "utf8"),
+        );
+        expect(saved.body.restoreReceipts.map(({ claim }) => claim.id)).toEqual(
+          ["msg-rcpt-lost", "msg-rcpt-matching", "msg-rcpt-newer"],
+        );
+      }
+
+      await service.setItem({
+        requestId: accountState === "live A" ? "claim-rcpt-a" : "claim-rcpt-b",
         id: { key: COMPOSER_KEY, accountId: null },
-        value: {
+        edit: {
           version: 1,
-          state: {
-            drafts: {
-              [newerRawKey]: JSON.stringify({
-                draftId: "rcpt-newer-id",
-                draftEditId: "ed-2:1",
-                content: typed("Newer pre-update edit"),
-                selection: { from: 1, to: 1 },
-                browserAnnotations: [],
-                resetEpoch: 0,
-                revision: 2,
-                hostRevision: 0,
-                lastTouchedAt: 1_700_000_000_000,
-                generation: 2,
-                syncedGeneration: 0,
-              }),
-            },
+          fields: [],
+          operation: {
+            kind: "drafts-claim-ownerless",
+            record: COMPOSER_KEY,
+            owner: accountState === "live A" ? ACCT_A : SPECIAL_ACCT_B,
           },
         },
       });
-      await pre.flush();
-    }
-
-    const preUpdateReceipts = {
-      formatVersion: 2,
-      generation: 0,
-      body: {
-        chatSends: [],
-        restoreReceipts: [
-          {
-            claim: {
-              accountId: ACCT_A,
-              hostId: "host-1",
-              epicId: "epic-rcpt",
-              chatId: "chat-lost",
-              kind: "message-delivery",
-              id: "msg-rcpt-lost",
-            },
-            address: { kind: "chat-composer", key: lostRawKey },
-            draftId: "rcpt-lost-id",
-            editId: "ed-lost:1",
-            row: JSON.stringify({
-              draftId: "rcpt-lost-id",
-              content: typed("Reinstalled from pre-update receipt"),
-              selection: { from: 1, to: 1 },
-              browserAnnotations: [],
-              resetEpoch: 0,
-              revision: 1,
-              hostRevision: 0,
-              lastTouchedAt: 1_700_000_000_000,
-              generation: 1,
-              syncedGeneration: 0,
-            }),
-            clearGeneration: 0,
-            acknowledged: false,
-          },
-          {
-            claim: {
-              accountId: ACCT_A,
-              hostId: "host-1",
-              epicId: "epic-rcpt",
-              chatId: "chat-newer",
-              kind: "message-delivery",
-              id: "msg-rcpt-newer",
-            },
-            address: { kind: "chat-composer", key: newerRawKey },
-            draftId: "rcpt-newer-id",
-            editId: "ed-1:1",
-            row: JSON.stringify({
-              draftId: "rcpt-newer-id",
-              content: typed("Older superseded receipt"),
-              selection: { from: 1, to: 1 },
-              browserAnnotations: [],
-              resetEpoch: 0,
-              revision: 1,
-              hostRevision: 0,
-              lastTouchedAt: 1_700_000_000_000,
-              generation: 1,
-              syncedGeneration: 0,
-            }),
-            clearGeneration: 0,
-            acknowledged: false,
-          },
-        ],
-        deliveries: [],
-        deliveryRevision: 0,
-        retirements: { sequence: 0, hardCapActive: false, entries: {} },
-      },
-    };
-    await writeFile(
-      join(directory, "landing-sends.json"),
-      `${JSON.stringify(preUpdateReceipts)}\n`,
-      "utf8",
-    );
-
-    const service = new DesktopStateService({
-      directory,
-      routes: DESKTOP_STATE_ROUTES,
-      fs: nodeDesktopStateFs,
-      clock,
-      logger: quiet,
-    });
-    await service.load();
-    const store = new LandingSendStore({
-      directory,
-      fs: nodeUndeliveredSendsFs,
-      clock,
-      logger: quiet,
-      ledger: service,
-    });
-    store.load();
-    store.attachWindows(() => ["w1"]);
-    const stopRetirements = service.trackMirroredDraftRetirements(store);
-    cleanupCallbacks.push(async () => {
-      stopRetirements();
-      store.dispose();
       await service.flush();
-    });
-    await service.flush();
 
-    const afterBoot = await draftsMapFromSnapshot(service, "snap-rcpt-boot");
-    expect(afterBoot[stampedKey(ACCT_A, lostRawKey)]).toEqual(
-      expect.stringContaining("Reinstalled from pre-update receipt"),
-    );
-    expect(afterBoot[lostRawKey]).toBeUndefined();
-    expect(afterBoot[stampedKey(ACCT_A, newerRawKey)]).toBeUndefined();
-
-    await service.setItem({
-      requestId: "claim-rcpt-a",
-      id: { key: COMPOSER_KEY, accountId: null },
-      edit: {
-        version: 1,
-        fields: [],
-        operation: {
-          kind: "drafts-claim-ownerless",
-          record: COMPOSER_KEY,
-          owner: ACCT_A,
-        },
-      },
-    });
-    await service.flush();
-
-    const afterClaim = await draftsMapFromSnapshot(service, "snap-rcpt-claim");
-    expect(afterClaim[stampedKey(ACCT_A, lostRawKey)]).toEqual(
-      expect.stringContaining("Reinstalled from pre-update receipt"),
-    );
-    expect(afterClaim[stampedKey(ACCT_A, newerRawKey)]).toEqual(
-      expect.stringContaining("Newer pre-update edit"),
-    );
-  });
+      const afterClaim = await draftsMapFromSnapshot(
+        service,
+        "snap-rcpt-claim",
+      );
+      expect(afterClaim[stampedKey(ACCT_A, matchingRawKey)]).toEqual(
+        expect.stringContaining("Already-written receipt row"),
+      );
+      expect(afterClaim[matchingRawKey]).toBeUndefined();
+      expect(afterClaim[stampedKey(ACCT_A, newerRawKey)]).toEqual(
+        expect.stringContaining("Newer pre-update edit"),
+      );
+      expect(afterClaim[stampedKey(ACCT_A, newerRawKey)]).not.toContain(
+        "Older superseded receipt",
+      );
+      expect(afterClaim[newerRawKey]).toBeUndefined();
+      if (accountState === "live A") {
+        expect(afterClaim[stampedKey(ACCT_A, lostRawKey)]).toEqual(
+          expect.stringContaining("Reinstalled from pre-update receipt"),
+        );
+      } else {
+        expect(afterClaim[stampedKey(ACCT_A, lostRawKey)]).toBeUndefined();
+        expect(
+          afterClaim[stampedKey(SPECIAL_ACCT_B, matchingRawKey)],
+        ).toBeUndefined();
+        expect(
+          afterClaim[stampedKey(SPECIAL_ACCT_B, newerRawKey)],
+        ).toBeUndefined();
+      }
+    },
+  );
 });

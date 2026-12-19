@@ -302,6 +302,7 @@ async function mountDraftTile(
       hostId: HOST,
       thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
       fork: null,
+      anchorTitle: null,
     },
     null,
   );

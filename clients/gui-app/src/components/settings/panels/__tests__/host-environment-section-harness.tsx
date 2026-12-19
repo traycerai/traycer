@@ -352,6 +352,7 @@ export function mountSection(
                 kind === "sandbox"
                   ? {
                       state: "awake",
+                      registryState: "awake",
                       frozen: false,
                       summary: sandboxSummaryFixture({ hostId: "host-a" }),
                       ownerKind: "unknown",
