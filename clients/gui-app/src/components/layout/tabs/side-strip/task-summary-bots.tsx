@@ -13,7 +13,7 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   useOpenTaskBots,
   useOpenTaskChatRows,
@@ -151,12 +151,15 @@ export function TaskFailedRead(props: {
   readonly children: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.taskId);
-  if (handle === null) {
-    return props.children(props.fallback ? FLAGGED_FAILURE : null);
-  }
+  // The same two elements whether or not a session is open, so what
+  // `children` draws keeps its place, and its focus, when one arrives.
   return (
     <EpicSessionContext.Provider value={handle}>
-      <FailedRead taskId={props.taskId} fallback={props.fallback}>
+      <FailedRead
+        taskId={props.taskId}
+        open={handle !== null}
+        fallback={props.fallback}
+      >
         {props.children}
       </FailedRead>
     </EpicSessionContext.Provider>
@@ -165,11 +168,16 @@ export function TaskFailedRead(props: {
 
 function FailedRead(props: {
   readonly taskId: string;
+  /** A session is open for the task, which the hooks below read. */
+  readonly open: boolean;
   readonly fallback: boolean;
   readonly children: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
   const count = useOpenTaskFailedCount(props.taskId);
   const known = useOpenTaskFailureKnown();
+  if (!props.open) {
+    return props.children(props.fallback ? FLAGGED_FAILURE : null);
+  }
   // Unsettled, the count may still grow: it says only that something failed.
   if (!known) {
     return props.children(count > 0 || props.fallback ? FLAGGED_FAILURE : null);
@@ -182,7 +190,10 @@ function FailedRead(props: {
  * is complete and every host its chats are served from has answered.
  */
 function useOpenTaskFailureKnown(): boolean {
-  const listed = useEpicStore((state) => state.chatRecordListAuthoritative);
+  const listed = useMaybeEpicStore(
+    (state) => state.chatRecordListAuthoritative,
+    false,
+  );
   const rows = useOpenTaskChatRows();
   const freshHosts = useContext(ChatIndicatorFreshHostsContext);
   if (!listed) return false;
