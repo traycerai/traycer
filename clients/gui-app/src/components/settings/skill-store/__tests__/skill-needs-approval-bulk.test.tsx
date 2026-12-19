@@ -657,6 +657,35 @@ describe("Needs approval bulk Accept and Decline", () => {
     );
 
     await waitFor(() => expect(shell.writes()).toHaveLength(3));
+    expect(shell.writes()).toEqual([
+      {
+        kind: "reconcile",
+        skillId: "deploy",
+        base: null,
+        replaced: ["deploy-w1"],
+        result: { version: "deploy-w1" },
+        reason: "Accepted",
+        frozen: true,
+      },
+      {
+        kind: "reconcile",
+        skillId: "triage",
+        base: "triage-v1",
+        replaced: ["triage-w1"],
+        result: { version: "triage-w1" },
+        reason: "Accepted",
+        frozen: null,
+      },
+      {
+        kind: "reconcile",
+        skillId: "copy-changed",
+        base: "copy-changed-ours",
+        replaced: ["changed-traycer-v2"],
+        result: { version: "changed-traycer-v2" },
+        reason: "Accepted",
+        frozen: null,
+      },
+    ]);
     await waitFor(() =>
       expect(
         screen.queryByRole("region", { name: "Needs approval" }),
@@ -779,9 +808,25 @@ describe("Needs approval bulk Accept and Decline", () => {
     );
 
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
-    expect(shell.writes().map((write) => write.skillId)).toEqual([
-      "triage",
-      "copy-changed",
+    expect(shell.writes()).toEqual([
+      {
+        kind: "reconcile",
+        skillId: "triage",
+        base: "triage-v1",
+        replaced: ["triage-w1"],
+        result: { version: "triage-w1" },
+        reason: "Accepted",
+        frozen: null,
+      },
+      {
+        kind: "reconcile",
+        skillId: "copy-changed",
+        base: "copy-changed-ours",
+        replaced: ["changed-traycer-v2"],
+        result: { version: "changed-traycer-v2" },
+        reason: "Accepted",
+        frozen: null,
+      },
     ]);
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() =>
@@ -955,7 +1000,9 @@ describe("2 changes competing review dialog", () => {
     expect(
       within(dialog).getByText("Accepting one drops the other."),
     ).toBeTruthy();
-    const tablist = within(dialog).getByRole("tablist");
+    const tablist = within(dialog).getByRole("tablist", {
+      name: "Waiting proposals",
+    });
     const releaseTab = within(tablist).getByRole("tab", {
       name: /Release bot/,
     });
@@ -1856,10 +1903,20 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(shell.writes()).toEqual([]);
-    expect(within(strip).getByText("2 selected")).toBeTruthy();
+    expect(within(strip).getByText("1 selected")).toBeTruthy();
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select triage" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select traycer-changed" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
   });
 
-  it("auto-closes the bulk confirmation dialog when a selected customized skill's shared base advances", async () => {
+  it("auto-closes the bulk confirmation dialog and deselects the changed row when a selected customized skill's shared base advances", async () => {
     const triage = ordinaryChangeSkill(
       "triage",
       "triage-w1",
@@ -1899,7 +1956,98 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(shell.writes()).toEqual([]);
+    expect(within(strip).getByText("1 selected")).toBeTruthy();
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select triage" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select traycer-changed" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("deselects a row whose waiting change is replaced before direct bulk Accept and settles only the unchanged row", async () => {
+    const alpha = ordinaryChangeSkill(
+      "alpha",
+      "alpha-w1",
+      "Alpha workflow.",
+      minutesAgo(60),
+    );
+    const beta = ordinaryChangeSkill(
+      "beta",
+      "beta-w1",
+      "Beta workflow.",
+      minutesAgo(30),
+    );
+    const shell = shellWithSettlement([alpha, beta]);
+    shell.addVersion("alpha-w2", {}, { name: "alpha", gone: true });
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(
+      within(strip).getByRole("checkbox", {
+        name: "Select all waiting changes",
+      }),
+    );
     expect(within(strip).getByText("2 selected")).toBeTruthy();
+
+    shell.skills = [
+      {
+        ...alpha,
+        waiting: [
+          waitingChange({
+            version: "alpha-w2",
+            name: "alpha",
+            gone: true,
+            reason: "No longer needed.",
+            at: minutesAgo(5),
+          }),
+        ],
+      },
+      beta,
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    await waitFor(() =>
+      expect(within(strip).getByText("1 selected")).toBeTruthy(),
+    );
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select alpha" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select beta" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+
+    await waitFor(() => expect(shell.writes()).toHaveLength(1));
+    expect(shell.writes()).toEqual([
+      {
+        kind: "reconcile",
+        skillId: "beta",
+        base: "beta-v1",
+        replaced: ["beta-w1"],
+        result: { version: "beta-w1" },
+        reason: "Accepted",
+        frozen: null,
+      },
+    ]);
+    await waitFor(() =>
+      expect(queryNeedsApprovalRowButton(strip, "beta", false)).toBeNull(),
+    );
+    expect(needsApprovalRowButton(strip, "alpha", false)).toBeTruthy();
   });
 
   it("keeps competing Accept and Decline disabled until the comparison redraws against a newer shared version", async () => {

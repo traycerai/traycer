@@ -24,6 +24,7 @@ import {
   ACME_OWNER,
   EVERYWHERE,
   HOTFIX_BOT,
+  HOTFIX_TASK,
   HOTFIX_TASK_ID,
   PERSONAL_ENVIRONMENT,
   PERSONAL_OWNER,
@@ -1012,5 +1013,39 @@ describe("what Needs approval holds for a pick", () => {
         ),
       ]),
     ).toEqual(["my-notes:w-mine"]);
+  });
+
+  it("picks the waiting change that reaches a task pick for a rowless multi-change skill", () => {
+    const hotfixTaskPick: SkillsPick = {
+      kind: "task",
+      taskId: HOTFIX_TASK_ID,
+      name: "Hotfix",
+      environment: TEAM_ENVIRONMENT,
+    };
+    const rowlessCompeting: ListedSkill = {
+      ...listedSkill({ skillId: "draft-gate", owner: TEAM_OWNER }),
+      shared: null,
+      inUse: null,
+      waiting: [
+        waitingChange({
+          version: "draft-release",
+          name: "draft-gate",
+          places: [RELEASE_TASK],
+          at: 100,
+        }),
+        waitingChange({
+          version: "draft-hotfix",
+          name: "draft-gate",
+          places: [HOTFIX_TASK],
+          at: 200,
+        }),
+      ],
+    };
+
+    const [forRelease] = waitingRows(RELEASE_TASK_PICK, [rowlessCompeting]);
+    const [forHotfix] = waitingRows(hotfixTaskPick, [rowlessCompeting]);
+
+    expect(forRelease.places).toEqual([RELEASE_TASK]);
+    expect(forHotfix.places).toEqual([HOTFIX_TASK]);
   });
 });
