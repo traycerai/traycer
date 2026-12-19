@@ -660,7 +660,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
           ],
         }),
     );
-    seedOverridesEndpoint(harness, () => [
+    let liveOverrides: readonly HostOverrideRow[] = [
       overrideRow({
         hostId: localHostId,
         kind: "cli_path",
@@ -686,8 +686,32 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         hostId: localHostId,
         kind: "host_mcp_server",
         key: "opencode:local-db",
-        value: { transport: "stdio", command: "db", enabled: true },
+        value: {
+          transport: "stdio",
+          command: "db",
+          args: ["--port", "5432", "--readonly"],
+          enabled: true,
+        },
         revision: "1",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "host_mcp_server",
+        key: "opencode:malformed-mcp",
+        value: {
+          transport: "stdio",
+          command: "db",
+          args: "not-an-array",
+          enabled: true,
+        },
+        revision: "4",
+      }),
+      overrideRow({
+        hostId: localHostId,
+        kind: "host_mcp_server",
+        key: "opencode:missing-target-mcp",
+        value: { enabled: true },
+        revision: "5",
       }),
       overrideRow({
         hostId: localHostId,
@@ -703,7 +727,41 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         value: { enabled: true },
         revision: "1",
       }),
-    ]);
+    ];
+    const connectorTogglePuts: Array<{
+      readonly key: string;
+      readonly revision: string | null;
+      readonly value: unknown;
+    }> = [];
+    let connectorRevisionSeq = 1;
+    seedOverridesEndpoint(harness, () => liveOverrides);
+    harness.cloudResponses.set(
+      `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/host_mcp_server`,
+      (req) => {
+        const parsed = z
+          .object({
+            key: z.string(),
+            revision: z.string().nullable(),
+            value: z.json(),
+          })
+          .parse(req.body);
+        connectorTogglePuts.push(parsed);
+        connectorRevisionSeq += 1;
+        const nextRow = overrideRow({
+          hostId: localHostId,
+          kind: "host_mcp_server",
+          key: parsed.key,
+          value: parsed.value,
+          revision: String(connectorRevisionSeq),
+        });
+        liveOverrides = liveOverrides.map((existing) =>
+          existing.kind === "host_mcp_server" && existing.key === parsed.key
+            ? nextRow
+            : existing,
+        );
+        return jsonEnvironmentAnswer({ override: nextRow });
+      },
+    );
 
     function LiveHostHarness() {
       const [providerId, setProviderId] = useState("opencode");
@@ -791,6 +849,57 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(
       within(modelSection).getByText("openrouter · Shell variable"),
     ).toBeTruthy();
+
+    // OpenCode Connectors preserves stdio command + ordered args across off/on reread and disables malformed rows without sending PUTs.
+    await user.click(screen.getByTestId("host-provider-segment-connectors"));
+    const localDbSwitch = await screen.findByRole("switch", {
+      name: "local-db for OpenCode on Mock Mac",
+    });
+    expect(localDbSwitch.getAttribute("aria-checked")).toBe("true");
+    const malformedSwitch = screen.getByRole("switch", {
+      name: "malformed-mcp for OpenCode on Mock Mac",
+    });
+    const missingTargetSwitch = screen.getByRole("switch", {
+      name: "missing-target-mcp for OpenCode on Mock Mac",
+    });
+    expect(malformedSwitch).toHaveProperty("disabled", true);
+    expect(missingTargetSwitch).toHaveProperty("disabled", true);
+    fireEvent.click(malformedSwitch);
+    fireEvent.click(missingTargetSwitch);
+    expect(connectorTogglePuts).toHaveLength(0);
+
+    await user.click(localDbSwitch);
+    await waitFor(() => {
+      expect(connectorTogglePuts).toHaveLength(1);
+      expect(localDbSwitch.getAttribute("aria-checked")).toBe("false");
+    });
+    await user.click(localDbSwitch);
+    await waitFor(() => {
+      expect(connectorTogglePuts).toHaveLength(2);
+      expect(localDbSwitch.getAttribute("aria-checked")).toBe("true");
+    });
+    expect(connectorTogglePuts).toEqual([
+      {
+        key: "opencode:local-db",
+        revision: "1",
+        value: {
+          transport: "stdio",
+          command: "db",
+          args: ["--port", "5432", "--readonly"],
+          enabled: false,
+        },
+      },
+      {
+        key: "opencode:local-db",
+        revision: "2",
+        value: {
+          transport: "stdio",
+          command: "db",
+          args: ["--port", "5432", "--readonly"],
+          enabled: true,
+        },
+      },
+    ]);
 
     // Switch to Claude Code -> Skills segment: combined env skill card + host-added skill + live local folder skill.
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
@@ -3447,5 +3556,309 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
     });
     expect(authCalls).toHaveLength(0);
+  });
+
+  it("resets only the owning provider_options group, deletes when empty, resets paired Claude launch fields together, and surfaces reset conflict/unbound/rejection feedback", async () => {
+    const envItems: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_options",
+        key: "claude",
+        value: {
+          nativeSubagents: false,
+          nativeMemory: true,
+          claudeArtifacts: true,
+          claudeAgentLaunchNativeMemory: true,
+          claudeAgentLaunchLeanSkills: false,
+          claudeSessionNameTemplate: "env-{id}",
+          catalogProbeTimeoutSeconds: 60,
+        },
+        revision: 3,
+      }),
+    ];
+    let currentOverrides: readonly HostOverrideRow[] = [
+      overrideRow({
+        hostId: "host-offline",
+        kind: "provider_options",
+        key: "claude",
+        value: {
+          nativeMemory: false,
+          catalogProbeTimeoutSeconds: 120,
+        },
+        revision: "5",
+      }),
+    ];
+    const putBodies: Array<{
+      readonly key: string;
+      readonly revision: string | null;
+      readonly value: unknown;
+    }> = [];
+    const deleteBodies: Array<{
+      readonly key: string;
+      readonly revision: string;
+    }> = [];
+    let deleteMode: "ok" | "conflict" | "unbound" | "reject" = "ok";
+    let revisionCounter = 5;
+
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => envItems),
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: "host-offline",
+            hostLabel: "Offline Mac",
+            reachable: false,
+          },
+        ],
+      }),
+      "providers.list": () => {
+        throw new Error("offline host must not be dialed");
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () => jsonEnvironmentAnswer({ overrides: currentOverrides }),
+    );
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/host-overrides/host-offline/provider_options",
+      (req) => {
+        const parsed = z
+          .object({
+            key: z.string(),
+            revision: z.string().nullable(),
+            value: z.json(),
+          })
+          .parse(req.body);
+        putBodies.push(parsed);
+        revisionCounter += 1;
+        const saved = overrideRow({
+          hostId: "host-offline",
+          kind: "provider_options",
+          key: parsed.key,
+          value: parsed.value,
+          revision: String(revisionCounter),
+        });
+        currentOverrides = [saved];
+        return jsonEnvironmentAnswer({ override: saved });
+      },
+    );
+    harness.cloudResponses.set(
+      "DELETE /api/v3/environments/env-a/host-overrides/host-offline/provider_options",
+      (req) => {
+        const parsed = z
+          .object({ key: z.string(), revision: z.string() })
+          .parse(req.body);
+        deleteBodies.push(parsed);
+        if (deleteMode === "conflict") {
+          return {
+            status: 409,
+            text: JSON.stringify({ code: "revision_conflict", current: null }),
+          };
+        }
+        if (deleteMode === "unbound") {
+          return {
+            status: 409,
+            text: JSON.stringify({ code: "host_not_bound" }),
+          };
+        }
+        if (deleteMode === "reject") {
+          return Promise.reject(new Error("ECONNRESET"));
+        }
+        currentOverrides = [];
+        return jsonEnvironmentAnswer({});
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <HostProvidersTab
+        environmentId="env-a"
+        hostId="host-offline"
+        canEdit
+        providerId="claude-code"
+        segment="cli"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const optionsPanel = await screen.findByTestId("cloud-provider-options");
+    await waitFor(() => {
+      expect(
+        screen
+          .getByTestId("cloud-provider-native-memory-switch")
+          .getAttribute("aria-checked"),
+      ).toBe("false");
+    });
+
+    const memoryFrame = screen.getByTestId(
+      "cloud-provider-native-memory-group",
+    ).parentElement;
+    const modelListFrame = screen.getByTestId(
+      "cloud-provider-model-list-group",
+    ).parentElement;
+    const subagentsFrame = screen.getByTestId(
+      "cloud-provider-native-subagents-group",
+    ).parentElement;
+    if (
+      memoryFrame === null ||
+      modelListFrame === null ||
+      subagentsFrame === null
+    ) {
+      throw new Error("expected OptionGroupFrame wrappers");
+    }
+    expect(
+      within(subagentsFrame).queryByRole("button", {
+        name: "Use Acme's value",
+      }),
+    ).toBeNull();
+
+    // 1. Reset memory -> PUT remaining catalogProbeTimeoutSeconds: 120 only (never env-only fields from effective), 0 DELETEs.
+    await user.click(
+      within(memoryFrame).getByRole("button", { name: "Use Acme's value" }),
+    );
+    await waitFor(() => {
+      expect(putBodies).toHaveLength(1);
+      expect(
+        screen
+          .getByTestId("cloud-provider-native-memory-switch")
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+    });
+    expect(deleteBodies).toHaveLength(0);
+    expect(putBodies[0]).toEqual({
+      key: "claude",
+      revision: "5",
+      value: { catalogProbeTimeoutSeconds: 120 },
+    });
+    expect(
+      within(memoryFrame).queryByRole("button", { name: "Use Acme's value" }),
+    ).toBeNull();
+    expect(
+      within(modelListFrame)
+        .getByRole("button", { name: "120 s" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // 2. Reset last remaining override (timeout) -> DELETE at revision 6, plus conflict/unbound/rejection feedback first.
+    deleteMode = "conflict";
+    await user.click(
+      within(modelListFrame).getByRole("button", { name: "Use Acme's value" }),
+    );
+    expect(
+      await within(optionsPanel).findByText(
+        "Changed by another member a moment ago",
+      ),
+    ).toBeTruthy();
+
+    deleteMode = "unbound";
+    await user.click(
+      within(modelListFrame).getByRole("button", { name: "Use Acme's value" }),
+    );
+    expect(
+      await within(optionsPanel).findByText("Couldn't save this host's value."),
+    ).toBeTruthy();
+
+    deleteMode = "reject";
+    await user.click(
+      within(modelListFrame).getByRole("button", { name: "Use Acme's value" }),
+    );
+    expect(
+      await within(optionsPanel).findByText("Couldn't save this host's value."),
+    ).toBeTruthy();
+
+    deleteMode = "ok";
+    await user.click(
+      within(modelListFrame).getByRole("button", { name: "Use Acme's value" }),
+    );
+    await waitFor(() => {
+      expect(deleteBodies).toHaveLength(4);
+      expect(
+        within(modelListFrame).queryByRole("button", {
+          name: "Use Acme's value",
+        }),
+      ).toBeNull();
+    });
+    expect(deleteBodies.at(-1)).toEqual({ key: "claude", revision: "6" });
+    expect(putBodies).toHaveLength(1);
+    expect(within(optionsPanel).queryByRole("status")).toBeNull();
+
+    // 3. Paired launch fields: resetting Agents started by another agent removes BOTH launch fields while preserving claudeArtifacts, and DELETEs when only the pair remains.
+    currentOverrides = [
+      overrideRow({
+        hostId: "host-offline",
+        kind: "provider_options",
+        key: "claude",
+        value: {
+          claudeArtifacts: false,
+          claudeAgentLaunchNativeMemory: false,
+          claudeAgentLaunchLeanSkills: true,
+        },
+        revision: "10",
+      }),
+    ];
+    revisionCounter = 10;
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    const launchFrame = screen.getByTestId(
+      "cloud-claude-agent-launch-group",
+    ).parentElement;
+    const artifactsFrame = screen.getByTestId(
+      "cloud-claude-artifacts-group",
+    ).parentElement;
+    if (launchFrame === null || artifactsFrame === null) {
+      throw new Error("expected Claude OptionGroupFrame wrappers");
+    }
+    const resetLaunch = await within(launchFrame).findByRole("button", {
+      name: "Use Acme's value",
+    });
+    await user.click(resetLaunch);
+    await waitFor(() => {
+      expect(putBodies).toHaveLength(2);
+      expect(
+        within(launchFrame).queryByRole("button", { name: "Use Acme's value" }),
+      ).toBeNull();
+    });
+    expect(putBodies[1]).toEqual({
+      key: "claude",
+      revision: "10",
+      value: { claudeArtifacts: false },
+    });
+    expect(
+      within(artifactsFrame).getByRole("button", { name: "Use Acme's value" }),
+    ).toBeTruthy();
+
+    // Now seed ONLY the paired launch fields -> resetting them sends DELETE.
+    currentOverrides = [
+      overrideRow({
+        hostId: "host-offline",
+        kind: "provider_options",
+        key: "claude",
+        value: {
+          claudeAgentLaunchNativeMemory: false,
+          claudeAgentLaunchLeanSkills: true,
+        },
+        revision: "12",
+      }),
+    ];
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    await user.click(
+      await within(launchFrame).findByRole("button", {
+        name: "Use Acme's value",
+      }),
+    );
+    await waitFor(() => {
+      expect(deleteBodies).toHaveLength(5);
+      expect(
+        within(launchFrame).queryByRole("button", { name: "Use Acme's value" }),
+      ).toBeNull();
+    });
+    expect(deleteBodies.at(-1)).toEqual({ key: "claude", revision: "12" });
   });
 });

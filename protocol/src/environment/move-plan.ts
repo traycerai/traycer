@@ -22,6 +22,7 @@ import {
   providerIdOfHarness,
 } from "@traycer/protocol/host/environment/item-identity";
 import {
+  compareCodeUnits,
   computeEffectiveSettingsSnapshotHash,
   hostEffectiveDeclarativeSettingsSchema,
   hostEffectiveProviderOptionsSchema,
@@ -483,6 +484,352 @@ function isRec(v: unknown): v is Readonly<Record<string, unknown>> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function compareNullableCodeUnits(
+  left: string | null,
+  right: string | null,
+): number {
+  if (left === right) return 0;
+  if (left === null) return -1;
+  if (right === null) return 1;
+  return compareCodeUnits(left, right);
+}
+
+function compareBooleans(left: boolean, right: boolean): number {
+  return left === right ? 0 : left ? 1 : -1;
+}
+
+function compareProviderAccount(
+  left: HostEffectiveProviderAccount,
+  right: HostEffectiveProviderAccount,
+): number {
+  const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+  if (byHarness !== 0) return byHarness;
+  const byLabel = compareCodeUnits(left.label, right.label);
+  if (byLabel !== 0) return byLabel;
+  const byProfile = compareNullableCodeUnits(
+    left.profileId ?? null,
+    right.profileId ?? null,
+  );
+  if (byProfile !== 0) return byProfile;
+  return compareBooleans(left.shared ?? false, right.shared ?? false);
+}
+
+function compareMcpServerByName(
+  left: HostEffectiveMcpServer,
+  right: HostEffectiveMcpServer,
+): number {
+  const byName = compareCodeUnits(left.name, right.name);
+  if (byName !== 0) return byName;
+  const byScope = compareCodeUnits(left.scope, right.scope);
+  if (byScope !== 0) return byScope;
+  if (left.scope === "machine_only" && right.scope === "machine_only") {
+    const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+    if (byHarness !== 0) return byHarness;
+  } else if (left.scope === "environment" && right.scope === "environment") {
+    const byId = compareNullableCodeUnits(
+      left.mcpServerId ?? null,
+      right.mcpServerId ?? null,
+    );
+    if (byId !== 0) return byId;
+  }
+  return compareCodeUnits(
+    canonicalJsonStringify(left),
+    canonicalJsonStringify(right),
+  );
+}
+
+function compareSkillByName(
+  left: HostEffectiveSkill,
+  right: HostEffectiveSkill,
+): number {
+  const byName = compareCodeUnits(left.name, right.name);
+  if (byName !== 0) return byName;
+  const byScope = compareCodeUnits(left.scope, right.scope);
+  if (byScope !== 0) return byScope;
+  if (left.scope === "environment" && right.scope === "environment") {
+    const byKey = compareCodeUnits(left.skillKey, right.skillKey);
+    if (byKey !== 0) return byKey;
+  } else if (left.scope === "machine_only" && right.scope === "machine_only") {
+    const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+    if (byHarness !== 0) return byHarness;
+    const byOrigin = compareCodeUnits(left.origin, right.origin);
+    if (byOrigin !== 0) return byOrigin;
+  }
+  return compareCodeUnits(
+    canonicalJsonStringify(left),
+    canonicalJsonStringify(right),
+  );
+}
+
+function compareModelProvider(
+  left: HostEffectiveModelProvider,
+  right: HostEffectiveModelProvider,
+): number {
+  const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+  if (byHarness !== 0) return byHarness;
+  const byProvider = compareCodeUnits(
+    left.modelProviderId,
+    right.modelProviderId,
+  );
+  if (byProvider !== 0) return byProvider;
+  const byOrigin = compareCodeUnits(left.origin, right.origin);
+  if (byOrigin !== 0) return byOrigin;
+  const byHidden = compareBooleans(left.hidden, right.hidden);
+  if (byHidden !== 0) return byHidden;
+  return compareNullableCodeUnits(
+    left.sourceKind ?? null,
+    right.sourceKind ?? null,
+  );
+}
+
+function compareMachineMcpServer(
+  left: Extract<HostEffectiveMcpServer, { scope: "machine_only" }>,
+  right: Extract<HostEffectiveMcpServer, { scope: "machine_only" }>,
+): number {
+  const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+  if (byHarness !== 0) return byHarness;
+  const byName = compareCodeUnits(left.name, right.name);
+  if (byName !== 0) return byName;
+  const byTransport = compareCodeUnits(left.transport, right.transport);
+  if (byTransport !== 0) return byTransport;
+  return compareCodeUnits(
+    canonicalJsonStringify(left),
+    canonicalJsonStringify(right),
+  );
+}
+
+function compareMachineSkill(
+  left: Extract<HostEffectiveSkill, { scope: "machine_only" }>,
+  right: Extract<HostEffectiveSkill, { scope: "machine_only" }>,
+): number {
+  const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
+  if (byHarness !== 0) return byHarness;
+  const byName = compareCodeUnits(left.name, right.name);
+  if (byName !== 0) return byName;
+  const byOrigin = compareCodeUnits(left.origin, right.origin);
+  if (byOrigin !== 0) return byOrigin;
+  const byEnabled = compareBooleans(left.enabled, right.enabled);
+  if (byEnabled !== 0) return byEnabled;
+  return compareNullableCodeUnits(
+    left.sourceLabel ?? null,
+    right.sourceLabel ?? null,
+  );
+}
+
+type NormalizedConnectorTransport =
+  | {
+      readonly kind: "http";
+      readonly url: string;
+    }
+  | {
+      readonly kind: "stdio";
+      readonly command: string;
+      readonly args: readonly string[];
+    };
+
+interface NormalizedConnectorConfig {
+  readonly transport: NormalizedConnectorTransport | null;
+  readonly toolToggles: Readonly<
+    Record<string, Readonly<Record<string, boolean>>>
+  > | null;
+}
+
+interface ConnectorConfigDiff {
+  readonly sourceFacet: string;
+  readonly destFacet: string;
+}
+
+function normalizeConnectorToolToggles(
+  raw: unknown,
+): Readonly<Record<string, Readonly<Record<string, boolean>>>> | null {
+  if (raw === undefined) return {};
+  if (!isRec(raw)) return null;
+  const out: Record<string, Record<string, boolean>> = {};
+  for (const [harnessKey, rawMap] of Object.entries(raw)) {
+    if (!isRec(rawMap)) return null;
+    const harnessMap: Record<string, boolean> = {};
+    for (const [toolName, enabled] of Object.entries(rawMap)) {
+      if (typeof enabled !== "boolean") return null;
+      harnessMap[toolName] = enabled;
+    }
+    if (Object.keys(harnessMap).length > 0) {
+      out[harnessKey] = harnessMap;
+    }
+  }
+  return out;
+}
+
+function normalizeCloudConnectorConfig(
+  v: Readonly<Record<string, unknown>>,
+): NormalizedConnectorConfig {
+  const toolToggles = normalizeConnectorToolToggles(v.toolToggles);
+  const tr = readStr(v, "transport");
+  if (tr === "http") {
+    const rawUrl = readStr(v, "url");
+    const url = rawUrl !== null ? rawUrl.trim() : "";
+    const hasCommand =
+      v.command !== undefined && v.command !== null && v.command !== "";
+    const hasArgs =
+      v.args !== undefined &&
+      v.args !== null &&
+      (!Array.isArray(v.args) || v.args.length > 0);
+    return {
+      transport:
+        url.length > 0 && !hasCommand && !hasArgs
+          ? { kind: "http", url }
+          : null,
+      toolToggles,
+    };
+  }
+  if (tr === "stdio") {
+    const rawCmd = readStr(v, "command");
+    const command = rawCmd !== null ? rawCmd.trim() : "";
+    const hasUrl = v.url !== undefined && v.url !== null && v.url !== "";
+    let args: readonly string[] | null = null;
+    if (v.args === undefined || v.args === null) {
+      args = [];
+    } else if (
+      Array.isArray(v.args) &&
+      v.args.every((entry): entry is string => typeof entry === "string")
+    ) {
+      args = [...v.args];
+    }
+    return {
+      transport:
+        command.length > 0 && !hasUrl && args !== null
+          ? { kind: "stdio", command, args }
+          : null,
+      toolToggles,
+    };
+  }
+  return { transport: null, toolToggles };
+}
+
+function normalizeSourceConnectorConfig(
+  s: Extract<HostEffectiveMcpServer, { scope: "environment" }>,
+): NormalizedConnectorConfig {
+  const toolToggles = normalizeConnectorToolToggles(s.toolToggles);
+  if (s.transport === "http") {
+    const url = s.url !== undefined ? s.url.trim() : "";
+    const hasCommand = s.command !== undefined && s.command.length > 0;
+    const hasArgs = s.args !== undefined && s.args.length > 0;
+    return {
+      transport:
+        url.length > 0 && !hasCommand && !hasArgs
+          ? { kind: "http", url }
+          : null,
+      toolToggles,
+    };
+  }
+  const command = s.command !== undefined ? s.command.trim() : "";
+  const hasUrl = s.url !== undefined && s.url.length > 0;
+  return {
+    transport:
+      command.length > 0 && !hasUrl
+        ? {
+            kind: "stdio",
+            command,
+            args: s.args !== undefined ? [...s.args] : [],
+          }
+        : null,
+    toolToggles,
+  };
+}
+
+function stringArraysEqual(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function diffConnectorConfigs(
+  source: NormalizedConnectorConfig,
+  dest: NormalizedConnectorConfig,
+  destLabel: string,
+): ConnectorConfigDiff | null {
+  if (
+    source.transport === null ||
+    dest.transport === null ||
+    source.toolToggles === null ||
+    dest.toolToggles === null
+  ) {
+    return {
+      sourceFacet: "Current settings",
+      destFacet: `${destLabel} settings`,
+    };
+  }
+  const sourceFacets: string[] = [];
+  const destFacets: string[] = [];
+  if (source.transport.kind !== dest.transport.kind) {
+    sourceFacets.push(
+      source.transport.kind === "http" ? "Current HTTP" : "Current stdio",
+    );
+    destFacets.push(
+      dest.transport.kind === "http"
+        ? `${destLabel} HTTP`
+        : `${destLabel} stdio`,
+    );
+  } else if (
+    source.transport.kind === "http" &&
+    dest.transport.kind === "http"
+  ) {
+    if (source.transport.url !== dest.transport.url) {
+      sourceFacets.push("Current HTTP URL");
+      destFacets.push(`${destLabel} HTTP URL`);
+    }
+  } else if (
+    source.transport.kind === "stdio" &&
+    dest.transport.kind === "stdio"
+  ) {
+    const cmdDiff = source.transport.command !== dest.transport.command;
+    const argsDiff = !stringArraysEqual(
+      source.transport.args,
+      dest.transport.args,
+    );
+    if (cmdDiff && argsDiff) {
+      sourceFacets.push("Current command & args");
+      destFacets.push(`${destLabel} command & args`);
+    } else if (cmdDiff) {
+      sourceFacets.push("Current command");
+      destFacets.push(`${destLabel} command`);
+    } else if (argsDiff) {
+      sourceFacets.push("Current args");
+      destFacets.push(`${destLabel} args`);
+    }
+  }
+  if (
+    canonicalJsonStringify(source.toolToggles) !==
+    canonicalJsonStringify(dest.toolToggles)
+  ) {
+    sourceFacets.push(
+      sourceFacets.length === 0 ? "Current tool toggles" : "tool toggles",
+    );
+    destFacets.push(
+      destFacets.length === 0 ? `${destLabel} tool toggles` : "tool toggles",
+    );
+  }
+  if (sourceFacets.length === 0) return null;
+  return {
+    sourceFacet: sourceFacets.join(", "),
+    destFacet: destFacets.join(", "),
+  };
+}
+
+function connectorEnablementText(
+  states: readonly boolean[],
+  basis: readonly string[],
+): string {
+  const off = basis.filter((_, idx) => states[idx] === false);
+  if (off.length === 0) return "On";
+  if (off.length === basis.length) return "Off";
+  return `Off for ${off.map((id) => harnessName(id)).join(", ")}`;
+}
+
 // ── Row & scalar diff builders ──────────────────────────────────────────────
 
 function makeRow(
@@ -600,6 +947,7 @@ interface ProjectedCloudState {
       readonly name: string;
       readonly mcpServerId: string | null;
       readonly offFor: ReadonlySet<string>;
+      readonly config: NormalizedConnectorConfig;
     }
   >;
   readonly skills: ReadonlyMap<
@@ -628,9 +976,9 @@ function projectPerOsItems(
     else if (item.os === "any") anyByKey.set(item.key, item.value);
   }
   const out = new Map<string, unknown>();
-  for (const k of [
-    ...new Set([...anyByKey.keys(), ...osByKey.keys()]),
-  ].sort()) {
+  for (const k of [...new Set([...anyByKey.keys(), ...osByKey.keys()])].sort(
+    compareCodeUnits,
+  )) {
     const chosen = osByKey.has(k) ? osByKey.get(k) : anyByKey.get(k);
     if (chosen !== undefined) out.set(k, chosen);
   }
@@ -683,6 +1031,7 @@ function projectCloudSnapshot(
       readonly name: string;
       readonly mcpServerId: string | null;
       readonly offFor: ReadonlySet<string>;
+      readonly config: NormalizedConnectorConfig;
     }
   >();
   const skills = new Map<string, { skillKey: string; name: string }>();
@@ -764,6 +1113,7 @@ function projectCloudSnapshot(
               ? v.offFor.filter((e): e is string => typeof e === "string")
               : [],
           ),
+          config: normalizeCloudConnectorConfig(v),
         });
         break;
       case "skill":
@@ -873,7 +1223,7 @@ function allHarnessesOrdered(extraKeys: Iterable<string>): readonly string[] {
       extras.push(key);
     }
   }
-  return [...CANONICAL_HARNESS_IDS, ...extras.sort()];
+  return [...CANONICAL_HARNESS_IDS, ...extras.sort(compareCodeUnits)];
 }
 
 function collectDeclarativeHarnessKeys(
@@ -1203,7 +1553,31 @@ function synthesizeStoredTeamDeclarative(
         scope: "environment" as const,
         name: s.name,
         mcpServerId: s.mcpServerId,
-        transport: "http" as const,
+        ...(s.config.transport?.kind === "stdio"
+          ? {
+              transport: "stdio" as const,
+              command: s.config.transport.command,
+              ...(s.config.transport.args.length > 0
+                ? { args: [...s.config.transport.args] }
+                : {}),
+            }
+          : {
+              transport: "http" as const,
+              ...(s.config.transport?.kind === "http"
+                ? { url: s.config.transport.url }
+                : {}),
+            }),
+        ...(s.config.toolToggles !== null &&
+        Object.keys(s.config.toolToggles).length > 0
+          ? {
+              toolToggles: Object.fromEntries(
+                Object.entries(s.config.toolToggles).map(([hid, map]) => [
+                  hid,
+                  { ...map },
+                ]),
+              ),
+            }
+          : {}),
         enabledByHarness: Object.fromEntries(
           enabledHarnesses.map((id) => [
             id,
@@ -1275,11 +1649,7 @@ function collectSourceSnapshotRows(
 
   for (const a of [...(d.providerAccounts ?? [])]
     .filter((x) => mode === "depart" || activeSet.has(x.harnessId))
-    .sort(
-      (x, y) =>
-        x.harnessId.localeCompare(y.harnessId) ||
-        x.label.localeCompare(y.label),
-    )) {
+    .sort(compareProviderAccount)) {
     const suffix = a.profileId ?? a.label;
     const key =
       mode === "depart"
@@ -1298,7 +1668,7 @@ function collectSourceSnapshotRows(
     rows.push(mode === "keep" ? { ...row, id: `keep:${key}:${suffix}` } : row);
   }
 
-  for (const k of Object.keys(d.variables).sort()) {
+  for (const k of Object.keys(d.variables).sort(compareCodeUnits)) {
     const val = d.variables[k];
     if (val !== undefined) emitOs("variable", `var:${k}`, null, k, val);
   }
@@ -1325,9 +1695,7 @@ function collectSourceSnapshotRows(
     emit(kind, `${prefix}:${hid}::${name}`, hid, lbl, onOff(enabled));
   };
 
-  for (const s of [...d.mcpServers].sort((a, b) =>
-    a.name.localeCompare(b.name),
-  )) {
+  for (const s of [...d.mcpServers].sort(compareMcpServerByName)) {
     if (s.scope === "environment") {
       const lbl = subsetLabel(s.name, s.enabledByHarness, activeHarnesses);
       emit("connector", `conn:${s.name}`, null, lbl, "On");
@@ -1335,7 +1703,7 @@ function collectSourceSnapshotRows(
       emitMachine("machine_connector", "xconn", s.harnessId, s.name, s.enabled);
     }
   }
-  for (const s of [...d.skills].sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const s of [...d.skills].sort(compareSkillByName)) {
     if (s.scope === "environment") {
       const lbl = subsetLabel(s.name, s.enabledByHarness, activeHarnesses);
       emit("skill", `skill:${s.skillKey}`, null, lbl, "On");
@@ -1362,7 +1730,9 @@ function collectSourceSnapshotRows(
               : "Managed"
           : (cli.path ?? "PATH");
       const ver =
-        cli.selection !== "bundled" && cli.path !== null
+        cli.selection !== "bundled" &&
+        cli.path !== null &&
+        Object.hasOwn(telemetryPathVersions, cli.path)
           ? (telemetryPathVersions[cli.path] ?? null)
           : null;
       const lbl = mode === "keep" ? `${hName} CLI · ${text}` : `${hName} CLI`;
@@ -1395,7 +1765,7 @@ function collectSourceSnapshotRows(
     }
 
     const envMap = d.providerEnvOverrides[id] ?? {};
-    for (const k of Object.keys(envMap).sort()) {
+    for (const k of Object.keys(envMap).sort(compareCodeUnits)) {
       const val = envMap[k];
       if (val !== undefined) {
         emitOs(
@@ -1415,11 +1785,7 @@ function collectSourceSnapshotRows(
         ? x.origin === "traycer_cloud"
         : activeSet.has(x.harnessId),
     )
-    .sort((a, b) =>
-      `${a.harnessId}:${a.modelProviderId}:${a.origin}`.localeCompare(
-        `${b.harnessId}:${b.modelProviderId}:${b.origin}`,
-      ),
-    )) {
+    .sort(compareModelProvider)) {
     const isCloud = mp.origin === "traycer_cloud";
     const base = isCloud
       ? `${harnessName(mp.harnessId)} · ${mp.modelProviderId}`
@@ -1454,6 +1820,7 @@ function diffSharedToggleItem<TSource, TDest>(
     readonly displayName: string;
     readonly sourceEnabledByHarness: Readonly<Record<string, boolean>>;
     readonly isDestEnabledForHarness: (harnessId: string) => boolean;
+    readonly configDiff: ConnectorConfigDiff | null;
     readonly onMove: (activeDestHarnesses: readonly string[]) => void;
   },
 ): void {
@@ -1512,9 +1879,34 @@ function diffSharedToggleItem<TSource, TDest>(
   const perHarness = basis.map((harnessId) => ({
     harnessId,
     key: `${spec.keyPrefix}:${harnessId}::${spec.idKey}`,
-    sOn: spec.sourceEnabledByHarness[harnessId] ?? true,
+    sOn: Object.hasOwn(spec.sourceEnabledByHarness, harnessId)
+      ? (spec.sourceEnabledByHarness[harnessId] ?? true)
+      : true,
     dOn: spec.isDestEnabledForHarness(harnessId),
   }));
+  if (spec.configDiff !== null) {
+    const sEnablement = connectorEnablementText(
+      perHarness.map((e) => e.sOn),
+      basis,
+    );
+    const dEnablement = connectorEnablementText(
+      perHarness.map((e) => e.dOn),
+      basis,
+    );
+    ctx.rows.push({
+      ...makeRow(
+        "replaced",
+        spec.kind,
+        rowKey,
+        null,
+        spec.displayName,
+        `${sEnablement} · ${spec.configDiff.sourceFacet}`,
+        `${dEnablement} · ${spec.configDiff.destFacet}`,
+      ),
+      keys: perHarness.map((e) => e.key),
+    });
+    return;
+  }
   const changed = perHarness.filter((e) => e.sOn !== e.dOn);
   if (changed.length === 0) {
     const w = onOff(perHarness[0]?.sOn ?? true);
@@ -1716,7 +2108,24 @@ function planPersonalToLocal(
       {
         op: "materialize_local_settings",
         hostId: context.hostId,
-        declarative: { ...sourceDeclarative, cliSelections },
+        declarative: {
+          ...sourceDeclarative,
+          ...(sourceDeclarative.providerAccounts !== undefined
+            ? {
+                providerAccounts: [...sourceDeclarative.providerAccounts].sort(
+                  compareProviderAccount,
+                ),
+              }
+            : {}),
+          cliSelections,
+          mcpServers: [...sourceDeclarative.mcpServers].sort(
+            compareMcpServerByName,
+          ),
+          skills: [...sourceDeclarative.skills].sort(compareSkillByName),
+          modelProviders: [...sourceDeclarative.modelProviders].sort(
+            compareModelProvider,
+          ),
+        },
         clearStaleCliPaths: true,
       },
       {
@@ -1882,10 +2291,14 @@ function planToCloudEnvironment(
     const hName = harnessName(id);
     const sSum =
       sAcc.length > 0
-        ? [...new Set(sAcc.map((a) => a.label))].sort().join(", ")
+        ? [...new Set(sAcc.map((a) => a.label))]
+            .sort(compareCodeUnits)
+            .join(", ")
         : null;
     const dSum =
-      dLabels.length > 0 ? [...new Set(dLabels)].sort().join(", ") : null;
+      dLabels.length > 0
+        ? [...new Set(dLabels)].sort(compareCodeUnits).join(", ")
+        : null;
     scalar({
       kind: "provider_account",
       key: `acct:${id}`,
@@ -1899,8 +2312,8 @@ function planToCloudEnvironment(
       canMove: isFromLocalToPersonal,
       onMove: () => {
         const seen = new Set<string>();
-        for (const a of sAcc) {
-          const dedup = `${a.label}|${a.profileId ?? ""}`;
+        for (const a of [...sAcc].sort(compareProviderAccount)) {
+          const dedup = `${a.label}\u0000${a.profileId ?? ""}`;
           if (!seen.has(dedup)) {
             seen.add(dedup);
             operations.push({
@@ -1922,14 +2335,16 @@ function planToCloudEnvironment(
       ...Object.keys(sourceDeclarative.variables),
       ...dest.variables.keys(),
     ]),
-  ].sort()) {
+  ].sort(compareCodeUnits)) {
     scalar({
       kind: "variable",
       key: `var:${name}`,
       label: name,
       moveOs: "any",
       compareOs: context.sourceHostOs,
-      source: sourceDeclarative.variables[name] ?? null,
+      source: Object.hasOwn(sourceDeclarative.variables, name)
+        ? (sourceDeclarative.variables[name] ?? null)
+        : null,
       dest: dest.variables.get(name) ?? null,
       canMove: isFromLocalToPersonal,
       onMove: (val) =>
@@ -1998,7 +2413,9 @@ function planToCloudEnvironment(
             sCli.path,
             "PATH",
           ),
-          beforeDetail: telemetryPathVersions[sCli.path] ?? null,
+          beforeDetail: Object.hasOwn(telemetryPathVersions, sCli.path)
+            ? (telemetryPathVersions[sCli.path] ?? null)
+            : null,
         });
       } else if (sCli?.selection === "path") {
         rows.push(makeRow("same", "cli", cliKey, id, cliLabel, "PATH", "PATH"));
@@ -2032,7 +2449,8 @@ function planToCloudEnvironment(
               dDisplay,
             ),
             beforeDetail:
-              sCli.path !== null
+              sCli.path !== null &&
+              Object.hasOwn(telemetryPathVersions, sCli.path)
                 ? (telemetryPathVersions[sCli.path] ?? null)
                 : null,
           });
@@ -2124,9 +2542,9 @@ function planToCloudEnvironment(
 
     const sEnv = sourceDeclarative.providerEnvOverrides[id] ?? {};
     const dEnv = dest.providerEnv.get(id) ?? new Map<string, string>();
-    for (const k of [
-      ...new Set([...Object.keys(sEnv), ...dEnv.keys()]),
-    ].sort()) {
+    for (const k of [...new Set([...Object.keys(sEnv), ...dEnv.keys()])].sort(
+      compareCodeUnits,
+    )) {
       const sVal = Object.hasOwn(sEnv, k) ? sEnv[k] : undefined;
       const dVal = dEnv.get(k) ?? null;
       scalar({
@@ -2168,7 +2586,7 @@ function planToCloudEnvironment(
     }
 
     const reconciled = new Set<string>();
-    for (const mpId of [...sLocal.keys()].sort()) {
+    for (const mpId of [...sLocal.keys()].sort(compareCodeUnits)) {
       const loc = sLocal.get(mpId);
       if (loc === undefined) continue;
       const destCloud = dMprovs.get(mpId);
@@ -2206,7 +2624,7 @@ function planToCloudEnvironment(
 
     for (const mpId of [...new Set([...sCloud.keys(), ...dMprovs.keys()])]
       .filter((k) => !reconciled.has(k))
-      .sort()) {
+      .sort(compareCodeUnits)) {
       const sEntry = sCloud.get(mpId);
       const dEntry = dMprovs.get(mpId);
       scalar({
@@ -2288,9 +2706,7 @@ function planToCloudEnvironment(
     if (e.scope === "environment") sourceEnvMcps.set(e.name, e);
     else sourceMachineMcps.push(e);
   }
-  sourceMachineMcps.sort((a, b) =>
-    `${a.harnessId}:${a.name}`.localeCompare(`${b.harnessId}:${b.name}`),
-  );
+  sourceMachineMcps.sort(compareMachineMcpServer);
   for (const e of sourceMachineMcps) {
     const payload = {
       transport: e.transport,
@@ -2312,9 +2728,17 @@ function planToCloudEnvironment(
   }
   for (const name of [
     ...new Set([...sourceEnvMcps.keys(), ...dest.mcpServers.keys()]),
-  ].sort()) {
+  ].sort(compareCodeUnits)) {
     const sServer = sourceEnvMcps.get(name);
     const dServer = dest.mcpServers.get(name);
+    const configDiff =
+      sServer !== undefined && dServer !== undefined
+        ? diffConnectorConfigs(
+            normalizeSourceConnectorConfig(sServer),
+            dServer.config,
+            destSnapshot.label,
+          )
+        : null;
     diffSharedToggleItem(sharedCtx, {
       idKey: name,
       keyPrefix: "conn",
@@ -2324,6 +2748,7 @@ function planToCloudEnvironment(
       displayName: name,
       sourceEnabledByHarness: sServer?.enabledByHarness ?? {},
       isDestEnabledForHarness: (id) => !(dServer?.offFor.has(id) ?? false),
+      configDiff,
       onMove: (destHarnesses) => {
         if (sServer === undefined) return;
         const offFor = destHarnesses.filter(
@@ -2365,9 +2790,7 @@ function planToCloudEnvironment(
     if (e.scope === "environment") sourceEnvSkills.set(e.skillKey, e);
     else sourceMachineSkills.push(e);
   }
-  sourceMachineSkills.sort((a, b) =>
-    `${a.harnessId}:${a.name}`.localeCompare(`${b.harnessId}:${b.name}`),
-  );
+  sourceMachineSkills.sort(compareMachineSkill);
   for (const e of sourceMachineSkills) {
     emitMachineStay(
       "machine_skill",
@@ -2382,7 +2805,7 @@ function planToCloudEnvironment(
   }
   for (const skillKey of [
     ...new Set([...sourceEnvSkills.keys(), ...dest.skills.keys()]),
-  ].sort()) {
+  ].sort(compareCodeUnits)) {
     const sSkill = sourceEnvSkills.get(skillKey);
     const dSkill = dest.skills.get(skillKey);
     const suffix = skillToggleSuffix(skillKey);
@@ -2396,6 +2819,7 @@ function planToCloudEnvironment(
       sourceEnabledByHarness: sSkill?.enabledByHarness ?? {},
       isDestEnabledForHarness: (id) =>
         dest.skillToggles.get(`${id}:${suffix}`) ?? true,
+      configDiff: null,
       onMove: (destHarnesses) => {
         if (sSkill === undefined) return;
         operations.push({

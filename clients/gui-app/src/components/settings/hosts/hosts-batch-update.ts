@@ -12,6 +12,7 @@ import {
 } from "@/components/settings/hosts/hosts-page-model";
 import {
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
@@ -37,6 +38,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 type HostBinding = HostRuntimeBinding<HostRpcRegistry>;
 
 export const BATCH_UPDATE_CONCURRENCY = 6;
+
+const SIGN_IN_ENDED_DETAIL = "Sign-in ended before this host could be updated.";
 
 /** Writes one target's answered version policy onto the cached host lists. */
 type RecordAnsweredPolicy = (
@@ -199,13 +202,26 @@ async function tryDirectOnlineComputerInstall(
   }
 }
 
+interface UpdateSingleBatchTargetInput {
+  readonly binding: HostBinding;
+  readonly target: HostListRowItem;
+  readonly fallbackTargetVersion: string;
+  readonly recordAnswer: RecordAnsweredPolicy;
+  readonly signInEnded: () => boolean;
+}
+
 async function updateSingleBatchTarget(
-  binding: HostBinding,
-  target: HostListRowItem,
-  fallbackTargetVersion: string,
-  recordAnswer: RecordAnsweredPolicy,
+  input: UpdateSingleBatchTargetInput,
 ): Promise<HostBatchUpdateTargetResult> {
+  const { binding, target, fallbackTargetVersion, recordAnswer, signInEnded } =
+    input;
   const version = target.latestAvailableVersion ?? fallbackTargetVersion;
+  if (signInEnded()) {
+    return makeTargetResult(target, version, {
+      kind: "failed",
+      detail: SIGN_IN_ENDED_DETAIL,
+    });
+  }
   if (target.kind === "sandbox") {
     return updateSandboxBatchTarget(binding, target, version, recordAnswer);
   }
@@ -215,6 +231,17 @@ async function updateSingleBatchTarget(
   // written, and that answer takes it out of the count.
   const direct = await tryDirectOnlineComputerInstall(binding, target, version);
   if (direct !== null && direct.state.kind === "failed") return direct;
+  // Re-check after the direct install settles: a sign-in switch mid-install
+  // must never follow up with a registry policy write under another account.
+  if (signInEnded()) {
+    return (
+      direct ??
+      makeTargetResult(target, version, {
+        kind: "failed",
+        detail: SIGN_IN_ENDED_DETAIL,
+      })
+    );
+  }
   let answered: HostVersionPolicyResult;
   try {
     answered = await writeTargetVersionPolicy(binding, target, version);
@@ -261,14 +288,16 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
             throw new Error("You don't have permission to update these hosts.");
           }
           const { targets, targetVersion } = request;
+          const signInEnded = (): boolean => pressedSignInEnded(pressed);
           const recordAnswer: RecordAnsweredPolicy = (hostId, policy) => {
             recordAnsweredVersionPolicy(
               queryClient,
               hostId,
               policy,
               () =>
+                !signInEnded() &&
                 (useAuthStore.getState().contextMetadata?.userId ?? null) ===
-                userId,
+                  userId,
             );
           };
           const eligible = targets.filter(
@@ -286,12 +315,13 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
               const index = cursor;
               cursor += 1;
               const target = eligible[index];
-              out[index] = await updateSingleBatchTarget(
+              out[index] = await updateSingleBatchTarget({
                 binding,
                 target,
-                targetVersion,
+                fallbackTargetVersion: targetVersion,
                 recordAnswer,
-              );
+                signInEnded,
+              });
             }
           };
 
@@ -311,6 +341,7 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
       if (binding === null) return;
       const currentUserId =
         useAuthStore.getState().contextMetadata?.userId ?? null;
+      if (currentUserId !== userId) return;
       void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHosts(binding.auth, currentUserId),
       });

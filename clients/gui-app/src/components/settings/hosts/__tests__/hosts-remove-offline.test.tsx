@@ -7,7 +7,10 @@ import {
   screen,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -105,6 +108,63 @@ describe("Remove N offline sandboxes", () => {
     expect(destroySandbox).toHaveBeenCalledTimes(2);
     const destroyedIds = destroySandbox.mock.calls.map((call) => call[0]);
     expect([...destroyedIds].sort()).toEqual(["failed-box", "stopped-box"]);
+    for (const call of destroySandbox.mock.calls) {
+      expect(call[1]).toBe("offline");
+      expect(call[2]).toBe(true);
+    }
+  });
+
+  it("maps a server transition_conflict on a stale-snapshot offline target to skipped and keeps offline guard on retry", async () => {
+    const stopped = row("stopped-box", "stopped", "agent");
+    const failed = row("failed-box", "failed", "agent");
+    vi.spyOn(AuthService.prototype, "listSandboxes").mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [stopped, failed] },
+    });
+    const destroySandbox = vi
+      .spyOn(AuthService.prototype, "destroySandbox")
+      .mockImplementation((sandboxId) => {
+        if (sandboxId === "stopped-box") {
+          return Promise.resolve({
+            kind: "refused",
+            status: 409,
+            code: SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+            message: null,
+          });
+        }
+        return Promise.resolve({
+          kind: "network-error",
+          detail: "temporary outage",
+        });
+      });
+
+    renderDialog([offered(stopped), offered(failed)], () => undefined);
+    const confirm = screen.getByTestId("confirm-action");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(() => {
+      fireEvent.click(confirm);
+      return Promise.resolve();
+    });
+    expect(
+      await screen.findByText("stopped-box · no longer idle, left as it is"),
+    ).toBeTruthy();
+    expect(screen.getByText(/failed-box · /)).toBeTruthy();
+    expect(destroySandbox).toHaveBeenCalledWith("stopped-box", "offline", true);
+    expect(destroySandbox).toHaveBeenCalledWith("failed-box", "offline", true);
+
+    // Retry the failed target: must still carry the "offline" precondition.
+    destroySandbox.mockClear();
+    destroySandbox.mockResolvedValueOnce({ kind: "ok", settled: true });
+    const retry = screen.getByTestId("confirm-action");
+    await act(() => {
+      fireEvent.click(retry);
+      return Promise.resolve();
+    });
+    expect(await screen.findByText("failed-box · destroyed")).toBeTruthy();
+    expect(destroySandbox).toHaveBeenCalledTimes(1);
+    expect(destroySandbox).toHaveBeenCalledWith("failed-box", "offline", true);
   });
 
   it("tells two sandboxes of one name apart by the short id each row shows", () => {

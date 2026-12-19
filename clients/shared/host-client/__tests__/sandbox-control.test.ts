@@ -1073,6 +1073,29 @@ describe("destroySandboxViaHttp", () => {
     );
   });
 
+  it("sends the offline-only precondition (onlyIfIdle=offline) and preserves the typed CAS conflict", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(409, {
+        code: "sandbox_transition_conflict",
+        sandboxId: "sbx_1",
+        state: "suspended",
+      }),
+    );
+    expect(
+      await destroySandboxViaHttp(BASE, BEARER, null, "sbx_1", "offline", true),
+    ).toMatchObject({
+      kind: "refused",
+      status: 409,
+      code: "sandbox_transition_conflict",
+    });
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      `${BASE}/api/sandboxes/sbx_1?onlyIfIdle=offline`,
+    );
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ answerOnceRecorded: true }),
+    );
+  });
+
   it("DELETEs the sandbox with an empty JSON object and reads 200 as settled, 202 as still destroying", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, {}));
     expect(

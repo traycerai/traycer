@@ -131,6 +131,23 @@ export class OnePlanMovePlacedElsewhereError extends EnvironmentCloudError {
   }
 }
 
+/**
+ * A `commitNow` acceptance answered 2xx, but its payload failed schema
+ * validation or its `commit` was absent or inconsistent with the accepted plan.
+ * Authn may have committed the claim, so callers must refresh placement (and
+ * check the exact verdict when `acceptanceId` was independently valid) before
+ * reporting failure.
+ */
+export class OnePlanMoveAcceptanceAmbiguousError extends EnvironmentCloudError {
+  readonly acceptanceId: string | null;
+
+  constructor(acceptanceId: string | null) {
+    super("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
+    this.name = "OnePlanMoveAcceptanceAmbiguousError";
+    this.acceptanceId = acceptanceId;
+  }
+}
+
 const ACCEPTANCE_EXPIRED_CODE = "move_acceptance_expired";
 const HOST_PLATFORM_UNKNOWN_CODE = "host_platform_unknown";
 /**
@@ -200,6 +217,40 @@ export async function readOnePlanMovePlan(
   );
 }
 
+const acceptanceIdSchema = lazySchema(() => z.uuid());
+
+function extractValidAcceptanceId(body: unknown): string | null {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return null;
+  }
+  if (!Object.hasOwn(body, "acceptanceId")) return null;
+  const raw: unknown = Reflect.get(body, "acceptanceId");
+  const parsed = acceptanceIdSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+function commitMatchesAcceptanceRequest(
+  acceptance: OnePlanMoveAcceptance,
+  request: OnePlanMoveAcceptanceRequest,
+): boolean {
+  const { commit } = acceptance;
+  if (commit === null) return false;
+  const { plan, target } = request;
+  if (acceptance.planHash !== plan.planHash) return false;
+  if (commit.acceptanceId !== acceptance.acceptanceId) return false;
+  if (commit.direction !== target.direction) return false;
+  if (commit.targetEnvironmentId !== plan.targetEnvironmentId) return false;
+  if (commit.sharingGeneration !== plan.sharingGeneration + 1) return false;
+  if (target.direction.endsWith("_to_local")) {
+    return commit.environmentId === null && commit.teamId === null;
+  }
+  return (
+    commit.environmentId !== null &&
+    commit.environmentId === plan.targetEnvironmentId &&
+    commit.teamId === plan.targetTeamId
+  );
+}
+
 export async function recordOnePlanMoveAcceptance(
   cloud: EnvironmentCloud,
   hostId: string,
@@ -222,6 +273,18 @@ export async function recordOnePlanMoveAcceptance(
       ...(request.commitNow ? { commitNow: true } : {}),
     },
   );
+  if (request.commitNow && isSuccess(answer)) {
+    const parsed = onePlanMoveAcceptanceSchema.safeParse(answer.body);
+    if (!parsed.success) {
+      throw new OnePlanMoveAcceptanceAmbiguousError(
+        extractValidAcceptanceId(answer.body),
+      );
+    }
+    if (!commitMatchesAcceptanceRequest(parsed.data, request)) {
+      throw new OnePlanMoveAcceptanceAmbiguousError(parsed.data.acceptanceId);
+    }
+    return parsed.data;
+  }
   return parseMoveAnswer(
     answer,
     onePlanMoveAcceptanceSchema,

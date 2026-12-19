@@ -1,6 +1,8 @@
 import "../../../../../__tests__/test-browser-apis";
+import { notifyManager } from "@tanstack/react-query";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -25,8 +27,10 @@ import type { ConfigurationSource } from "@/components/settings/environment/conf
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { providerOptionsValueSchema } from "@/hooks/environment/use-provider-environment-items";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import {
   negotiateMethodsOn,
@@ -1071,13 +1075,16 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       within(section).getByRole("button", { name: "Save" }),
     );
     await waitFor(() => {
-      expect(
-        harness.cloudRequests.some(
-          (req) =>
-            req.method === "PUT" &&
-            req.url.includes("/model-provider-keys/opencode/anthropic"),
-        ),
-      ).toBe(true);
+      const anthropicPut = harness.cloudRequests.find(
+        (req) =>
+          req.method === "PUT" &&
+          req.url.includes("/model-provider-keys/opencode/anthropic"),
+      );
+      expect(anthropicPut).toBeDefined();
+      expect(anthropicPut?.body).toEqual({
+        key: "sk-ant-test-key",
+        onlyIfAbsent: true,
+      });
     });
 
     await userEvent.clear(search);
@@ -1106,6 +1113,276 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         ),
       ).toBe(true);
     });
+  });
+
+  it("gates Connect & Save on settled shared keys, blocks Save & Enter when a warm refresh introduces the ID, sends create-only PUTs, and handles 409 provider_key_present safely", async () => {
+    function createDeferred<T>(): {
+      readonly promise: Promise<T>;
+      readonly resolve: (value: T) => void;
+    } {
+      let resolveFn: (value: T) => void = () => undefined;
+      const promise = new Promise<T>((resolve) => {
+        resolveFn = resolve;
+      });
+      return {
+        promise,
+        resolve: (value: T) => {
+          resolveFn(value);
+        },
+      };
+    }
+
+    async function holdingNotifications(
+      run: () => Promise<void>,
+    ): Promise<void> {
+      const held: Array<() => void> = [];
+      notifyManager.setScheduler((callback) => {
+        held.push(callback);
+      });
+      try {
+        await run();
+      } finally {
+        notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+        for (const callback of held) callback();
+      }
+    }
+
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "opencode",
+        value: { enabled: true },
+        revision: 1,
+      }),
+    ];
+    let connectedKeys: Array<{
+      readonly harnessId: string;
+      readonly modelProviderId: string;
+      readonly state: "live";
+    }> = [];
+    let keysMode: "deferred" | "failed" | "live" = "deferred";
+    let heldGet = createDeferred<EnvironmentTransportAnswer>();
+    let getRequested = false;
+
+    const harness = await mountProvidersPage({
+      items: () => items,
+      extraHandlers: {
+        "environment.host.list": () => ({ hosts: [] }),
+      },
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/model-provider-keys",
+      () => {
+        getRequested = true;
+        if (keysMode === "deferred") {
+          return heldGet.promise;
+        }
+        if (keysMode === "failed") {
+          return {
+            status: 500,
+            text: JSON.stringify({ code: "request_failed" }),
+          };
+        }
+        return jsonEnvironmentAnswer({ modelProviderKeys: connectedKeys });
+      },
+    );
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/model-provider-keys/opencode/anthropic",
+      () => {
+        connectedKeys = [
+          ...connectedKeys,
+          {
+            harnessId: "opencode",
+            modelProviderId: "anthropic",
+            state: "live",
+          },
+        ];
+        return {
+          status: 409,
+          text: JSON.stringify({
+            statusCode: 409,
+            code: "provider_key_present",
+            error: "raw-server-conflict-detail-77",
+          }),
+        };
+      },
+    );
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/model-provider-keys/opencode/mistral",
+      () => {
+        connectedKeys = [
+          ...connectedKeys,
+          {
+            harnessId: "opencode",
+            modelProviderId: "mistral",
+            state: "live",
+          },
+        ];
+        return jsonEnvironmentAnswer({});
+      },
+    );
+
+    const keyPuts = () =>
+      harness.cloudRequests.filter(
+        (req) =>
+          req.method === "PUT" && req.url.includes("/model-provider-keys/"),
+      );
+
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await waitFor(() => {
+      expect(railButton("OpenCode")).toBeTruthy();
+    });
+    await userEvent.click(railButton("OpenCode"));
+    await userEvent.click(screen.getByRole("tab", { name: "Model Providers" }));
+
+    const section = await screen.findByTestId("cloud-model-providers-section");
+    await waitFor(() => {
+      expect(getRequested).toBe(true);
+    });
+
+    // 1a. Delayed GET: Connect controls are disabled and send 0 PUTs.
+    const connectOpenAiCold = within(section).getByRole("button", {
+      name: "Connect OpenAI",
+    });
+    expect(connectOpenAiCold).toHaveProperty("disabled", true);
+    fireEvent.click(connectOpenAiCold);
+    expect(within(section).queryByLabelText("OpenAI API key")).toBeNull();
+    expect(keyPuts()).toHaveLength(0);
+
+    // 1b. Failed GET: Connect controls stay disabled and send 0 PUTs.
+    keysMode = "failed";
+    heldGet.resolve({
+      status: 500,
+      text: JSON.stringify({ code: "request_failed" }),
+    });
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    await waitFor(() => {
+      expect(
+        within(section).getByRole("button", { name: "Connect OpenAI" }),
+      ).toHaveProperty("disabled", true);
+    });
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Connect OpenAI" }),
+    );
+    expect(within(section).queryByLabelText("OpenAI API key")).toBeNull();
+    expect(keyPuts()).toHaveLength(0);
+
+    // 2. Settle empty GET, open OpenAI draft, then simulate a warm refresh introducing opencode/openai before render (Save & Enter send 0 PUTs).
+    keysMode = "live";
+    await harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    const connectOpenAiWarm = await within(section).findByRole("button", {
+      name: "Connect OpenAI",
+    });
+    await waitFor(() => {
+      expect(connectOpenAiWarm).toHaveProperty("disabled", false);
+    });
+    await userEvent.click(connectOpenAiWarm);
+    const openAiInput = within(section).getByLabelText("OpenAI API key");
+    await userEvent.type(openAiInput, "sk-openai-synth-warm-race");
+    const openAiSave = within(section).getByRole("button", { name: "Save" });
+    expect(openAiSave).toHaveProperty("disabled", false);
+
+    // Also verify a pending warm refresh disables Save/input and blocks Enter + Save.
+    heldGet = createDeferred<EnvironmentTransportAnswer>();
+    keysMode = "deferred";
+    void harness.queryClient.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.environment("env-a"),
+    });
+    await waitFor(() => {
+      expect(openAiSave).toHaveProperty("disabled", true);
+    });
+    fireEvent.keyDown(openAiInput, { key: "Enter" });
+    fireEvent.click(openAiSave);
+    expect(keyPuts()).toHaveLength(0);
+
+    keysMode = "live";
+    heldGet.resolve(jsonEnvironmentAnswer({ modelProviderKeys: [] }));
+    await waitFor(() => {
+      expect(openAiSave).toHaveProperty("disabled", false);
+    });
+
+    // Warm refresh introduces opencode/openai in cache before React re-renders: Enter & Save send 0 PUTs.
+    await holdingNotifications(async () => {
+      connectedKeys = [
+        { harnessId: "opencode", modelProviderId: "openai", state: "live" },
+      ];
+      await harness.queryClient.invalidateQueries({
+        queryKey: hostOverrideQueryKeys.environment("env-a"),
+      });
+      fireEvent.keyDown(openAiInput, { key: "Enter" });
+      fireEvent.click(openAiSave);
+    });
+    expect(keyPuts()).toHaveLength(0);
+    expect(
+      await within(section).findByRole("button", { name: "Disconnect OpenAI" }),
+    ).toBeTruthy();
+
+    // 3a. Confirmed absence -> create-only PUT with onlyIfAbsent: true + 409 provider_key_present refreshes & shows safe conflict notice.
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Connect Anthropic" }),
+    );
+    const anthropicInput = within(section).getByLabelText("Anthropic API key");
+    expect(anthropicInput).toHaveProperty("disabled", false);
+    await userEvent.type(anthropicInput, "sk-ant-synth-conflict-01");
+    expect(anthropicInput).toHaveProperty("value", "sk-ant-synth-conflict-01");
+    const anthropicSave = within(section).getByRole("button", { name: "Save" });
+    expect(anthropicSave).toHaveProperty("disabled", false);
+    await userEvent.click(anthropicSave);
+
+    await waitFor(() => {
+      expect(keyPuts()).toHaveLength(1);
+    });
+    expect(
+      await within(section).findByText(
+        "Changed by another member a moment ago",
+      ),
+    ).toBeTruthy();
+    expect(
+      await within(section).findByRole("button", {
+        name: "Disconnect Anthropic",
+      }),
+    ).toBeTruthy();
+    expect(keyPuts()[0]?.body).toEqual({
+      key: "sk-ant-synth-conflict-01",
+      onlyIfAbsent: true,
+    });
+    expect(document.body.textContent).not.toContain("sk-ant-synth-conflict-01");
+    expect(document.body.textContent).not.toContain(
+      "raw-server-conflict-detail-77",
+    );
+
+    // 3b. Confirmed absence -> one create-only PUT succeeds cleanly and clears conflict notice.
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Connect Mistral" }),
+    );
+    await userEvent.type(
+      within(section).getByLabelText("Mistral API key"),
+      "sk-mistral-synth-create-02",
+    );
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Save" }),
+    );
+
+    expect(
+      await within(section).findByRole("button", {
+        name: "Disconnect Mistral",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(section).queryByText("Changed by another member a moment ago"),
+    ).toBeNull();
+    expect(keyPuts()).toHaveLength(2);
+    expect(keyPuts()[1]?.body).toEqual({
+      key: "sk-mistral-synth-create-02",
+      onlyIfAbsent: true,
+    });
+    expect(document.body.textContent).not.toContain(
+      "sk-mistral-synth-create-02",
+    );
   });
 
   function enabledOn(

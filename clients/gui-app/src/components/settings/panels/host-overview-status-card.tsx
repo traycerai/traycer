@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import {
   describeOverviewDegrade,
   type OverviewDegradeReason,
@@ -356,6 +357,7 @@ export function HostOverviewHeaderActions(props: {
   readonly onCopyHostId: () => void;
 }): ReactNode {
   const { hostName } = props;
+  const canEdit = useCanEditConfiguration();
   return (
     <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
       {props.primaryAction}
@@ -380,7 +382,7 @@ export function HostOverviewHeaderActions(props: {
             icon={<RotateCcw className="size-3.5" aria-hidden />}
             degrade={props.restartDegrade}
             pending={props.restartPending}
-            busy={props.anyPending}
+            busy={props.anyPending || !canEdit}
             testId="host-overview-restart"
             onSelect={props.onRestart}
           />
@@ -404,7 +406,7 @@ export function HostOverviewHeaderActions(props: {
               icon={<Undo2 className="size-3.5" aria-hidden />}
               degrade={props.resetNameDegrade}
               pending={false}
-              busy={props.anyPending}
+              busy={props.anyPending || !canEdit}
               testId="host-overview-reset-name"
               onSelect={props.onResetName}
             />

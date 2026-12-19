@@ -26,6 +26,7 @@ import {
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   authnAnswer,
+  controlTeamSignIn,
   hostIdsOf,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -33,6 +34,10 @@ import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environ
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/environment/contracts";
+import {
+  BATCH_UPDATE_CONCURRENCY,
+  type HostBatchUpdateReceipt,
+} from "@/components/settings/hosts/hosts-batch-update";
 import { recordAnsweredVersionPolicy } from "@/hooks/environment/answered-version-policies";
 import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -311,6 +316,8 @@ interface Venue {
   readonly installsBeforeWrite: Map<string, number>;
   /** Holds this host's next policy write unanswered until released. */
   readonly holdWrite: (hostId: string) => () => void;
+  /** Holds this host's next policy write with a `sent` signal and `release`. */
+  readonly holdWriteGate: (hostId: string) => HeldRead;
 }
 
 function serveHosts(hosts: readonly InventoryHost[], latest: string): Venue {
@@ -328,7 +335,10 @@ function serveHosts(hosts: readonly InventoryHost[], latest: string): Venue {
   const policyWrites: string[] = [];
   const teamRouteWrites: string[] = [];
   const installsBeforeWrite = new Map<string, number>();
-  const heldWrites = new Map<string, Promise<void>>();
+  const heldWrites = new Map<
+    string,
+    { readonly sent: () => void; readonly released: Promise<void> }
+  >();
   vi.spyOn(harness.auth, "updateHostVersionPolicy").mockImplementation(
     async (hostId, input) => {
       installsBeforeWrite.set(
@@ -339,7 +349,10 @@ function serveHosts(hosts: readonly InventoryHost[], latest: string): Venue {
       if (version !== null) policyWrites.push(`${hostId}:${version}`);
       const held = heldWrites.get(hostId);
       heldWrites.delete(hostId);
-      if (held !== undefined) await held;
+      if (held !== undefined) {
+        held.sent();
+        await held.released;
+      }
       if (version !== null) server.desired.set(hostId, version);
       if (input.updatePolicy === "auto") server.autoUpdate.add(hostId);
       if (input.updatePolicy === "manual") server.autoUpdate.delete(hostId);
@@ -367,8 +380,17 @@ function serveHosts(hosts: readonly InventoryHost[], latest: string): Venue {
     installsBeforeWrite,
     holdWrite: (hostId) => {
       const gate = Promise.withResolvers<void>();
-      heldWrites.set(hostId, gate.promise);
+      heldWrites.set(hostId, {
+        sent: () => undefined,
+        released: gate.promise,
+      });
       return gate.resolve;
+    },
+    holdWriteGate: (hostId) => {
+      const sent = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      heldWrites.set(hostId, { sent: sent.resolve, released: gate.promise });
+      return { sent: sent.promise, release: gate.resolve };
     },
   };
 }
@@ -391,7 +413,7 @@ function readHostList(client: QueryClient): Promise<void> {
 function policyMutationSettled(
   client: QueryClient,
   name: "updateHostVersionPolicyBatch" | "updateHostVersionPolicy",
-): Promise<void> {
+): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const unsubscribe = client.getMutationCache().subscribe((event) => {
       if (event.type !== "updated") return;
@@ -399,7 +421,7 @@ function policyMutationSettled(
       const { status } = event.mutation.state;
       if (status === "success") {
         unsubscribe();
-        resolve();
+        resolve(event.mutation.state.data);
       } else if (status === "error") {
         unsubscribe();
         reject(new Error(`${name} failed`));
@@ -942,6 +964,174 @@ describe("Update N hosts when the online computer's install does not run", () =>
     await startSpares(venue);
     expect(batchButton()?.textContent).toContain("Update 2 hosts");
   });
+});
+
+function isBatchReceipt(value: unknown): value is HostBatchUpdateReceipt {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "targetVersion" in value &&
+    typeof value.targetVersion === "string" &&
+    "results" in value &&
+    Array.isArray(value.results)
+  );
+}
+
+function unwrapBatchReceipt(value: unknown): HostBatchUpdateReceipt {
+  if (!isBatchReceipt(value)) {
+    throw new Error("expected HostBatchUpdateReceipt");
+  }
+  return value;
+}
+
+function cachedDesiredVersions(
+  client: QueryClient,
+): ReadonlyMap<string, string | null> {
+  const out = new Map<string, string | null>();
+  const lists = client.getQueriesData<EnvironmentHostListResponseV13>({
+    predicate: (query) => isHostList(query.queryKey),
+  });
+  for (const [, data] of lists) {
+    for (const host of data?.hosts ?? []) {
+      out.set(host.hostId, host.desiredVersion);
+    }
+  }
+  return out;
+}
+
+describe("Update N hosts when sign-in switches mid-batch", () => {
+  it("stops queued targets after 6 held workers switch accounts, preserves order, and skips stale cache writes", async () => {
+    const boxes: InventoryHost[] = Array.from({ length: 8 }, (_, index) => ({
+      hostId: `sandbox-batch-${index}`,
+      hostName: `batch-box-${index}`,
+      hostKind: "sandbox",
+      online: true,
+      appVersion: BEHIND,
+      sandboxState: "awake",
+      automation: false,
+    }));
+    const venue = serveHosts([STUDIO, ...boxes], LATEST);
+    const { harness } = venue;
+    const signIn = controlTeamSignIn(harness);
+
+    const gates = new Map<string, HeldRead>();
+    for (const box of boxes) {
+      gates.set(box.hostId, venue.holdWriteGate(box.hostId));
+    }
+
+    await renderSection("host");
+    const dialog = openBatchDialog();
+    const expectedOrder = boxes.map((box) => box.hostId);
+    expect(targetRows(dialog)).toHaveLength(boxes.length);
+
+    const settled = policyMutationSettled(
+      harness.queryClient,
+      "updateHostVersionPolicyBatch",
+    );
+    act(() => {
+      fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    });
+    const started = expectedOrder.slice(0, BATCH_UPDATE_CONCURRENCY);
+    await Promise.all(
+      started.map((hostId) => {
+        const gate = gates.get(hostId);
+        if (gate === undefined) throw new Error(`missing gate for ${hostId}`);
+        return gate.sent;
+      }),
+    );
+    expect(venue.policyWrites).toHaveLength(BATCH_UPDATE_CONCURRENCY);
+
+    // Switch A -> B while all 6 workers are held, then release them.
+    signIn.switchTo("user-other");
+    for (const hostId of started) {
+      gates.get(hostId)?.release();
+    }
+    const receipt = unwrapBatchReceipt(await act(() => settled));
+
+    expect(venue.policyWrites).toEqual(
+      started.map((hostId) => `${hostId}:${LATEST}`),
+    );
+    expect(hostIdsOf(harness, "host.update.install")).toEqual([]);
+    expect(receipt.results.map((item) => item.hostId)).toEqual(expectedOrder);
+
+    const startedSet = new Set(started);
+    for (const item of receipt.results) {
+      if (startedSet.has(item.hostId)) {
+        expect(item.state).toEqual({ kind: "updating" });
+      } else {
+        expect(item.state).toEqual({
+          kind: "failed",
+          detail: "Sign-in ended before this host could be updated.",
+        });
+      }
+    }
+
+    // Released answers from account A must not write stale policies into cache.
+    const cached = cachedDesiredVersions(harness.queryClient);
+    for (const hostId of started) {
+      expect(cached.get(hostId)).toBeNull();
+    }
+  });
+
+  it.each(["accepted", "thrown"] as const)(
+    "skips the registry policy write and cache update when sign-in switches during a held direct install (%s)",
+    async (outcome) => {
+      const venue = serveComputerFleet();
+      const { harness } = venue;
+      const signIn = controlTeamSignIn(harness);
+
+      const installSent = Promise.withResolvers<void>();
+      const installGate = Promise.withResolvers<InstallAnswer>();
+      answerUpdateInstall(() => {
+        installSent.resolve();
+        return installGate.promise;
+      });
+      const releaseAwake = venue.holdWrite(AWAKE);
+
+      await renderSection("host");
+      const dialog = openBatchDialog();
+      const settled = policyMutationSettled(
+        harness.queryClient,
+        "updateHostVersionPolicyBatch",
+      );
+      act(() => {
+        fireEvent.click(
+          within(dialog).getByTestId("hosts-batch-update-confirm"),
+        );
+      });
+      await installSent.promise;
+
+      signIn.switchTo("user-other");
+      releaseAwake();
+      if (outcome === "accepted") {
+        installGate.resolve({ outcome: "accepted", attemptId: null });
+      } else {
+        installGate.reject(new Error("the host hung up"));
+      }
+      const receipt = unwrapBatchReceipt(await act(() => settled));
+
+      // Studio must not follow up with a policy write under account B.
+      expect(
+        venue.policyWrites.filter((write) => write.startsWith(`${STUDIO_ID}:`)),
+      ).toEqual([]);
+      expect(hostIdsOf(harness, "host.update.install")).toEqual([STUDIO_ID]);
+
+      const studioResult = receipt.results.find(
+        (item) => item.hostId === STUDIO_ID,
+      );
+      expect(studioResult?.state).toEqual(
+        outcome === "accepted"
+          ? { kind: "updating" }
+          : {
+              kind: "failed",
+              detail: "Sign-in ended before this host could be updated.",
+            },
+      );
+      const cached = cachedDesiredVersions(harness.queryClient);
+      expect(cached.get(STUDIO_ID)).toBeNull();
+      expect(cached.get(AWAKE)).toBeNull();
+    },
+  );
 });
 
 describe("Auto-update on the open host's Overview", () => {

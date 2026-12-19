@@ -68,10 +68,8 @@ import {
   useEnvironmentsPageStore,
   type EnvironmentsTransientSnapshot,
 } from "@/stores/settings/environments-page-store";
-import {
-  useMoveSheetStore,
-  type MoveSheetTarget,
-} from "@/stores/settings/move-sheet-store";
+import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
+import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useLocalSettingsCounts } from "./use-local-settings-counts";
@@ -542,7 +540,13 @@ export function EnvironmentsPage(): ReactNode {
   );
 
   const openAddHost = useAddHostDialogStore((state) => state.openDialog);
-  const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
+  const openMoveSheet = (target: MoveSheetTarget): void => {
+    openMoveDialog({
+      hostId: target.hostId,
+      from: "local",
+      to: { kind: "personal" },
+    });
+  };
   const openCreateTeam = useDashboardPageOpener(
     (signInUrl) =>
       `${resolvePlatformBaseUrl(signInUrl)}/settings?create-team=1`,

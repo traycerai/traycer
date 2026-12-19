@@ -44,12 +44,20 @@ const mcpToggleValueSchema = z.object({
   enabled: z.boolean(),
 });
 
-const hostMcpServerValueSchema = z.object({
-  transport: z.enum(["stdio", "http", "sse"]).optional(),
-  command: z.string().optional(),
-  url: z.string().optional(),
-  enabled: z.boolean().optional(),
-});
+const hostMcpServerValueSchema = z
+  .looseObject({
+    transport: z.enum(["stdio", "http", "sse"]),
+    command: z.string().min(1).optional(),
+    args: z.array(z.string()).optional(),
+    url: z.string().min(1).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine(
+    (value) =>
+      (value.transport === "stdio" && value.command !== undefined) ||
+      ((value.transport === "http" || value.transport === "sse") &&
+        value.url !== undefined),
+  );
 
 const envMcpItemSchema = z.object({
   mcpServerId: z.string().min(1),
@@ -476,12 +484,13 @@ export function HostConnectorsSegment(props: {
           {addedServers.map((row) => {
             const name = row.key.slice(prefix.length);
             const parsed = hostMcpServerValueSchema.safeParse(row.value);
-            const enabled = parsed.success
-              ? (parsed.data.enabled ?? true)
-              : true;
-            const detail = parsed.success
-              ? (parsed.data.url ?? parsed.data.command ?? "")
-              : "";
+            const validServer = parsed.success ? parsed.data : null;
+            const enabled =
+              validServer !== null ? (validServer.enabled ?? true) : false;
+            const detail =
+              validServer !== null
+                ? (validServer.url ?? validServer.command ?? "")
+                : "";
             return (
               <li
                 key={`added:${row.key}`}
@@ -534,17 +543,24 @@ export function HostConnectorsSegment(props: {
                     ) : null}
                     <Switch
                       checked={enabled}
-                      disabled={!canEdit || pending || environmentId === null}
+                      disabled={
+                        !canEdit ||
+                        pending ||
+                        environmentId === null ||
+                        validServer === null
+                      }
                       aria-label={`${name} for ${providerName} on ${hostDisplayName}`}
                       onCheckedChange={(checked) => {
-                        if (environmentId === null) return;
+                        if (environmentId === null || validServer === null) {
+                          return;
+                        }
                         putOverride.mutate({
                           environmentId,
                           hostId,
                           kind: "host_mcp_server",
                           key: row.key,
                           value: {
-                            ...(parsed.success ? parsed.data : {}),
+                            ...validServer,
                             enabled: checked,
                           },
                           revision: row.revision,

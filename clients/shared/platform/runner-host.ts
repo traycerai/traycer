@@ -68,6 +68,7 @@ import type {
   SandboxCostFetchResult,
   SandboxFetchResult,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxListFetchResult,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -668,7 +669,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(

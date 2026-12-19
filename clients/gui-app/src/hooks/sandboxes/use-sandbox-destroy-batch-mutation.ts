@@ -73,7 +73,8 @@ interface SandboxDestroyBatchContext {
  * batch, checks each enumerated target against that snapshot (never waking or
  * touching an awake/automation sandbox, and under `guard: "offline"` never
  * touching a `suspended` sandbox), and runs destroys with bounded concurrency.
- * The server rechecks state (`idleOnly: true` -> `409 transition_conflict`
+ * The server rechecks state (`onlyIfIdle=true` for idle batches and
+ * `onlyIfIdle=offline` for `guard: "offline"` -> `409 transition_conflict`
  * becomes `skipped`) and authority per target.
  */
 export function useSandboxDestroyBatch(): UseMutationResult<

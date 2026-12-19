@@ -31,6 +31,8 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   buildEnvironmentClient,
   hostEntryFixture,
@@ -132,6 +134,30 @@ vi.mock(
   }),
 );
 
+vi.mock(
+  "@/components/settings/environment/use-hosts-running-configuration",
+  () => {
+    const membership = {
+      hosts: [],
+      isMemberAtDispatch: () => false,
+      thisComputerUnread: false,
+      state: "ready" as const,
+      readFailed: false,
+      retry: () => undefined,
+    };
+    return {
+      useHostsRunningPersonal: () => membership,
+      useHostsRunningConfiguration: () => membership,
+      useHostsRunningConfigurationRead: () => ({
+        membership,
+        listEntryHash: null,
+        refusalIdentity: null,
+        refusalCount: 0,
+      }),
+    };
+  },
+);
+
 vi.mock("@/stores/settings/hosts-page-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/stores/settings/hosts-page-store")>();
@@ -150,10 +176,113 @@ vi.mock("@/lib/settings-navigation", () => ({
 
 interface MountedRoutesHarness {
   readonly acceptances: ReadonlyArray<Record<string, unknown>>;
+  readonly verdictReads: () => number;
+  readonly environmentListReads: () => number;
   readonly messengerCalls: () => ReadonlyArray<{
     readonly method: string;
     readonly params: unknown;
   }>;
+}
+
+function listedRouteHosts(
+  url: URL,
+  hostsByEnvironmentId:
+    | Readonly<Record<string, readonly Record<string, unknown>[]>>
+    | undefined,
+): readonly Record<string, unknown>[] | null {
+  if (!url.searchParams.has("include") || hostsByEnvironmentId === undefined) {
+    return null;
+  }
+  const match = /\/api\/v3\/environments\/([^/]+)\/hosts$/u.exec(url.pathname);
+  if (match === null) return null;
+  const envId = decodeURIComponent(match[1]);
+  return Object.hasOwn(hostsByEnvironmentId, envId)
+    ? hostsByEnvironmentId[envId]
+    : null;
+}
+
+function defaultRouteAcceptanceAnswer(body: Record<string, unknown>) {
+  return {
+    status: 201,
+    text: JSON.stringify({
+      acceptanceId: TEST_ACCEPTANCE_ID,
+      expiresAt: "2026-12-18T00:10:00.000Z",
+      planHash: body.expectedPlanHash,
+      requiresExecutableWrite: false,
+      commit:
+        body.commitNow === true
+          ? {
+              acceptanceId: TEST_ACCEPTANCE_ID,
+              direction: body.direction,
+              environmentId: null,
+              targetEnvironmentId: null,
+              teamId: null,
+              sharingGeneration: 3,
+              destRevision: null,
+              overrideRevision: "2",
+              credentialHandoff: null,
+              profileMode: null,
+              hostOperations: [],
+            }
+          : null,
+    }),
+  };
+}
+
+function handleRoutesMovePlan(
+  rawBody: unknown,
+  ctx: {
+    readonly planIndex: number;
+    readonly registeredOwner: HostListItem["owner"];
+    readonly environments: readonly EnvironmentDescriptorV11[];
+    readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
+    readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
+    readonly online: boolean;
+  },
+) {
+  const body = rawBody as {
+    readonly direction: MoveDirection;
+    readonly sourceSnapshot: HostEffectiveSettingsSnapshot | null;
+    readonly isThisHost: boolean;
+  };
+  const owner = ctx.registeredOwner;
+  const sourceEnv =
+    owner?.kind === "team"
+      ? ctx.environments.find(
+          (env) => env.kind === "team" && env.ownerId === owner.id,
+        )
+      : undefined;
+  const built = buildServerMovePlanResponse({
+    planIndex: ctx.planIndex,
+    hostId: TEST_HOST_ID,
+    hostName: TEST_HOST_NAME,
+    sourceHostOs: "macos",
+    direction: body.direction,
+    sourceEnvironmentId:
+      body.sourceSnapshot?.environmentId ?? sourceEnv?.environmentId ?? null,
+    sourceEnvironmentLabel: sourceEnv?.label ?? null,
+    sourceTeamId:
+      body.sourceSnapshot?.teamId ?? (owner?.kind === "team" ? owner.id : null),
+    sourceSnapshot: body.sourceSnapshot,
+    destSnapshot: ctx.destSnapshot,
+    storedSourceTeamSnapshot: ctx.storedSourceTeamSnapshot,
+    isThisHost: body.isThisHost,
+    sourceOnline: ctx.online,
+  });
+  return jsonEnvironmentAnswer(built.response);
+}
+
+function WarmSidebarCache({
+  environmentIds,
+}: {
+  readonly environmentIds: readonly string[];
+}) {
+  const envList = useEnvironmentListQuery(true);
+  const hostLists = useEnvironmentHostLists(environmentIds, envList.isSuccess);
+  const ready =
+    envList.isSuccess &&
+    environmentIds.every((id) => hostLists.hostsByEnvironmentId.has(id));
+  return ready ? <div data-testid="warm-sidebar-ready" /> : null;
 }
 
 function mountRoutesDialog(input: {
@@ -166,9 +295,27 @@ function mountRoutesDialog(input: {
   /** True when this session already recorded the host's method manifest. */
   readonly handshook: boolean;
   readonly activeTurns: number;
+  readonly acceptanceResponder?: (
+    body: Record<string, unknown>,
+  ) => { readonly status: number; readonly body: unknown } | null;
+  readonly verdictResponder?: () => {
+    readonly status: number;
+    readonly body: unknown;
+  } | null;
+  readonly hostsByEnvironmentId?: Readonly<
+    Record<string, readonly Record<string, unknown>[]>
+  >;
+  readonly onHostListRequest?: (
+    envId: string,
+  ) =>
+    | Promise<readonly Record<string, unknown>[]>
+    | readonly Record<string, unknown>[];
+  readonly warmSidebarCache?: boolean;
 }): MountedRoutesHarness {
   const acceptances: Array<Record<string, unknown>> = [];
   let planIndex = 0;
+  let verdictReads = 0;
+  let environmentListReads = 0;
 
   const handlers: MockHandlerMap<HostRpcRegistry> = input.handshook
     ? {
@@ -237,82 +384,64 @@ function mountRoutesDialog(input: {
   }
 
   boundary.auth = createFakeEnvironmentCloudAuth({
-    listEnvironments: () =>
-      Promise.resolve({
+    listEnvironments: () => {
+      environmentListReads += 1;
+      return Promise.resolve({
         kind: "ok" as const,
         list: { environments: [...input.environments] },
-      }),
+      });
+    },
     transport: createFakeEnvironmentCloudTransport({
       environments: () => input.environments,
       onRequest: (request) => {
-        const pathname = new URL(request.url).pathname;
+        const url = new URL(request.url);
+        const pathname = url.pathname;
         if (pathname.endsWith("/move-plan")) {
-          const body = request.body as {
-            readonly direction: MoveDirection;
-            readonly sourceSnapshot: HostEffectiveSettingsSnapshot | null;
-            readonly isThisHost: boolean;
-          };
-          const sourceEnv =
-            input.registeredOwner?.kind === "team"
-              ? input.environments.find(
-                  (env) =>
-                    env.kind === "team" &&
-                    env.ownerId === input.registeredOwner?.id,
-                )
-              : undefined;
           planIndex += 1;
-          const built = buildServerMovePlanResponse({
+          return handleRoutesMovePlan(request.body, {
             planIndex,
-            hostId: TEST_HOST_ID,
-            hostName: TEST_HOST_NAME,
-            sourceHostOs: "macos",
-            direction: body.direction,
-            sourceEnvironmentId:
-              body.sourceSnapshot?.environmentId ??
-              sourceEnv?.environmentId ??
-              null,
-            sourceEnvironmentLabel: sourceEnv?.label ?? null,
-            sourceTeamId:
-              body.sourceSnapshot?.teamId ??
-              (input.registeredOwner?.kind === "team"
-                ? input.registeredOwner.id
-                : null),
-            sourceSnapshot: body.sourceSnapshot,
+            registeredOwner: input.registeredOwner,
+            environments: input.environments,
             destSnapshot: input.destSnapshot,
             storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
-            isThisHost: body.isThisHost,
-            sourceOnline: input.online,
+            online: input.online,
           });
-          return jsonEnvironmentAnswer(built.response);
+        }
+        if (
+          url.searchParams.has("include") &&
+          input.onHostListRequest !== undefined
+        ) {
+          const match = /\/api\/v3\/environments\/([^/]+)\/hosts$/u.exec(
+            url.pathname,
+          );
+          if (match !== null) {
+            const envId = decodeURIComponent(match[1]);
+            const result = input.onHostListRequest(envId);
+            if (result instanceof Promise) {
+              return result.then((hosts) => jsonEnvironmentAnswer({ hosts }));
+            }
+            return jsonEnvironmentAnswer({ hosts: result });
+          }
+        }
+        const hosts = listedRouteHosts(url, input.hostsByEnvironmentId);
+        if (hosts !== null) return jsonEnvironmentAnswer({ hosts });
+        if (
+          request.method === "GET" &&
+          pathname.includes("/move-acceptances/")
+        ) {
+          verdictReads += 1;
+          const custom = input.verdictResponder?.() ?? null;
+          return custom !== null
+            ? { status: custom.status, text: JSON.stringify(custom.body) }
+            : { status: 404, text: "{}" };
         }
         if (pathname.endsWith("/move-acceptances")) {
           const body = request.body as Record<string, unknown>;
           acceptances.push(body);
-          return {
-            status: 201,
-            text: JSON.stringify({
-              acceptanceId: TEST_ACCEPTANCE_ID,
-              expiresAt: "2026-12-18T00:10:00.000Z",
-              planHash: body.expectedPlanHash,
-              requiresExecutableWrite: false,
-              commit:
-                body.commitNow === true
-                  ? {
-                      acceptanceId: TEST_ACCEPTANCE_ID,
-                      direction: body.direction,
-                      environmentId: TEST_TEAM_A_ENV_ID,
-                      targetEnvironmentId: null,
-                      teamId: TEST_TEAM_A_ID,
-                      sharingGeneration: 3,
-                      destRevision: null,
-                      overrideRevision: "2",
-                      credentialHandoff: null,
-                      profileMode: null,
-                      hostOperations: [],
-                    }
-                  : null,
-            }),
-          };
+          const custom = input.acceptanceResponder?.(body) ?? null;
+          return custom !== null
+            ? { status: custom.status, text: JSON.stringify(custom.body) }
+            : defaultRouteAcceptanceAnswer(body);
         }
         return null;
       },
@@ -327,9 +456,13 @@ function mountRoutesDialog(input: {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  const envIds = input.environments.map((env) => env.environmentId);
   render(
     <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
       <QueryClientProvider client={queryClient}>
+        {input.warmSidebarCache === true ? (
+          <WarmSidebarCache environmentIds={envIds} />
+        ) : null}
         <OnePlanMoveDialog />
       </QueryClientProvider>
     </RunnerHostProvider>,
@@ -337,6 +470,8 @@ function mountRoutesDialog(input: {
 
   return {
     acceptances,
+    verdictReads: () => verdictReads,
+    environmentListReads: () => environmentListReads,
     messengerCalls: () => messenger.calls,
   };
 }
@@ -1181,6 +1316,419 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(boundary.openedHostTargets).toEqual([
       expect.objectContaining({ hostId: TEST_HOST_ID, tab: "overview" }),
     ]);
+  });
+
+  it("refreshes and uses placement re-read on offline team_to_local malformed 201 without valid acceptanceId", async () => {
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const storedSource: MoveStoredTeamSource = {
+      environment: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [],
+      }),
+      hostOverrides: [],
+    };
+    const mounted = mountRoutesDialog({
+      snapshot: null,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: storedSource,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: false,
+      handshook: false,
+      activeTurns: 0,
+      acceptanceResponder: () => ({
+        status: 201,
+        body: { acceptanceId: "not-a-uuid", broken: true },
+      }),
+      // Host is absent from every cloud environment list: the claim committed to Local.
+      hostsByEnvironmentId: {
+        [TEST_PERSONAL_ENV_ID]: [],
+        [TEST_TEAM_A_ENV_ID]: [],
+      },
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-confirm");
+    const readsBefore = mounted.environmentListReads();
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    await waitFor(() =>
+      expect(mounted.environmentListReads()).toBeGreaterThan(readsBefore),
+    );
+    // Re-read saw the computer is already Local, so it switches to the Local picker without showing a failure.
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toMatchObject({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: null,
+      }),
+    );
+    expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+    expect(mounted.verdictReads()).toBe(0);
+  });
+
+  it.each([
+    { firstOutcome: "local" as const, secondOutcome: null },
+    { firstOutcome: "still_team" as const, secondOutcome: "local" as const },
+    {
+      firstOutcome: "still_team" as const,
+      secondOutcome: "still_team" as const,
+    },
+  ])(
+    "waits for post-acceptance host lists despite a warm Team A sidebar cache on malformed 201 (first=$firstOutcome, second=$secondOutcome)",
+    async ({ firstOutcome, secondOutcome }) => {
+      const teamA = makeEnvironmentDescriptor({
+        environmentId: TEST_TEAM_A_ENV_ID,
+        ownerId: TEST_TEAM_A_ID,
+        label: "Alpha",
+      });
+      const storedSource: MoveStoredTeamSource = {
+        environment: makeCloudSnapshot({
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+          label: "Alpha",
+          teamId: TEST_TEAM_A_ID,
+          items: [],
+        }),
+        hostOverrides: [],
+      };
+      const teamHostRow = {
+        hostId: TEST_HOST_ID,
+        hostName: TEST_HOST_NAME,
+        hostKind: "personal",
+        reportedAt: null,
+        online: false,
+        purgePending: false,
+        items: [],
+      };
+      let holdFreshLists = false;
+      let activeOutcome: "local" | "still_team" = firstOutcome;
+      let releaseFreshLists = (): void => undefined;
+      let freshListsGate = new Promise<void>((resolve) => {
+        releaseFreshLists = resolve;
+      });
+      let freshListRequests = 0;
+
+      const mounted = mountRoutesDialog({
+        snapshot: null,
+        destSnapshot: null,
+        storedSourceTeamSnapshot: storedSource,
+        environments: [personalDescriptor(1), teamA],
+        registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+        online: false,
+        handshook: false,
+        activeTurns: 0,
+        warmSidebarCache: true,
+        acceptanceResponder: () => ({
+          status: 201,
+          body: { acceptanceId: "not-a-uuid", broken: true },
+        }),
+        onHostListRequest: (envId) => {
+          if (!holdFreshLists) {
+            return envId === TEST_TEAM_A_ENV_ID ? [teamHostRow] : [];
+          }
+          freshListRequests += 1;
+          const gate = freshListsGate;
+          const outcomeForRequest = activeOutcome;
+          return gate.then(() =>
+            outcomeForRequest === "still_team" && envId === TEST_TEAM_A_ENV_ID
+              ? [teamHostRow]
+              : [],
+          );
+        },
+      });
+
+      // Wait until the sidebar-equivalent cache has Team A populated with TEST_HOST_ID.
+      await screen.findByTestId("warm-sidebar-ready");
+      holdFreshLists = true;
+
+      openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+      const confirmBtn = await screen.findByTestId("one-plan-move-confirm");
+      fireEvent.click(confirmBtn);
+
+      // While fresh post-acceptance lists are held, stale warm Team A cache must NOT produce a refusal or re-enable Confirm.
+      await waitFor(() => expect(freshListRequests).toBeGreaterThanOrEqual(2));
+      expect(mounted.acceptances).toHaveLength(1);
+      expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+      expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+      expect(useOnePlanMoveStore.getState().request).toMatchObject({
+        hostId: TEST_HOST_ID,
+        from: "team",
+      });
+
+      releaseFreshLists();
+      if (firstOutcome === "local") {
+        await waitFor(() =>
+          expect(useOnePlanMoveStore.getState().request).toMatchObject({
+            hostId: TEST_HOST_ID,
+            from: "local",
+            to: null,
+          }),
+        );
+        expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+        expect(mounted.acceptances).toHaveLength(1);
+        expect(mounted.verdictReads()).toBe(0);
+        return;
+      }
+
+      const firstErr = await screen.findByTestId("one-plan-move-error");
+      expect(firstErr.textContent).toBe("The settings request was refused.");
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+      ).toBe(false);
+      await waitFor(() =>
+        expect(confirmBtn.hasAttribute("disabled")).toBe(false),
+      );
+      // No automatic resubmission after settling on refusal.
+      expect(mounted.acceptances).toHaveLength(1);
+
+      // Explicit second Confirm in the same opening (without closing) with a fresh held list gate.
+      const requestsBeforeSecond = freshListRequests;
+      activeOutcome = secondOutcome;
+      freshListsGate = new Promise<void>((resolve) => {
+        releaseFreshLists = resolve;
+      });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() =>
+        expect(freshListRequests).toBeGreaterThanOrEqual(
+          requestsBeforeSecond + 2,
+        ),
+      );
+      expect(mounted.acceptances).toHaveLength(2);
+      expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+      expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+      expect(useOnePlanMoveStore.getState().request).toMatchObject({
+        hostId: TEST_HOST_ID,
+        from: "team",
+      });
+
+      releaseFreshLists();
+      if (secondOutcome === "local") {
+        await waitFor(() =>
+          expect(useOnePlanMoveStore.getState().request).toMatchObject({
+            hostId: TEST_HOST_ID,
+            from: "local",
+            to: null,
+          }),
+        );
+        expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
+      } else {
+        const secondErr = await screen.findByTestId("one-plan-move-error");
+        expect(secondErr.textContent).toBe("The settings request was refused.");
+        await waitFor(() =>
+          expect(confirmBtn.hasAttribute("disabled")).toBe(false),
+        );
+        expect(
+          useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+        ).toBe(false);
+      }
+      expect(mounted.acceptances).toHaveLength(2);
+      expect(mounted.verdictReads()).toBe(0);
+    },
+  );
+
+  it("uses exact verdict lookup on offline team_to_local null/mismatched commit with valid acceptanceId, and falls back to placement re-read before displaying failure", async () => {
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const storedSource: MoveStoredTeamSource = {
+      environment: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [],
+      }),
+      hostOverrides: [],
+    };
+
+    // 1) commit: null with valid acceptanceId + committed verdict completes cleanly.
+    const committedMount = mountRoutesDialog({
+      snapshot: null,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: storedSource,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: false,
+      handshook: false,
+      activeTurns: 0,
+      acceptanceResponder: (body) => ({
+        status: 201,
+        body: {
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          expiresAt: "2026-12-18T00:10:00.000Z",
+          planHash: body.expectedPlanHash,
+          requiresExecutableWrite: false,
+          commit: null,
+        },
+      }),
+      verdictResponder: () => ({
+        status: 200,
+        body: {
+          state: "consumed",
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          result: {
+            targetKind: "one_plan",
+            commit: {
+              acceptanceId: TEST_ACCEPTANCE_ID,
+              direction: "team_to_local",
+              sharingGeneration: 3,
+              environmentId: null,
+              targetEnvironmentId: null,
+            },
+          },
+        },
+      }),
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-confirm");
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    expect(committedMount.verdictReads()).toBe(1);
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(true);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: TEST_HOST_ID,
+      hostName: TEST_HOST_NAME,
+    });
+
+    cleanup();
+    useOnePlanMoveStore.setState({
+      request: null,
+      keptLocalHostIds: new Set(),
+      keptLocalByAccount: {},
+      placementReadOpening: null,
+      relocatedOpening: null,
+    });
+    useSettingsEnvironmentPickStore.setState({ pick: null, pendingMoves: [] });
+    boundary.openedHostTargets = [];
+
+    // 2) Mismatched commit with valid acceptanceId + waiting verdict + host still on Team A -> refreshes, re-reads, then shows failure.
+    const stillTeamMount = mountRoutesDialog({
+      snapshot: null,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: storedSource,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: false,
+      handshook: false,
+      activeTurns: 0,
+      acceptanceResponder: (body) => ({
+        status: 201,
+        body: {
+          acceptanceId: TEST_ACCEPTANCE_ID,
+          expiresAt: "2026-12-18T00:10:00.000Z",
+          planHash: body.expectedPlanHash,
+          requiresExecutableWrite: false,
+          commit: {
+            acceptanceId: TEST_ACCEPTANCE_ID,
+            direction: "team_to_local",
+            environmentId: TEST_TEAM_A_ENV_ID,
+            targetEnvironmentId: null,
+            teamId: TEST_TEAM_A_ID,
+            sharingGeneration: 3,
+            destRevision: null,
+            overrideRevision: "2",
+            credentialHandoff: null,
+            profileMode: null,
+            hostOperations: [],
+          },
+        },
+      }),
+      verdictResponder: () => ({ status: 404, body: {} }),
+      hostsByEnvironmentId: {
+        [TEST_PERSONAL_ENV_ID]: [],
+        [TEST_TEAM_A_ENV_ID]: [
+          {
+            hostId: TEST_HOST_ID,
+            hostName: TEST_HOST_NAME,
+            hostKind: "personal",
+            reportedAt: null,
+            online: false,
+            purgePending: false,
+            items: [],
+          },
+        ],
+      },
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-confirm");
+    const readsBefore = stillTeamMount.environmentListReads();
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    const err = await screen.findByTestId("one-plan-move-error");
+    expect(err.textContent).toBe("The settings request was refused.");
+    expect(stillTeamMount.verdictReads()).toBe(1);
+    expect(stillTeamMount.environmentListReads()).toBeGreaterThan(readsBefore);
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(false);
+  });
+
+  it("keeps live non-claim team_to_local malformed 201 as unavailable without verdict lookup or placement refresh", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "team",
+      environmentId: TEST_TEAM_A_ENV_ID,
+      teamId: TEST_TEAM_A_ID,
+      detectedPathVersions: {},
+      declarative: { variables: { TEAM_ONLY: "1" } },
+    });
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    const mounted = mountRoutesDialog({
+      snapshot,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+      acceptanceResponder: () => ({
+        status: 201,
+        body: { acceptanceId: TEST_ACCEPTANCE_ID, broken: true },
+      }),
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
+    await screen.findByTestId("one-plan-move-confirm");
+    const readsBefore = mounted.environmentListReads();
+
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+    const err = await screen.findByTestId("one-plan-move-error");
+    expect(err.textContent).toBeTruthy();
+    expect(mounted.verdictReads()).toBe(0);
+    expect(mounted.environmentListReads()).toBe(readsBefore);
+    expect(
+      mounted
+        .messengerCalls()
+        .some((c) => c.method === "environment.move.execute"),
+    ).toBe(false);
   });
 
   it("claims stored settings when a handshook team host is now offline", async () => {
