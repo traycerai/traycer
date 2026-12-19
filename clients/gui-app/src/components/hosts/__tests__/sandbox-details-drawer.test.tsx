@@ -12,6 +12,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type {
   SandboxCost,
   SandboxSummary,
@@ -104,6 +107,7 @@ afterEach(() => {
   cleanup();
   list.data = undefined;
   list.operation = null;
+  useSetupAfter.setState(new Map(), true);
   costs.current = null;
   mocks.getSandboxCost.mockReset();
   useAuthStore.setState({ status: "signed-out" });
@@ -541,6 +545,37 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(kept).queryByText("Planner")).toBeNull();
     expect(within(kept).queryByText("For task")).toBeNull();
     expect(within(kept).queryByText("Created by")).toBeNull();
+  });
+
+  it("hides stale setup status, delivery, and diagnostics while keeping lifecycle history", () => {
+    const summary = sandboxSummaryFixture({
+      state: "awake",
+      guestConfigured: false,
+    });
+    list.data = { sandboxes: [summary] };
+    render(<SandboxDetailsDrawerHost />);
+    act(() => openSandboxDetails(summary.id));
+
+    expect(screen.getByTestId("sandbox-details-status").textContent).toContain(
+      "didn't apply",
+    );
+    expect(
+      screen.getByRole("region", { name: "Settings delivery" }),
+    ).toBeTruthy();
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost(summary.hostId)], new Set());
+    });
+
+    const status = screen.getByTestId("sandbox-details-status");
+    expect(status.textContent).toContain("Awake");
+    expect(status.textContent).not.toContain("didn't apply");
+    expect(status.textContent).not.toContain("SBX-0520");
+    expect(
+      screen.queryByRole("region", { name: "Settings delivery" }),
+    ).toBeNull();
+    expect(screen.getByTestId("sandbox-details-history").textContent).toContain(
+      "Created",
+    );
   });
 
   it.each(SANDBOX_FIRST_BOOT_FAILURE_COPIES)(

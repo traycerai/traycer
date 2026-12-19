@@ -1,4 +1,17 @@
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import {
+  SandboxHeaderActions,
+  SandboxHeaderNotices,
+} from "@/components/hosts/sandbox-card";
+import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  closeSandboxDetails,
+  openSandboxDetails,
+  useSandboxDetailsStore,
+} from "@/stores/sandboxes/sandbox-details-store";
 import {
   afterEach,
   beforeEach,
@@ -50,7 +63,10 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { SANDBOX_FIRST_BOOT_FAILURE_COPIES } from "@/lib/sandboxes/__tests__/sandbox-first-boot-failure-copies";
 import {
   authQueryKeys,
@@ -60,6 +76,7 @@ import {
 import type {
   SandboxAutomationResponse,
   SandboxCatalogue,
+  SandboxListResponse,
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
@@ -597,6 +614,30 @@ function renderPanel(sandboxes: readonly SandboxSummary[]): void {
   renderUi(<SandboxesSettingsPanel />);
 }
 
+// Like the host options, keep rendering the last listed row on a failed refresh.
+function ConnectedOverview() {
+  const summary = useSandboxList(false).data?.sandboxes[0];
+  if (!summary) return null;
+  const sandbox = {
+    summary,
+    state: summary.state,
+    frozen: summary.frozen,
+    ownerKind: "user" as const,
+    teamOwned: false,
+  };
+  return (
+    <>
+      <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+      <SandboxHeaderActions
+        sandbox={sandbox}
+        hostName={summary.displayName}
+        onDestroyed={null}
+        renderActions={null}
+      />
+    </>
+  );
+}
+
 function rowOf(id: string): HTMLElement {
   const found = screen
     .getAllByTestId("sandboxes-row")
@@ -613,6 +654,7 @@ function names(): string[] {
 
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
+    useSetupAfter.setState(new Map(), true);
     mocks.binding = null;
     mocks.fallbackBinding = createFakeSandboxBinding();
     mocks.entry = null;
@@ -1200,6 +1242,147 @@ describe("<SandboxesSettingsPanel />", () => {
       "Resume",
     );
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
+  });
+
+  it("holds setup across Settings, Details and overview after a connected list refresh fails", async () => {
+    const original = row("connected", {
+      state: "awake",
+      phase: "ready",
+      guestConfigured: false,
+    });
+    const fresh = { ...original };
+    mocks.realActions = true;
+    mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+    mocks.entry = sandboxHostEntry(original.hostId, null);
+    observeSandboxSetup([mocks.entry], new Set());
+    recordNegotiatedHostManifest(original.hostId, {
+      "host.sandbox.repairGuestConfiguration": { major: 1, minor: 0 },
+    });
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    Object.assign(binding.auth, {
+      getSandboxCost: () => Promise.resolve(refusal(404, "sandbox_not_found")),
+    });
+    const reads = binding.auth.listSandboxes;
+    reads
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [original] },
+      })
+      .mockResolvedValueOnce(refusal(503, "provider-error"))
+      .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [fresh] } });
+    const { queryClient } = hostPage();
+    const userId = AUTHENTICATED_USER_FIXTURE_ID;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: "viewer" },
+    });
+    const queryKey = sandboxQueryKeys.list(binding.auth, userId);
+    // Match the app's freshness window when the repair button mounts.
+    queryClient.setQueryDefaults(queryKey, { staleTime: 60_000 });
+    const cached = () =>
+      queryClient.getQueryData<SandboxListResponse>(queryKey)?.sandboxes[0];
+    const refresh = () =>
+      act(() => queryClient.invalidateQueries({ queryKey }));
+
+    openSandboxDetails(original.id);
+    onTestFinished(closeSandboxDetails);
+    renderUi(
+      <>
+        <SandboxesSettingsPanel />
+        <SandboxDetailsDrawerHost />
+        <ConnectedOverview />
+      </>,
+    );
+
+    function expectSetupVisible() {
+      expect(rowOf(original.id).textContent).toContain("SBX-0520");
+      expect(screen.getByTestId("sandbox-row-repair-setup")).toBeTruthy();
+      expect(
+        screen.getByTestId("sandbox-details-status").textContent,
+      ).toContain("didn't apply");
+      expect(
+        screen.getByTestId("sandbox-details-settings-delivery"),
+      ).toBeTruthy();
+      expect(
+        screen.getByTestId("sandbox-card-guest-config-failure"),
+      ).toBeTruthy();
+      expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
+    }
+
+    await waitFor(expectSetupVisible);
+    expect(cached()).toBe(original);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await refresh();
+    expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
+    expect(cached()).toBe(original);
+    await waitFor(() => {
+      const settings = rowOf(original.id);
+      expect(settings.textContent).not.toMatch(
+        /didn't apply|SBX-0520|Repair setup|Retry applying/,
+      );
+      expect(within(settings).getByTestId("sandbox-row-suspend")).toBeTruthy();
+      expect(
+        within(settings).getByTestId("sandboxes-row-state").textContent,
+      ).toBe("Awake");
+      const drawer = screen.getByTestId("sandbox-details-drawer");
+      expect(drawer.textContent).not.toMatch(
+        /didn't apply|SBX-0520|Repair setup/,
+      );
+      expect(
+        screen.queryByTestId("sandbox-details-settings-delivery"),
+      ).toBeNull();
+      expect(
+        screen.getByTestId("sandbox-details-status").textContent,
+      ).toContain("Awake");
+      expect([
+        screen.queryByTestId("sandbox-card-guest-config-failure") !== null,
+        screen.queryByTestId("sandbox-card-repair") !== null,
+      ]).toEqual([false, false]);
+      expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
+    });
+    expect(reads).toHaveBeenCalledTimes(2);
+    await refresh();
+    await waitFor(expectSetupVisible);
+    expect(cached()).toBe(fresh);
+    expect(reads).toHaveBeenCalledTimes(3);
+  });
+
+  it("holds stale setup and cached settings repairs while preserving Stop and withdrawal", () => {
+    mocks.realActions = true;
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    recordNegotiatedHostManifest("host-setup-failed", {
+      "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        username: "viewer",
+      },
+    });
+    const sandbox = row("setup-failed", {
+      state: "awake",
+      guestConfigured: false,
+      withdrawalEndsAt: Date.now() + 60_000,
+    });
+    mocks.sandboxes = [sandbox];
+    mocks.sessionFailed = true;
+    observeSandboxSetup([offlineSandboxHost(sandbox.hostId)], new Set());
+
+    const panel = renderUi(<SandboxesSettingsPanel />);
+    panel.rerender(<SandboxesSettingsPanel />);
+
+    expect(
+      within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock").textContent,
+    ).toBe("Running, but Traycer can't connect");
+    const held = within(rowOf(sandbox.id));
+    expect(held.queryByText(/settings didn't apply/)).toBeNull();
+    expect(held.queryByRole("button", { name: "Retry applying" })).toBeNull();
+    expect(held.queryByRole("button", { name: "Repair setup" })).toBeNull();
+    expect(held.getByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(held.getByTestId("sandboxes-row-withdrawal")).toBeTruthy();
   });
 
   it("keeps the charge notice and Stop action when setup failed and the host is unreachable", () => {
