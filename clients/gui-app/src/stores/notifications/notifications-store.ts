@@ -217,8 +217,6 @@ function createNotificationsStore(
       });
     };
 
-    unwireProjection = replica.onProjection(projectFromDoc);
-
     return {
       doc: replica.getDoc(),
       snapshotMeta: null,
@@ -289,6 +287,10 @@ function createNotificationsStore(
     };
   });
 
+  // Zustand retains the initializer's result for getInitialState() for the
+  // lifetime of the window. Never sync that first document with an account:
+  // destroying a populated Y.Doc leaves its entire change history reachable.
+  store.getState().reset();
   return store;
 }
 
