@@ -24,6 +24,40 @@ export const indicatorReadBehavior: {
 } = { hostId: null, mode: "normal" };
 export const servingHost: { value: string | null } = { value: null };
 
+/** Hosts the directory lists as not dialable, though a requester exists for them. */
+export const notDialableHosts: Set<string> = new Set();
+
+/** The user a harness host's requester is signed in as; a host not named keeps the fixture user. */
+export const harnessRequestUsers: Map<string, string> = new Map();
+
+export type TaskIndicatorChatsReply =
+  | { readonly kind: "chats"; readonly chatIds: string[] }
+  | { readonly kind: "overflow" };
+
+/**
+ * What each harness host answers `host.notifications.taskIndicatorChats` with,
+ * and every ask it was sent. A host with no answer says it lights no chat.
+ */
+export const taskIndicatorChatsHosts: {
+  readonly requests: Array<{
+    readonly hostId: string;
+    readonly epicId: string;
+  }>;
+  readonly answers: Map<
+    string,
+    (
+      epicId: string,
+    ) => TaskIndicatorChatsReply | Promise<TaskIndicatorChatsReply>
+  >;
+} = { requests: [], answers: new Map() };
+
+export function resetTaskIndicatorChatsHosts(): void {
+  taskIndicatorChatsHosts.requests.length = 0;
+  taskIndicatorChatsHosts.answers.clear();
+  harnessRequestUsers.clear();
+  notDialableHosts.clear();
+}
+
 export function entryForHostId(hostId: string) {
   if (hostId === HOST_A) return mockLocalHostEntry;
   if (hostId === HOST_B) return mockRemoteHostEntry;
@@ -40,7 +74,12 @@ export function fixtureHostBinding() {
 }
 
 export function fixtureDirectoryReading() {
-  const entries = [...clientsByHostId.value.keys()].map(entryForHostId);
+  const entries = [...clientsByHostId.value.keys()].map((hostId) => {
+    const entry = entryForHostId(hostId);
+    return notDialableHosts.has(hostId)
+      ? { ...entry, transportDialability: "not-dialable" as const }
+      : entry;
+  });
   observedDirectories.value.push(entries);
   return { entries, loading: false };
 }

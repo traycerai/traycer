@@ -23,6 +23,7 @@ interface HostQueryCall {
   readonly options: {
     readonly enabled: boolean;
     readonly staleTime: number;
+    readonly poll: boolean;
     readonly retry: (failureCount: number, error: HostRpcError) => boolean;
   };
 }
@@ -42,9 +43,22 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     mocks.calls.push(call);
     return { data: undefined, isPending: true };
   },
+  useHostQueryWithResponseMap: (call: HostQueryCall) => {
+    mocks.calls.push(call);
+    return { data: undefined, isPending: true, entryHash: "task-hosts-entry" };
+  },
+  useHostQueryEntryHash: () => "task-hosts-entry",
 }));
+vi.mock("@tanstack/react-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-query")>();
+  const queryClient = new actual.QueryClient();
+  return { ...actual, useQueryClient: () => queryClient };
+});
 
-import { useTaskHosts } from "@/hooks/epic/use-task-hosts-query";
+import {
+  useTaskHosts,
+  useTaskHostsWithoutPoll,
+} from "@/hooks/epic/use-task-hosts-query";
 
 /** A real client with nothing behind it: the hook only passes it on. */
 function makeClient(): HostClient<HostRpcRegistry> {
@@ -203,5 +217,57 @@ describe("useTaskHosts", () => {
     expect(retry(0, transportError())).toBe(true);
     expect(retry(0, rpcError("E_HOST_UNSUPPORTED"))).toBe(false);
     expect(retry(0, rpcError("FORBIDDEN"))).toBe(false);
+  });
+});
+
+describe("useTaskHostsWithoutPoll", () => {
+  it("reads the entry useTaskHosts reads: the same method, task, client and viewer key", () => {
+    const client = makeClient();
+    renderHook(() => useTaskHosts(client, "epic-1"));
+    const polled = lastCall();
+    renderHook(() => useTaskHostsWithoutPoll(client, "epic-1", true));
+    const quiet = lastCall();
+
+    expect(quiet.method).toBe(polled.method);
+    expect(quiet.params).toEqual(polled.params);
+    expect(quiet.client).toBe(polled.client);
+    expect(quiet.cacheKeyIdentity).toEqual(polled.cacheKeyIdentity);
+    expect(quiet.options.staleTime).toBe(polled.options.staleTime);
+  });
+
+  it("does not poll, while a mounted useTaskHosts still does", () => {
+    renderHook(() => useTaskHostsWithoutPoll(null, "epic-1", true));
+    expect(lastCall().options.poll).toBe(false);
+
+    renderHook(() => useTaskHosts(null, "epic-1"));
+    expect(lastCall().options.poll).toBe(true);
+  });
+
+  it("retries a transport failure at most three times, then stops; a refusal is never retried", () => {
+    renderHook(() => useTaskHostsWithoutPoll(null, "epic-1", true));
+    const { retry } = lastCall().options;
+
+    expect(retry(0, transportError())).toBe(true);
+    expect(retry(2, transportError())).toBe(true);
+    expect(retry(3, transportError())).toBe(false);
+    expect(retry(0, rpcError("E_HOST_UNSUPPORTED"))).toBe(false);
+    expect(retry(0, rpcError("FORBIDDEN"))).toBe(false);
+  });
+
+  it("is enabled only when asked for and the cloud is authorized, with a task id and a viewer", () => {
+    renderHook(() => useTaskHostsWithoutPoll(null, "epic-1", true));
+    expect(lastCall().options.enabled).toBe(true);
+
+    renderHook(() => useTaskHostsWithoutPoll(null, "epic-1", false));
+    expect(lastCall().options.enabled).toBe(false);
+
+    mocks.cloudAuthorized = false;
+    renderHook(() => useTaskHostsWithoutPoll(null, "epic-1", true));
+    expect(lastCall().options.enabled).toBe(false);
+
+    mocks.cloudAuthorized = true;
+    mocks.viewerId = "";
+    renderHook(() => useTaskHostsWithoutPoll(null, "epic-1", true));
+    expect(lastCall().options.enabled).toBe(false);
   });
 });

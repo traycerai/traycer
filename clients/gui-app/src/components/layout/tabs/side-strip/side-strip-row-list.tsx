@@ -12,6 +12,7 @@ import { SideStripItem } from "./side-strip-item";
 import { SideStripSections } from "./side-strip-sections";
 import { moveFocusByArrow, useSideStripHandlers } from "./side-strip-handlers";
 import { useSectionedStrip } from "./strip-agents-mode";
+import { useStripDiscoveryDemand } from "./use-strip-discovery-demand";
 import {
   SIDE_STRIP_LIST_CLASS,
   SIDE_STRIP_SECTIONED_SCROLL_PADDING_CLASS,
@@ -66,6 +67,8 @@ export function SideStripRowList(props: {
     );
   }, [rows, dropIndicatorIndex, dragSourceItemId]);
   const sectioned = useSectionedStrip();
+  // These rows read only the strip's own scope, which asks the tabs' hosts.
+  useStripDiscoveryDemand(controller.tabs, false);
   // Only the expanded list has section headers to stick, fold and scroll to.
   const sectionedList = sectioned && variant === "expanded";
   const scroll = useSectionScroll(sectionedList ? scroller : null);

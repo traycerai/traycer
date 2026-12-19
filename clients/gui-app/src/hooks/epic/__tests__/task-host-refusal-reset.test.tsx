@@ -9,16 +9,22 @@ import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/requ
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
   HostRpcError,
+  HostTransportFailureError,
   type HostRequestAuthority,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
+  subscribeTaskHostAuthorizationReturn,
   subscribeTaskHostRefusalReset,
+  useCurrentTaskHosts,
+  type CurrentTaskHosts,
   useTaskHosts,
+  useTaskHostsWithoutPoll,
 } from "@/hooks/epic/use-task-hosts-query";
 import type { ListTaskHostsResponse } from "@traycer/protocol/host/task-host-summary";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { stepAtCommit } from "@/lib/query/__tests__/step-at-commit";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -121,6 +127,434 @@ function mountFixture(
   };
 }
 
+describe("the retries of a task-hosts read shared by its readers", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  function lostConnection(): HostTransportFailureError {
+    return new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Lost the connection to this computer.",
+      requestId: "task-hosts",
+      method: "epic.listTaskHosts",
+      fatalDetails: null,
+    });
+  }
+
+  it("keeps retrying while a polling reader holds the read, and stops after three retries once only the non-polling reader is left", async () => {
+    const requests = { value: 0 };
+    const { client, wrapper } = mountFixture(() => {
+      requests.value += 1;
+      return Promise.reject(lostConnection());
+    });
+    const polling = renderHook(() => useTaskHosts(client, TASK_ID), {
+      wrapper,
+    });
+    renderHook(() => useTaskHostsWithoutPoll(client, TASK_ID, true), {
+      wrapper,
+    });
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(requests.value).toBeGreaterThan(4);
+
+    polling.unmount();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const settled = requests.value;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(requests.value).toBe(settled);
+  });
+
+  it("keeps retrying a read the non-polling reader started, still in flight, once a polling reader mounts", async () => {
+    const requests = { value: 0 };
+    let failFirst: () => void = () => undefined;
+    const { client, queryClient, wrapper } = mountFixture(() => {
+      requests.value += 1;
+      if (requests.value === 1) {
+        return new Promise<ListTaskHostsResponse>((_resolve, reject) => {
+          failFirst = () => reject(lostConnection());
+        });
+      }
+      return Promise.reject(lostConnection());
+    });
+    renderHook(() => useTaskHostsWithoutPoll(client, TASK_ID, true), {
+      wrapper,
+    });
+    await vi.waitFor(() => {
+      expect(requests.value).toBe(1);
+    });
+    renderHook(() => useTaskHosts(client, TASK_ID), { wrapper });
+    expect(requests.value).toBe(1);
+
+    failFirst();
+    let mostFailures = 0;
+    for (let step = 0; step < 12; step += 1) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      const failures = queryClient
+        .getQueryCache()
+        .findAll({
+          predicate: (query) => query.queryKey[2] === "epic.listTaskHosts",
+        })
+        .at(0)?.state.fetchFailureCount;
+      mostFailures = Math.max(mostFailures, failures ?? 0);
+    }
+
+    expect(mostFailures).toBeGreaterThanOrEqual(5);
+    expect(requests.value).toBeGreaterThan(4);
+  });
+});
+
+describe("the hosts a reader acts on after cloud authorization returns", () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("names no host from an answer sent before the return until a read sent since has answered", async () => {
+    const answers: Array<(hosts: ListTaskHostsResponse) => void> = [];
+    const { client, queryClient, wrapper } = mountFixture(
+      () =>
+        new Promise<ListTaskHostsResponse>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const unsubscribe = subscribeTaskHostAuthorizationReturn({ queryClient });
+    try {
+      const reader = renderHook(
+        () => useCurrentTaskHosts(client, TASK_ID, true),
+        { wrapper },
+      );
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(1);
+      });
+      act(() => {
+        answers[0]?.(hostsOf(VIEWER_ID));
+      });
+      await vi.waitFor(() => {
+        expect(reader.result.current.hosts?.map((host) => host.hostId)).toEqual(
+          ["host-1"],
+        );
+      });
+
+      act(() => {
+        useAuthStore.setState({ status: "unverified" });
+      });
+      act(() => {
+        useAuthStore.setState({ status: "signed-in" });
+      });
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(2);
+      });
+      expect(reader.result.current.hosts).toBeUndefined();
+
+      act(() => {
+        answers[1]?.(hostsOf(VIEWER_ID));
+      });
+      await vi.waitFor(() => {
+        expect(reader.result.current.hosts?.map((host) => host.hostId)).toEqual(
+          ["host-1"],
+        );
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  function hostsNamed(...hostIds: string[]): ListTaskHostsResponse {
+    return {
+      hosts: hostIds.map((hostId) => ({
+        hostId,
+        label: null,
+        principal: { kind: "user" as const, id: VIEWER_ID },
+        reach: "same_principal" as const,
+        sandboxEnd: null,
+      })),
+    };
+  }
+
+  function namedBy(reader: {
+    readonly result: { readonly current: CurrentTaskHosts };
+  }): string[] | undefined {
+    return reader.result.current.hosts?.map((host) => host.hostId);
+  }
+
+  function taskHostsEntry(queryClient: QueryClient) {
+    return queryClient
+      .getQueryCache()
+      .findAll({
+        predicate: (query) => query.queryKey[2] === "epic.listTaskHosts",
+      })
+      .at(0);
+  }
+
+  function lossReturnAndVerification(provider: {
+    readonly announceSessionVerified: () => void;
+  }): void {
+    act(() => {
+      useAuthStore.setState({ status: "unverified" });
+      useAuthStore.setState({ status: "signed-in" });
+      provider.announceSessionVerified();
+    });
+  }
+
+  it("keeps a pre-loss answer that resolved but had not been stored out of the new era", async () => {
+    const answers: Array<(hosts: ListTaskHostsResponse) => void> = [];
+    const { client, queryClient, wrapper } = mountFixture(
+      () =>
+        new Promise<ListTaskHostsResponse>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const provider = signedInProvider(VIEWER_ID);
+    const stopReturn = subscribeTaskHostAuthorizationReturn({ queryClient });
+    const stopReset = subscribeTaskHostRefusalReset({
+      requestContextProvider: provider,
+      queryClient,
+    });
+    try {
+      const reader = renderHook(
+        () => useCurrentTaskHosts(client, TASK_ID, true),
+        { wrapper },
+      );
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(1);
+      });
+
+      stepAtCommit(taskHostsEntry(queryClient), () => {
+        lossReturnAndVerification(provider);
+      });
+      answers[0]?.(hostsNamed("host-c"));
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(2);
+      });
+      await act(async () => {
+        // The return's re-ask runs in a microtask.
+        await Promise.resolve();
+      });
+      expect(answers).toHaveLength(2);
+      expect(namedBy(reader)).toBeUndefined();
+
+      act(() => {
+        answers[1]?.(hostsNamed("host-d"));
+      });
+      await vi.waitFor(() => {
+        expect(namedBy(reader)).toEqual(["host-d"]);
+      });
+      // A further re-ask would leave only after the preflight and its awaits.
+      await act(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          }),
+      );
+      expect(answers).toHaveLength(2);
+    } finally {
+      stopReset();
+      stopReturn();
+      provider.dispose();
+    }
+  });
+
+  it("asks once for the new era when its reader is enabled again, and keeps a late pre-loss answer out, when the reader was disabled at the loss", async () => {
+    const answers: Array<(hosts: ListTaskHostsResponse) => void> = [];
+    const { client, queryClient, wrapper } = mountFixture(
+      () =>
+        new Promise<ListTaskHostsResponse>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const provider = signedInProvider(VIEWER_ID);
+    const stopReturn = subscribeTaskHostAuthorizationReturn({ queryClient });
+    const stopReset = subscribeTaskHostRefusalReset({
+      requestContextProvider: provider,
+      queryClient,
+    });
+    try {
+      const reader = renderHook(
+        ({ enabled }: { readonly enabled: boolean }) =>
+          useCurrentTaskHosts(client, TASK_ID, enabled),
+        { wrapper, initialProps: { enabled: true } },
+      );
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(1);
+      });
+
+      stepAtCommit(taskHostsEntry(queryClient), () => {
+        reader.rerender({ enabled: false });
+        lossReturnAndVerification(provider);
+      });
+      answers[0]?.(hostsNamed("host-c"));
+      await vi.waitFor(() => {
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      await act(async () => {
+        // The return's re-ask runs in a microtask.
+        await Promise.resolve();
+      });
+      expect(answers).toHaveLength(1);
+      expect(namedBy(reader)).toBeUndefined();
+
+      reader.rerender({ enabled: true });
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(2);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(answers).toHaveLength(2);
+      expect(namedBy(reader)).toBeUndefined();
+
+      act(() => {
+        answers[1]?.(hostsNamed("host-d"));
+      });
+      await vi.waitFor(() => {
+        expect(namedBy(reader)).toEqual(["host-d"]);
+      });
+    } finally {
+      stopReset();
+      stopReturn();
+      provider.dispose();
+    }
+  });
+
+  it.each([
+    {
+      change: "the return is stopped",
+      afterReturn: (stop: () => void) => {
+        stop();
+      },
+    },
+    {
+      change: "the viewer changes",
+      afterReturn: () => {
+        useAuthStore.setState({
+          contextMetadata: { userId: "someone-else", username: "someone-else" },
+        });
+      },
+    },
+  ])(
+    "does not re-ask the task's hosts for a return that is overtaken in the same turn: $change",
+    async ({ afterReturn }) => {
+      const answers: Array<(hosts: ListTaskHostsResponse) => void> = [];
+      const { client, queryClient, wrapper } = mountFixture(
+        () =>
+          new Promise<ListTaskHostsResponse>((resolve) => {
+            answers.push(resolve);
+          }),
+      );
+      const stop = subscribeTaskHostAuthorizationReturn({ queryClient });
+      try {
+        const reader = renderHook(
+          () => useCurrentTaskHosts(client, TASK_ID, true),
+          { wrapper },
+        );
+        await vi.waitFor(() => {
+          expect(answers).toHaveLength(1);
+        });
+        act(() => {
+          answers[0]?.(hostsNamed("host-c"));
+        });
+        await vi.waitFor(() => {
+          expect(queryClient.isFetching()).toBe(0);
+        });
+        reader.unmount();
+        const entry = queryClient
+          .getQueryCache()
+          .findAll({
+            predicate: (query) => query.queryKey[2] === "epic.listTaskHosts",
+          })
+          .at(0);
+
+        await act(async () => {
+          useAuthStore.setState({ status: "unverified" });
+          useAuthStore.setState({ status: "signed-in" });
+          afterReturn(stop);
+          // The return's re-ask runs in a microtask.
+          await Promise.resolve();
+        });
+
+        expect(entry?.state.isInvalidated).toBe(false);
+        expect(answers).toHaveLength(1);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it.each([
+    { read: "a pre-loss read in flight", answered: false },
+    { read: "an answered read", answered: true },
+  ])(
+    "asks once for the new era when the loss, the return and the verified session come in one turn, with $read",
+    async ({ answered }) => {
+      const answers: Array<(hosts: ListTaskHostsResponse) => void> = [];
+      const { client, queryClient, wrapper } = mountFixture(
+        () =>
+          new Promise<ListTaskHostsResponse>((resolve) => {
+            answers.push(resolve);
+          }),
+      );
+      const provider = signedInProvider(VIEWER_ID);
+      const stopReturn = subscribeTaskHostAuthorizationReturn({ queryClient });
+      const stopReset = subscribeTaskHostRefusalReset({
+        requestContextProvider: provider,
+        queryClient,
+      });
+      try {
+        renderHook(() => useCurrentTaskHosts(client, TASK_ID, true), {
+          wrapper,
+        });
+        await vi.waitFor(() => {
+          expect(answers).toHaveLength(1);
+        });
+        if (answered) {
+          act(() => {
+            answers[0]?.(hostsNamed("host-c"));
+          });
+          await vi.waitFor(() => {
+            expect(queryClient.isFetching()).toBe(0);
+          });
+        }
+
+        act(() => {
+          useAuthStore.setState({ status: "unverified" });
+          useAuthStore.setState({ status: "signed-in" });
+          provider.announceSessionVerified();
+        });
+        await vi.waitFor(() => {
+          expect(answers).toHaveLength(2);
+        });
+        await vi.waitFor(() => {
+          expect(queryClient.isFetching()).toBe(1);
+        });
+
+        expect(answers).toHaveLength(2);
+      } finally {
+        stopReset();
+        stopReturn();
+        provider.dispose();
+      }
+    },
+  );
+});
+
 describe("subscribeTaskHostRefusalReset", () => {
   beforeEach(() => {
     useAuthStore.setState({
@@ -173,6 +607,45 @@ describe("subscribeTaskHostRefusalReset", () => {
       expect(mounted.result.current.data?.hosts[0]?.hostId).toBe("host-1");
     });
     expect(mounted.result.current.isError).toBe(false);
+
+    unsubscribe();
+    provider.dispose();
+  });
+
+  it("refetches a refused read held only by the non-polling reader when the session is announced verified", async () => {
+    const hostRefuses = { value: true };
+    const requests = { value: 0 };
+    const { client, queryClient, wrapper } = mountFixture(() => {
+      requests.value += 1;
+      return hostRefuses.value
+        ? Promise.reject(refusal(`task-hosts-${String(requests.value)}`))
+        : Promise.resolve(hostsOf(VIEWER_ID));
+    });
+    const provider = signedInProvider(VIEWER_ID);
+    const unsubscribe = subscribeTaskHostRefusalReset({
+      requestContextProvider: provider,
+      queryClient,
+    });
+
+    const mounted = renderHook(
+      () => useTaskHostsWithoutPoll(client, TASK_ID, true),
+      { wrapper },
+    );
+    await vi.waitFor(() => {
+      expect(mounted.result.current.isError).toBe(true);
+    });
+
+    hostRefuses.value = false;
+    act(() => {
+      useAuthStore.setState({ status: "unverified" });
+      useAuthStore.setState({ status: "signed-in" });
+      provider.announceSessionVerified();
+    });
+
+    await vi.waitFor(() => {
+      expect(requests.value).toBe(2);
+      expect(mounted.result.current.data?.hosts[0]?.hostId).toBe("host-1");
+    });
 
     unsubscribe();
     provider.dispose();

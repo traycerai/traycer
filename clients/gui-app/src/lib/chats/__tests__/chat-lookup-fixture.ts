@@ -11,6 +11,7 @@ import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fix
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ListTaskHostsResponse } from "@traycer/protocol/host/task-host-summary";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import type { ChatLookupTransport } from "@/lib/chats/ensure-chats-held";
@@ -35,6 +36,12 @@ export interface LookupHost {
   readonly transport: ChatLookupTransport;
   /** How the host answers a read by id. Replaced per case. */
   answer: (ids: readonly string[]) => LookupReply | Promise<LookupReply>;
+  /** The task id of each `epic.listTaskHosts` the host was sent, in order. */
+  readonly taskHostsRequests: string[];
+  /** How the host answers `epic.listTaskHosts`. Replaced per case. */
+  taskHostsAnswer: (
+    taskId: string,
+  ) => ListTaskHostsResponse | Promise<ListTaskHostsResponse>;
 }
 
 /** A chat row for the viewer, as a host answers a read by id with it. */
@@ -102,6 +109,10 @@ function lookupClient(
           requests.push(ids);
           return hostOf().answer(ids);
         },
+        "epic.listTaskHosts": (params) => {
+          hostOf().taskHostsRequests.push(params.taskId);
+          return hostOf().taskHostsAnswer(params.taskId);
+        },
       },
     }),
     findHostById: (hostId) =>
@@ -120,6 +131,8 @@ export function createLookupHost(minor: number, viewer: string): LookupHost {
     requests,
     queryClient,
     answer: () => ({ kind: "rows", chats: [], absent: [], notChat: [] }),
+    taskHostsRequests: [],
+    taskHostsAnswer: () => ({ hosts: [] }),
     transport: {
       client: lookupClient(queryClient, requests, () => host, viewer),
       queryClient,
