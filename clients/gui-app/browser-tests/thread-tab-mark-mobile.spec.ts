@@ -45,6 +45,8 @@ declare global {
       readonly openTileIds: () => ReadonlyArray<string>;
       readonly createChatCount: () => number;
       readonly draftTabNames: () => ReadonlyArray<string>;
+      readonly frontTileId: () => string | null;
+      readonly editFrontDraft: (text: string) => Promise<void>;
       readonly showFront: (tileId: string) => void;
     };
   }
@@ -194,24 +196,51 @@ test("Add a bot in the drawer closes it and opens a New bot draft tab, creating 
   );
 });
 
-test("Add a bot in the drawer twice opens two draft tabs, reusing none", async ({
+test("Add a bot refocuses the empty draft and opens another after it has text", async ({
   page,
 }) => {
   await open(page, "");
+  const front = page.getByTestId("mobile-front-tab");
+  const firstDrawer = await openDrawerAndAddBot(page);
+  await expect(firstDrawer).toBeHidden();
+  await expect(front).toContainText("New bot");
+  const firstDraft = await page.evaluate(() =>
+    window.__threadMarkProbe?.frontTileId(),
+  );
+  expect(firstDraft).toEqual(expect.any(String));
+  const tilesWithFirstDraft = await openTileIds(page);
 
-  await openDrawerAndAddBot(page);
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__threadMarkProbe?.draftTabNames().length),
-    )
-    .toBe(1);
-  await openDrawerAndAddBot(page);
+  await front.click();
+  await menuRow(page.getByTestId("mobile-open-tabs"), "Live thread").click();
+  await expect(front).toContainText("Live thread");
 
+  const secondDrawer = await openDrawerAndAddBot(page);
+  await expect(secondDrawer).toBeHidden();
+  await expect(front).toContainText("New bot");
+  expect(
+    await page.evaluate(() => window.__threadMarkProbe?.frontTileId()),
+  ).toBe(firstDraft);
+  expect(await openTileIds(page)).toEqual(tilesWithFirstDraft);
+
+  // This header fixture has no editor. Save the text through the draft tile's
+  // persistence entry point before pressing the same drawer action again.
+  await page.evaluate(() =>
+    window.__threadMarkProbe?.editFrontDraft("Keep this bot's prompt."),
+  );
+  const thirdDrawer = await openDrawerAndAddBot(page);
+  await expect(thirdDrawer).toBeHidden();
   await expect
     .poll(() =>
       page.evaluate(() => window.__threadMarkProbe?.draftTabNames().length),
     )
     .toBe(2);
+  const secondDraft = await page.evaluate(() =>
+    window.__threadMarkProbe?.frontTileId(),
+  );
+  expect(secondDraft).not.toBe(firstDraft);
+  expect(await openTileIds(page)).toEqual(
+    expect.arrayContaining([firstDraft, secondDraft]),
+  );
   expect(
     await page.evaluate(() => window.__threadMarkProbe?.createChatCount()),
   ).toBe(0);
