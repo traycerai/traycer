@@ -28,11 +28,16 @@ export interface ChatRecordRef {
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
   /**
-   * Written by a read by id, not by the list: it answers clicks and matches,
-   * but no chip is drawn from it.
+   * `null` for a row the list wrote. A row a read by id wrote answers clicks
+   * and matches, but no chip is drawn from it: `projected` when the task's
+   * projection takes the chat in as well (the viewer's own, or the viewer's
+   * team's), so the task holds it only once that lands; `unprojected` for
+   * another person's chat, which the projection never holds.
    */
-  readonly readById: boolean;
+  readonly readById: ChatRecordRefReadById | null;
 }
+
+export type ChatRecordRefReadById = "projected" | "unprojected";
 
 export interface ChatRecordRefs {
   readonly byKey: Readonly<Record<string, ChatRecordRef>>;
@@ -67,7 +72,7 @@ function refOf(
   row: ChatRecordRefRow,
   publicIdStated: boolean,
   deltaSeq: number | null,
-  readById: boolean,
+  readById: ChatRecordRefReadById | null,
 ): ChatRecordRef {
   return {
     chatId: row.chatId,
@@ -123,7 +128,7 @@ export function chatRecordRefsFromSnapshot(
     if (Object.hasOwn(byKey, key) || Object.hasOwn(removedAt, row.chatId)) {
       continue;
     }
-    byKey[key] = refOf(row, publicIdStated, null, false);
+    byKey[key] = refOf(row, publicIdStated, null, null);
   }
   const next: ChatRecordRefs = {
     byKey,
@@ -146,11 +151,17 @@ export function applyChatRecordRefUpsert(
   // recreated row survives that older snapshot by its own stamp, and every
   // other row the snapshot holds under the id stays withdrawn.
   return {
-    byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq, false) },
+    byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq, null) },
     removedAt: held.removedAt,
     seq,
     viewerGeneration: held.viewerGeneration,
   };
+}
+
+/** A row a read by id answered, and whether the task's projection takes it in as well. */
+export interface ChatRecordRefPointRead {
+  readonly row: ChatRecordRefRow;
+  readonly readById: ChatRecordRefReadById;
 }
 
 /**
@@ -163,28 +174,53 @@ export function applyChatRecordRefUpsert(
  */
 export function applyChatRecordRefPointReads(
   held: ChatRecordRefs,
-  rows: Iterable<ChatRecordRefRow>,
+  reads: Iterable<ChatRecordRefPointRead>,
 ): ChatRecordRefs {
-  let next = held;
-  for (const row of rows) {
+  let byKey: Record<string, ChatRecordRef> | null = null;
+  let seq = held.seq;
+  for (const { row, readById } of reads) {
     const key = chatRecordKey(row.ownerUserId, row.chatId);
-    const current = Object.hasOwn(next.byKey, key) ? next.byKey[key] : null;
-    const seq = next.seq + 1;
-    const ref = refOf(row, Object.hasOwn(row, "publicId"), seq, true);
+    const entries = byKey ?? held.byKey;
+    const current = Object.hasOwn(entries, key) ? entries[key] : null;
+    const ref = refOf(row, Object.hasOwn(row, "publicId"), seq + 1, readById);
     if (
       current !== null &&
       sameRef(current, { ...ref, deltaSeq: current.deltaSeq })
     ) {
       continue;
     }
-    next = {
-      byKey: { ...next.byKey, [key]: ref },
-      removedAt: next.removedAt,
-      seq,
-      viewerGeneration: next.viewerGeneration,
-    };
+    byKey ??= { ...held.byKey };
+    byKey[key] = ref;
+    seq += 1;
   }
-  return next;
+  if (byKey === null) return held;
+  return {
+    byKey,
+    removedAt: held.removedAt,
+    seq,
+    viewerGeneration: held.viewerGeneration,
+  };
+}
+
+/**
+ * `chatIds` a read by id answered have no chat to show: the rows earlier
+ * reads wrote for them are withdrawn, as the newer answer says. Rows the list
+ * wrote stay. Identity-preserving when there are none.
+ */
+export function withoutChatRecordRefPointReads(
+  held: ChatRecordRefs,
+  chatIds: ReadonlySet<string>,
+): ChatRecordRefs {
+  const kept = Object.entries(held.byKey).filter(
+    ([, ref]) => ref.readById === null || !chatIds.has(ref.chatId),
+  );
+  if (kept.length === Object.keys(held.byKey).length) return held;
+  return {
+    byKey: Object.fromEntries(kept),
+    removedAt: held.removedAt,
+    seq: held.seq,
+    viewerGeneration: held.viewerGeneration,
+  };
 }
 
 /**

@@ -2970,4 +2970,30 @@ describe("a route that names an agent whose chat the task does not hold, while i
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
   });
+
+  it("stays refused once its read has run past the wait, whatever row the same read then delivers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const gate = Promise.withResolvers<LookupReply>();
+    lookupHost.answer = () => gate.promise;
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    vi.useRealTimers();
+    gate.resolve(archivedChatRow());
+    await waitFor(() => {
+      expect(Object.hasOwn(task.store.getState().chats.byId, CHAT_ID)).toBe(
+        true,
+      );
+    });
+
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+  });
 });

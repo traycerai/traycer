@@ -57,7 +57,6 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import { cn } from "@/lib/utils";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { isOpenableEpicNodeKind } from "@/stores/epics/canvas/types";
 
@@ -521,8 +520,7 @@ function unlistedChatOpening(
 /**
  * Opens a chat mention its task has read by id as the list now names it, or
  * says why it cannot, and says whether the click is over. It is not while the
- * list names no chat of the id, nor while the person's own chat is not in
- * the projection yet, which a read reaches after the list, or has no kind
+ * list names no chat of the id, nor while the person's own chat has no kind
  * yet, as a child read before its parent.
  */
 function openReadChat(input: {
@@ -539,12 +537,8 @@ function openReadChat(input: {
     toast.error(opening.notice);
     return true;
   }
-  const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? null;
   const row = rows.find((listed) => listed.record.id === chatId);
-  if (
-    row === undefined ||
-    (row.ownerUserId !== viewerUserId && !ownListedChat(row))
-  ) {
+  if (row === undefined || !ownListedChat(row)) {
     opening.run(event);
     return true;
   }

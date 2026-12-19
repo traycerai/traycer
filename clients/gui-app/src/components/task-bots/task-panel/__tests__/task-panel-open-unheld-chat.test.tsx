@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -70,15 +70,6 @@ const NOT_LOADED = "Couldn't open the chat: it didn't load.";
 /** The tab ids of every pane of the task's canvas, in order. */
 function openedTabs(): string[] {
   return paneLayout(canvasOf(tabId)).flatMap((pane) => pane.tabs);
-}
-
-/** Lets what a read's answer set going run its course, so a negative claim is not read too soon. */
-async function settled(): Promise<void> {
-  for (let turn = 0; turn < 3; turn += 1) {
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    });
-  }
 }
 
 /** An archived agent of the bot, which the task's list of unarchived chats does not hold. */
@@ -243,7 +234,11 @@ describe("opening a chat of the task the task does not hold", () => {
     await expect
       .poll(() => host.requests)
       .toEqual([["chat-child"], ["chat-parent"]]);
-    await settled();
+    await expect
+      .poll(() =>
+        Object.hasOwn(session.store.getState().chats.byId, "chat-child"),
+      )
+      .toBe(true);
     expect(openedTabs()).toEqual([BOT.id]);
 
     parentGate.resolve();

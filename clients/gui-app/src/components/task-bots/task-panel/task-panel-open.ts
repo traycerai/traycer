@@ -77,6 +77,10 @@ import {
   subscribeViewerGeneration,
 } from "@/stores/auth/viewer-generation";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
+import {
+  lastExplicitNestedFocusIntentSeq,
+  subscribeExplicitNestedFocusIntents,
+} from "@/lib/nested-focus-navigation-intent";
 import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
 
 /**
@@ -430,12 +434,15 @@ function supersedeTaskChatRead(taskId: string): void {
 
 /**
  * Where the person's focus is on the canvas: the header tab, its focused
- * pane, the tab that pane shows, and the tile a phone shows beside it.
+ * pane, the tab that pane shows, the tile a phone shows beside it, and the
+ * header tab's last explicit choice of a tile, which re-selecting the tile
+ * already focused moves while the rest stays the same.
  */
 function canvasFocusKey(): string {
   const canvas = useEpicCanvasStore.getState();
   const tabId = canvas.activeTabId;
   if (tabId === null) return JSON.stringify([]);
+  const tabEpicId = canvas.tabsById[tabId]?.epicId ?? null;
   const layout = canvas.canvasByTabId[tabId];
   const paneId = layout?.activePaneId ?? null;
   const pane =
@@ -447,6 +454,7 @@ function canvasFocusKey(): string {
     paneId,
     pane?.activeTabId ?? null,
     canvas.mobileSecondaryTileByTabId[tabId]?.instanceId ?? null,
+    tabEpicId === null ? 0 : lastExplicitNestedFocusIntentSeq(tabEpicId, tabId),
   ]);
 }
 
@@ -458,8 +466,8 @@ function canvasFocusKey(): string {
  * click opens nothing: the task has no chat of the id (`gone`), the id names
  * no chat (`notChat`), or the read failed or the chat did not open within
  * {@link CHAT_READ_WAIT_MS} (`failed`). The click ends without a word once
- * the person moves on: another open in the task, another tile focused, or
- * another session of the task or viewer. `false`, holding nothing, while
+ * the person moves on: another open in the task, another tile focused or
+ * the focused one chosen again, or another session of the task or viewer. `false`, holding nothing, while
  * the task lists every chat, is not open, or has already said the chat
  * cannot open.
  */
@@ -529,6 +537,7 @@ export function whenTaskChatRead(
     subscribeViewerGeneration(check),
     registry.subscribe(check),
     useEpicCanvasStore.subscribe(check),
+    subscribeExplicitNestedFocusIntents(check),
   );
   check();
   return true;

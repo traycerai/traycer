@@ -842,16 +842,20 @@ export function useAgentAddressOpen(args: {
                   : { kind: "fault", error },
             );
       // The read by id runs beside the re-check, within the click's own
-      // cancellation and at most CHAT_READ_WAIT_MS, and ends with either, or
-      // once the task handle no longer serves the task: a late answer on a
-      // replaced handle decides nothing, and a failed or unanswered read
-      // leaves the match `pending`, which opens nothing.
+      // cancellation, and ends with it, or once the task handle no longer
+      // serves the task: a late answer on a replaced handle decides nothing,
+      // and a failed read leaves the match `pending`, which opens nothing. A
+      // read still out after CHAT_READ_WAIT_MS ends the whole click, the
+      // re-check included, as one that opens nothing.
       const readSettled = (): Promise<unknown> => {
         if (handle === null) return Promise.resolve();
         const wait = new AbortController();
         const end = (): void => wait.abort();
         click.signal.addEventListener("abort", end, { once: true });
-        const timer = window.setTimeout(end, CHAT_READ_WAIT_MS);
+        const timer = window.setTimeout(() => {
+          toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
+          click.abort();
+        }, CHAT_READ_WAIT_MS);
         const offRegistry = getOpenEpicRegistry().subscribe(() => {
           if (!ownTaskServed()) end();
         });

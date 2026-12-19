@@ -5,13 +5,7 @@
  * edges are stood in for: the host's replies and the router's navigation.
  */
 import type { ReactNode } from "react";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import {
@@ -32,6 +26,7 @@ import {
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
 import { lookupAnswer } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   attachChatLookupTransport,
@@ -239,15 +234,6 @@ function tileOf(chatId: string) {
   );
 }
 
-/** Lets what a read's answer set going run its course, so a negative claim is not read too soon. */
-async function settled(): Promise<void> {
-  for (let turn = 0; turn < 3; turn += 1) {
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    });
-  }
-}
-
 /** The task holds the chat as another bot of the person's, so a tile can open beside the first. */
 function holdOtherBot(): void {
   session.store
@@ -336,7 +322,11 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
         [lookupRow("chat-vanished", { chatKind: "bot" })],
         null,
       );
-    await settled();
+    await expect
+      .poll(() =>
+        Object.hasOwn(session.store.getState().chats.byId, "chat-vanished"),
+      )
+      .toBe(true);
 
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(paneLayout(canvas())).toEqual([{ role: "bots", tabs: ["bot"] }]);
@@ -419,7 +409,6 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
         Object.hasOwn(session.store.getState().chats.byId, "chat-archived"),
       )
       .toBe(true);
-    await settled();
 
     expect(tileOf("chat-archived")).toBeUndefined();
     expect(toastError).not.toHaveBeenCalled();
@@ -451,9 +440,104 @@ describe("a sent mention of a chat the open task does not hold, while it lists o
         Object.hasOwn(session.store.getState().chats.byId, "chat-archived"),
       )
       .toBe(true);
-    await settled();
 
     expect(tileOf("chat-archived")).toBeUndefined();
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("opens an archived bot of the environment's owner, a team task's own chat, as its bot tab", async () => {
+    host.answer = (ids): LookupReply => ({
+      kind: "rows",
+      chats: ids.map((id) =>
+        lookupRow(id, {
+          ownerUserId: "environment-owner",
+          origin: "own",
+          chatKind: "bot",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ),
+      absent: [],
+      notChat: [],
+    });
+    const chip = await drawn("chat-team-bot");
+
+    await userEvent.click(chip);
+
+    await expect
+      .poll(() => paneLayout(canvas()))
+      .toEqual([{ role: "bots", tabs: ["bot", "chat-team-bot"] }]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("says a teammate's chat is no longer in the task, and opens nothing, once a newer read answers it absent", async () => {
+    const state = session.store.getState();
+    state.applyLookedUpChatRows(
+      [
+        lookupRow("chat-teammate", {
+          ownerUserId: "teammate",
+          origin: "foreign",
+          chatKind: "agent",
+          parentChatId: BOT.id,
+          archived: true,
+        }),
+      ],
+      LOOKUP_VIEWER,
+      state.chatIngestSeq,
+    );
+    session.store
+      .getState()
+      .recordAbsentChatIds(["chat-teammate"], state.absentIdsGeneration);
+    const chip = await drawn("chat-teammate");
+
+    await userEvent.click(chip);
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(GONE);
+    expect(tileOf("chat-teammate")).toBeUndefined();
+    expect(host.requests).toEqual([]);
+  });
+
+  it("opens nothing, and says nothing, when the person chooses the tile already focused before the read answers", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    const chip = await drawn("chat-archived");
+    await userEvent.click(chip);
+    await expect.poll(() => host.requests).toEqual([["chat-archived"]]);
+
+    markExplicitNestedFocusIntent(TASK, tabId);
+    gate.resolve({
+      kind: "rows",
+      chats: [
+        lookupRow("chat-archived", {
+          chatKind: "agent",
+          parentChatId: BOT.id,
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      absent: [],
+      notChat: [],
+    });
+    await expect
+      .poll(() =>
+        Object.hasOwn(session.store.getState().chats.byId, "chat-archived"),
+      )
+      .toBe(true);
+
+    expect(tileOf("chat-archived")).toBeUndefined();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("says nothing at the wait once the person chose the focused tile again while the read was out", async () => {
+    host.answer = () => new Promise<LookupReply>(() => undefined);
+    const chip = await drawn("chat-silent");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(chip);
+    markExplicitNestedFocusIntent(TASK, tabId);
+    await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS + 1);
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(paneLayout(canvas())).toEqual([{ role: "bots", tabs: ["bot"] }]);
   });
 });

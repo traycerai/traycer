@@ -1049,18 +1049,23 @@ function noChatOf(verdict: ChatLookupVerdict): boolean {
  * Whether the task has yet to say there is no chat of `chatId` on the host a
  * notification names, where it holds none: until its chat list answers, and,
  * while that list holds only unarchived chats, until it knows it has no chat
- * of the id. A chat of the id held on another host says nothing of that host.
+ * of the id. A chat of the id held on another host says nothing of that host,
+ * and nor, for a notification bound to a host, does a retraction, which
+ * names a bare id from one host's stream.
  */
 function convertedChatUnsettled(
   store: StoreApi<OpenEpicState>,
   chatId: string,
+  hostBound: boolean,
 ): boolean {
   const state = store.getState();
   if (!state.chatRecordListAuthoritative) return true;
-  return (
-    state.chatListCoverage !== "whole" &&
-    !noChatOf(chatLookupVerdict(store, chatId))
-  );
+  if (state.chatListCoverage === "whole") return false;
+  const verdict = chatLookupVerdict(store, chatId);
+  if (hostBound && verdict === "gone" && !state.absentIds.has(chatId)) {
+    return true;
+  }
+  return !noChatOf(verdict);
 }
 
 interface ChatNotificationRouteContext {
@@ -1193,7 +1198,12 @@ function routeTerminalAgentNotification(
     return true;
   }
   const focusArtifactId =
-    session === null || convertedChatUnsettled(session.store, agentId)
+    session === null ||
+    convertedChatUnsettled(
+      session.store,
+      agentId,
+      context.targetHostId !== null,
+    )
       ? agentId
       : undefined;
   if (focusArtifactId !== undefined) {

@@ -28,10 +28,24 @@ export function listedChatRows(
   chatsById: Readonly<Record<string, ChatProjection>>,
   treeRecords: ReadonlyArray<EpicTreeRecord>,
 ): ReadonlyArray<ListedChatRow> {
+  return chatRows(refs, chatsById, treeRecords, false);
+}
+
+/**
+ * {@link listedChatRows}, less, when `leaveOutReadRows`, each row a read by
+ * id wrote and the projection's chat that row holds under its owner.
+ */
+function chatRows(
+  refs: Readonly<Record<string, ChatRecordRef>>,
+  chatsById: Readonly<Record<string, ChatProjection>>,
+  treeRecords: ReadonlyArray<EpicTreeRecord>,
+  leaveOutReadRows: boolean,
+): ReadonlyArray<ListedChatRow> {
   const listedChatIds = new Set<string>();
   const rows: ListedChatRow[] = [];
   for (const ref of Object.values(refs)) {
     listedChatIds.add(ref.chatId);
+    if (leaveOutReadRows && ref.readById !== null) continue;
     rows.push({
       record: {
         id: ref.chatId,
@@ -83,24 +97,17 @@ function projectionPendingMove(
 }
 
 /**
- * The rows chips are drawn from: {@link listedChatRows} without a row only a
- * read by id brought, so the read a click starts never redraws, and so
- * cancels, the chip it was made on. The click and its checks read every row
- * ({@link listedChatRowsIn}).
+ * The rows chips are drawn from: {@link listedChatRows} without a chat only a
+ * read by id brought, neither its row nor the projection's copy of it, so
+ * the read a click starts never redraws, and so cancels, the chip it was
+ * made on. The click and its checks read every row ({@link listedChatRowsIn}).
  */
 export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
   const treeRecords = useEpicArtifactRecords();
   const chatsById = useEpicStore((state) => state.chats.byId);
   const refs = useEpicStore((state) => state.chatRecordRefs.byKey);
   return useMemo(
-    () =>
-      listedChatRows(
-        Object.fromEntries(
-          Object.entries(refs).filter(([, ref]) => !ref.readById),
-        ),
-        chatsById,
-        treeRecords,
-      ),
+    () => chatRows(refs, chatsById, treeRecords, true),
     [refs, chatsById, treeRecords],
   );
 }

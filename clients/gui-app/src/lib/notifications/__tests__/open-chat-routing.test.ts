@@ -1648,6 +1648,24 @@ describe("a terminal notification whose id may name an archived chat", () => {
     });
   });
 
+  it("still asks for the id as an optional focus bound to the notice's host when only a retraction of the bare id has been received", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    partialSession("host-A").store.setState({
+      chatRetractions: { "chat-1": "deleted" },
+    });
+    const navigate = vi.fn();
+
+    expect(routeReviewDecision(navigate, 5_200)).toBe(false);
+
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+      search: { focusArtifactId: "chat-1" },
+    });
+    expect(readOptionalFocusRequest(SEEN(5_200))).toEqual({
+      boundHostId: "host-B",
+    });
+  });
+
   it("lands on the Task for a team's review decision without asking for the id once a read answered that no chat holds it", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
     partialSession("host-A").store.setState({

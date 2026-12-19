@@ -14,6 +14,7 @@ import {
   chipOfChatA,
   getQueryClient,
   holdChatTile,
+  holdReCheck,
   mocks,
   navigation,
   renderMarkdown,
@@ -35,6 +36,7 @@ import {
   HOST_ID,
   OPEN_TASK_ID,
   referencedAgent,
+  resolveCalls,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
   attachChatLookupTransport,
@@ -394,5 +396,78 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
 
     expect(toastError).toHaveBeenCalledTimes(2);
     expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+  });
+
+  it("opens on the click, its chip not redrawn, when the chip's text is the chat's storage id and the read lands before the re-check does", async () => {
+    serveRow({});
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        ownerUserId: LOOKUP_VIEWER,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    renderMarkdown(session, `Ask ${CHAT_A_ID} now.`);
+    const chip = await chipOfChatA();
+    const held = holdReCheck();
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(
+        Object.hasOwn(session.store.getState().chats.byId, CHAT_A_ID),
+      ).toBe(true);
+    });
+
+    await held.releaseAndSettle();
+
+    await waitFor(() => {
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toHaveLength(1);
+    });
+    expect(host.requests).toEqual([[CHAT_A_ID]]);
+  });
+
+  it("ends the whole click with the unavailable notice at the wait, places nothing from a row and a re-check that come after, and takes the next press", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    host.answer = () => gate.promise;
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        ownerUserId: LOOKUP_VIEWER,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    renderMarkdown(session, `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+    const drawn = resolveCalls(mocks.request);
+    const held = holdReCheck();
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(drawn + 1);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+    );
+
+    gate.resolve({
+      kind: "rows",
+      chats: [archivedRow({})],
+      absent: [],
+      notChat: [],
+    });
+    await held.releaseAndSettle();
+
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(drawn + 2);
+    });
   });
 });

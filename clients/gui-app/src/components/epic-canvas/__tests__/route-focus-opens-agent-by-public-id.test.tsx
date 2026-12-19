@@ -1799,10 +1799,20 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
     return { task, host };
   }
 
-  it("waits for the read by id, and opens the chat once the read lands and its record arrives", async () => {
+  it("waits for the read by id and for the task's projection of the chat, and opens the chat once the task holds it", async () => {
     recordsStore.set([bystander()]);
     const gate = Promise.withResolvers<LookupReply>();
-    const { host } = mountOptional(() => gate.promise);
+    const { task, host } = mountOptional(() => gate.promise);
+    // The route's records are the task's own: the chat is among them as soon
+    // as the task's projection holds it, and not before.
+    const follow = task.store.subscribe((state) => {
+      if (Object.hasOwn(state.chats.byId, CHAT_ID)) {
+        act(() => {
+          recordsStore.set([chatRecord(), bystander()]);
+        });
+      }
+    });
+    onTestFinished(follow);
     await waitFor(() => {
       expect(host.requests).toEqual([[CHAT_ID]]);
     });
@@ -1821,10 +1831,6 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
       ],
       absent: [],
       notChat: [],
-    });
-    await act(async () => {
-      recordsStore.set([chatRecord(), bystander()]);
-      await Promise.resolve();
     });
 
     await waitFor(() => {

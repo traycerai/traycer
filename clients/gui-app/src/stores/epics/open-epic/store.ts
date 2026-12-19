@@ -95,9 +95,11 @@ import {
   chatRecordRefsForNewViewer,
   chatRecordRefsFromSnapshot,
   EMPTY_CHAT_RECORD_REFS,
+  withoutChatRecordRefPointReads,
   type ChatRecordRefRow,
   type ChatRecordRefs,
 } from "./chat-record-refs";
+import { isChatVisibleToUser } from "./projection-helpers";
 import {
   applyChatRecordInitialPermissionModeRows,
   EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
@@ -695,7 +697,8 @@ export interface OpenEpicState {
   readonly absentIdsGeneration: number;
   /**
    * Records `ids` a read by id sent at `generation` answered `absent`, leaving
-   * out any id now held. Nothing when the generation has moved on.
+   * out any id now held, and withdraws the reference rows earlier reads wrote
+   * for them. Nothing when the generation has moved on.
    */
   readonly recordAbsentChatIds: (
     ids: readonly string[],
@@ -6144,13 +6147,27 @@ export function createOpenEpicStore(
           recordAbsentChatIds: (ids, generation) => {
             const current = get();
             if (generation !== current.absentIdsGeneration) return;
-            const added = ids.filter(
-              (id) =>
-                !current.absentIds.has(id) &&
-                !Object.hasOwn(current.chats.byId, id),
+            const absent = ids.filter(
+              (id) => !Object.hasOwn(current.chats.byId, id),
             );
-            if (added.length === 0) return;
-            set({ absentIds: new Set([...current.absentIds, ...added]) });
+            const added = absent.filter((id) => !current.absentIds.has(id));
+            const chatRecordRefs = withoutChatRecordRefPointReads(
+              current.chatRecordRefs,
+              new Set(absent),
+            );
+            if (
+              added.length === 0 &&
+              chatRecordRefs === current.chatRecordRefs
+            ) {
+              return;
+            }
+            set({
+              absentIds:
+                added.length === 0
+                  ? current.absentIds
+                  : new Set([...current.absentIds, ...added]),
+              chatRecordRefs,
+            });
           },
           confirmedChatDeletions: NO_CONFIRMED_CHAT_DELETIONS,
           forgetAbsentChatIds: () => {
@@ -6614,7 +6631,20 @@ export function createOpenEpicStore(
               useAuthStore.getState().contextMetadata?.userId ?? null;
             if (viewer === answeredForViewer) {
               const held = get().chatRecordRefs;
-              const next = applyChatRecordRefPointReads(held, records);
+              const next = applyChatRecordRefPointReads(
+                held,
+                records.map((row) => ({
+                  row,
+                  readById: isChatVisibleToUser(
+                    row.origin,
+                    row.ownerUserId,
+                    viewer,
+                    answeredForViewer,
+                  )
+                    ? "projected"
+                    : "unprojected",
+                })),
+              );
               if (next !== held) set({ chatRecordRefs: next });
             }
             runtime.command({

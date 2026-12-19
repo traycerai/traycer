@@ -29,7 +29,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
-import { useStore } from "zustand";
+import { useStore, type StoreApi } from "zustand";
 import {
   isTransientHostRpcFailure,
   type HostRpcError,
@@ -89,6 +89,7 @@ import {
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 
 const METHOD = "agent.resolveReference";
 
@@ -395,6 +396,17 @@ function isRefusal(
   return verdict.kind === "refused" || verdict.kind === "fault";
 }
 
+/** Whether two verdicts are the same refusal, with the same notice and offer. */
+function sameRefusal(held: Verdict, next: Verdict): boolean {
+  return (
+    held.kind === "refused" &&
+    next.kind === "refused" &&
+    held.notice === next.notice &&
+    held.holdsLanding === next.holdsLanding &&
+    held.connectComputer === next.connectComputer
+  );
+}
+
 type AnsweredPlacement =
   | "places"
   | "held-by-other-owner"
@@ -462,8 +474,8 @@ interface FocusVerdictFacts {
   readonly lookupPeerIsPool: boolean;
   readonly listed: ListedAgentMatch;
   /**
-   * What the request's one read by id of the answered chat settled while
-   * `listed` is `pending`; `null` while it is out, or with no read.
+   * What the request's one read by id of the answered chat settled, asked
+   * once `listed` was `pending`; `null` while it is out, or with no read.
    */
   readonly chatRead: ChatLookupVerdict | null;
   readonly answeredPlacement: AnsweredPlacement;
@@ -534,15 +546,14 @@ function decideFocusVerdict(input: {
   if (!answersFocusRequest(agent, epicId, publicId)) {
     return { kind: "refused", notice: AGENT_TARGET_CHANGED_NOTICE };
   }
-  // Asks while its one read by id is out; one that settled without a row
-  // leaves the match `pending`, which is not checked.
+  // Asks while its one read by id is out.
   if (facts.listed === "pending" && facts.chatRead === null) return ASKING;
   return decideFocusOpen({
     agent,
     askedText: publicId,
     epicId,
     viewerUserId: input.viewerUserId,
-    listed: facts.listed,
+    listed: listedAfterRead(facts),
     ...answeredPlacementFacts(facts.answeredPlacement),
     heldExpectation: facts.heldExpectation,
     servingSettled: facts.servingSettled,
@@ -550,6 +561,39 @@ function decideFocusVerdict(input: {
     servingPeerIsPool: facts.servingPeerIsPool,
     servingVersion: facts.servingVersion,
   });
+}
+
+/**
+ * The match the request opens on once its read by id has settled: a read
+ * that failed or found no chat leaves it `pending`, which is not checked, for
+ * the rest of the request, even once the chat lands.
+ */
+function listedAfterRead(facts: FocusVerdictFacts): ListedAgentMatch {
+  return facts.chatRead === "failed" || facts.chatRead === "notChat"
+    ? "pending"
+    : facts.listed;
+}
+
+/**
+ * The request's one read by id: of the answered chat from when its match is
+ * first `pending`, kept for the rest of the request (`requestKey`), so what
+ * that read settled still stands once the chat lands or the match moves on.
+ */
+function useRequestChatRead(
+  store: StoreApi<OpenEpicState>,
+  requestKey: string,
+  pendingChatId: string | null,
+): ChatLookupVerdict | null {
+  const [asked, setAsked] = useState<{
+    readonly requestKey: string;
+    readonly chatId: string;
+  } | null>(null);
+  const askedChatId =
+    asked !== null && asked.requestKey === requestKey ? asked.chatId : null;
+  if (askedChatId === null && pendingChatId !== null) {
+    setAsked({ requestKey, chatId: pendingChatId });
+  }
+  return useChatReadOnce(store, askedChatId ?? pendingChatId);
 }
 
 /**
@@ -876,11 +920,13 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     [agent, sessionHostId],
   );
   const listed = useStore(handle.store, listedIn);
+  const key = keyOf({ epicId, tabId, publicId, focusedAt });
   // While the task lists only unarchived chats, an answered chat it has no
   // row of may be archived: it is read by id, once per visit, and the request
   // asks until that read settles.
-  const chatRead = useChatReadOnce(
+  const chatRead = useRequestChatRead(
     handle.store,
+    key,
     listed === "pending" ? answeredChatId : null,
   );
   const answeredHostId = agent?.ownerHostId ?? null;
@@ -982,15 +1028,20 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   });
   const lineUnavailable =
     decided === AWAITING_LINE && lineAttemptSettledOn(servingHostId);
-  const verdict = useMemo(
-    () =>
-      lineUnavailable
-        ? decideFocusVerdict({
-            ...decisionInput,
-            facts: { ...decisionInput.facts, servingUnserved: true },
-          })
-        : decided,
-    [decided, decisionInput, lineUnavailable],
+  // A refusal already said is not said again while it stands unchanged,
+  // whatever fact moved under it.
+  const verdict = useStableValue(
+    useMemo(
+      () =>
+        lineUnavailable
+          ? decideFocusVerdict({
+              ...decisionInput,
+              facts: { ...decisionInput.facts, servingUnserved: true },
+            })
+          : decided,
+      [decided, decisionInput, lineUnavailable],
+    ),
+    sameRefusal,
   );
 
   // The verdict decided again with no fact taken from render: whether the
@@ -1023,7 +1074,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed: currentListed,
-        chatRead: currentListed === "pending" ? chatRead : null,
+        chatRead,
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null
@@ -1041,7 +1092,6 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     });
   });
 
-  const key = keyOf({ epicId, tabId, publicId, focusedAt });
   const applied = useSyncExternalStore(subscribe, () =>
     appliedRequests.has(key),
   );

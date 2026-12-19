@@ -236,10 +236,10 @@ describe("waiting for what the task knows of a chat id", () => {
 });
 
 describe("the chat references a read by id writes", () => {
-  /** The reference the task holds of `chatId` for the viewer, as a list names it. */
-  function refOf(chatId: string) {
+  /** The reference the task holds of `chatId` under `ownerUserId`, as a list names it. */
+  function refOf(chatId: string, ownerUserId: string) {
     const refs = session.store.getState().chatRecordRefs.byKey;
-    const key = chatRecordKey(LOOKUP_VIEWER, chatId);
+    const key = chatRecordKey(ownerUserId, chatId);
     return Object.hasOwn(refs, key) ? refs[key] : undefined;
   }
 
@@ -262,14 +262,116 @@ describe("the chat references a read by id writes", () => {
     ensureChatsHeld(session.store, ["listed-by-read"]);
 
     await expect.poll(() => verdictOf("listed-by-read")).toBe("held");
-    expect(refOf("listed-by-read")).toMatchObject({
+    expect(refOf("listed-by-read", LOOKUP_VIEWER)).toMatchObject({
       chatId: "listed-by-read",
       ownerUserId: LOOKUP_VIEWER,
       hostId: "host-read",
       title: "Read title",
       publicId: "agt-read",
-      readById: true,
+      readById: "projected",
     });
+  });
+
+  it("lists another person's row it answers as one the projection never takes in, held at once", () => {
+    const state = session.store.getState();
+
+    state.applyLookedUpChatRows(
+      [
+        lookupRow("teammate-chat", {
+          ownerUserId: "teammate",
+          origin: "foreign",
+          archived: true,
+        }),
+      ],
+      LOOKUP_VIEWER,
+      state.chatIngestSeq,
+    );
+
+    expect(refOf("teammate-chat", "teammate")).toMatchObject({
+      readById: "unprojected",
+    });
+    expect(verdictOf("teammate-chat")).toBe("held");
+  });
+
+  it("holds the viewer's own row a read wrote only once the projection has it", async () => {
+    const held = session.store.getState().chatRecordRefs;
+    session.store.setState({
+      chatRecordRefs: {
+        ...held,
+        byKey: {
+          ...held.byKey,
+          [chatRecordKey(LOOKUP_VIEWER, "own-chat")]: {
+            chatId: "own-chat",
+            ownerUserId: LOOKUP_VIEWER,
+            hostId: "host-1",
+            title: "Own",
+            publicId: undefined,
+            pendingMove: false,
+            deltaSeq: held.seq + 1,
+            readById: "projected",
+          },
+        },
+        seq: held.seq + 1,
+      },
+    });
+
+    expect(verdictOf("own-chat")).toBe("unknown");
+
+    session.store
+      .getState()
+      .applyChatRecords([lookupRow("own-chat", { archived: true })], null);
+
+    await expect.poll(() => verdictOf("own-chat")).toBe("held");
+  });
+
+  it("withdraws the rows earlier reads wrote for a chat a newer read answers absent, and says it is gone", () => {
+    const state = session.store.getState();
+    state.applyLookedUpChatRows(
+      [
+        lookupRow("withdrawn", {
+          ownerUserId: "teammate",
+          origin: "foreign",
+          archived: true,
+        }),
+      ],
+      LOOKUP_VIEWER,
+      state.chatIngestSeq,
+    );
+    expect(verdictOf("withdrawn")).toBe("held");
+
+    session.store
+      .getState()
+      .recordAbsentChatIds(["withdrawn"], state.absentIdsGeneration);
+
+    expect(refOf("withdrawn", "teammate")).toBeUndefined();
+    expect(verdictOf("withdrawn")).toBe("gone");
+  });
+
+  it("keeps a row the list wrote when a read answers its chat absent", () => {
+    session.store.getState().applyChatRecordRefs(
+      [
+        {
+          chatId: "listed-chat",
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: "host-1",
+          title: "Listed",
+          publicId: null,
+          pendingMove: false,
+        },
+      ],
+      null,
+      true,
+      LOOKUP_VIEWER,
+    );
+
+    session.store
+      .getState()
+      .recordAbsentChatIds(
+        ["listed-chat"],
+        session.store.getState().absentIdsGeneration,
+      );
+
+    expect(refOf("listed-chat", LOOKUP_VIEWER)).toBeDefined();
   });
 
   it("leaves a stream upsert of the chat written after the read left alone", async () => {
@@ -298,7 +400,7 @@ describe("the chat references a read by id writes", () => {
     // means this answer has been applied.
     ensureChatsHeld(session.store, ["control"]);
     await expect.poll(() => host.requests).toEqual([["streamed"], ["control"]]);
-    expect(refOf("streamed")?.title).toBe("Streamed title");
+    expect(refOf("streamed", LOOKUP_VIEWER)?.title).toBe("Streamed title");
   });
 
   it("does not bring back a chat the stream removed after the read left", async () => {
@@ -327,6 +429,6 @@ describe("the chat references a read by id writes", () => {
     // means this answer has been applied.
     ensureChatsHeld(session.store, ["control"]);
     await expect.poll(() => host.requests).toEqual([["removed"], ["control"]]);
-    expect(refOf("removed")).toBeUndefined();
+    expect(refOf("removed", LOOKUP_VIEWER)).toBeUndefined();
   });
 });

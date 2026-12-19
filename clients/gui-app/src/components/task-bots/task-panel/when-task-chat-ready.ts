@@ -1,5 +1,9 @@
 import { toast } from "sonner";
-import { ensureChatsHeld } from "@/lib/chats/ensure-chats-held";
+import {
+  chatLookupVerdict,
+  ensureChatsHeld,
+  subscribeChatLookupVerdicts,
+} from "@/lib/chats/ensure-chats-held";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
@@ -11,6 +15,9 @@ const READY_DEADLINE_MS = 30_000;
 
 /** The wait still pending for each task, by its cancel. */
 const pendingByTask = new Map<string, () => void>();
+
+/** What the person is told when the task says the chat cannot open. */
+const CHAT_UNAVAILABLE = "Couldn't open the chat: it isn't available.";
 
 /** What the person is told when the task did not open in time. */
 export interface TaskChatGiveUp {
@@ -25,7 +32,8 @@ export interface TaskChatGiveUp {
  * the landing keeps an open from beating the bot tabs a first landing seeds,
  * so it focuses the bot's tab there instead of adding a second one. While the
  * task lists only unarchived chats, a chat its answered list does not hold is
- * read by id within the same wait.
+ * read by id within the same wait, which ends, and the person is told, once
+ * the task says it has no such chat or the read failed.
  *
  * The wait belongs to the activation that asked for it: the first view tab
  * of the task to become active and the first session the task gets. It is
@@ -76,7 +84,7 @@ export function whenTaskChatReady(
     if (boundHandle === null) {
       if (handle !== null) {
         boundHandle = handle;
-        unwatchHandle = handle.store.subscribe(check);
+        unwatchHandle = subscribeChatLookupVerdicts(handle.store, check);
       }
     } else if (handle !== boundHandle) {
       return false;
@@ -95,12 +103,19 @@ export function whenTaskChatReady(
       // A list of unarchived chats never brings an archived one: once it has
       // answered without the chat, the chat is read by id, once per wait.
       if (
-        !readById &&
-        state.chatListCoverage !== "whole" &&
-        state.chatRecordListAuthoritative
+        state.chatListCoverage === "whole" ||
+        !state.chatRecordListAuthoritative
       ) {
+        return;
+      }
+      if (!readById) {
         readById = true;
         ensureChatsHeld(boundHandle.store, [chatId]);
+      }
+      const verdict = chatLookupVerdict(boundHandle.store, chatId);
+      if (verdict === "gone" || verdict === "notChat" || verdict === "failed") {
+        stop();
+        toast.error(CHAT_UNAVAILABLE, { id: `task-chat-ready:${taskId}` });
       }
       return;
     }

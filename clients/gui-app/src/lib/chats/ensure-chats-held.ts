@@ -522,11 +522,13 @@ export function chatLookupVerdict(
   if (state.chatListCoverage === "whole") {
     return state.chatRecordListAuthoritative ? "gone" : "unknown";
   }
-  // A row a read answered is listed before the task holds it.
+  // A listed row is held, and so is another person's row a read answered,
+  // which the projection never takes in; the viewer's own row a read
+  // answered is held once the projection has it.
   const reader = readerOf(store);
-  if (refsIndexOf(reader, state.chatRecordRefs.byKey).has(chatId)) {
-    return "held";
-  }
+  const refs =
+    refsIndexOf(reader, state.chatRecordRefs.byKey).get(chatId) ?? [];
+  if (refs.some(([, ref]) => ref.readById !== "projected")) return "held";
   if (
     state.absentIds.has(chatId) ||
     Object.hasOwn(state.chatRetractions, chatId)
