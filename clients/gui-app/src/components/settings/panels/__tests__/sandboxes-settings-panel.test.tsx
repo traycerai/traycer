@@ -1864,35 +1864,32 @@ describe("<SandboxesSettingsPanel />", () => {
     it("rechecks each target and skips one that wakes, loses authority, or becomes Automations", async () => {
       const lost = row("idle-lost", { state: "suspended" });
       const changed = row("idle-changed", { state: "suspended" });
-      const { binding } = mount([first, second, lost, changed]);
-      const pending = Promise.withResolvers<SandboxVerbFetchResult>();
-      binding.auth.destroySandbox.mockReturnValueOnce(pending.promise);
+      const raced = row("idle-race", { state: "suspended" });
+      const { binding } = mount([first, second, lost, changed, raced]);
       await screen.findByText("idle-a");
       await choose("state", "suspended");
       const dialog = await confirmIdle();
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 4" }),
-      );
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox).toHaveBeenCalledWith(
-          first.id,
-          true,
-          true,
-        ),
-      );
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: {
           sandboxes: [
+            first,
             { ...second, state: "awake" },
             { ...changed, kind: "automation" },
+            raced,
           ],
         },
       });
-      await act(async () => {
-        pending.resolve({ kind: "ok", settled: true });
-        await pending.promise;
-      });
+      binding.auth.destroySandbox.mockImplementation((sandboxId) =>
+        Promise.resolve(
+          sandboxId === raced.id
+            ? refusal(409, "sandbox_transition_conflict")
+            : { kind: "ok", settled: true },
+        ),
+      );
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Destroy 5" }),
+      );
       await waitFor(() =>
         expect(dialog.textContent).toContain(
           "idle-lost · no longer available to destroy, left as it is",
@@ -1904,8 +1901,12 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(dialog.textContent).toContain(
         "idle-changed · no longer available to destroy, left as it is",
       );
+      expect(dialog.textContent).toContain(
+        "idle-race · no longer idle, left as it is",
+      );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true, true],
+        [raced.id, true, true],
       ]);
     });
 
