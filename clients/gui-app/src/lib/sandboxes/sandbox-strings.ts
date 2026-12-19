@@ -52,7 +52,7 @@ export const SANDBOX_SETUP_CHARGES =
 export const SANDBOX_NODE_DELETED_CODE = "node-deleted";
 
 /** The control plane's code for a stop its provider's loss of the sandbox caused. */
-export const SANDBOX_PROVIDER_LOST_CODE = "provider-lost";
+const SANDBOX_PROVIDER_LOST_CODE = "provider-lost";
 
 /** The verb of a stop nobody asked for, by either code. */
 export const STOPPED_UNEXPECTEDLY_VERB = "Stopped unexpectedly";
