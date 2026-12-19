@@ -2,6 +2,7 @@ import type { CanvasTool } from "./canvas-model";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { SandboxBridgeHost, SandboxSize } from "@/lib/sandbox/bridge-host";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 
 export interface CanvasSelectionFrame {
   readonly source: SandboxSource | null;
@@ -17,11 +18,14 @@ export interface CanvasSelectionFrame {
   readonly sha256: string | null;
   /**
    * The page's text at a revision the live document adopted in place, known
-   * before the host reports the file. Valid only while `sha256` matches.
+   * before the host reports the file. Valid only while `sha256` matches and
+   * `source` is read under the authority it was derived under
+   * (`canvasSourceAuthority`).
    */
   readonly adoptedText: {
     readonly sha256: string;
     readonly text: string;
+    readonly authority: number | null;
   } | null;
   readonly page: string | null;
   readonly size: SandboxSize | null;
@@ -38,11 +42,14 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
 };
 
 /**
- * The board's adopted text while its revision matches the served `sha256`,
- * else null. Checking against `sha256` retires stale text without clearing it.
+ * The board's adopted text while its revision matches the served `sha256`
+ * and its source is read under the same authority, else null. Checking
+ * retires stale text without clearing it.
  */
 export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
-  return frame.adoptedText !== null && frame.adoptedText.sha256 === frame.sha256
+  return frame.adoptedText !== null &&
+    frame.adoptedText.sha256 === frame.sha256 &&
+    frame.adoptedText.authority === canvasSourceAuthority(frame.source)
     ? frame.adoptedText.text
     : null;
 }

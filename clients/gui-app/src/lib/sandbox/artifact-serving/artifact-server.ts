@@ -55,6 +55,13 @@ export function fenceArtifactReadSpan(
   return readSpan;
 }
 
+/** The fence `readSpan` was registered under, if any. */
+export function artifactReadSpanFence(
+  readSpan: ArtifactReadSpan,
+): ((sha256: string) => boolean) | null {
+  return readSpanFences.get(readSpan) ?? null;
+}
+
 interface BoundOutsideReference {
   readonly entry: ArtifactManifestEntry;
   readonly readSpan: ArtifactReadSpan;

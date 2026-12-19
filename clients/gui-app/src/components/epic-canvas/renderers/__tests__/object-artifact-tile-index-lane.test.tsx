@@ -17,26 +17,31 @@ import {
 import { use, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  entryOf,
-  markerOf,
-} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { markerOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
-import type {
-  EpicIndexContentRefs,
-  EpicIndexLocalContentRefs,
-  EpicIndexLocalObjectRef,
-} from "@traycer/protocol/host/epic/index-subscribe";
+import type { EpicIndexContentRefs } from "@traycer/protocol/host/epic/index-subscribe";
+import { createJoiningReadArtifactObject } from "@/lib/host/test-support/joining-read-artifact-object";
 import {
-  epicReadArtifactObjectRequestSchema,
-  type EpicReadArtifactObjectResponse,
-} from "@traycer/protocol/host/epic/artifact-objects";
-import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  createJoiningReadArtifactObject,
-  type JoiningReadArtifactObject,
-} from "@/lib/host/test-support/joining-read-artifact-object";
-import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+  PAGE_BYTES,
+  PAGE_MARKER,
+  bytesOf,
+  confirmedHead,
+  dispatchHold,
+  gates,
+  holdReadsOf,
+  joining,
+  localHead,
+  objectRef,
+  payloads,
+  placed,
+  queuedDispatch,
+  refused,
+  resetSessionReads,
+  sessionReads,
+  sessionRequester,
+  withdrawals,
+  type PlacedFields,
+} from "./index-lane-session-reads";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
@@ -72,10 +77,6 @@ const SHA_B = "b".repeat(64);
 const SHA_C = "c".repeat(64);
 const OUTSIDE_SHA = "d".repeat(64);
 const FILE_SHA = "f".repeat(64);
-const PAGE_MARKER = "traycer-own-page";
-const PAGE_BYTES = new TextEncoder().encode(
-  `<html><body>${PAGE_MARKER}</body></html>`,
-);
 const FILE_BYTES = new TextEncoder().encode("hello file");
 const OUTSIDE_PATH = "outside.bin";
 const CONTENT = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
@@ -167,6 +168,8 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
 vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>()),
   downloadBlobToDevice: mocks.downloadBlobToDevice,
+  downloadBlobToDeviceWithAdmission: (blob: Blob, name: string) =>
+    mocks.downloadBlobToDevice(blob, name),
 }));
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
   useFrameCommentsEnabled: () => true,
@@ -221,221 +224,7 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
   };
 });
 
-const sessionReads: Array<{
-  readonly epicId: string;
-  readonly sha256: string;
-  readonly offset: number;
-  readonly length: number;
-}> = [];
-
-/** What the task peer holds, by object; anything else is a page. */
-const payloads = new Map<string, Uint8Array>();
-/** Objects the peer answers `unavailable`, with the reason. */
-const refused = new Map<string, "missing" | "failed">();
-/** While set, a path ask waits here before the client sends it, as a queued one does. */
-const dispatchHold: {
-  gate: Promise<void> | null;
-  readonly sending: Array<Promise<unknown>>;
-} = { gate: null, sending: [] };
-/** While set, byte reads go through a real request coordinator, which joins identical queued reads. */
-const joining: {
-  route: JoiningReadArtifactObject | null;
-} = { route: null };
-/** Objects whose read is checked at dispatch, after its gate, as a queued request is. */
-const queuedDispatch = new Set<string>();
-/** Settles when a queued read of the object is withdrawn at dispatch. */
-const withdrawals = new Map<string, () => void>();
-/** A read of an object waits here until its gate opens. */
-const gates = new Map<
-  string,
-  { readonly gate: Promise<void>; readonly arrived: () => void }
->();
-
 let rig: IndexLaneRig;
-
-function base64(bytes: Uint8Array): string {
-  // In chunks: spreading a large array into one call overflows the stack.
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 8192)
-    binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
-  return btoa(binary);
-}
-
-function bytesOf(sha256: string): Uint8Array {
-  return payloads.get(sha256) ?? PAGE_BYTES;
-}
-
-/**
- * Holds every read of `sha256` made from now until `open()`; `received`
- * settles when the first held request reaches a session requester.
- */
-function holdReadsOf(sha256: string): {
-  readonly open: () => void;
-  readonly received: Promise<void>;
-} {
-  let open: () => void = () => undefined;
-  let arrived: () => void = () => undefined;
-  const gate = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  const received = new Promise<void>((resolve) => {
-    arrived = resolve;
-  });
-  gates.set(sha256, { gate, arrived });
-  return { open, received };
-}
-
-function dispatchSignalOf(options: unknown): object | null {
-  return typeof options === "object" &&
-    options !== null &&
-    "dispatchSignal" in options &&
-    typeof options.dispatchSignal === "object"
-    ? options.dispatchSignal
-    : null;
-}
-
-/** The task session's requester: byte reads are scripted, all else is the fake's. */
-function sessionRequester(
-  original: HostClient<import("@/lib/host").HostRpcRegistry>,
-  reads: typeof sessionReads,
-): HostClient<import("@/lib/host").HostRpcRegistry> {
-  return new Proxy(original, {
-    get: (target, property, receiver) => {
-      const value: unknown = Reflect.get(target, property, receiver);
-      if (property !== "requestWithOptions" || typeof value !== "function")
-        return value;
-      return (method: string, params: unknown, options: unknown): unknown => {
-        if (method !== "epic.readArtifactObject") {
-          const held = dispatchHold.gate;
-          if (method !== "epic.index.resolvePaths" || held === null)
-            return Reflect.apply(value, target, [method, params, options]);
-          const sending = held.then((): unknown =>
-            Reflect.apply(value, target, [method, params, options]),
-          );
-          dispatchHold.sending.push(sending);
-          return sending;
-        }
-        const request = epicReadArtifactObjectRequestSchema.parse(params);
-        if (request.want.kind !== "range") {
-          throw new Error("expected a range read");
-        }
-        const { offset, length } = request.want;
-        reads.push({
-          epicId: request.epicId,
-          sha256: request.sha256,
-          offset,
-          length,
-        });
-        const answer = async (): Promise<EpicReadArtifactObjectResponse> => {
-          const held = gates.get(request.sha256);
-          held?.arrived();
-          await held?.gate;
-          if (
-            queuedDispatch.has(request.sha256) &&
-            !hostDispatchIsCurrent(dispatchSignalOf(options))
-          ) {
-            withdrawals.get(request.sha256)?.();
-            throw new HostRequestAbortedError({
-              message: "withdrawn before dispatch",
-              requestId: "queued",
-              method,
-              mayHaveDispatched: false,
-            });
-          }
-          const reason = refused.get(request.sha256);
-          if (reason !== undefined) return { kind: "unavailable", reason };
-          const all = bytesOf(request.sha256);
-          return {
-            kind: "bytes",
-            bytesBase64: base64(all.slice(offset, offset + length)),
-            offset,
-            totalBytes: all.length,
-            mediaType: "application/octet-stream",
-          };
-        };
-        return joining.route === null
-          ? answer()
-          : joining.route(request, undefined, answer);
-      };
-    },
-  });
-}
-
-function objectRef<Status extends EpicIndexLocalObjectRef["status"]>(
-  sha256: string,
-  mediaType: string,
-  status: Status,
-): Omit<EpicIndexLocalObjectRef, "status"> & { readonly status: Status } {
-  return { sha256, byteLength: bytesOf(sha256).length, mediaType, status };
-}
-
-/** A head naming `files` (path to object), as the index confirms it. */
-function confirmedHead(
-  files: Record<string, string>,
-  capturedAt: number,
-): EpicIndexContentRefs {
-  return {
-    refs: "head",
-    head: {
-      files: Object.fromEntries(
-        Object.entries(files).map(([path, sha]) => [
-          path,
-          objectRef(
-            sha,
-            path.endsWith(".js") ? "text/javascript" : "text/html",
-            "published",
-          ),
-        ]),
-      ),
-      capturedAt,
-    },
-  };
-}
-
-/** The same kind of head as the serving computer holds it before Traycer cloud accepts it. */
-function localHead(files: Record<string, string>): EpicIndexLocalContentRefs {
-  return {
-    refs: "head",
-    head: {
-      files: Object.fromEntries(
-        Object.entries(files).map(([path, sha]) => [
-          path,
-          objectRef(sha, "text/html", "unknown"),
-        ]),
-      ),
-      capturedAt: null,
-    },
-  };
-}
-
-interface PlacedFields {
-  readonly id: string;
-  readonly kind: "html" | "file" | "spec";
-  readonly folderName: string;
-  readonly layout: "folder" | "file";
-  readonly relativePath: string | null;
-  readonly parentId: string | null;
-}
-
-function placed(
-  fields: PlacedFields,
-  content: EpicIndexContentRefs | null,
-): FakeIndexEntry {
-  const base = entryOf(fields.id, {
-    kind: fields.kind,
-    title: fields.id === "page" ? "Report" : fields.id,
-    parentId: fields.parentId,
-    relativePath: fields.relativePath,
-  });
-  return {
-    artifact: {
-      ...base.artifact,
-      folderName: fields.folderName,
-      layout: fields.layout,
-    },
-    content,
-  };
-}
 
 const PAGE_AT_REPORT: PlacedFields = {
   id: "page",
@@ -707,17 +496,9 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     mocks.openPageLink = null;
     mocks.downloadBlobToDevice.mockReset();
     mocks.downloadBlobToDevice.mockResolvedValue(undefined);
-    sessionReads.length = 0;
-    payloads.clear();
+    resetSessionReads();
     payloads.set(OUTSIDE_SHA, CONTENT);
     payloads.set(FILE_SHA, FILE_BYTES);
-    refused.clear();
-    gates.clear();
-    queuedDispatch.clear();
-    joining.route = null;
-    dispatchHold.gate = null;
-    dispatchHold.sending.length = 0;
-    withdrawals.clear();
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
     mocks.sessionClient = sessionRequester(
       rig.questions.hostClient,

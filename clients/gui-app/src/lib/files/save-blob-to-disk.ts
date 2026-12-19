@@ -106,10 +106,23 @@ export function canDownloadToDevice(fileSave: IFileSaveHost | null): boolean {
  * `null` only ever comes from the delegated path (a dismissed picker); a direct
  * write has nothing to dismiss and either lands or throws.
  */
-export async function downloadBlobToDevice(
+export function downloadBlobToDevice(
   blob: Blob,
   suggestedName: string,
   fileSave: IFileSaveHost | null,
+): Promise<SavedFile | null> {
+  return downloadBlobToDeviceWithAdmission(blob, suggestedName, fileSave, null);
+}
+
+/**
+ * {@link downloadBlobToDevice}, checking the caller's lifetime after preparing
+ * bytes, as {@link saveBlobToDiskWithAdmission} does.
+ */
+export async function downloadBlobToDeviceWithAdmission(
+  blob: Blob,
+  suggestedName: string,
+  fileSave: IFileSaveHost | null,
+  admission: SaveAdmission | null,
 ): Promise<SavedFile | null> {
   const download = fileSave?.downloadFile ?? null;
   if (download === null) {
@@ -120,13 +133,17 @@ export async function downloadBlobToDevice(
     if (!canDownloadToDevice(fileSave)) {
       throw new Error("This device has no download destination.");
     }
-    return saveBlobToDisk(blob, suggestedName, fileSave);
+    return saveBlobToDiskWithAdmission(
+      blob,
+      suggestedName,
+      fileSave,
+      admission,
+    );
   }
-  return download({
-    name: suggestedName,
-    type: blob.type,
-    bytes: await blob.arrayBuffer(),
-  });
+  admission?.check();
+  const bytes = await blob.arrayBuffer();
+  admission?.check();
+  return download({ name: suggestedName, type: blob.type, bytes });
 }
 
 /**
@@ -171,7 +188,7 @@ export function saveBlobToDisk(
   return saveBlobToDiskWithAdmission(blob, suggestedName, fileSave, null);
 }
 
-interface SaveAdmission {
+export interface SaveAdmission {
   readonly signal: AbortSignal;
   readonly check: () => void;
 }

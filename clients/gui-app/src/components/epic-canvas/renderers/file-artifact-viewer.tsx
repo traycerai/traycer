@@ -25,9 +25,10 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   canDownloadToDevice,
-  downloadBlobToDevice,
+  downloadBlobToDeviceWithAdmission,
   hasSeparateDownloadRoute,
-  saveBlobToDisk,
+  saveBlobToDiskWithAdmission,
+  type SaveAdmission,
 } from "@/lib/files/save-blob-to-disk";
 import {
   artifactFileViewer,
@@ -233,6 +234,24 @@ export function FileArtifactViewer(props: {
     fileSave,
     guard: props.guard,
   });
+  // A guarded press ends with its viewer: what it gets is handed on, up to
+  // the shell's own save, only while the viewer is open and the press's
+  // answer still holds the object. An unguarded one saves as it always has.
+  const startPress = (): {
+    readonly signal: AbortSignal;
+    readonly admission: SaveAdmission | null;
+  } => {
+    const { guard } = props;
+    if (guard === null)
+      return { signal: new AbortController().signal, admission: null };
+    const signal = lifetime.current ?? AbortSignal.abort();
+    const check = (): void => {
+      signal.throwIfAborted();
+      if (!guard.holds(object.sha256))
+        throw new Error("The file's answer has ended");
+    };
+    return { signal, admission: { signal, check } };
+  };
   const save = async (route: "download" | "share"): Promise<void> => {
     if (
       ((route === "download" && cloudDownload !== null) ||
@@ -242,26 +261,23 @@ export function FileArtifactViewer(props: {
       return;
     setSaving(true);
     setSaveError(null);
+    const press = startPress();
     try {
-      if (
-        route === "download" &&
-        cloudDownload !== null &&
-        (await cloudDownload())
-      )
-        return;
+      if (route === "download" && cloudDownload !== null) {
+        const routed = await cloudDownload(press.signal);
+        if (routed !== "bytes") return;
+      }
       const blob =
         query.data?.size === object.byteLength
           ? query.data
           : await readWholeFile();
       // Bytes, even ones already read, are not saved once what the press
       // was for has ended.
-      if (props.guard?.holds(object.sha256) === false)
-        throw new Error("The file's answer has ended");
-      await (route === "download" ? downloadBlobToDevice : saveBlobToDisk)(
-        blob,
-        name,
-        fileSave,
-      );
+      await (
+        route === "download"
+          ? downloadBlobToDeviceWithAdmission
+          : saveBlobToDiskWithAdmission
+      )(blob, name, fileSave, press.admission);
     } catch {
       setSaveError("Couldn't save this file. Please retry.");
     } finally {
@@ -386,11 +402,17 @@ export function FileArtifactActions(props: { readonly children: ReactNode }) {
 }
 
 /**
+ * How a press's Download from the cloud ended: `bytes` when the host minted
+ * no URL under the press's own answer, or that answer no longer names the
+ * object, and the caller reads the bytes through the host as before.
+ */
+type CloudDownloadOutcome = "downloaded" | "bytes" | "cancelled";
+
+/**
  * Download of a published file on another machine's host: the shell pulls it
  * straight from the cloud, network to disk, instead of this process reading
  * every span over the relay into memory first, which a large recording does
- * not survive. Resolves `false` when the host minted no URL, and the caller
- * reads the bytes through the host as before.
+ * not survive. `cancelled` once `signal` aborts.
  *
  * `null` where there is nothing to gain: a shell with no native URL
  * download, a file not in the cloud yet, or this machine's own host, which
@@ -403,7 +425,7 @@ function useCloudDownload(input: {
   readonly name: string;
   readonly fileSave: IFileSaveHost | null;
   readonly guard: ArtifactObjectGuard | null;
-}): (() => Promise<boolean>) | null {
+}): ((signal: AbortSignal) => Promise<CloudDownloadOutcome>) | null {
   const { guard, epicId } = input;
   const { sha256 } = input.object;
   const hostClient = useHostClientForHostId(input.hostId);
@@ -420,45 +442,55 @@ function useCloudDownload(input: {
   // Under a guard, an address is asked for only on the press's own answer
   // naming the object.
   const mayAsk = (): boolean => guard === null || guard.maySend(sha256);
-  return async () => {
-    if (!mayAsk()) return false;
-    const minted = await mintAddress(client, { epicId, sha256 }, mayAsk);
-    // The host may answer this request together with another viewer's
-    // identical one, sent under that viewer's answer: the address is handed
-    // on only while this press's own answer still names the object.
-    if (minted === null || !mayAsk()) return false;
-    await downloadUrl({
-      url: minted,
-      name: input.name,
-      type: input.object.mediaType,
-    });
-    return true;
+  const object = { epicId, sha256 };
+  // Each address is asked for afresh, for this press: a short-lived URL is
+  // never taken from a cache or from another press's request.
+  return async (signal) => {
+    // The host may hold a request together with another viewer's identical
+    // one, sent only if that viewer's answer allows it, and withdraw both. A
+    // press its own answer still allows asks once more; only once, so a host
+    // that keeps withdrawing it leaves the press to read the bytes.
+    let rejoins = 1;
+    // Read afresh after every await: the press ends with its viewer, which
+    // may close at any of them.
+    const ended = (): boolean => signal.aborted;
+    for (;;) {
+      // A press made, or withdrawn, while its answer is still to come takes
+      // its route on that answer: never the bytes in its place, which would
+      // read a whole recording into memory.
+      const answered = await guard?.awaitAnswer(sha256, signal);
+      if (ended()) return "cancelled";
+      const access = objectAccess(guard, sha256);
+      // Another wait may open before the press resumes on the answer that
+      // ended this one: that answer is awaited too. Each turn rests on an
+      // answer that came, so a wait that ended without one ends the loop.
+      if (access === "wait" && answered === true) continue;
+      if (access !== "send") return "bytes";
+      const minted = await requestAddress(client, object, mayAsk);
+      if (ended()) return "cancelled";
+      // Withdrawn, or answered, while the answer moved to one still to come:
+      // asked again, afresh, once it comes.
+      if (guard?.waits(sha256) === true) continue;
+      if (minted === UNSENT && rejoins > 0 && mayAsk()) {
+        rejoins -= 1;
+        continue;
+      }
+      // The host may answer this request together with another viewer's
+      // identical one, sent under that viewer's answer: the address is
+      // handed on only while this press's own answer still names the object.
+      if (minted === UNSENT || minted === null || !mayAsk()) return "bytes";
+      await downloadUrl({
+        url: minted,
+        name: input.name,
+        type: input.object.mediaType,
+      });
+      return "downloaded";
+    }
   };
 }
 
 /** An address request withdrawn before it was sent. */
 const UNSENT: unique symbol = Symbol("unsent");
-
-/**
- * A signed address for one press, asked for afresh: a short-lived URL is
- * never taken from a cache or from another press's request. `null` when the
- * host minted none, so the press reads the bytes instead.
- */
-async function mintAddress(
-  client: HostClient<HostRpcRegistry>,
-  object: { readonly epicId: string; readonly sha256: string },
-  mayAsk: () => boolean,
-): Promise<string | null> {
-  const minted = await requestAddress(client, object, mayAsk);
-  if (minted !== UNSENT) return minted;
-  // The host may hold this request together with another viewer's identical
-  // one, sent only if that viewer's answer allows it, and withdraw both. A
-  // press its own answer still allows asks once more; only once, so a host
-  // that keeps withdrawing it leaves the press to read the bytes.
-  if (!mayAsk()) return null;
-  const again = await requestAddress(client, object, mayAsk);
-  return again === UNSENT ? null : again;
-}
 
 async function requestAddress(
   client: HostClient<HostRpcRegistry>,

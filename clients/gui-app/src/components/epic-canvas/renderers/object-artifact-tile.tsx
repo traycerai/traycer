@@ -10,7 +10,12 @@ import type {
   ArtifactProjection,
   ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
-import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
+import {
+  CanvasArtifactSurface,
+  IndexedCanvasArtifactSurface,
+  type CanvasBoards,
+} from "@/components/canvas-artifact/canvas-artifact-surface";
+import { useCanvasLayoutDemand } from "@/components/canvas-artifact/use-canvas-layout";
 import { HtmlArtifactDownloadMenuItem } from "@/components/html-artifact/html-artifact-download-button";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
 import { FileArtifactVersionPicker } from "./file-artifact-version-picker";
@@ -40,7 +45,7 @@ import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-link
 import { isMobileApp } from "@/lib/mobile-app";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type {
   EpicIndexLocalHead,
   EpicIndexLocalObjectRef,
@@ -63,6 +68,7 @@ import {
 import {
   indexArtifactOwnSegment,
   indexArtifactSourcePaths,
+  indexArtifactTreePath,
 } from "@/lib/artifacts/index-artifact-paths";
 import {
   useStableOutsideReferenceResolver,
@@ -75,6 +81,7 @@ import type {
 import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/artifact-index-store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
@@ -97,6 +104,8 @@ export function ObjectArtifactTile(props: {
     return <IndexedHtmlTile node={props.node} epicId={props.epicId} />;
   if (indexed && props.node.type === "file")
     return <IndexedFileTile node={props.node} epicId={props.epicId} />;
+  if (indexed && props.node.type === "canvas")
+    return <IndexedCanvasTile node={props.node} epicId={props.epicId} />;
   return (
     <ProjectedObjectArtifactTile node={props.node} epicId={props.epicId} />
   );
@@ -118,15 +127,25 @@ function useTabHostReadSpan(epicId: string): ArtifactReadSpan {
   );
 }
 
+/** Whether this app draws canvases, and whether only to view them. */
+function useCanvasPlatform(): {
+  readonly draws: boolean;
+  readonly viewOnly: boolean;
+} {
+  const runnerHost = useRunnerHostOrNull();
+  const mobile = isMobileApp();
+  const desktop =
+    runnerHost !== null && resolveDesktopPlatform(runnerHost) !== null;
+  return { draws: mobile || desktop, viewOnly: mobile };
+}
+
 function ProjectedObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
 }) {
-  const runnerHost = useRunnerHostOrNull();
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
-  const desktop =
-    runnerHost !== null && resolveDesktopPlatform(runnerHost) !== null;
+  const canvas = useCanvasPlatform();
   const artifact = useArtifactById(props.node.id);
   const version = useEpicHtmlArtifactVersion({
     epicId: props.epicId,
@@ -200,20 +219,22 @@ function ProjectedObjectArtifactTile(props: {
     );
   }
   if (artifact.kind === "canvas") {
-    const mobile = isMobileApp();
-    if (!mobile && !desktop)
-      return (
-        <div className="p-4 text-muted-foreground">
-          Open this canvas in the desktop or mobile app.
-        </div>
-      );
+    if (!canvas.draws) return <CanvasNeedsApp />;
     return (
       <CanvasTileSurface
         tileId={props.node.instanceId}
         epicId={props.epicId}
-        artifact={artifact}
-        viewOnly={mobile}
-      />
+        artifactId={artifact.id}
+        title={artifact.title}
+        viewOnly={canvas.viewOnly}
+      >
+        <CanvasArtifactSurface
+          epicId={props.epicId}
+          artifactId={artifact.id}
+          artifact={artifact}
+          viewOnly={canvas.viewOnly}
+        />
+      </CanvasTileSurface>
     );
   }
   if (source?.kind === "artifact")
@@ -688,6 +709,121 @@ function viewedFile(
   };
 }
 
+/**
+ * A canvas on a task read through the index lane: its boards from the head
+ * of one content pin answer, mounted at the tree path that answer's own row
+ * places it and read through the task session's requester; its layout from
+ * the tab's host, as on any task. A canvas has no captured versions. Where
+ * this app draws no canvas, only the artifact's row is pinned.
+ */
+function IndexedCanvasTile(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+}) {
+  const canvas = useCanvasPlatform();
+  if (!canvas.draws)
+    return <IndexedCanvasNeedsApp artifactId={props.node.id} />;
+  return (
+    <IndexedCanvasContent
+      node={props.node}
+      epicId={props.epicId}
+      viewOnly={canvas.viewOnly}
+    />
+  );
+}
+
+/** Whether `row` is still a canvas: an artifact replaced under the same id by another kind is not drawn as one. */
+function isCanvasRow(row: EpicIndexPinnedRow): boolean {
+  return row.artifact.kind === "canvas";
+}
+
+/** A canvas tile in an app that draws no canvas: its row says whether it is still one. */
+function IndexedCanvasNeedsApp(props: { readonly artifactId: string }) {
+  const view = useArtifactPin(props.artifactId, "row");
+  if (
+    view?.state === "deleted" ||
+    view?.state === "unknownId" ||
+    (view?.state === "live" && !isCanvasRow(view.row))
+  )
+    return <ArtifactUnavailable />;
+  return <CanvasNeedsApp />;
+}
+
+function IndexedCanvasContent(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+  readonly viewOnly: boolean;
+}) {
+  const { node, epicId, viewOnly } = props;
+  const content = useIndexArtifactContent(node.id);
+  const boards = useIndexCanvasBoards(epicId, content);
+  const row = rowOf(content);
+  const canvas = row !== null && isCanvasRow(row);
+  useCanvasLayoutDemand(canvas ? node.id : null);
+  if (content?.state === "closed" || (row !== null && !canvas))
+    return <ArtifactUnavailable />;
+  if (boards === null || row === null)
+    return <IndexedContentAbsent row={row} />;
+  return (
+    <CanvasTileSurface
+      tileId={node.instanceId}
+      epicId={epicId}
+      artifactId={node.id}
+      title={row.artifact.title}
+      viewOnly={viewOnly}
+    >
+      <IndexedCanvasArtifactSurface
+        epicId={epicId}
+        artifactId={node.id}
+        viewOnly={viewOnly}
+        boards={boards}
+      />
+    </CanvasTileSurface>
+  );
+}
+
+/**
+ * A canvas's boards from the head its shown answer carries, kept with the
+ * row that answer places it at and read through that answer's reader. Its
+ * boards look outside it only while the pin answers live. `null` with
+ * nothing to show, a head another kind of artifact was answered with, or a
+ * head the sandbox cannot mount where it is placed.
+ */
+function useIndexCanvasBoards(
+  epicId: string,
+  content: IndexArtifactContent | null,
+): CanvasBoards | null {
+  const head = shownHeadOf(content);
+  const shown = content?.state === "shown" ? content.shown : null;
+  const canvas = shown !== null && isCanvasRow(shown.row);
+  const manifest = useServedManifest(canvas ? head : null);
+  const treePath = canvas ? indexArtifactTreePath(shown.row) : null;
+  const readSpan = shown?.reader.readSpan ?? null;
+  const resolveOutsideReference = useStableOutsideReferenceResolver(
+    NO_PROJECTED_ARTIFACTS,
+    epicId,
+    outsideLookupFor(true, showsAnswer(content)),
+  );
+  return useMemo(
+    () =>
+      manifest === null ||
+      treePath === null ||
+      readSpan === null ||
+      !isArtifactPath(treePath)
+        ? null
+        : { manifest, treePath, readSpan, resolveOutsideReference },
+    [manifest, treePath, readSpan, resolveOutsideReference],
+  );
+}
+
+function CanvasNeedsApp() {
+  return (
+    <div className="p-4 text-muted-foreground">
+      Open this canvas in the desktop or mobile app.
+    </div>
+  );
+}
+
 function ArtifactUnavailable() {
   return <div className="p-4 text-muted-foreground">Artifact unavailable.</div>;
 }
@@ -745,40 +881,37 @@ function ArtifactMetadata({
   );
 }
 
+/** A canvas surface, with the selection a view tab comments and chats from. */
 function CanvasTileSurface({
   tileId,
   epicId,
-  artifact,
+  artifactId,
+  title,
   viewOnly,
+  children,
 }: {
   readonly epicId: string;
   readonly tileId: string;
-  readonly artifact: ArtifactProjection;
+  readonly artifactId: string;
+  readonly title: string;
   readonly viewOnly: boolean;
+  readonly children: ReactNode;
 }) {
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
-  const surface = (
-    <CanvasArtifactSurface
-      epicId={epicId}
-      artifactId={artifact.id}
-      artifact={artifact}
-      viewOnly={viewOnly}
-    />
-  );
-  if (viewTabId === null) return surface;
+  if (viewTabId === null) return children;
   return (
     <CanvasSelectionProvider
       draftOwner={tileId}
       epicId={epicId}
-      artifactId={artifact.id}
-      artifactTitle={artifact.title}
+      artifactId={artifactId}
+      artifactTitle={title}
       artifactType="canvas"
       hostId={hostId}
       viewTabId={viewTabId}
       viewOnly={viewOnly}
     >
-      {surface}
+      {children}
     </CanvasSelectionProvider>
   );
 }

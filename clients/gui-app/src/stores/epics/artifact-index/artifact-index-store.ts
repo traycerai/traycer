@@ -110,8 +110,9 @@ export interface IndexPin {
   /**
    * The latest content with references the pin was answered at the
    * `content` grade, kept across a later `unavailable` until an answer with
-   * references takes its place. A `deleted` or `unknownId` answer, a drop to
-   * the `row` grade and a new authority epoch clear it.
+   * references takes its place. A `deleted` or `unknownId` answer, an answer
+   * for another incarnation of the id (another kind or creation time), a
+   * drop to the `row` grade and a new authority epoch clear it.
    */
   readonly retainedContent: IndexPinContentWithRefs | null;
 }
@@ -845,6 +846,17 @@ export function setIndexPinGrade(
   return { ...state, pins: { ...state.pins, [artifactId]: next } };
 }
 
+/** Whether `a` and `b` are rows of one incarnation of their id. */
+function sameIncarnation(
+  a: EpicIndexPinnedRow,
+  b: EpicIndexPinnedRow,
+): boolean {
+  return (
+    a.artifact.kind === b.artifact.kind &&
+    a.artifact.createdAt === b.artifact.createdAt
+  );
+}
+
 /** The content a pin keeps once `answer` arrives at `grade`. */
 function retainedContentAfter(
   pin: IndexPin,
@@ -853,13 +865,21 @@ function retainedContentAfter(
 ): IndexPinContentWithRefs | null {
   // `deleted` and `unknownId` end what was shown.
   if (answer.state !== "live") return null;
-  // A row-grade answer says nothing of content.
-  if (grade !== "content") return pin.retainedContent;
   const { content } = answer;
-  if (content === null || content.coverage === "unavailable") {
-    return pin.retainedContent;
-  }
-  return content;
+  if (
+    grade === "content" &&
+    content !== null &&
+    content.coverage !== "unavailable"
+  )
+    return content;
+  // An answer without references keeps what this incarnation of the id was
+  // last answered with; another incarnation's content is not its own. The
+  // last answer is the one that content came with, or a later one for the
+  // same incarnation.
+  const last = pin.previous;
+  if (last?.state === "live" && !sameIncarnation(last.row, answer.row))
+    return null;
+  return pin.retainedContent;
 }
 
 export function applyIndexPinAnswer(

@@ -187,6 +187,7 @@ function joinedViewings(
       client: clientOf(label),
       maySend: () => state.maySend,
       waits: () => state.waits,
+      awaitAnswer: () => Promise.resolve(true),
       holds: () => state.holds,
     };
     return { guard, state };
