@@ -12,6 +12,7 @@ import { pressSignIn } from "@/lib/auth/press-sign-in";
 
 interface WakeRequest {
   readonly previousOperationId: string | undefined;
+  readonly answerOnceRecorded: boolean;
   readonly current: () => boolean;
   readonly answer: Promise<SandboxLifecycleVerbFetchResult>;
 }
@@ -40,8 +41,11 @@ export function sandboxWakeRequestPending(
 /**
  * Direct buttons and wake-before-dial can both see the same resting row. A
  * caller joins a pending request only when that request made the same
- * capacity-wait choice: the server queues only a request that opted in. Each
- * choice keeps its own request, so neither is sent twice while unanswered.
+ * capacity-wait choice: the server queues only a request that opted in. A
+ * press that asks the server to answer once the transition is recorded sends
+ * its own request when the pending one did not ask for that early answer; a
+ * caller that does not ask for the early answer still reuses an early-answer
+ * request already in flight.
  */
 export function requestSandboxWake(input: {
   readonly auth: AuthService;
@@ -52,31 +56,44 @@ export function requestSandboxWake(input: {
   readonly waitForCapacity: boolean;
   readonly answerOnceRecorded: boolean;
 }): Promise<SandboxLifecycleVerbFetchResult> {
-  const { auth, row, verb, gesture, timeoutMs, waitForCapacity } = input;
+  const {
+    auth,
+    row,
+    verb,
+    gesture,
+    timeoutMs,
+    waitForCapacity,
+    answerOnceRecorded,
+  } = input;
   const { id: sandboxId, wakeOperationId } = row;
   const active = requests.get(auth) ?? new Map<string, WakeRequest>();
   const key = requestKey(sandboxId, waitForCapacity);
   const previous = active.get(key);
-  if (previous?.current() && previous.previousOperationId === wakeOperationId)
+  if (
+    previous?.current() &&
+    previous.previousOperationId === wakeOperationId &&
+    (!answerOnceRecorded || previous.answerOnceRecorded)
+  )
     return previous.answer;
   const { isCurrent } = pressSignIn(auth);
   const answer =
-    waitForCapacity || input.answerOnceRecorded
+    waitForCapacity || answerOnceRecorded
       ? auth.runSandboxVerb(
           sandboxId,
           verb,
           {
             gesture,
             ...(waitForCapacity ? { waitForCapacity: true } : {}),
-            ...(input.answerOnceRecorded
+            ...(answerOnceRecorded
               ? { [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true }
               : {}),
           },
           timeoutMs,
         )
       : auth.runSandboxVerb(sandboxId, verb, gesture, timeoutMs);
-  const request = {
+  const request: WakeRequest = {
     answer,
+    answerOnceRecorded,
     current: isCurrent,
     previousOperationId: wakeOperationId,
   };

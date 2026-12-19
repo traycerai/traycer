@@ -134,7 +134,12 @@ export function cancelSandboxWakeCommand(
         result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT
       ) {
         const rows = await readTaskSandboxes(cloud, null);
-        const current = rows?.find((row) => row.id === sandboxId);
+        if (rows === undefined)
+          throw failure(
+            CLI_ERROR_CODES.HOST_BUSY,
+            "Couldn't check whether that wake is still waiting. Repeat the same cancel command.",
+          );
+        const current = rows.find((row) => row.id === sandboxId);
         // The server can refuse a cancel while the same wait is still queued.
         if (
           current !== undefined &&

@@ -200,8 +200,11 @@ async function directWake(
       PRESS_REQUEST,
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
-  // A tab open's wake that did not ask to wait can still be unanswered.
-  const besideTileOpen = sandboxWakeRequestPending(auth, id, false);
+  // Another wake's request for this row can still be unanswered before the
+  // list reflects its transition.
+  const besidePendingWake =
+    sandboxWakeRequestPending(auth, id, false) ||
+    sandboxWakeRequestPending(auth, id, true);
   const request = requestSandboxWake({
     auth,
     row: initial,
@@ -257,7 +260,7 @@ async function directWake(
   try {
     const result = await Promise.race([request, ended.promise]);
     if (!current() || result === null) return null;
-    return directWakeAnswer(result, listed(), observedId, besideTileOpen);
+    return directWakeAnswer(result, listed(), observedId, besidePendingWake);
   } finally {
     clearInterval(poll);
     unsubscribe();
@@ -271,18 +274,18 @@ function directWakeAnswer(
   result: SandboxLifecycleVerbFetchResult,
   row: SandboxSummary | undefined,
   observedId: string | undefined,
-  besideTileOpen: boolean,
+  besidePendingWake: boolean,
 ): SandboxLifecycleVerbFetchResult | null {
   // Another wake's queue cannot hide a refusal of this press. A transition
-  // conflict is that queue answering, or the tab open's wake this press was
-  // sent beside, so the list keeps it.
+  // conflict is that queue answering, or an unanswered wake request this press
+  // was sent beside, so the list keeps it.
   if (
     result.kind === "refused" &&
     result.code !== SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT
   )
     return result;
   if (row !== undefined && sandboxCapacityWait(row) !== null) return null;
-  if (besideTileOpen && result.kind === "refused") return null;
+  if (besidePendingWake && result.kind === "refused") return null;
   if (result.kind !== "ok") return result;
   if (result.settled && atRest(result.state)) return null;
   if (observedId !== undefined && result.wakeOperationId !== observedId)

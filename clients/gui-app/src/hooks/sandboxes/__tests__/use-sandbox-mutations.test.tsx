@@ -9,17 +9,25 @@ import {
   type Mock,
 } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+  type SandboxListResponse,
+  type SandboxSummary,
+  type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   type SandboxLifecycleVerbFetchResult,
+  type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   createFakeSandboxBinding,
@@ -36,10 +44,17 @@ const state = vi.hoisted(() => ({
   toastFromAuthError: vi.fn<(error: Error, title: string) => void>(),
   toastSuccess: vi.fn<(message: string) => void>(),
   toastInfo: vi.fn<(message: string) => void>(),
+  toastWarning: vi.fn<(message: string) => void>(),
+  toastError: vi.fn<(message: string) => void>(),
 }));
 
 vi.mock("sonner", () => ({
-  toast: { success: state.toastSuccess, info: state.toastInfo },
+  toast: {
+    success: state.toastSuccess,
+    info: state.toastInfo,
+    warning: state.toastWarning,
+    error: state.toastError,
+  },
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -81,7 +96,12 @@ import {
   type SandboxVerbOutcome,
 } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import {
+  startSandboxWake,
+  WAKE_TIMEOUT_MS,
+} from "@/lib/sandboxes/sandbox-wake";
 import { useSandboxWakeForOpenedTile } from "@/hooks/sandboxes/use-sandbox-wake-on-tile-open";
 
 function setup() {
@@ -248,6 +268,394 @@ describe("useSandboxVerb", () => {
     );
 
     await expect(press).resolves.toEqual({ kind: "observed" });
+  });
+
+  describe("a Settings Start beside a Send's capacity-wait wake", () => {
+    const WAKE_OPERATION_ID = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+
+    interface WakeTransitionRecord {
+      readonly operationId: string;
+      readonly waitForCapacity: boolean;
+    }
+
+    interface SingleWakeServer {
+      readonly binding: FakeSandboxBinding;
+      readonly queryClient: QueryClient;
+      readonly summary: SandboxSummary;
+      readonly transitions: readonly WakeTransitionRecord[];
+      readonly sendWake: (
+        gesture: SandboxVerbGesture | null,
+      ) => Promise<SandboxWakeOutcome | null>;
+      readonly startPress: () => Promise<SandboxVerbOutcome>;
+      readonly openTile: () => void;
+      readonly recordFirstEarly: () => void;
+      readonly completeWake: () => void;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      signInAs("user-a");
+      state.toastWarning.mockClear();
+      state.toastError.mockClear();
+    });
+
+    afterEach(() => {
+      signInAs(null);
+      vi.useRealTimers();
+    });
+
+    function createSingleWakeServer(options: {
+      readonly secondEarlyMode: "join-ok" | "conflict";
+      readonly holdFirstEarly: boolean;
+    }): SingleWakeServer {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        capacityWaitSupported: true,
+      });
+      const entry = sandboxHostEntry(summary.hostId, null);
+      if (entry.sandbox === null)
+        throw new Error("Expected a sandbox directory row");
+      const stopped: RemoteHostDirectoryEntry = {
+        ...entry,
+        sandbox: { ...entry.sandbox, state: "stopped" },
+      };
+      binding.directory.findById.mockReturnValue(stopped);
+
+      let currentRow: SandboxSummary = summary;
+      const transitions: WakeTransitionRecord[] = [];
+      let heldNonEarly: Deferred<SandboxLifecycleVerbFetchResult> | null = null;
+      const firstEarly = options.holdFirstEarly
+        ? deferred<SandboxLifecycleVerbFetchResult>()
+        : null;
+
+      const startingRow = (waitForCapacity: boolean): SandboxSummary => ({
+        ...summary,
+        state: "starting",
+        lastTransitionAt: summary.lastTransitionAt + 1,
+        wakeOperationId: WAKE_OPERATION_ID,
+        ...(waitForCapacity
+          ? {
+              capacityWait: {
+                operationId: WAKE_OPERATION_ID,
+                since: summary.lastTransitionAt + 1,
+              },
+            }
+          : {}),
+      });
+
+      binding.auth.listSandboxes.mockImplementation(() =>
+        Promise.resolve({
+          kind: "ok",
+          response: { sandboxes: [currentRow] },
+        }),
+      );
+
+      binding.auth.runSandboxVerb.mockImplementation(
+        (_sandboxId, _verb, gestureOrPayload) => {
+          const isRequestObject =
+            typeof gestureOrPayload === "object" &&
+            gestureOrPayload !== null &&
+            "gesture" in gestureOrPayload;
+          const waitForCapacity =
+            isRequestObject && gestureOrPayload.waitForCapacity === true;
+          const answerOnceRecorded =
+            isRequestObject && gestureOrPayload.answerOnceRecorded === true;
+
+          if (transitions.length === 0) {
+            if (answerOnceRecorded && firstEarly !== null) {
+              return firstEarly.promise;
+            }
+            transitions.push({
+              operationId: WAKE_OPERATION_ID,
+              waitForCapacity,
+            });
+            currentRow = startingRow(waitForCapacity);
+            if (answerOnceRecorded) {
+              return Promise.resolve({
+                kind: "ok",
+                settled: false,
+                state: "starting",
+                wakeOperationId: WAKE_OPERATION_ID,
+                sandbox: currentRow,
+              });
+            }
+            const held = deferred<SandboxLifecycleVerbFetchResult>();
+            heldNonEarly = held;
+            return held.promise;
+          }
+
+          if (options.secondEarlyMode === "conflict" && answerOnceRecorded) {
+            return Promise.resolve(
+              refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+            );
+          }
+          if (answerOnceRecorded) {
+            return Promise.resolve({
+              kind: "ok",
+              settled: false,
+              state: "starting",
+              wakeOperationId: WAKE_OPERATION_ID,
+              sandbox: currentRow,
+            });
+          }
+          if (heldNonEarly !== null) return heldNonEarly.promise;
+          const held = deferred<SandboxLifecycleVerbFetchResult>();
+          heldNonEarly = held;
+          return held.promise;
+        },
+      );
+
+      const { queryClient, wrapper } = setup();
+      queryClient.setQueryData<SandboxListResponse>(
+        sandboxQueryKeys.list(binding.auth, "user-a"),
+        { sandboxes: [summary] },
+      );
+      const wakeLauncher = renderHook(
+        () => {
+          const hostBinding = useHostBinding();
+          const client = useQueryClient();
+          return (gesture: SandboxVerbGesture | null) =>
+            startSandboxWake(client, hostBinding, summary.hostId, gesture);
+        },
+        { wrapper },
+      );
+      const settings = renderHook(() => useSandboxVerb(summary), { wrapper });
+
+      onTestFinished(() => {
+        act(() => {
+          binding.signIn.accountGeneration += 1;
+          useAuthStore.setState({
+            status: "signed-out",
+            contextMetadata: null,
+          });
+        });
+      });
+
+      return {
+        binding,
+        queryClient,
+        summary,
+        transitions,
+        sendWake: (gesture) => wakeLauncher.result.current(gesture),
+        startPress: () => {
+          const started: { press: Promise<SandboxVerbOutcome> | null } = {
+            press: null,
+          };
+          act(() => {
+            started.press = settings.result.current.mutateAsync("start");
+          });
+          if (started.press === null) throw new Error("The Start did not run");
+          return started.press;
+        },
+        openTile: () => {
+          renderHook(
+            () => useSandboxWakeForOpenedTile(summary.hostId, "open-terminal"),
+            { wrapper },
+          );
+        },
+        recordFirstEarly: () => {
+          if (firstEarly === null) return;
+          if (transitions.length === 0) {
+            transitions.push({
+              operationId: WAKE_OPERATION_ID,
+              waitForCapacity: true,
+            });
+            currentRow = startingRow(true);
+          }
+          firstEarly.resolve({
+            kind: "ok",
+            settled: false,
+            state: "starting",
+            wakeOperationId: WAKE_OPERATION_ID,
+            sandbox: currentRow,
+          });
+        },
+        completeWake: () => {
+          currentRow = {
+            ...summary,
+            state: "awake",
+            lastTransitionAt: summary.lastTransitionAt + 2,
+            wakeOperationId: WAKE_OPERATION_ID,
+          };
+          heldNonEarly?.resolve({
+            kind: "ok",
+            settled: true,
+            state: "awake",
+            wakeOperationId: WAKE_OPERATION_ID,
+            sandbox: currentRow,
+          });
+        },
+      };
+    }
+
+    it("sends an early-answer Start request while a Send's capacity-wait request is held, settling Start promptly on one wake transition", async () => {
+      const server = createSingleWakeServer({
+        secondEarlyMode: "join-ok",
+        holdFirstEarly: false,
+      });
+
+      const send = server.sendWake("send");
+      let sendSettled = false;
+      void send.then(() => {
+        sendSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+      const press = server.startPress();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+      expect(server.binding.auth.runSandboxVerb.mock.calls).toEqual([
+        [
+          "sbx_1",
+          "start",
+          { gesture: "send", waitForCapacity: true },
+          WAKE_TIMEOUT_MS,
+        ],
+        [
+          "sbx_1",
+          "start",
+          { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
+          SANDBOX_VERB_FETCH_TIMEOUT_MS,
+        ],
+      ]);
+      await expect(press).resolves.toEqual({ kind: "moving" });
+      expect(sendSettled).toBe(false);
+      expect(server.transitions).toEqual([
+        { operationId: WAKE_OPERATION_ID, waitForCapacity: true },
+      ]);
+      expect(
+        server.queryClient.getQueryData<SandboxListResponse>(
+          sandboxQueryKeys.list(server.binding.auth, "user-a"),
+        ),
+      ).toEqual({
+        sandboxes: [
+          expect.objectContaining({
+            id: "sbx_1",
+            state: "starting",
+            wakeOperationId: WAKE_OPERATION_ID,
+            capacityWait: {
+              operationId: WAKE_OPERATION_ID,
+              since: server.summary.lastTransitionAt + 1,
+            },
+          }),
+        ],
+      });
+
+      server.completeWake();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(send).resolves.toEqual({ kind: "awake" });
+      expect(server.transitions).toHaveLength(1);
+      expect(state.toastFromAuthError).not.toHaveBeenCalled();
+      expect(state.toastError).not.toHaveBeenCalled();
+    });
+
+    it("settles Start quietly when the server answers 409 transition_conflict before the first list poll, and the next poll lists the capacity wait", async () => {
+      const server = createSingleWakeServer({
+        secondEarlyMode: "conflict",
+        holdFirstEarly: false,
+      });
+
+      const send = server.sendWake("send");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+      const press = server.startPress();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+      await expect(press).resolves.toEqual({ kind: "observed" });
+      expect(state.toastFromAuthError).not.toHaveBeenCalled();
+      expect(state.toastError).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(
+        server.queryClient.getQueryData<SandboxListResponse>(
+          sandboxQueryKeys.list(server.binding.auth, "user-a"),
+        ),
+      ).toEqual({
+        sandboxes: [
+          expect.objectContaining({
+            id: "sbx_1",
+            state: "starting",
+            wakeOperationId: WAKE_OPERATION_ID,
+            capacityWait: {
+              operationId: WAKE_OPERATION_ID,
+              since: server.summary.lastTransitionAt + 1,
+            },
+          }),
+        ],
+      });
+
+      server.completeWake();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(send).resolves.toEqual({ kind: "awake" });
+      expect(server.transitions).toEqual([
+        { operationId: WAKE_OPERATION_ID, waitForCapacity: true },
+      ]);
+    });
+
+    it("shares a pending Settings Start's early-answer request when a Send arrives after it", async () => {
+      const server = createSingleWakeServer({
+        secondEarlyMode: "join-ok",
+        holdFirstEarly: true,
+      });
+
+      const press = server.startPress();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+      const send = server.sendWake("send");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+      server.recordFirstEarly();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(press).resolves.toEqual({ kind: "moving" });
+
+      server.completeWake();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(send).resolves.toEqual({ kind: "awake" });
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(server.transitions).toEqual([
+        { operationId: WAKE_OPERATION_ID, waitForCapacity: true },
+      ]);
+    });
+
+    it("never shares or upgrades an automatic tile open's non-waiting request with a pending capacity-wait Start", async () => {
+      const server = createSingleWakeServer({
+        secondEarlyMode: "join-ok",
+        holdFirstEarly: true,
+      });
+
+      const press = server.startPress();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+      server.openTile();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+      expect(server.binding.auth.runSandboxVerb.mock.calls).toEqual([
+        [
+          "sbx_1",
+          "start",
+          { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
+          SANDBOX_VERB_FETCH_TIMEOUT_MS,
+        ],
+        ["sbx_1", "start", "open-terminal", WAKE_TIMEOUT_MS],
+      ]);
+
+      server.recordFirstEarly();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(press).resolves.toEqual({ kind: "moving" });
+
+      server.completeWake();
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
   });
 
   describe("a Start answered while another wake's queue is listed", () => {
