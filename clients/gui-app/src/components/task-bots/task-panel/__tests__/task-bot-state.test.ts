@@ -1,3 +1,4 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { describe, expect, it } from "vitest";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
@@ -66,10 +67,11 @@ function inputOf(chats: ReadonlyArray<TaskChatRow>, reads: Reads) {
     turn,
     working: new Set([...turn, ...(reads.background ?? [])]),
   };
+  const ids = { artifactIds: [], uncheckedChatIds: [] };
   return {
     chats,
-    artifactIds: [],
-    uncheckedChatIds: [],
+    ...ids,
+    census: censusOf({ chatIds: chats.map((chat) => chat.id), ...ids }),
     activity,
     needsYou: new Map(reads.needsYou ?? []),
     failures: new Map(

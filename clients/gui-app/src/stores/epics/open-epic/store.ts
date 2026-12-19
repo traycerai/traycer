@@ -796,6 +796,8 @@ export interface OpenEpicState {
   readonly migration: EpicMigrationSlice;
   /** The chat migration on the status lane's host - see `EpicControlProjection`. */
   readonly chatMigration: ChatMigrationSlice;
+  /** Exact team host proved by this live renderer binding, for the task census. */
+  readonly ordinaryTeamCensusHostId: string | null;
   readonly chatMigrationRetryPending: boolean;
   // UNAUTHORIZED stays on `onAuthError` so the sign-out cascade owns it; only
   // non-UNAUTHORIZED fatal closes (e.g. INCOMPATIBLE) land here.
@@ -6162,6 +6164,7 @@ export function createOpenEpicStore(
           localBodyEditRevision: 0,
           ...EMPTY_RECORDS_PROJECTION,
           retainedUnsyncedEdits: null,
+          ordinaryTeamCensusHostId: null,
           writeSessionEnded: false,
           acknowledgeCommentThreadDeletion: (artifactId, threadId, version) => {
             const { bindingVersion, commentThreads } = get();

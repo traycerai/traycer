@@ -1,3 +1,4 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
@@ -28,8 +29,11 @@ describe("a chat whose role rests on a parent the task has not shown", () => {
   it("is not one of the task's bots", () => {
     const bots = summarizeTaskBots({
       chats: [bot, adopted].map((chat) => taskChatRowOf(chat, {})),
-      artifactIds: [],
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.allIds,
+        artifactIds: [],
+        uncheckedChatIds: [],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),
@@ -84,8 +88,11 @@ describe("a chat its computer could not check, under a parent the task has not s
   it("is one of the task's bots", () => {
     const bots = summarizeTaskBots({
       chats: [bot, unchecked, child].map((chat) => taskChatRowOf(chat, {})),
-      artifactIds: [],
-      uncheckedChatIds: ["unchecked", "child"],
+      census: censusOf({
+        chatIds: chats.allIds,
+        artifactIds: [],
+        uncheckedChatIds: ["unchecked", "child"],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),

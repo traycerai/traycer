@@ -150,6 +150,7 @@ function hasThreadParent(
 export interface TaskBotSummary {
   /** The first message is visible while its bot record is on its way. */
   readonly opening?: true;
+  readonly ordinaryTeamChat?: true;
   readonly chat: TaskChatRow;
   readonly state: TaskBotState;
   /** Newest first. */
@@ -243,9 +244,7 @@ export function needsYouByChat(
  */
 export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
-  readonly uncheckedChatIds: ReadonlyArray<string>;
+  readonly census: TaskChatCensus;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
   /**
@@ -254,11 +253,7 @@ export function summarizeTaskBots(input: {
    */
   readonly failures: ReadonlyMap<string, boolean>;
 }): ReadonlyArray<TaskBotSummary> {
-  const census = censusOf({
-    chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
-    uncheckedChatIds: input.uncheckedChatIds,
-  });
+  const { census } = input;
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const roles = new Map(
     input.chats.map((chat) => [chat.id, roleOf(chat, census)]),
@@ -331,6 +326,9 @@ export function summarizeTaskBots(input: {
       failedIds.has(entry.id),
     );
     summaries.push({
+      ...(census.ordinaryTeamChatIds?.has(chat.id)
+        ? { ordinaryTeamChat: true }
+        : {}),
       chat,
       state: botState(
         { id: chat.id, agentIds: subtreeOf(chat.id) },
