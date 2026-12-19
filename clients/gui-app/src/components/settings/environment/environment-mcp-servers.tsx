@@ -638,9 +638,10 @@ function ListedConnectorRow(props: {
         difference !== undefined ? (
           <DiffersOnLink
             hosts={props.overrideHosts}
-            diffingHostIds={difference.hostIds}
+            diffingHostIds={[...difference.keys()]}
+            filteredProviderTargets={difference}
             tab="providers"
-            providerId={difference.providerId}
+            providerId={null}
             segment="connectors"
             focusKey={props.server.serverId}
             returnTo={{
@@ -1666,10 +1667,8 @@ function EnvironmentMcpServers({
     overrideSummary.data,
     members,
   );
-  const toolBackedConnectors = buildToolBackedConnectorNames(
-    query.data,
-    combined.rows,
-    combinedUnavailable,
+  const toolBackedConnectors = new Map(
+    query.data.map((server) => [server.serverId, connectorDisplayName(server)]),
   );
   return (
     <McpPage
@@ -1858,6 +1857,7 @@ function EnvironmentMcpServers({
                       name={entry.name}
                       catalogueId={entry.id}
                       connected={connected}
+                      subtitle={!canEdit && !connected ? "Not connected" : null}
                       service={service}
                       usage={usage}
                       actions={
@@ -2027,26 +2027,6 @@ function catalogueLabel(server: EnvironmentMcpServer): string | null {
 
 function connectorDisplayName(server: EnvironmentMcpServer): string {
   return catalogueLabel(server) ?? server.name;
-}
-
-function buildToolBackedConnectorNames(
-  listed: readonly ConfigurationConnectorServer[],
-  services: readonly EnvironmentConnectorSummary[],
-  servicesUnavailable: boolean,
-): ReadonlyMap<string, string> {
-  const names = new Map<string, string>();
-  for (const server of listed) {
-    const model = listedConnectorModel(
-      server,
-      services,
-      servicesUnavailable,
-      listed,
-    );
-    if (model.service === undefined || model.service.tools !== null) {
-      names.set(server.serverId, connectorDisplayName(server));
-    }
-  }
-  return names;
 }
 
 function availableConnectorName(id: string, names: readonly string[]): string {

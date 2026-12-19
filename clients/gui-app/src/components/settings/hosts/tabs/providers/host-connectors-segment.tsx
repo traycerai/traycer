@@ -4,8 +4,10 @@ import { Plus } from "lucide-react";
 import { z } from "zod";
 import {
   listMcpServerNames,
+  type HostOverrideDelete,
   type HostOverridePut,
   type HostOverrideRow,
+  type HostOverrideWriteAnswer,
   type McpServerName,
 } from "@traycer-clients/shared/environment/host-overrides";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
@@ -279,7 +281,36 @@ export function HostConnectorsSegment(props: {
   const [writeScope, setWriteScope] = useState<string | null>(null);
   const locked = writeLocksScope(scope, pending, writeScope);
   const addDisabled = !canEdit || locked;
-  resetHostFormOnSwitch(scope, () => setDraft(null));
+  const [rowFailure, setRowFailure] = useState<HostOverrideWriteFailure | null>(
+    null,
+  );
+  resetHostFormOnSwitch(scope, () => {
+    setDraft(null);
+    setRowFailure(null);
+  });
+
+  const rowFeedback = () => {
+    const pressed = scope.capture();
+    setWriteScope(pressed);
+    setRowFailure(null);
+    return {
+      onSettled: (
+        answer: HostOverrideWriteAnswer | undefined,
+        error: unknown,
+      ) => {
+        if (!scope.matches(pressed) || answer?.outcome === "saved") return;
+        setRowFailure(
+          answer === undefined
+            ? { kind: "error", error }
+            : { kind: "answer", answer },
+        );
+      },
+    };
+  };
+  const putRow = (write: HostOverridePut): void =>
+    putOverride.mutate(write, rowFeedback());
+  const deleteRow = (write: HostOverrideDelete): void =>
+    deleteOverride.mutate(write, rowFeedback());
 
   const toggleOverrideByServerId = useMemo(() => {
     const map = new Map<string, HostOverrideRow>();
@@ -353,6 +384,7 @@ export function HostConnectorsSegment(props: {
     const trimmed = draft.name.trim();
     if (!canEdit || environmentId === null || trimmed.length === 0) return;
     setWriteScope(scope.capture());
+    setRowFailure(null);
     const target = draft.target.trim();
     const isUrl = target.startsWith("http://") || target.startsWith("https://");
     putOverride.mutate(
@@ -439,6 +471,7 @@ export function HostConnectorsSegment(props: {
         />
       ) : null}
 
+      <HostOverrideWriteNotice failure={rowFailure} />
       <ConnectorListStatus
         query={isCloudHost ? serversQuery : null}
         overridesReady={overridesReady}
@@ -498,7 +531,7 @@ export function HostConnectorsSegment(props: {
                             variant="outline"
                             disabled={pending}
                             onClick={() => {
-                              deleteOverride.mutate({
+                              deleteRow({
                                 environmentId,
                                 hostId,
                                 kind: "mcp_server_toggle",
@@ -518,7 +551,7 @@ export function HostConnectorsSegment(props: {
                       aria-label={`${server.name} for ${providerName} on ${hostDisplayName}`}
                       onCheckedChange={(checked) => {
                         if (environmentId === null) return;
-                        putOverride.mutate({
+                        putRow({
                           environmentId,
                           hostId,
                           kind: "mcp_server_toggle",
@@ -582,7 +615,7 @@ export function HostConnectorsSegment(props: {
                         variant="outline"
                         disabled={pending}
                         onClick={() => {
-                          deleteOverride.mutate({
+                          deleteRow({
                             environmentId,
                             hostId,
                             kind: "host_mcp_server",
@@ -607,7 +640,7 @@ export function HostConnectorsSegment(props: {
                         if (environmentId === null || validServer === null) {
                           return;
                         }
-                        putOverride.mutate({
+                        putRow({
                           environmentId,
                           hostId,
                           kind: "host_mcp_server",

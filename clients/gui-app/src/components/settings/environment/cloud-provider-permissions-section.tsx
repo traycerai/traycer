@@ -93,16 +93,27 @@ function NativeAutoJudgeControls(props: {
     diffingIds,
     isOverridden,
   } = props;
+  const judgeLabel = `Who reviews ${providerName}'s commands`;
   const judgeRef = useRef<HTMLButtonElement>(null);
+  const judgeGroupRef = useRef<HTMLDivElement>(null);
   const focusJudge = mode.kind === "host" && mode.focusJudge;
   useEffect(() => {
     if (!focusJudge) return;
-    judgeRef.current?.scrollIntoView({ block: "nearest" });
-    judgeRef.current?.focus();
+    const target = judgeRef.current?.disabled
+      ? judgeGroupRef.current
+      : judgeRef.current;
+    target?.scrollIntoView({ block: "nearest" });
+    target?.focus();
   }, [focusJudge]);
   return (
     <div className="flex w-full min-w-0 flex-col gap-1.5">
-      <div className="flex min-w-0 items-center gap-2">
+      <div
+        ref={judgeGroupRef}
+        role="group"
+        tabIndex={-1}
+        aria-label={judgeLabel}
+        className="flex min-w-0 items-center gap-2"
+      >
         <Select
           value={value}
           disabled={pending || !canEdit}
@@ -110,7 +121,7 @@ function NativeAutoJudgeControls(props: {
         >
           <SelectTrigger
             ref={judgeRef}
-            aria-label={`Who reviews ${providerName}'s commands`}
+            aria-label={judgeLabel}
             className="w-full min-w-0"
             data-testid="provider-auto-judge-select"
           >

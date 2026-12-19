@@ -386,19 +386,19 @@ export function resolveOverrideLandingTarget(
   };
 }
 
-export interface ConnectorDifference {
-  readonly hostIds: readonly string[];
-  readonly providerId: ProviderId | null;
-}
+export type ConnectorDifference = ReadonlyMap<
+  string,
+  ResolvedOverrideLandingTarget
+>;
 
-/** Rank providers only within the first confirmed host in summary order. */
+/** Keep summary order, ranking each confirmed host's providers independently. */
 export function connectorDifferencesByServer(
   summary: readonly HostOverrideSummaryHostRead[] | undefined,
   members: ReadonlyMap<string, EnvironmentOverrideHost>,
 ): ReadonlyMap<string, ConnectorDifference> {
   const differences = new Map<
     string,
-    { hostIds: string[]; providerId: ProviderId | null }
+    Map<string, ResolvedOverrideLandingTarget>
   >();
   for (const host of summary ?? []) {
     if (!members.has(host.hostId)) continue;
@@ -410,15 +410,12 @@ export function connectorDifferencesByServer(
       (entry) => overrideKeyName(entry.kind, entry.key),
     );
     for (const [serverId, entries] of byServer) {
-      const existing = differences.get(serverId);
-      if (existing === undefined) {
-        differences.set(serverId, {
-          hostIds: [host.hostId],
-          providerId: resolveOverrideLandingTarget(entries).providerId,
-        });
-      } else {
-        existing.hostIds.push(host.hostId);
+      let targets = differences.get(serverId);
+      if (targets === undefined) {
+        targets = new Map();
+        differences.set(serverId, targets);
       }
+      targets.set(host.hostId, resolveOverrideLandingTarget(entries));
     }
   }
   return differences;
@@ -512,8 +509,9 @@ function buildOverrideHostEntries(args: {
       });
     return { hostId: host.hostId, name, host, pageRow };
   });
-  // A sandbox can still be a member after it leaves the Hosts page.
-  const fallbackIds = members.some(({ pageRow }) => pageRow === undefined)
+  // A sandbox can remain a member after it leaves the Hosts page. Its
+  // fallback name must participate in the visible rows' collisions too.
+  const memberIds = members.some(({ pageRow }) => pageRow === undefined)
     ? buildShortHostIds(
         deduplicateNamedHosts([...envHosts, ...args.scopeHosts, ...members]),
       )
@@ -521,8 +519,10 @@ function buildOverrideHostEntries(args: {
   return members.map(({ hostId, name, host, pageRow }) => {
     const record = byId.get(hostId);
     const inv = invById.get(hostId);
-    const { shortId, isDuplicateName: duplicateName } = pageRow ??
-      fallbackIds?.get(hostId) ?? {
+    const { shortId, isDuplicateName: duplicateName } = memberIds?.get(
+      hostId,
+    ) ??
+      pageRow ?? {
         shortId: hostId.slice(0, 4),
         isDuplicateName: false,
       };

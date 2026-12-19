@@ -7,11 +7,11 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
-  waitFor,
   within,
   type RenderResult,
 } from "@testing-library/react";
@@ -36,7 +36,10 @@ import {
   restorePhoneViewport,
 } from "@/components/settings/__tests__/phone-viewport";
 import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
-import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
+import {
+  localPickerRow,
+  type LocalPickerRow,
+} from "@/components/settings/environment/environment-picker-model";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import type { EnvironmentPickerStatusModel } from "@/components/settings/environment/use-environment-picker-model";
 import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
@@ -47,11 +50,14 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { makeRegisteredHostItem } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import type { EnvironmentMembersListResult } from "@/hooks/environment/use-environment-members-list";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
   PERSONAL_PICK,
+  UNRESOLVED_PICK,
   environmentPickValue,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
@@ -945,6 +951,108 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(spies.setSection).toHaveBeenCalledWith("host");
   });
 
+  it("keeps an explicit Personal pick and disables Move when an online setup row appears", () => {
+    const [mac] = harnessState.hostScope.hosts;
+    harnessState.personalRunning = {
+      ...harnessState.personalRunning,
+      hosts: [],
+      thisComputerUnread: true,
+    };
+    const store = useSettingsEnvironmentPickStore;
+    store.setState({ pick: null, defaultPick: UNRESOLVED_PICK });
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: { localRows: [], defaultPick: UNRESOLVED_PICK },
+    };
+    setSystemTabModalApi(makeModalApiSpies().api);
+    const page = renderWithProviders(<EnvironmentsPage />);
+    const row = within(screen.getByTestId("environments-row-personal"));
+    expect(row.queryByLabelText("Current environment")).toBeNull();
+    expect(screen.queryByTestId("environments-current-badge")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Personal's settings" }),
+    );
+
+    const status = environmentStatusFixture({
+      principal: null,
+      setup: { stage: "applying", state: "stalled" },
+    });
+    const setup = localPickerRow(mac, status, { major: 1, minor: 1 });
+    if (setup?.kind !== "setup") throw new Error("Expected a setup row");
+    harnessState.pickerModel = {
+      statuses: new Map([[mac.hostId, status]]),
+      picker: {
+        localRows: [setup],
+        defaultPick: { kind: "local", hostId: mac.hostId, hostName: mac.name },
+      },
+      moved: null,
+    };
+    page.rerender(<EnvironmentsPage />);
+    expect(store.getState().pick).toEqual(PERSONAL_PICK);
+    expect(row.getByLabelText("Current environment")).not.toBeNull();
+    expect(screen.getByTestId("environments-current-badge")).not.toBeNull();
+
+    fireEvent.click(screen.getByTestId("environments-row-local-host-mac"));
+    const move = screen.getByTestId("environments-move-host-mac");
+    expect(move.textContent).toBe("Move to Personal…");
+    expect(move).toHaveProperty("disabled", true);
+    fireEvent.click(move);
+    expect(useOnePlanMoveStore.getState().request).toBeNull();
+  });
+
+  it("uses the team owner for This Mac when team labels collide", () => {
+    const [personal, acme] = harnessState.environments;
+    const [mac] = harnessState.hostScope.hosts;
+    harnessState.personalRunning = {
+      ...harnessState.personalRunning,
+      hosts: [],
+    };
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      statuses: new Map([
+        [
+          mac.hostId,
+          environmentStatusFixture({
+            principal: { kind: "team", teamName: acme.label },
+          }),
+        ],
+      ]),
+    };
+    const page = renderWithProviders(<SidebarAndPage />);
+    const row = screen.getByTestId("environments-row-team-env-acme");
+    expect(row.textContent).toContain("This Mac");
+
+    harnessState.environments = [
+      personal,
+      { ...acme, environmentId: "env-other", ownerId: "org-other" },
+      acme,
+    ];
+    page.rerender(<SidebarAndPage />);
+    expect(screen.queryByTestId("environment-return-this-mac")).toBeNull();
+
+    const item = makeRegisteredHostItem({
+      hostId: mac.hostId,
+      displayName: mac.name,
+      connectivity: "connectable",
+      owner: { kind: "team", id: acme.ownerId, name: acme.label },
+    });
+    harnessState.hostScope = hostScopeFixture({
+      hosts: [{ ...mac, item }],
+      activeHostId: mac.hostId,
+    });
+    page.rerender(<SidebarAndPage />);
+    expect(row.textContent).toContain("This Mac");
+    expect(
+      screen.getByTestId("environments-row-team-env-other").textContent,
+    ).not.toContain("This Mac");
+    fireEvent.click(screen.getByTestId("environment-return-this-mac"));
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: acme.environmentId,
+    });
+  });
+
   it("waits for confirmed Personal placement before showing This Mac", () => {
     const team = { kind: "team", environmentId: "env-acme" } as const;
     setPickDirectly(team);
@@ -1045,8 +1153,18 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const team = { kind: "team", environmentId: "env-acme" } as const;
     store.getState().setSearchQuery("Acme");
     store.getState().previewHost(team, "build-box", "environment");
+    const nextResolved = (): Promise<void> =>
+      new Promise((resolve) => {
+        const unsubscribe = router.subscribe("onResolved", () => {
+          unsubscribe();
+          resolve();
+        });
+      });
+    const mounted = nextResolved();
     renderWithProviders(<RouterProvider router={router} />);
-    const trigger = await screen.findByTestId("environment-picker-trigger");
+    await act(() => router.load());
+    await mounted;
+    const trigger = screen.getByTestId("environment-picker-trigger");
     for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
       // Suppress browser navigation after the router handles the click.
       window.addEventListener("click", (event) => event.preventDefault(), {
@@ -1061,10 +1179,11 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       mobileDetailOpen: true,
     });
 
+    const switched = nextResolved();
     fireEvent.click(trigger);
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/settings/environments");
-    });
+    await act(() => router.load());
+    await switched;
+    expect(router.state.location.pathname).toBe("/settings/environments");
     expect(store.getState()).toMatchObject({
       searchQuery: "",
       selectedEnv: null,
@@ -1353,15 +1472,38 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       hostsByEnvironmentId: new Map([["env-acme", [acmeRunner, buildBox]]]),
     };
     const firstPage = renderWithProviders(<EnvironmentsPage />);
-    fireEvent.change(screen.getByTestId("environments-search-input"), {
-      target: { value: "Acme" },
-    });
+    const search = screen.getByTestId("environments-search-input");
+    fireEvent.change(search, { target: { value: "Runner" } });
+    fireEvent.click(
+      screen.getByTestId("environments-search-host-host-acme-runner"),
+    );
+    fireEvent.click(
+      screen.getByTestId("environments-preview-host-host-acme-runner"),
+    );
+    expect(search).toHaveProperty("value", "Runner");
+    fireEvent.click(
+      screen.getByTestId("environments-preview-host-host-build-box"),
+    );
+    expect(search).toHaveProperty("value", "");
+    expect(screen.getByTestId("environments-open-host").textContent).toBe(
+      "Open Build Box in Acme Eng",
+    );
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+
+    fireEvent.change(search, { target: { value: "Personal" } });
+    expect(screen.queryByTestId("environments-open-host")).toBeNull();
+    expect(screen.getByTestId("environments-select-result")).not.toBeNull();
+
+    fireEvent.change(search, { target: { value: "Acme" } });
     fireEvent.click(
       screen.getByTestId("environments-search-host-host-acme-runner"),
     );
     fireEvent.click(
       screen.getByTestId("environments-preview-host-host-build-box"),
     );
+    expect(search).toHaveProperty("value", "Acme");
     expect(screen.getByTestId("environments-open-host").textContent).toBe(
       "Open Build Box in Acme Eng",
     );

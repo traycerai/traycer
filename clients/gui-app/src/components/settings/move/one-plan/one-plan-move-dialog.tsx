@@ -144,6 +144,7 @@ import {
 import { useStopNotesStore } from "@/stores/settings/stop-notes-store";
 
 interface PendingProfileEntry {
+  readonly userId: string;
   readonly hostId: string;
   readonly row: EnvironmentMovePersonalProfile;
 }
@@ -166,9 +167,25 @@ const EMPTY_ENV_LIST_PARAMS = {};
 export function OnePlanMoveDialog(): ReactNode {
   const request = useOnePlanMoveStore((state) => state.request);
   const close = useOnePlanMoveStore((state) => state.close);
+  const userId = useAuthStore(signedInUserId);
   const [pendingProfiles, setPendingProfiles] = useState<
     readonly PendingProfileEntry[]
   >([]);
+  // Verification can pause without changing identity. Retire the review
+  // and its pending installations only when the account itself changes.
+  useLayoutEffect(
+    () =>
+      useAuthStore.subscribe((next, previous) => {
+        if (
+          previous.contextMetadata === null ||
+          next.contextMetadata?.userId === previous.contextMetadata.userId
+        )
+          return;
+        setPendingProfiles([]);
+        if (useOnePlanMoveStore.getState().request !== null) close();
+      }),
+    [close],
+  );
   const onPendingDone = useCallback((hostId: string, address: string): void => {
     setPendingProfiles((current) =>
       current.filter(
@@ -180,13 +197,13 @@ export function OnePlanMoveDialog(): ReactNode {
   }, []);
   const onPending = useCallback(
     (hostId: string, rows: readonly EnvironmentMovePersonalProfile[]): void => {
-      if (rows.length === 0) return;
+      if (userId === null || rows.length === 0) return;
       setPendingProfiles((current) => [
         ...current,
-        ...rows.map((row) => ({ hostId, row })),
+        ...rows.map((row) => ({ userId, hostId, row })),
       ]);
     },
-    [],
+    [userId],
   );
 
   return (
@@ -199,14 +216,17 @@ export function OnePlanMoveDialog(): ReactNode {
           onPending={onPending}
         />
       )}
-      {pendingProfiles.map((entry) => (
-        <PendingOnePlanLeaveSignIn
-          key={`${entry.hostId}:${personalLeaveAddress(entry.row)}`}
-          hostId={entry.hostId}
-          row={entry.row}
-          onDone={onPendingDone}
-        />
-      ))}
+      {pendingProfiles
+        .filter((entry) => entry.userId === userId)
+        .map((entry) => (
+          <PendingOnePlanLeaveSignIn
+            key={`${entry.userId}:${entry.hostId}:${personalLeaveAddress(entry.row)}`}
+            userId={entry.userId}
+            hostId={entry.hostId}
+            row={entry.row}
+            onDone={onPendingDone}
+          />
+        ))}
     </>
   );
 }
@@ -585,6 +605,8 @@ interface ConfirmOutcomeInput {
    * one: its answer opens nothing and writes nothing for the next account.
    */
   readonly accountCurrent: boolean;
+  /** The same account may still own this open review during verification. */
+  readonly reviewOwned: boolean;
 }
 
 function retainUnresolvedDispatch(input: ConfirmOutcomeInput): void {
@@ -731,8 +753,12 @@ function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
   // account and let the watcher resume when that account is verified.
   // waitForMove rejects a replaced press, including across A → B → A.
   retainUnresolvedDispatch(input);
-  if (!input.accountCurrent) return;
   const { outcome } = input;
+  if (
+    !input.accountCurrent &&
+    !(input.reviewOwned && outcome.kind === "sign_ins_stale")
+  )
+    return;
   if (outcome.kind === "lost") {
     handleLostOutcome(input, outcome);
     return;
@@ -761,35 +787,19 @@ function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
   }
 }
 
-/** The environment a Personal computer runs now, for a move that leaves it. */
-function personalSourceEnvironmentId(
-  direction: MoveDirection,
-  environments: readonly EnvironmentDescriptorV11[],
-): string | null {
-  if (direction !== "personal_to_team" && direction !== "personal_to_local")
-    return null;
-  return (
-    environments.find((env) => env.kind === "personal")?.environmentId ?? null
-  );
-}
-
 function usePlannedRouteEnvironments(
   currentTeamId: string | null,
   destination: MoveDestination,
-  direction: MoveDirection,
-): {
-  readonly currentEnvironmentId: string | null;
-  readonly targetTeamEnvId: string | null;
-  readonly reviewDestination: MoveReviewDestination;
-} {
+  from: MoveDialogRequest["from"],
+) {
   const envList = useEnvironmentListQuery(true);
   const environments = envList.data?.environments ?? [];
   const currentEnvironmentId =
-    currentTeamId === null
-      ? personalSourceEnvironmentId(direction, environments)
-      : (environments.find(
-          (env) => env.kind === "team" && env.ownerId === currentTeamId,
-        )?.environmentId ?? null);
+    environments.find((env) =>
+      from === "personal"
+        ? env.kind === "personal"
+        : env.kind === "team" && env.ownerId === currentTeamId,
+    )?.environmentId ?? null;
   const targetTeamEnv =
     destination.kind === "team"
       ? (environments.find(
@@ -804,7 +814,32 @@ function usePlannedRouteEnvironments(
         : destination,
     [destination, targetTeamLabel],
   );
+  // A reload and a negative verdict both need the exact source. A stale
+  // Local snapshot alone cannot identify the Personal environment.
+  const confirmationSource = (
+    reading: OnePlanMoveReading,
+    pending: boolean,
+  ) => {
+    const snapshot = reading.target.sourceSnapshot;
+    const boundId =
+      snapshot?.bindingKind === from ? snapshot.environmentId : null;
+    const sourceEnvironmentId =
+      from === "local" ? null : (boundId ?? currentEnvironmentId);
+    const missingPersonalSource =
+      from === "personal" && sourceEnvironmentId === null;
+    return {
+      sourceEnvironmentId,
+      missingPersonalSource,
+      sourceUnavailable:
+        missingPersonalSource &&
+        !pending &&
+        !envList.isPending &&
+        !envList.isFetching,
+    };
+  };
   return {
+    envList,
+    confirmationSource,
     currentEnvironmentId,
     targetTeamEnvId: targetTeamEnv?.environmentId ?? null,
     reviewDestination,
@@ -867,8 +902,13 @@ function PlannedRouteSession(props: {
     request.opening;
   const relocated =
     useOnePlanMoveStore((state) => state.relocatedOpening) === request.opening;
-  const { currentEnvironmentId, targetTeamEnvId, reviewDestination } =
-    usePlannedRouteEnvironments(currentTeamId, destination, direction);
+  const {
+    envList,
+    confirmationSource,
+    currentEnvironmentId,
+    targetTeamEnvId,
+    reviewDestination,
+  } = usePlannedRouteEnvironments(currentTeamId, destination, request.from);
 
   const planQuery = useOnePlanMovePlanQuery({
     hostId: request.hostId,
@@ -1036,12 +1076,32 @@ function PlannedRouteSession(props: {
   const { reading, review } = reviewed;
   const providers = leave.leaveMetadata.list?.providers ?? [];
   const confirmPending = confirmSlot.holder !== null;
+  const { sourceEnvironmentId, missingPersonalSource, sourceUnavailable } =
+    confirmationSource(reading, confirmPending);
+  if (sourceUnavailable) {
+    return (
+      <PlanErrorView
+        title={`Move ${hostName} to ${dn}`}
+        message={planFailureMessage(envList.error)}
+        onRetry={() => void envList.refetch()}
+        onBack={onBack}
+        onClose={onClose}
+      />
+    );
+  }
   const handleConfirm = (): void => {
-    if (!leave.previewReady || asking) return;
+    const pressedBy = signedInUserId(useAuthStore.getState());
+    if (
+      pressedBy === null ||
+      pressedBy !== signedInAccount ||
+      missingPersonalSource ||
+      !leave.previewReady ||
+      asking
+    )
+      return;
     const release = confirmSlot.take(source);
     if (release === null) return;
     const life = openingLife.current;
-    const pressedBy = signedInUserId(useAuthStore.getState());
     const act = useSettingsEnvironmentPickStore
       .getState()
       .tryStartMove(request.hostId, pressedBy);
@@ -1064,14 +1124,15 @@ function PlannedRouteSession(props: {
         .moveActs.get(request.hostId) === act;
     const pressCurrent = () =>
       ownsPress() && signedInUserId(useAuthStore.getState()) === pressedBy;
-    const sourceEnvironmentId =
-      request.from === "local"
-        ? null
-        : (reading.target.sourceSnapshot?.environmentId ??
-          currentEnvironmentId);
+    // Verification can pause while this account still owns the review
+    // and its unexpired sign-in claims. It cannot dispatch another write.
+    const ownsReview = () =>
+      openingLife.current === life &&
+      ownsPress() &&
+      useAuthStore.getState().contextMetadata?.userId === pressedBy;
     let dispatched: PendingMove | null = null;
-    const onDispatch = (acceptanceId: string) => {
-      if (pressedBy === null || !ownsPress()) return;
+    const onDispatch = (acceptanceId: string): boolean => {
+      if (!pressCurrent()) return false;
       const targetEnvironmentId =
         reading.plan.targetEnvironmentId ?? targetTeamEnvId;
       const commitGeneration = reading.plan.sharingGeneration + 1;
@@ -1112,6 +1173,7 @@ function PlannedRouteSession(props: {
         },
       };
       useSettingsEnvironmentPickStore.getState().waitForMove(dispatched);
+      return pressCurrent();
     };
     void confirm
       .mutateAsync({
@@ -1119,16 +1181,19 @@ function PlannedRouteSession(props: {
         sourceEnvironmentId,
         profileMode,
         profileSignIns,
+        isCurrent: pressCurrent,
         onDispatch,
       })
       .then((outcome) => {
         const current = pressCurrent();
-        const open = current && openingLife.current === life;
+        const owned = ownsReview();
         if (outcome.kind === "completed") {
           // The host's results, never dismissal, decide which it used.
           returnClaims(true);
           if (!current) leave.leaveAccounts.settle(outcome.profileResults);
-        } else if (outcome.kind !== "lost") returnClaims(open);
+        } else if (outcome.kind !== "lost") {
+          returnClaims(owned);
+        }
         handleConfirmOutcome({
           act,
           outcome,
@@ -1168,12 +1233,13 @@ function PlannedRouteSession(props: {
           onPending,
           openingCurrent: openingLife.current === life,
           accountCurrent: current,
+          reviewOwned: owned,
         });
       })
       .catch((error: unknown) => {
         const current = pressCurrent();
         const open = current && openingLife.current === life;
-        returnClaims(open);
+        returnClaims(ownsReview());
         if (current) closeReopenedProgressDialog(request.hostId, dispatched);
         if (open && error instanceof Error) setConfirmError(error.message);
       })
@@ -1192,7 +1258,13 @@ function PlannedRouteSession(props: {
         destination={reviewDestination}
         staleNotice={staleNotice}
         confirmPending={confirmPending}
-        confirmDisabled={!leave.previewReady || asking || hasActiveMove}
+        confirmDisabled={
+          signedInAccount === null ||
+          missingPersonalSource ||
+          !leave.previewReady ||
+          asking ||
+          hasActiveMove
+        }
         confirmError={confirmError}
         footerWarning={isIntoTeam(direction) ? <TeamTransferWarning /> : null}
         extraContent={
@@ -1813,19 +1885,23 @@ function UnreachableRouteView(props: {
  * Mounted at the dialog root so it outlives closing the dialog.
  */
 function PendingOnePlanLeaveSignIn(props: {
+  readonly userId: string;
   readonly hostId: string;
   readonly row: EnvironmentMovePersonalProfile;
   readonly onDone: (hostId: string, address: string) => void;
 }): ReactNode {
-  const { hostId, row, onDone } = props;
+  const { userId, hostId, row, onDone } = props;
   const client = useHostClientForHostId(hostId);
   const wait = useProvidersAwaitLoginForClient({
     client,
     getCacheHostId: () => hostId,
   }).mutateAsync;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const abort = new AbortController();
-    const cancelled = (): boolean => abort.signal.aborted;
+    const cancelled = (): boolean =>
+      abort.signal.aborted ||
+      signedInUserId(useAuthStore.getState()) !== userId;
+    if (cancelled()) return;
     let finished = false;
     const address = personalLeaveAddress(row);
     const id = toast(`${row.label}: ${PERSON_NOTICE_TEXT.waiting}`, {
@@ -1868,7 +1944,7 @@ function PendingOnePlanLeaveSignIn(props: {
           return;
         }
       } catch {
-        if (!abort.signal.aborted) {
+        if (!cancelled()) {
           toast.dismiss(id);
           onDone(hostId, address);
         }
@@ -1879,7 +1955,7 @@ function PendingOnePlanLeaveSignIn(props: {
       abort.abort();
       if (!finished) toast.dismiss(id);
     };
-  }, [hostId, onDone, row, wait]);
+  }, [hostId, onDone, row, userId, wait]);
   return null;
 }
 

@@ -378,11 +378,58 @@ describe("an environment's Providers page follows cloud items and the viewed com
     });
 
     it("keeps Antigravity's Plugins and Skills tabs off the cloud environment page", async () => {
-      await mountEnvironmentWith(
-        [providerState("antigravity", null)],
+      const provider = providerState("antigravity", ["global"]);
+      const harness = await mountEnvironmentWith(
+        [
+          {
+            ...provider,
+            nativeCapabilities: {
+              ...provider.nativeCapabilities,
+              supportedTabs: ["plugins", "skills", "mcp"],
+              plugins: {
+                addModes: [],
+                marketplaceBrowse: false,
+                actionScopes: {
+                  list: ["global"],
+                  add: [],
+                  remove: [],
+                  setEnabled: [],
+                },
+                traycerSessionToolsNotice: false,
+              },
+              skills: {
+                actionScopes: {
+                  list: ["global"],
+                  add: [],
+                  create: [],
+                  import: [],
+                  remove: [],
+                },
+              },
+            },
+          },
+        ],
         "editor",
         {},
       );
+      await waitFor(() => {
+        const report = harness.queryClient
+          .getQueryCache()
+          .findAll({
+            predicate: (query) => query.meta?.providerInventory !== undefined,
+          })
+          .at(0);
+        expect(report?.state.data).toMatchObject({
+          providers: [
+            {
+              providerId: "antigravity",
+              nativeCapabilities: {
+                supportedTabs: ["plugins", "skills", "mcp"],
+              },
+            },
+          ],
+        });
+      });
 
       await userEvent.click(
         await screen.findByRole("button", { name: /^Antigravity/ }),

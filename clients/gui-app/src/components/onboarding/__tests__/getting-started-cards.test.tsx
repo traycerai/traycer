@@ -134,7 +134,7 @@ describe("the Getting started task card", () => {
 });
 
 describe("the Getting started move card while a move is running", () => {
-  it("resumes the actual progress target for a known pending move without opening a new review", () => {
+  it("resumes the pending move over an older progress target for the same computer", () => {
     spies.thisComputer = {
       hostId: HOST_ID,
       hostName: "Studio Mac",
@@ -142,6 +142,13 @@ describe("the Getting started move card while a move is running", () => {
     };
     spies.thisComputersMove = "moving";
     const picks = useSettingsEnvironmentPickStore.getState();
+    useMoveProgressDialogStore.getState().openDialog({
+      hostId: HOST_ID,
+      hostName: "Studio Mac",
+      acceptanceId: "11111111-1111-4111-8111-111111111111",
+      destinationKind: "personal",
+      commitKnown: true,
+    });
     const act = picks.startMove(HOST_ID);
     const progressTarget = {
       hostId: HOST_ID,

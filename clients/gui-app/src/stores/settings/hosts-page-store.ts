@@ -47,7 +47,14 @@ export interface HostPageReturn {
   readonly providerId: string | null;
 }
 
+type FilteredProviderTargets = ReadonlyMap<
+  string,
+  { readonly providerId: string | null; readonly focusKey: string | null }
+>;
+
 export interface HostPageTarget {
+  /** Cross-provider links can land on a different override for each host. */
+  readonly filteredProviderTargets?: FilteredProviderTargets;
   readonly hostId: string;
   readonly tab: HostPageTab;
   readonly providerId: string | null;
@@ -84,6 +91,7 @@ export interface HostsPageState {
   /** The hosts a "Differs on … ›" count named; null when the list is not narrowed to them. */
   readonly hostFilter: readonly string[] | null;
   readonly hostFilterLabel: string | null;
+  readonly filteredProviderTargets: FilteredProviderTargets | null;
   /** The list shows only hosts that differ from the environment. */
   readonly differs: boolean;
   /** A host kept in the Differs list after its last difference was undone. */
@@ -135,6 +143,7 @@ const INITIAL_STATE = {
   returnTo: null,
   hostFilter: null,
   hostFilterLabel: null,
+  filteredProviderTargets: null,
   differs: false,
   stickHostId: null,
   query: "",
@@ -147,6 +156,12 @@ const INITIAL_STATE = {
   notedDetailHostId: null,
 } as const;
 
+function retireFilteredTargets(state: HostsPageState) {
+  return state.filteredProviderTargets === null
+    ? {}
+    : { filteredProviderTargets: null, providerId: null, focusKey: null };
+}
+
 export const useHostsPageStore = create<HostsPageState>((set) => ({
   ...INITIAL_STATE,
   openTarget: (target) =>
@@ -157,6 +172,10 @@ export const useHostsPageStore = create<HostsPageState>((set) => ({
       focusKey: target.focusKey,
       returnTo: target.returnTo,
       hostFilter: target.hostFilter,
+      filteredProviderTargets:
+        target.hostFilter === null
+          ? null
+          : (target.filteredProviderTargets ?? null),
       hostFilterLabel:
         target.hostFilter === null ? null : target.hostFilterLabel,
       differs: target.hostFilter !== null,
@@ -166,10 +185,27 @@ export const useHostsPageStore = create<HostsPageState>((set) => ({
       reveal: { hostId: target.hostId, at: Date.now() },
       notedDetailHostId: target.hostId,
     }),
-  noteDetailHost: (notedDetailHostId) => set({ notedDetailHostId }),
-  selectTab: (tab) => set({ tab, focusKey: null }),
+  noteDetailHost: (notedDetailHostId) =>
+    set((state) => {
+      if (state.notedDetailHostId === notedDetailHostId) return state;
+      if (
+        notedDetailHostId === null ||
+        state.filteredProviderTargets === null
+      ) {
+        return { notedDetailHostId };
+      }
+      const landing = state.hostFilter?.includes(notedDetailHostId)
+        ? state.filteredProviderTargets.get(notedDetailHostId)
+        : undefined;
+      return {
+        notedDetailHostId,
+        ...(landing ?? retireFilteredTargets(state)),
+      };
+    }),
+  selectTab: (tab) =>
+    set((state) => ({ ...retireFilteredTargets(state), tab, focusKey: null })),
   selectProvider: (providerId, segment) =>
-    set({ providerId, segment, focusKey: null }),
+    set({ providerId, segment, focusKey: null, filteredProviderTargets: null }),
   clearFocusKey: () => set({ focusKey: null }),
   // Differs pressed while a count narrowed the list widens it to every host
   // that differs, and stays on.
@@ -178,20 +214,27 @@ export const useHostsPageStore = create<HostsPageState>((set) => ({
       differs: !state.differs || state.hostFilter !== null,
       hostFilter: null,
       hostFilterLabel: null,
+      ...retireFilteredTargets(state),
       stickHostId: null,
     })),
   clearHostFilter: () =>
-    set({ hostFilter: null, hostFilterLabel: null, query: "" }),
+    set((state) => ({
+      hostFilter: null,
+      hostFilterLabel: null,
+      ...retireFilteredTargets(state),
+      query: "",
+    })),
   setStickHostId: (stickHostId) => set({ stickHostId }),
   setQuery: (query) => set({ query }),
   selectListSegment: (listSegment) =>
-    set({
+    set((state) => ({
       listSegment,
       differs: false,
       hostFilter: null,
       hostFilterLabel: null,
+      ...retireFilteredTargets(state),
       stickHostId: null,
-    }),
+    })),
   expandSuspended: () => set({ suspendedExpanded: true }),
   showMoreOffline: (atLeast) =>
     set((state) => ({
@@ -204,7 +247,8 @@ export const useHostsPageStore = create<HostsPageState>((set) => ({
   openMobileDetail: () => set({ mobileDetailOpen: true }),
   closeMobileDetail: () => set({ mobileDetailOpen: false }),
   revealHost: (hostId) => set({ reveal: { hostId, at: Date.now() } }),
-  clearReturn: () => set({ returnTo: null }),
+  clearReturn: () =>
+    set((state) => ({ ...retireFilteredTargets(state), returnTo: null })),
   reset: () => set({ ...INITIAL_STATE }),
 }));
 

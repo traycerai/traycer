@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { Suspense, use, useRef, type ReactNode, type RefObject } from "react";
 import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
@@ -195,7 +196,12 @@ describe("Host overview tabs and header", () => {
     const rename = screen.getByTestId("host-overview-edit-name");
     expect(rename.getAttribute("aria-label")).toBe("Edit name");
     vi.useFakeTimers();
-    fireEvent.focus(rename);
+    const user = userEvent.setup({ delay: null });
+    const tab = user.tab();
+    // Testing Library finishes the interaction on a zero-delay timer.
+    await vi.advanceTimersByTimeAsync(1);
+    await tab;
+    expect(document.activeElement).toBe(rename);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });

@@ -111,13 +111,16 @@ export function HostCliSaveAndNextArrival(props: {
   readonly hostId: string;
   readonly providerId: ProviderId;
   readonly ready: boolean;
+  readonly canEdit: boolean;
+  readonly pending: boolean;
   readonly onArrive: () => void;
 }): ReactNode {
   const context = useContext(SaveAndNextArrivalContext);
   const consumedToken = useRef<number | null>(null);
-  const { environmentId, hostId, providerId, ready, onArrive } = props;
+  const { environmentId, hostId, providerId, onArrive } = props;
+  const canOpen = props.ready && props.canEdit && !props.pending;
   useEffect(() => {
-    if (context === null || !ready) return;
+    if (context === null || !canOpen) return;
     const { arrival } = context;
     if (
       arrival === null ||
@@ -133,7 +136,7 @@ export function HostCliSaveAndNextArrival(props: {
     consumedToken.current = arrival.token;
     context.consumeArrival(arrival.token);
     onArrive();
-  }, [context, environmentId, hostId, providerId, ready, onArrive]);
+  }, [context, environmentId, hostId, providerId, canOpen, onArrive]);
   return null;
 }
 

@@ -117,6 +117,18 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
+async function pressThroughNextTask(press: () => void): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    press();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 function seedLegacyProfileRecords(
   harness: TeamPageHarness,
   source: ConfigurationSource,
@@ -190,7 +202,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
             },
             {
               ...reachableHost,
-              hostId: "host-unborrowed",
+              hostId: "host-b",
               hostLabel: "Unborrowed Remote",
               reachable: true,
             },
@@ -229,7 +241,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
                 sandboxState: null,
               },
               {
-                hostId: "host-unborrowed",
+                hostId: "host-b",
                 purgePending: false,
                 sandboxState: null,
               },
@@ -257,7 +269,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
               items: [],
             },
             {
-              hostId: "host-unborrowed",
+              hostId: "host-b",
               hostName: "Unborrowed Remote",
               hostPlatform: "darwin",
               enrolledByUserId: "u-1",
@@ -287,7 +299,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       },
     );
 
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // host-b is dialable in the directory but has no session to borrow.
+    negotiateMethodsOn("host-b", {
+      "providers.list": { major: 10, minor: 20 },
+    });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
@@ -306,7 +321,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(harness.queryClient.getQueryData(inventoryKey)).toMatchObject({
         hosts: [
           { hostId: "host-offline" },
-          { hostId: "host-unborrowed" },
+          { hostId: "host-b" },
           { hostId: "sb-suspended" },
         ],
       });
@@ -320,6 +335,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(reports).toHaveLength(2);
       expect(reports.every((query) => !query.isActive())).toBe(true);
     });
+    vi.useFakeTimers();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1);
     });
@@ -383,6 +399,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
           value: { enabled: false },
         }),
       );
+    });
+
+    act(() => registerBorrowableRemoteSession("host-b"));
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.list")).toEqual(["host-b"]);
     });
 
     // When only one provider stays enabled (Claude Code), last-enabled guard disables the toggle.
@@ -1362,7 +1383,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       name: "Connect OpenAI",
     });
     expect(connectOpenAiCold).toHaveProperty("disabled", true);
-    fireEvent.click(connectOpenAiCold);
+    await pressThroughNextTask(() => fireEvent.click(connectOpenAiCold));
     expect(within(section).queryByLabelText("OpenAI API key")).toBeNull();
     expect(keyPuts()).toHaveLength(0);
 
@@ -1387,9 +1408,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(
       within(section).getByRole("button", { name: "Connect OpenAI" }),
     ).toHaveProperty("disabled", true);
-    fireEvent.click(
-      within(section).getByRole("button", { name: "Connect OpenAI" }),
-    );
+    await pressThroughNextTask(() => {
+      fireEvent.click(
+        within(section).getByRole("button", { name: "Connect OpenAI" }),
+      );
+    });
     expect(within(section).queryByLabelText("OpenAI API key")).toBeNull();
     expect(keyPuts()).toHaveLength(0);
 
@@ -1427,8 +1450,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await waitFor(() => {
       expect(openAiSave).toHaveProperty("disabled", true);
     });
-    fireEvent.keyDown(openAiInput, { key: "Enter" });
-    fireEvent.click(openAiSave);
+    const pressEnterAndSave = () => {
+      fireEvent.keyDown(openAiInput, { key: "Enter" });
+      fireEvent.click(openAiSave);
+    };
+    await pressThroughNextTask(pressEnterAndSave);
     expect(keyPuts()).toHaveLength(0);
 
     keysMode = "live";
@@ -1445,10 +1471,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       await harness.queryClient.invalidateQueries({
         queryKey: hostOverrideQueryKeys.environment("env-a"),
       });
-      fireEvent.keyDown(openAiInput, { key: "Enter" });
-      fireEvent.click(openAiSave);
+      await pressThroughNextTask(pressEnterAndSave);
+      expect(keyPuts()).toHaveLength(0);
     });
-    expect(keyPuts()).toHaveLength(0);
     expect(
       await within(section).findByRole("button", { name: "Disconnect OpenAI" }),
     ).toBeTruthy();
@@ -1675,7 +1700,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       "cloud-provider-timeout-same-for-all",
     );
     expect(sameForAll).toHaveProperty("disabled", true);
-    fireEvent.click(sameForAll);
+    await pressThroughNextTask(() => fireEvent.click(sameForAll));
     expect(
       harness.cloudRequests.filter(
         (request) =>

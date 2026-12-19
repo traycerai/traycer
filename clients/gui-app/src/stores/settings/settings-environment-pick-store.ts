@@ -14,6 +14,8 @@ import {
 
 /** Only these facts about an unanswered move travel with the window's pick. */
 export interface SavedMove extends OnePlanMoveIntent {
+  /** Preserves the one-plan restart view. The outcome is still unknown. */
+  readonly planId?: string;
   readonly hostName: string;
   readonly destinationKind: "local" | "personal" | "team";
 }
@@ -316,6 +318,7 @@ export function progressTargetFromPendingMove(
     hostId: move.hostId,
     hostName: move.hostName,
     acceptanceId: move.acceptanceId,
+    ...(move.planId === undefined ? {} : { planId: move.planId }),
     commitGeneration: move.commitGeneration,
     destinationKind: move.destinationKind,
     destinationLabel: defaultDestinationLabel(move.destinationKind),

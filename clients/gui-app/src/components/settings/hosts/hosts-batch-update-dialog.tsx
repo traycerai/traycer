@@ -46,7 +46,7 @@ export function HostsBatchUpdateStatusSummary(props: {
               return (
                 row.sandboxState === "awake" &&
                 r.state.kind !== "failed" &&
-                (compareSemver(row.currentVersion, r.targetVersion) ?? 0) < 0
+                (compareSemver(row.currentVersion, r.targetVersion) ?? -1) < 0
               );
             })
             .map((r) => r.hostId),

@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
+import type {
+  EnvironmentDescriptorV11,
+  EnvironmentInvitation,
+} from "@traycer/protocol/host/environment/contracts";
 import {
   ArrowLeft,
   Check,
@@ -228,15 +231,7 @@ function useEnvironmentsFleetData(input: {
   readonly globalScope: HostScope;
   readonly status: EnvironmentPickerStatusModel;
   readonly personal: HostsRunningConfiguration;
-  readonly rawEnvironments:
-    | ReadonlyArray<{
-        readonly environmentId: string;
-        readonly label: string;
-        readonly ownerKind: "user" | "organization";
-        readonly effectiveRole: "owner" | "admin" | "editor" | "viewer";
-        readonly hostCount: number;
-      }>
-    | undefined;
+  readonly rawEnvironments: readonly EnvironmentDescriptorV11[] | undefined;
 }): EnvironmentsFleetData {
   const { globalScope, status, personal, rawEnvironments } = input;
   const personalRunningHosts = personal.hosts;
@@ -429,9 +424,9 @@ function useEnvironmentsFleetData(input: {
         scope: globalScope,
         status,
         personal,
-        teamLabelById,
+        environments: rawEnvironments ?? [],
       }),
-    [globalScope, status, personal, teamLabelById],
+    [globalScope, status, personal, rawEnvironments],
   );
 
   const countedTeams = useMemo(
@@ -752,13 +747,14 @@ export function EnvironmentsPage(): ReactNode {
       teams={fleet.teams}
       localById={fleet.localById}
       inventoryForEnv={inventoryForEnv}
-      onPreviewHost={(env, hostId) =>
-        previewHost(
-          env,
-          hostId,
-          matchesEnvironment(env) ? "environment" : "host",
-        )
-      }
+      onPreviewHost={(host) => {
+        const env = host.environmentPick;
+        const parentMatches = matchesEnvironment(env);
+        if (!parentMatches && !hostMatchesSearch(host, normalizedQuery)) {
+          setSearchQuery("");
+        }
+        previewHost(env, host.hostId, parentMatches ? "environment" : "host");
+      }}
       onOpenEnvironmentSettings={handleOpenEnvironmentSettings}
       onOpenHostInEnvironment={handleOpenHostInEnvironment}
       onOpenAllHosts={handleOpenAllEnvironmentHosts}
@@ -866,9 +862,7 @@ function EnvironmentsListPane(props: {
   readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
   readonly onFinishMoving: (hostId: string) => void;
 }): ReactNode {
-  const activeValue = environmentPickValue(
-    props.activePick.kind === "unresolved" ? PERSONAL_PICK : props.activePick,
-  );
+  const activeValue = environmentPickValue(props.activePick);
   const thisMacValue =
     props.thisMac === null ? null : environmentPickValue(props.thisMac.pick);
   const isRowSelected = (rowPick: EnvironmentPick): boolean => {
@@ -1405,7 +1399,7 @@ function EnvironmentsDetailPane(props: {
   readonly teams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly localById: ReadonlyMap<string, LocalEnvironmentRowItem>;
   readonly inventoryForEnv: (env: ConfigurationPick) => HostInventory;
-  readonly onPreviewHost: (env: EnvironmentPick, hostId: string) => void;
+  readonly onPreviewHost: (host: EnvironmentHostPreviewItem) => void;
   readonly onOpenEnvironmentSettings: (env: ResolvedEnvironmentPick) => void;
   readonly onOpenHostInEnvironment: (
     env: ResolvedEnvironmentPick,
@@ -1436,7 +1430,7 @@ function EnvironmentsDetailPane(props: {
         teams={props.teams}
         localById={props.localById}
         inventoryForEnv={props.inventoryForEnv}
-        onPreviewHost={(hostId) => props.onPreviewHost(detail.env, hostId)}
+        onPreviewHost={props.onPreviewHost}
         onOpenEnvironmentSettings={() =>
           props.onOpenEnvironmentSettings(detail.env)
         }
@@ -1558,7 +1552,7 @@ function EnvironmentDetailView(props: {
   readonly teams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly localById: ReadonlyMap<string, LocalEnvironmentRowItem>;
   readonly inventoryForEnv: (env: ConfigurationPick) => HostInventory;
-  readonly onPreviewHost: (hostId: string) => void;
+  readonly onPreviewHost: (host: EnvironmentHostPreviewItem) => void;
   readonly onOpenEnvironmentSettings: () => void;
   readonly onOpenHostInEnvironment: (host: EnvironmentHostPreviewItem) => void;
   readonly onOpenAllHosts: () => void;
@@ -1709,7 +1703,7 @@ function CloudEnvironmentDetailView(props: {
   readonly selectedHost: EnvironmentHostPreviewItem | null;
   readonly teams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly inventory: HostInventory;
-  readonly onPreviewHost: (hostId: string) => void;
+  readonly onPreviewHost: (host: EnvironmentHostPreviewItem) => void;
   readonly onOpenEnvironmentSettings: () => void;
   readonly onOpenHostInEnvironment: (host: EnvironmentHostPreviewItem) => void;
   readonly onOpenAllHosts: () => void;
@@ -1909,7 +1903,7 @@ function CloudHostsPreviewSection(props: {
   readonly hasExactCount: boolean;
   readonly previewHosts: ReadonlyArray<EnvironmentHostPreviewItem>;
   readonly selectedHostId: string | null;
-  readonly onPreviewHost: (hostId: string) => void;
+  readonly onPreviewHost: (host: EnvironmentHostPreviewItem) => void;
   readonly onOpenAllHosts: () => void;
 }): ReactNode {
   const hostsLabel = props.hasExactCount
@@ -1953,7 +1947,7 @@ function CloudHostsPreviewSection(props: {
               type="button"
               data-testid={`environments-preview-host-${host.hostId}`}
               aria-pressed={picked}
-              onClick={() => props.onPreviewHost(host.hostId)}
+              onClick={() => props.onPreviewHost(host)}
               className={cn(
                 "flex min-w-0 items-center gap-2.5 px-3 py-2 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                 picked

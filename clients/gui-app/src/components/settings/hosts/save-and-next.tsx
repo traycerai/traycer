@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowRight } from "lucide-react";
+import { toast } from "sonner";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -17,9 +18,17 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
-import { projectEnvItemsForHost } from "@/components/settings/hosts/tabs/providers/use-host-live-readiness";
+import {
+  projectEnvItemsForHost,
+  useHostLiveReadiness,
+} from "@/components/settings/hosts/tabs/providers/use-host-live-readiness";
+import { useHostProviderExistingAuth } from "@/components/settings/hosts/tabs/host-provider-standing";
+import { resolveCloudProviderEnabled } from "@/hooks/environment/use-provider-environment-items";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
+import { useSaveNotice } from "@/hooks/environment/use-save-notice";
+import type { SaveNotice } from "@/lib/environment/settings-save-follow";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { altLabel, altSpokenLabel } from "@/lib/keybindings/platform";
@@ -77,17 +86,15 @@ export interface SaveAndNextShortcutRegistration {
 }
 
 export interface SaveAndNextQueue {
+  readonly captureNotice: () => SaveNotice;
   readonly hostHasField: (
     targetHostId: string,
     field: SaveAndNextField,
   ) => boolean;
   readonly readNavigationGeneration: () => number;
-  readonly claimAdvance: (fromHostId: string) => (() => void) | null;
+  readonly claimAdvance: (press: AdvancePress) => (() => void) | null;
   readonly isAdvancePending: boolean;
-  readonly tryPrepareArrival: (
-    toHostId: string,
-    field: SaveAndNextField | null,
-  ) => boolean;
+  readonly tryPrepareArrival: (press: AdvancePress) => boolean;
   readonly registerEditor: (
     registration: SaveAndNextShortcutRegistration,
   ) => () => void;
@@ -308,12 +315,92 @@ function hasBlockingFloatingOverlay(detailContainer: HTMLElement): boolean {
   return false;
 }
 
+export interface NextCliHost {
+  readonly hostId: string;
+  readonly environmentId: string;
+  readonly items: readonly ConfigurationItem[];
+  readonly itemsReady: boolean;
+}
+
+export function CliSaveAndNext(props: {
+  readonly target: NextCliHost;
+  readonly providerId: ProviderId;
+  readonly disabled: boolean;
+  readonly save: () => Promise<boolean>;
+}): ReactNode {
+  const { target, providerId } = props;
+  const enabled = useCliDestinationEnabled(target, providerId);
+  const eligibleHostId = enabled ? target.hostId : null;
+
+  return (
+    <SaveAndNextButton
+      field={{
+        kind: "cli_path",
+        providerId,
+        key: harnessIdOfProvider(providerId),
+      }}
+      hasField={(candidate) => candidate === eligibleHostId}
+      disabled={props.disabled}
+      save={props.save}
+    />
+  );
+}
+
+function useCliDestinationEnabled(
+  target: NextCliHost,
+  providerId: ProviderId,
+): boolean {
+  const { hostId, environmentId, items, itemsReady } = target;
+  const { liveReadable, client } = useHostLiveReadiness({
+    hostId,
+    environmentId,
+  });
+  // Observe the destination's existing provider list without dialing or waking it.
+  const providers = useProvidersListForClient(client, {
+    enabled: false,
+    subscribed: liveReadable,
+  });
+  const { hasExistingAuth } = useHostProviderExistingAuth({
+    environmentId,
+    items,
+    itemsReady,
+    liveReadable,
+    liveProviders: providers.isSuccess ? providers.data.providers : undefined,
+  });
+  return (
+    itemsReady &&
+    resolveCloudProviderEnabled({
+      providerId,
+      items,
+      hasExistingAuth: hasExistingAuth(providerId),
+    })
+  );
+}
+
+// The editor can disappear or start showing another candidate during a save.
+// Follow the pressed host until settlement, independently of that editor.
+function PendingCliDestination(props: {
+  readonly target: NextCliHost;
+  readonly providerId: ProviderId;
+  readonly report: (enabled: boolean) => void;
+}): ReactNode {
+  const { report } = props;
+  const enabled = useCliDestinationEnabled(props.target, props.providerId);
+  useLayoutEffect(() => {
+    report(enabled);
+    return () => report(false);
+  }, [enabled, report]);
+  return null;
+}
+
 /**
  * Provides Save and next field-presence checks, one-press advance locking, and
  * target-scoped `Alt+ArrowDown` shortcut dispatch around the Hosts detail pane.
  */
 export function SaveAndNextQueueProvider(props: {
   readonly enabled: boolean;
+  readonly environmentId: string | null;
+  readonly editableHostIds: readonly string[];
   readonly detailContainer: HTMLDivElement | null;
   readonly envItems: readonly ConfigurationItem[] | null;
   readonly hostOsById: ReadonlyMap<string, HostOs | null>;
@@ -354,25 +441,29 @@ export function SaveAndNextQueueProvider(props: {
     [],
   );
 
-  const activeAdvanceHostRef = useRef<string | null>(null);
-  const [isAdvancePending, setIsAdvancePending] = useState(false);
+  const activeAdvance = useRef<AdvancePress | null>(null);
+  const [pending, setPending] = useState<AdvancePress | null>(null);
+  const eligibleCliPress = useRef<AdvancePress | null>(null);
+  const reportCliEnabled = useCallback(
+    (available: boolean) => {
+      eligibleCliPress.current = available ? pending : null;
+    },
+    [pending],
+  );
   const claimAdvance = useCallback(
-    (fromHostId: string): (() => void) | null => {
-      if (activeAdvanceHostRef.current !== null) return null;
-      activeAdvanceHostRef.current = fromHostId;
-      setIsAdvancePending(true);
-      let released = false;
+    (press: AdvancePress): (() => void) | null => {
+      if (activeAdvance.current !== null) return null;
+      activeAdvance.current = press;
+      setPending(press);
       return () => {
-        if (released) return;
-        released = true;
-        if (activeAdvanceHostRef.current === fromHostId) {
-          activeAdvanceHostRef.current = null;
-          setIsAdvancePending(false);
-        }
+        if (activeAdvance.current !== press) return;
+        activeAdvance.current = null;
+        setPending(null);
       };
     },
     [],
   );
+  const isAdvancePending = pending !== null;
 
   const hostHasField = useCallback(
     (targetHostId: string, field: SaveAndNextField): boolean =>
@@ -409,30 +500,35 @@ export function SaveAndNextQueueProvider(props: {
     };
   }, [detailContainer, enabled]);
 
+  // Saving can unmount the editor. Its notice belongs to the page and viewer.
+  const captureNotice = useSaveNotice();
   const queue = useMemo<SaveAndNextQueue | null>(
     () =>
       enabled
         ? {
+            captureNotice,
             hostHasField,
             readNavigationGeneration,
             claimAdvance,
             isAdvancePending,
-            tryPrepareArrival: (hostId, field) => {
-              // CLI checks the destination's provider in its save callback.
+            tryPrepareArrival: (press) => {
+              const { toHostId, field } = press;
               if (
                 field !== null &&
-                field.kind !== "cli_path" &&
-                !currentHostHasField.current(hostId, field)
+                (field.kind === "cli_path"
+                  ? eligibleCliPress.current !== press
+                  : !currentHostHasField.current(toHostId, field))
               ) {
                 return false;
               }
-              prepareArrival(hostId, field);
+              prepareArrival(toHostId, field);
               return true;
             },
             registerEditor,
           }
         : null,
     [
+      captureNotice,
       claimAdvance,
       enabled,
       hostHasField,
@@ -445,6 +541,22 @@ export function SaveAndNextQueueProvider(props: {
 
   return (
     <SaveAndNextQueueContext.Provider value={queue}>
+      {enabled &&
+      pending?.field?.kind === "cli_path" &&
+      props.editableHostIds.includes(pending.toHostId) &&
+      props.environmentId !== null &&
+      envItems !== null ? (
+        <PendingCliDestination
+          target={{
+            hostId: pending.toHostId,
+            environmentId: props.environmentId,
+            items: envItems,
+            itemsReady: true,
+          }}
+          providerId={pending.field.providerId}
+          report={reportCliEnabled}
+        />
+      ) : null}
       {children(hostHasField)}
     </SaveAndNextQueueContext.Provider>
   );
@@ -477,6 +589,34 @@ function resolveCandidateHasField(
   return props.hasField(candidate);
 }
 
+function useAdvanceMutation(props: SaveAndNextButtonProps) {
+  // Recheck before dispatch. The queue owns the check after settlement.
+  const cliCheck =
+    "field" in props && props.field.kind === "cli_path" && "hasField" in props
+      ? props.hasField
+      : null;
+  const latestCliCheck = useRef(cliCheck);
+  useLayoutEffect(() => {
+    latestCliCheck.current = cliCheck;
+  }, [cliCheck]);
+  return usePressCapturedMutation<AdvanceResult, unknown, AdvancePress, null>(
+    () => null,
+    {
+      mutationFn: async (press) => {
+        let saved = false;
+        try {
+          if (latestCliCheck.current?.(press.toHostId) !== false) {
+            saved = await props.save();
+          }
+        } catch {
+          saved = false;
+        }
+        return { saved, press };
+      },
+    },
+  );
+}
+
 /**
  * "Save and next → <host> ⌥↓": saves, then moves to the next host in the list as shown. Also owns the Alt+ArrowDown handling.
  *
@@ -501,22 +641,7 @@ export function SaveAndNextButton(props: SaveAndNextButtonProps): ReactNode {
   const nextHostId = resolveCandidateHasField(props, queue, candidate)
     ? candidate
     : null;
-  const mutation = usePressCapturedMutation<
-    AdvanceResult,
-    unknown,
-    AdvancePress,
-    null
-  >(() => null, {
-    mutationFn: async (press) => {
-      let saved = false;
-      try {
-        saved = await props.save();
-      } catch {
-        saved = false;
-      }
-      return { saved, press };
-    },
-  });
+  const mutation = useAdvanceMutation(props);
   const ownPending = write.holder !== null;
   const pressDisabled =
     props.disabled || ownPending || (queue?.isAdvancePending ?? false);
@@ -526,21 +651,21 @@ export function SaveAndNextButton(props: SaveAndNextButtonProps): ReactNode {
     }
     const releaseLocal = write.take("save-and-next");
     if (releaseLocal === null) return;
+    const pressed: AdvancePress = {
+      fromHostId: currentHostId,
+      toHostId: nextHostId,
+      field,
+      navigationGeneration: queue?.readNavigationGeneration() ?? null,
+    };
     const releaseQueue =
-      queue === null ? () => undefined : queue.claimAdvance(currentHostId);
+      queue === null ? () => undefined : queue.claimAdvance(pressed);
     if (releaseQueue === null) {
       releaseLocal();
       return;
     }
-    const navigationGeneration =
-      queue === null ? null : queue.readNavigationGeneration();
+    const notice = queue?.captureNotice();
     void mutation
-      .mutateAsync({
-        fromHostId: currentHostId,
-        toHostId: nextHostId,
-        field,
-        navigationGeneration,
-      })
+      .mutateAsync(pressed)
       .then((result) => {
         if (!result.saved || navigation === null) return;
         // A click, tab/scope change, or leaving detail during the save wins.
@@ -552,10 +677,15 @@ export function SaveAndNextButton(props: SaveAndNextButtonProps): ReactNode {
         ) {
           return;
         }
-        if (
-          queue !== null &&
-          !queue.tryPrepareArrival(result.press.toHostId, result.press.field)
-        ) {
+        if (queue !== null && !queue.tryPrepareArrival(result.press)) {
+          if (notice?.shows()) {
+            const from = navigation.hostLabel(result.press.fromHostId);
+            const to = navigation.hostLabel(result.press.toHostId);
+            const id = toast.info(
+              `Saved on ${from}. Stayed here because this setting is unavailable on ${to}.`,
+            );
+            notice.hold(() => toast.dismiss(id));
+          }
           return;
         }
         navigation.selectHost(result.press.toHostId);

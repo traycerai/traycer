@@ -66,6 +66,13 @@ function sendable(press: OverridePress): EnvironmentCloud {
   return press.cloud;
 }
 
+/** A variable PUT committed, but the editor could not confirm it by rereading. */
+export class VariableRefreshError extends Error {
+  constructor(readonly revision: string) {
+    super(OVERRIDE_WRITE_FAILED);
+  }
+}
+
 /**
  * Sets one host's own value, against the row revision the editor read (null
  * creates). One request per press; the answer is the caller's to show.
@@ -84,13 +91,33 @@ export function usePutHostOverrideMutation(): UseMutationResult<
     OverridePress
   >(press, {
     mutationKey: hostOverrideMutationKeys.put(),
-    mutationFn: async (write, captured) =>
-      commitFencedWrite({
-        run: () => putHostOverride(sendable(captured), write),
+    mutationFn: async (write, captured) => {
+      let revision: string | null = null;
+      return commitFencedWrite({
+        run: async () => {
+          const answer = await putHostOverride(sendable(captured), write);
+          if (
+            answer.outcome === "saved" &&
+            (write.kind === "variable" || write.kind === "host_variable") &&
+            answer.row?.hostId === write.hostId &&
+            answer.row.kind === write.kind &&
+            answer.row.key === write.key
+          ) {
+            revision = answer.row.revision;
+          }
+          return answer;
+        },
         failedText: OVERRIDE_WRITE_FAILED,
         refresh: () => refreshOverrideReads(queries, write.environmentId),
-        fence: () => fenceOverrideReads(queries, write.environmentId),
-      }),
+        fence: async () => {
+          const fresh = await fenceOverrideReads(queries, write.environmentId);
+          if (!fresh && revision !== null) {
+            throw new VariableRefreshError(revision);
+          }
+          return fresh;
+        },
+      });
+    },
   });
   return useOneConfigurationWrite(inner, OVERRIDE_WRITE_FAILED);
 }

@@ -934,7 +934,10 @@ describe("<MoveDestinationPicker />", () => {
         );
       };
       expectUnresolved();
+      const loading = screen.getByRole("status", { name: "Loading teams" });
+      expect(personal.hasAttribute("disabled")).toBe(false);
       const failed = await screen.findByText("Couldn't load teams.");
+      expect(loading.isConnected).toBe(false);
       expectUnresolved();
       expect(
         screen.queryByTestId(`move-destination-team:${TEST_TEAM_A_ID}`),
@@ -947,6 +950,9 @@ describe("<MoveDestinationPicker />", () => {
 
       await screen.findByTestId(`move-destination-team:${TEST_TEAM_A_ID}`);
       expect(screen.queryByText("Couldn't load teams.")).toBeNull();
+      expect(
+        screen.queryByRole("status", { name: "Loading teams" }),
+      ).toBeNull();
       if (first === "directory") {
         expectUnresolved();
         answerStatus();

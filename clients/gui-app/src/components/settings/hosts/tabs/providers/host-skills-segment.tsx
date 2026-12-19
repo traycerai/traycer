@@ -13,29 +13,41 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  toHostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { Plus } from "lucide-react";
 import { z } from "zod";
 import type {
   HostOverridePut,
   HostOverrideRow,
+  HostOverrideWriteAnswer,
 } from "@traycer-clients/shared/environment/host-overrides";
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import type { EnvironmentBuiltInSkillsListResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
-import type {
-  ProviderNativeAccountSelector,
-  ProviderNativeScope,
-  ProviderSkill,
+import {
+  providerSkillRemovalIdSchema,
+  type ProviderNativeAccountSelector,
+  type ProviderNativeScope,
+  type ProviderSkill,
 } from "@traycer/protocol/host/provider-native-schemas";
 import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliState,
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  markRequestNotSent,
+  negotiatedVersionMeetsRequirement,
+  wasRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import {
@@ -96,6 +108,10 @@ import {
 } from "@/hooks/skill-store/use-skill-store-reads";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import {
+  readNegotiatedMethodVersion,
+  type NegotiatedMethodVersion,
+} from "@/lib/host/read-negotiated-method-version";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import {
   hostQueryKeys,
@@ -126,13 +142,22 @@ const hostSkillValueSchema = z.strictObject({
 const ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE =
   "This account uses the legacy Antigravity server runtime, so its skills are read-only here. Re-authenticate this account on the CLI runtime in Profiles to add or edit skills.";
 
+type VerifiedFolderSkill = ProviderSkill & { readonly removalId: string };
+
 interface FolderSkillRemoveSelection {
-  readonly skill: ProviderSkill;
+  readonly listId: string;
+  readonly listVersion: number;
+  readonly skill: VerifiedFolderSkill;
   readonly personal: boolean;
 }
 
-type FolderSkillIdentity = Pick<ProviderSkill, "name" | "path" | "source">;
+type FolderSkillIdentity = Pick<
+  VerifiedFolderSkill,
+  "name" | "path" | "source" | "removalId"
+>;
 
+const SKILL_REMOVE_UPDATE = "Removing skills needs an updated host.";
+const SKILL_REMOVE_UNVERIFIED = "Couldn't verify this folder for removal.";
 const SKILL_REMOVE_FAILED = "Couldn't remove this skill.";
 
 function resolveEffectiveSkillToggle(
@@ -166,20 +191,30 @@ function removeSkillDescription(
   return `Delete “${target.skill.name}” from disk? Its folder and SKILL.md are removed from ${target.skill.path}.`;
 }
 
-function resolveSkillsMutateRequiredVersion(args: {
-  readonly requiresAccountFloor: boolean;
-  readonly environmentId: string | null;
-}) {
-  if (args.requiresAccountFloor) {
-    return ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION;
+function hasRemovalId(skill: ProviderSkill): skill is VerifiedFolderSkill {
+  return providerSkillRemovalIdSchema.safeParse(skill.removalId).success;
+}
+
+function removalVersionIssue(
+  list: NegotiatedMethodVersion,
+  mutate: NegotiatedMethodVersion,
+): string | null {
+  if (list === false || mutate === false) return SKILL_REMOVE_UNVERIFIED;
+  if (
+    (list !== null &&
+      !negotiatedVersionMeetsRequirement(
+        list,
+        SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
+      )) ||
+    (mutate !== null &&
+      !negotiatedVersionMeetsRequirement(
+        mutate,
+        SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
+      ))
+  ) {
+    return SKILL_REMOVE_UPDATE;
   }
-  if (args.environmentId !== null) {
-    return {
-      method: "providers.nativeMutate" as const,
-      version: { major: 1 as const, minor: 4 as const },
-    };
-  }
-  return null;
+  return list === null || mutate === null ? SKILL_REMOVE_UNVERIFIED : null;
 }
 
 function useFolderSkillAccess(
@@ -217,11 +252,15 @@ function useFolderSkillRemoveController(args: {
   readonly listId: string;
   readonly hostRunsEnvironments: boolean | null;
   readonly removeScopes: readonly ProviderNativeScope[];
-  readonly requiresAccountFloor: boolean;
 }) {
   const { environmentId, hostId, providerId, canEdit, readiness, account } =
     args;
   const queryClient = useQueryClient();
+  const client = readiness.liveReadable ? readiness.client : null;
+  const versionIssue = removalVersionIssue(
+    useHostNegotiatedMethodVersion(client, "providers.list"),
+    useHostNegotiatedMethodVersion(client, "providers.nativeMutate"),
+  );
   const [removeTarget, setRemoveTarget] =
     useState<FolderSkillRemoveSelection | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -234,24 +273,51 @@ function useFolderSkillRemoveController(args: {
   const mayRemove = useLiveFlag(
     access.canRemove && access.personal === removeTarget?.personal,
   );
-  const refusal = (pressed: FolderSkillIdentity): string | null => {
+  const currentVersionIssue = (): string | null => {
+    if (client?.getActiveHostId() !== hostId) return SKILL_REMOVE_FAILED;
+    return removalVersionIssue(
+      readNegotiatedMethodVersion(hostId, "providers.list"),
+      readNegotiatedMethodVersion(hostId, "providers.nativeMutate"),
+    );
+  };
+  const settledList = () => {
     const list = queryClient
       .getQueryCache()
       .get<SkillsListData>(args.listId)?.state;
+    return list?.status === "success" &&
+      list.fetchStatus === "idle" &&
+      !list.isInvalidated
+      ? list
+      : null;
+  };
+  const refusal = (pressed: FolderSkillIdentity): string | null => {
+    const list = settledList();
     if (list?.data?.readOnly === true)
       return ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE;
-    if (!mayRemove() || list?.status !== "success") return SKILL_REMOVE_FAILED;
+    const issue = currentVersionIssue();
+    if (issue !== null) return issue;
+    // A confirmation belongs to one completed list read, even when a
+    // subsequent listing reports the same folder identity.
+    if (
+      list === null ||
+      !mayRemove() ||
+      removeTarget === null ||
+      args.listId !== removeTarget.listId ||
+      list.dataUpdateCount !== removeTarget.listVersion
+    ) {
+      return SKILL_REMOVE_FAILED;
+    }
     const current = list.data?.skills.find(
       (skill) =>
         skill.name === pressed.name &&
         skill.path === pressed.path &&
-        skill.source === pressed.source,
+        skill.source === pressed.source &&
+        skill.removalId === pressed.removalId,
     );
     return current === undefined || current.conflict === true
       ? SKILL_REMOVE_FAILED
       : null;
   };
-  const client = readiness.liveReadable ? readiness.client : null;
   const listParams = {
     providerId,
     scope: "global" as const,
@@ -268,13 +334,18 @@ function useFolderSkillRemoveController(args: {
     method: "providers.nativeMutate",
     mapVariables: (skill) => {
       const reason = refusal(skill);
-      if (reason !== null) throw new Error(reason);
+      if (reason !== null) {
+        throw markRequestNotSent(
+          toHostRpcError(new Error(reason), "providers.nativeMutate"),
+        );
+      }
       if (environmentId !== null)
         cloudVerdictPreflight("providers.nativeMutate")();
       return {
         providerId,
         executableWriteGrant: null,
         expectedEnvironmentId: environmentId,
+        expectedSkillRemovalId: skill.removalId,
         ...(account !== null ? { account } : {}),
         mutation: {
           kind: "skills",
@@ -284,25 +355,33 @@ function useFolderSkillRemoveController(args: {
         },
       };
     },
-    requiredHostMethodVersion: () => resolveSkillsMutateRequiredVersion(args),
+    requiredHostMethodVersion: () => SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
+    dispatchSignalFor: (skill) =>
+      guardHostDispatch(AbortSignal.any([]), () => refusal(skill) === null),
     options: {
       mutationKey: providersMutationKeys.skillsMutate(),
       onMutate: () => client?.getActiveHostId() ?? hostId,
-      onSuccess: (response, _skill, targetHostId) => {
+      onSuccess: async (response, _skill, targetHostId) => {
         const data = mapNativeMutateToSkillsMutate({ response });
         if (data.kind !== "skills") return;
-        queryClient.setQueryData<SkillsListData>(
-          providersNativeQueryKeys.skillsList(targetHostId, listParams),
-          (prev) => ({ ...prev, skills: data.skills }),
-        );
+        // Mutation responses omit removal IDs. Only a new list can authorize
+        // the next removal, including for rows that appear unchanged.
         const hostPrefix = providersNativeQueryKeys.base(targetHostId);
-        void queryClient.invalidateQueries({
+        await queryClient.invalidateQueries({
           predicate: (query) =>
             hostPrefix.every((part, idx) => query.queryKey[idx] === part) &&
             isNativeSkillsListQueryKey(query.queryKey),
         });
       },
       onError: (error, _skill, targetHostId) => {
+        if (error instanceof HostMethodVersionUnsatisfiedError) {
+          setRemoveError(
+            error.negotiated === null
+              ? SKILL_REMOVE_UNVERIFIED
+              : SKILL_REMOVE_UPDATE,
+          );
+          return;
+        }
         if (
           isProviderNativeRpcError(error) &&
           error.nativeCode === "environment_mismatch"
@@ -314,7 +393,7 @@ function useFolderSkillRemoveController(args: {
                 "environment.host.list",
               ),
           });
-        } else if (targetHostId !== undefined) {
+        } else if (targetHostId !== undefined && !wasRequestNotSent(error)) {
           void queryClient.invalidateQueries({
             queryKey: providersNativeQueryKeys.skillsList(
               targetHostId,
@@ -323,11 +402,7 @@ function useFolderSkillRemoveController(args: {
             exact: true,
           });
         }
-        setRemoveError(
-          error instanceof HostMethodVersionUnsatisfiedError
-            ? "Removing skills needs an updated host."
-            : error.message,
-        );
+        setRemoveError(error.message);
       },
       onSettled: () => setRemoveTarget(null),
     },
@@ -342,16 +417,35 @@ function useFolderSkillRemoveController(args: {
       return;
     }
     setRemoveError(null);
-    const { name, path, source } = removeTarget.skill;
-    remove.mutate({ name, path, source });
+    const { name, path, source, removalId } = removeTarget.skill;
+    remove.mutate({ name, path, source, removalId });
   };
 
   return {
     activeDialogTarget: canEdit && client !== null ? removeTarget : null,
     removingPath: remove.isPending ? remove.variables.path : null,
     removeError,
-    setRemoveError,
-    setRemoveTarget,
+    versionIssue,
+    requestRemove: (skill: ProviderSkill, personal: boolean) => {
+      const issue = currentVersionIssue();
+      if (issue !== null || !hasRemovalId(skill)) {
+        setRemoveError(issue ?? SKILL_REMOVE_UNVERIFIED);
+        return;
+      }
+      const list = settledList();
+      if (list === null || !list.data?.skills.includes(skill)) {
+        setRemoveError(SKILL_REMOVE_FAILED);
+        return;
+      }
+      setRemoveError(null);
+      setRemoveTarget({
+        skill: { ...skill },
+        personal,
+        listId: args.listId,
+        listVersion: list.dataUpdateCount,
+      });
+    },
+    closeDialog: () => setRemoveTarget(null),
     confirmRemove,
   };
 }
@@ -511,6 +605,34 @@ function AddedSkillHostCard(props: {
   );
 }
 
+function FolderSkillRemoveAction(props: {
+  readonly skill: ProviderSkill;
+  readonly versionIssue: string | null;
+  readonly pending: boolean;
+  readonly onRemove: () => void;
+}): ReactNode {
+  if (props.versionIssue !== null || !hasRemovalId(props.skill)) {
+    return (
+      <span className="text-ui-xs text-muted-foreground">
+        {props.versionIssue ?? SKILL_REMOVE_UNVERIFIED}
+      </span>
+    );
+  }
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      disabled={props.pending}
+      aria-label={`Remove ${props.skill.name}`}
+      onClick={props.onRemove}
+    >
+      {props.pending ? <MutedAgentSpinner /> : null}
+      Remove
+    </Button>
+  );
+}
+
 function LocalFolderSkillHostCard(props: {
   readonly skill: ProviderSkill;
   readonly providerId: ProviderId;
@@ -519,6 +641,7 @@ function LocalFolderSkillHostCard(props: {
   readonly isCloudHost: boolean;
   readonly hostRunsEnvironments: boolean | null;
   readonly removeScopes: readonly ProviderNativeScope[];
+  readonly removalVersionIssue: string | null;
   readonly removePending: boolean;
   readonly onRequestRemove: (skill: ProviderSkill, isPersonal: boolean) => void;
 }): ReactNode {
@@ -570,17 +693,12 @@ function LocalFolderSkillHostCard(props: {
             </span>
           ) : null}
           {canRemoveHere ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={props.removePending}
-              aria-label={`Remove ${skill.name}`}
-              onClick={() => props.onRequestRemove(skill, personal)}
-            >
-              {props.removePending ? <MutedAgentSpinner /> : null}
-              Remove
-            </Button>
+            <FolderSkillRemoveAction
+              skill={skill}
+              versionIssue={props.removalVersionIssue}
+              pending={props.removePending}
+              onRemove={() => props.onRequestRemove(skill, personal)}
+            />
           ) : null}
         </div>
       ) : null}
@@ -834,6 +952,7 @@ function HostSkillsCombinedList(props: {
   readonly toggleOverrideBySuffix: ReadonlyMap<string, HostOverrideRow>;
   readonly hostRunsEnvironments: boolean | null;
   readonly removeScopes: readonly ProviderNativeScope[];
+  readonly removalVersionIssue: string | null;
   readonly removingPath: string | null;
   readonly onRegisterRow: (
     keys: readonly string[],
@@ -885,23 +1004,41 @@ function HostSkillsCombinedList(props: {
     options: { enabled: live !== null },
   });
   const catalog = live === null ? cached.data : shipped.data;
+  const subscribe = useQueryEntrySubscribe(catalogKey);
+  const catalogCurrent = (): boolean => {
+    const state =
+      client.getQueryState<EnvironmentBuiltInSkillsListResponse>(catalogKey);
+    if (live === null) return state?.data === catalog;
+    return (
+      state?.status === "success" &&
+      state.fetchStatus === "idle" &&
+      !state.isInvalidated &&
+      catalog?.outcome === "listed" &&
+      state.data === catalog
+    );
+  };
+  const catalogReady = useSyncExternalStore(subscribe, catalogCurrent);
+  const catalogFailed =
+    live !== null &&
+    (shipped.isError ||
+      (shipped.isSuccess && shipped.data.outcome === "not_served"));
   return (
     <ul className="flex w-full flex-col gap-2">
+      {catalogFailed ? (
+        <li>
+          <TeamReadFailed
+            message="Couldn't read this host's built-in skills."
+            onRetry={() => void shipped.refetch()}
+          />
+        </li>
+      ) : null}
       {props.envSkills.map((skill) => {
         const { suffix, rowKeys, follows } = resolveEnvSkillKeys(
           skill,
           catalog,
         );
-        const needsCatalog = live !== null && follows;
-        const canWrite = (): boolean => {
-          if (!props.envGate.current()) return false;
-          if (!follows) return true;
-          if (live === null) {
-            return client.getQueryData(catalogKey) === catalog;
-          }
-          const state = client.getQueryCache().get(shipped.entryHash)?.state;
-          return state?.fetchStatus === "idle" && state.data === catalog;
-        };
+        const canWrite = (): boolean =>
+          props.envGate.current() && (!follows || catalogCurrent());
         const envToggle = readSkillProviderToggle(
           props.envItems,
           props.providerId,
@@ -923,7 +1060,7 @@ function HostSkillsCombinedList(props: {
             pending={
               props.pending ||
               !props.envGate.ready ||
-              (needsCatalog && shipped.fetchStatus !== "idle")
+              (follows && !catalogReady)
             }
             onRegisterRow={props.onRegisterRow}
             onToggle={(checked) => {
@@ -996,6 +1133,7 @@ function HostSkillsCombinedList(props: {
           isCloudHost={props.isCloudHost}
           hostRunsEnvironments={props.hostRunsEnvironments}
           removeScopes={props.removeScopes}
+          removalVersionIssue={props.removalVersionIssue}
           removePending={props.removingPath === skill.path}
           onRequestRemove={props.onRequestRemoveFolderSkill}
         />
@@ -1213,7 +1351,6 @@ function useFolderSkillsController(
     listId: localSkills.entryHash,
     hostRunsEnvironments,
     removeScopes,
-    requiresAccountFloor,
   });
 
   return {
@@ -1290,6 +1427,25 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
   const deleteOverride = useDeleteHostOverrideMutation();
   const pending = putOverride.isPending || deleteOverride.isPending;
 
+  const [rowFailure, setRowFailure] = useState<HostOverrideWriteFailure | null>(
+    null,
+  );
+  const rowFeedback = () => {
+    setRowFailure(null);
+    return {
+      onSettled: (
+        answer: HostOverrideWriteAnswer | undefined,
+        error: unknown,
+      ) => {
+        if (answer?.outcome === "saved") return;
+        setRowFailure(
+          answer === undefined
+            ? { kind: "error", error }
+            : { kind: "answer", answer },
+        );
+      },
+    };
+  };
   const [draft, setDraft] = useState<SkillDraft | null>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const registerRow = useCallback(
@@ -1341,6 +1497,7 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
     if (draft === null) return;
     const trimmed = draft.name.trim();
     if (!canEdit || environmentId === null || trimmed.length === 0) return;
+    setRowFailure(null);
     putOverride.mutate(
       {
         environmentId,
@@ -1415,6 +1572,7 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
         </div>
       ) : null}
 
+      <HostOverrideWriteNotice failure={rowFailure} />
       <HostSkillsCombinedList
         environmentId={environmentId}
         hostId={hostId}
@@ -1435,21 +1593,21 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
         toggleOverrideBySuffix={toggleOverrideBySuffix}
         hostRunsEnvironments={hostRunsEnvironments}
         removeScopes={removeScopes}
+        removalVersionIssue={folderRemove.versionIssue}
         removingPath={folderRemove.removingPath}
         onRegisterRow={registerRow}
-        onPutOverride={putOverride.mutate}
-        onDeleteOverride={deleteOverride.mutate}
-        onRequestRemoveFolderSkill={(target, isPersonal) => {
-          folderRemove.setRemoveError(null);
-          folderRemove.setRemoveTarget({ skill: target, personal: isPersonal });
-        }}
+        onPutOverride={(write) => putOverride.mutate(write, rowFeedback())}
+        onDeleteOverride={(write) =>
+          deleteOverride.mutate(write, rowFeedback())
+        }
+        onRequestRemoveFolderSkill={folderRemove.requestRemove}
       />
 
       <ConfirmDestructiveDialog
         blockedReason={null}
         open={dialogOpen}
         onOpenChange={(open) => {
-          if (!open) folderRemove.setRemoveTarget(null);
+          if (!open) folderRemove.closeDialog();
         }}
         title="Remove skill"
         description={removeSkillDescription(folderRemove.activeDialogTarget)}

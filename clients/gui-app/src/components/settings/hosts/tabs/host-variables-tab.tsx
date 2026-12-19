@@ -28,6 +28,7 @@ import {
 } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
+  VariableRefreshError,
   useDeleteHostOverrideMutation,
   usePutHostOverrideMutation,
 } from "@/hooks/environment/use-host-override-mutations";
@@ -324,6 +325,8 @@ function HostAddedVariableRow(props: {
   );
 }
 
+type ShellSaveAction = "shell" | "preset" | "next";
+
 function HostShellSection(props: {
   readonly shellOverride: HostOverrideRow | null;
   readonly inheritedShellPath: string;
@@ -336,7 +339,11 @@ function HostShellSection(props: {
   readonly canEdit: boolean;
   readonly pending: boolean;
   readonly onDraftChange: (value: string) => void;
-  readonly onSaveShellPath: (nextPath: string) => Promise<boolean>;
+  readonly saving: boolean;
+  readonly onSaveShellPath: (
+    nextPath: string,
+    action: ShellSaveAction,
+  ) => Promise<boolean>;
   readonly onResetShell: (revision: string) => void;
 }): ReactNode {
   const {
@@ -395,7 +402,7 @@ function HostShellSection(props: {
                   <DropdownMenuItem
                     key={preset.path}
                     onSelect={() => {
-                      void onSaveShellPath(preset.path);
+                      void onSaveShellPath(preset.path, "preset");
                     }}
                   >
                     <span className="font-mono text-ui-xs">{preset.label}</span>
@@ -403,7 +410,7 @@ function HostShellSection(props: {
                 ))}
                 <DropdownMenuItem
                   onSelect={() => {
-                    void onSaveShellPath("");
+                    void onSaveShellPath("", "preset");
                   }}
                 >
                   <span className="text-ui-xs">{fallbackLabel}</span>
@@ -424,7 +431,7 @@ function HostShellSection(props: {
               onChange={(event) => props.onDraftChange(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && shellChanged) {
-                  void onSaveShellPath(shownShellPath);
+                  void onSaveShellPath(shownShellPath, "shell");
                 }
               }}
             />
@@ -434,17 +441,19 @@ function HostShellSection(props: {
                   type="button"
                   size="sm"
                   disabled={pending}
+                  aria-busy={props.saving}
                   onClick={() => {
-                    void onSaveShellPath(shownShellPath);
+                    void onSaveShellPath(shownShellPath, "shell");
                   }}
                 >
+                  {props.saving ? <MutedAgentSpinner /> : null}
                   Save
                 </Button>
                 <SaveAndNextButton
                   field={SHELL_FIELD}
                   hasField={() => true}
                   disabled={pending}
-                  save={() => onSaveShellPath(shownShellPath)}
+                  save={() => onSaveShellPath(shownShellPath, "next")}
                 />
               </>
             ) : null}
@@ -901,27 +910,29 @@ function HostVariablesTabBody(
     saved.clearSaved(draftKey);
   };
 
+  const keepDraftRevision = (
+    pressed: string,
+    key: string,
+    revision: string | null,
+  ): void => {
+    const submitted = drafts[key];
+    if (submitted === undefined || !scope.matches(pressed)) return;
+    setDrafts((prev) =>
+      prev[key] === submitted
+        ? { ...prev, [key]: { ...submitted, revision } }
+        : prev,
+    );
+  };
+
   const recordSaveRefusal = (
     pressed: string,
     key: string,
     answer: HostOverrideWriteAnswer,
   ): void => {
     setFailureIfHere(pressed, key, { kind: "answer", answer });
-    const submitted = drafts[key];
-    if (
-      submitted === undefined ||
-      answer.outcome !== "conflict" ||
-      !scope.matches(pressed)
-    ) {
-      return;
+    if (answer.outcome === "conflict") {
+      keepDraftRevision(pressed, key, answer.current?.revision ?? null);
     }
-    // Only the refusal can supply the revision for a deliberate retry.
-    const revision = answer.current?.revision ?? null;
-    setDrafts((prev) =>
-      prev[key] === submitted
-        ? { ...prev, [key]: { ...submitted, revision } }
-        : prev,
-    );
   };
 
   const clearSubmittedDraft = (key: string): void => {
@@ -989,6 +1000,9 @@ function HostVariablesTabBody(
       return true;
     } catch (error: unknown) {
       if (matchesAddDraft()) {
+        if (error instanceof VariableRefreshError && input.action !== "add") {
+          keepDraftRevision(pressed, draftKey, error.revision);
+        }
         setFailureIfHere(pressed, input.issueKey, { kind: "error", error });
       }
       setSavedIfHere(pressed, draftKey, null, null);
@@ -1084,9 +1098,12 @@ function HostVariablesTabBody(
     }
   };
 
-  const saveShellPath = async (nextPath: string): Promise<boolean> => {
+  const saveShellPath = async (
+    nextPath: string,
+    action: ShellSaveAction,
+  ): Promise<boolean> => {
     if (!canEdit) return false;
-    const release = writeSlot.take("shell");
+    const release = writeSlot.take(action);
     if (release === null) return false;
     const pressed = scope.capture();
     const trimmed = nextPath.trim();
@@ -1303,6 +1320,7 @@ function HostVariablesTabBody(
         environmentName={meta.environmentName}
         canEdit={canEdit}
         pending={shellPending}
+        saving={writeSlot.holder === "shell"}
         onDraftChange={updateShellDraft}
         onSaveShellPath={saveShellPath}
         onResetShell={(revision) => {

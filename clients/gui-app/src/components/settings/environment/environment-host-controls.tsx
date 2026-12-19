@@ -23,6 +23,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import type { ConfigurationPick } from "@/lib/settings-environment-pages";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { cn } from "@/lib/utils";
 import {
   openHostPage,
@@ -49,6 +50,7 @@ import {
   useEnvironmentOverrideHosts,
   type EnvironmentOverrideHost,
   type OverrideScopeMatch,
+  type ResolvedOverrideLandingTarget,
 } from "./environment-host-controls-model";
 import "./host-overrides.css";
 
@@ -99,6 +101,10 @@ export function DiffersOnLink(props: {
     | readonly EnvironmentOverrideHost[]
     | ReadonlyMap<string, EnvironmentOverrideHost>;
   readonly diffingHostIds: readonly string[];
+  readonly filteredProviderTargets?: ReadonlyMap<
+    string,
+    ResolvedOverrideLandingTarget
+  >;
   readonly tab: HostPageTab;
   readonly providerId: string | null;
   readonly segment: HostProviderSegment | null;
@@ -136,11 +142,16 @@ export function DiffersOnLink(props: {
         openHostPage({
           hostId: firstHostId,
           tab: props.tab,
-          providerId: props.providerId,
+          providerId:
+            props.filteredProviderTargets?.get(firstHostId)?.providerId ??
+            props.providerId,
           segment: props.segment,
           focusKey: props.focusKey,
           returnTo: props.returnTo,
           hostFilter: activeDiffingIds,
+          ...(props.filteredProviderTargets === undefined
+            ? {}
+            : { filteredProviderTargets: props.filteredProviderTargets }),
           hostFilterLabel: props.hostFilterLabel,
           ...(confirmedPlacement === null ? {} : { confirmedPlacement }),
         });
@@ -413,6 +424,7 @@ function SetForOneHostDropdown(props: {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const pendingNavigation = useRef(false);
+  const searchInput = useRef<HTMLInputElement>(null);
 
   const searchable = candidateHosts.length > HOST_SEARCH_THRESHOLD;
   const normalizedQuery = searchable ? query.trim().toLowerCase() : "";
@@ -459,6 +471,27 @@ function SetForOneHostDropdown(props: {
         <DropdownMenuContent
           align="end"
           className="w-[min(var(--radix-dropdown-menu-content-available-width),20rem)] min-w-0"
+          onFocusCapture={(event) => {
+            if (
+              event.target !== event.currentTarget ||
+              searchInput.current === null ||
+              isCoarsePointer()
+            ) {
+              return;
+            }
+            // Give search the first keystroke before the menu selects a row.
+            event.stopPropagation();
+            searchInput.current.focus();
+          }}
+          onKeyDownCapture={(event) => {
+            if (event.key !== "ArrowUp" || searchInput.current === null) return;
+            const first =
+              event.currentTarget.querySelector('[role="menuitem"]');
+            if (event.target !== first) return;
+            event.preventDefault();
+            event.stopPropagation();
+            searchInput.current.focus();
+          }}
           onCloseAutoFocus={(event) => {
             if (pendingNavigation.current) {
               pendingNavigation.current = false;
@@ -480,7 +513,20 @@ function SetForOneHostDropdown(props: {
                   type="text"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={(event) => event.stopPropagation()}
+                  ref={searchInput}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" || event.key === "Tab") return;
+                    event.stopPropagation();
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key !== "ArrowDown" && event.key !== "Enter")
+                      return;
+                    event.preventDefault();
+                    const first = event.currentTarget
+                      .closest('[role="menu"]')
+                      ?.querySelector<HTMLElement>('[role="menuitem"]');
+                    if (event.key === "Enter") first?.click();
+                    else first?.focus();
+                  }}
                   placeholder="Find a host"
                   aria-label="Find a host"
                   autoComplete="off"
@@ -600,11 +646,10 @@ export function SetForOneHostButton(props: SetForOneHostProps): ReactNode {
     const resolvedProviderId =
       props.providerId ??
       (props.tab === "providers" ? landing.providerId : null);
+    const crossProvider =
+      props.segment === "connectors" || props.segment === "skills";
     const resolvedFocusKey =
-      props.focusKey ??
-      (props.segment === "connectors" || props.segment === "skills"
-        ? landing.focusKey
-        : null);
+      props.focusKey ?? (crossProvider ? landing.focusKey : null);
     const confirmedPlacement = confirmedPlacementForHost(
       source,
       hosts.find((host) => host.hostId === hostId),
@@ -619,6 +664,18 @@ export function SetForOneHostButton(props: SetForOneHostProps): ReactNode {
       focusKey: resolvedFocusKey,
       returnTo: props.returnTo,
       hostFilter,
+      ...(hostFilter !== null && crossProvider
+        ? {
+            filteredProviderTargets: new Map(
+              hostFilter.map((id) => [
+                id,
+                resolveOverrideLandingTarget(
+                  matchedEntriesByHostId.get(id) ?? [],
+                ),
+              ]),
+            ),
+          }
+        : {}),
       hostFilterLabel: hostFilter === null ? null : props.hostFilterLabel,
       confirmedPlacement,
     });

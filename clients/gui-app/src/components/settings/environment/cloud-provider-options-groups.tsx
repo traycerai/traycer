@@ -32,6 +32,7 @@ import {
   usePutProviderEnvironmentItemMutation,
   type ProviderOptionsValue,
 } from "@/hooks/environment/use-provider-environment-items";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import { SaveAndNextButton } from "@/components/settings/hosts/save-and-next";
 import { cn } from "@/lib/utils";
 import type { HostPageReturn } from "@/stores/settings/hosts-page-store";
@@ -60,6 +61,14 @@ const NATIVE_MEMORY_PROVIDERS: ReadonlySet<ProviderId> = new Set([
 ]);
 
 type ProviderOptionKey = keyof ProviderOptionsValue;
+type OptionAction = ProviderOptionKey | "sameForAll" | "next";
+type OptionWrite = OptionAction | `reset:${ProviderOptionKey}`;
+type ResetKeys = readonly [ProviderOptionKey, ...ProviderOptionKey[]];
+type ResetOptions = (keys: ResetKeys) => Promise<boolean>;
+type WriteOptions = (
+  action: OptionAction,
+  patch: Partial<ProviderOptionsValue>,
+) => Promise<boolean>;
 
 const OPTION_KEYS: readonly ProviderOptionKey[] = [
   "nativeSubagents",
@@ -150,11 +159,13 @@ function OptionGroupFrame(props: {
   readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
-  readonly pending: boolean;
-  readonly onReset: () => void;
+  readonly pending: OptionWrite | null;
+  readonly resetKeys: ResetKeys;
+  readonly onReset: ResetOptions;
   readonly children: ReactNode;
 }): ReactNode {
   const { overridden, providerName, mode, canEdit, pending } = props;
+  const resetting = pending === `reset:${props.resetKeys[0]}`;
   const showHostBar = mode.kind === "host" && overridden;
   return (
     <div
@@ -172,9 +183,13 @@ function OptionGroupFrame(props: {
               type="button"
               size="sm"
               variant="outline"
-              disabled={pending}
-              onClick={props.onReset}
+              disabled={pending !== null}
+              aria-busy={resetting}
+              onClick={() => {
+                void props.onReset(props.resetKeys);
+              }}
             >
+              {resetting ? <MutedAgentSpinner /> : null}
               Use {mode.environmentName}&apos;s value
             </Button>
           ) : null}
@@ -192,11 +207,9 @@ function NativeToggleOptionGroups(props: {
   readonly hasHostOverride: boolean;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
-  readonly pending: boolean;
-  readonly writeOptions: (
-    patch: Partial<ProviderOptionsValue>,
-  ) => Promise<boolean>;
-  readonly onReset: (keys: readonly ProviderOptionKey[]) => Promise<boolean>;
+  readonly pending: OptionWrite | null;
+  readonly writeOptions: WriteOptions;
+  readonly onReset: ResetOptions;
 }): ReactNode {
   const {
     providerId,
@@ -226,9 +239,8 @@ function NativeToggleOptionGroups(props: {
           mode={mode}
           canEdit={canEdit}
           pending={pending}
-          onReset={() => {
-            void onReset(["nativeSubagents"]);
-          }}
+          resetKeys={["nativeSubagents"]}
+          onReset={onReset}
         >
           <SettingsGroup
             group={PROVIDERS.definitions.nativeSubagents}
@@ -246,14 +258,16 @@ function NativeToggleOptionGroups(props: {
               }
               control={
                 <div className="flex items-center gap-2">
-                  {pending ? <MutedAgentSpinner /> : null}
+                  {pending === "nativeSubagents" ? <MutedAgentSpinner /> : null}
                   <Switch
                     checked={nativeSubagents}
-                    disabled={pending || !canEdit}
+                    disabled={pending !== null || !canEdit}
                     aria-label={`Allow ${providerName}'s native subagents`}
                     data-testid="cloud-provider-native-subagents-switch"
                     onCheckedChange={(checked) => {
-                      void writeOptions({ nativeSubagents: checked });
+                      void writeOptions("nativeSubagents", {
+                        nativeSubagents: checked,
+                      });
                     }}
                   />
                 </div>
@@ -270,9 +284,8 @@ function NativeToggleOptionGroups(props: {
           mode={mode}
           canEdit={canEdit}
           pending={pending}
-          onReset={() => {
-            void onReset(["nativeMemory"]);
-          }}
+          resetKeys={["nativeMemory"]}
+          onReset={onReset}
         >
           <SettingsGroup
             group={PROVIDERS.definitions.nativeMemory}
@@ -285,14 +298,16 @@ function NativeToggleOptionGroups(props: {
               row={PROVIDERS.definitions.nativeMemoryEnabled}
               control={
                 <div className="flex items-center gap-2">
-                  {pending ? <MutedAgentSpinner /> : null}
+                  {pending === "nativeMemory" ? <MutedAgentSpinner /> : null}
                   <Switch
                     checked={nativeMemory}
-                    disabled={pending || !canEdit}
+                    disabled={pending !== null || !canEdit}
                     aria-label={`Use ${providerName}'s memories`}
                     data-testid="cloud-provider-native-memory-switch"
                     onCheckedChange={(checked) => {
-                      void writeOptions({ nativeMemory: checked });
+                      void writeOptions("nativeMemory", {
+                        nativeMemory: checked,
+                      });
                     }}
                   />
                 </div>
@@ -311,11 +326,9 @@ function ClaudeSessionNameOptionGroup(props: {
   readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
-  readonly pending: boolean;
-  readonly writeOptions: (
-    patch: Partial<ProviderOptionsValue>,
-  ) => Promise<boolean>;
-  readonly onReset: () => Promise<boolean>;
+  readonly pending: OptionWrite | null;
+  readonly writeOptions: WriteOptions;
+  readonly onReset: ResetOptions;
 }): ReactNode {
   const { effectiveTemplate, mode, canEdit, pending, writeOptions } = props;
   const sessionTemplateInputId = useId();
@@ -324,10 +337,18 @@ function ClaudeSessionNameOptionGroup(props: {
     templateDraft === null ? effectiveTemplate : templateDraft;
   const templateChanged =
     templateDraft !== null && templateDraft !== effectiveTemplate;
+  const trimmed = displayedTemplate.trim();
+  const emptyHostDraft =
+    mode.kind === "host" && !props.overridden && trimmed.length === 0;
+  const clearingInherited = emptyHostDraft && effectiveTemplate.length > 0;
+  const canSave = templateChanged && canEdit && !emptyHostDraft;
+  const saving = pending === "claudeSessionNameTemplate";
 
-  const saveTemplate = async (): Promise<boolean> => {
-    const trimmed = displayedTemplate.trim();
-    const ok = await writeOptions({
+  const saveTemplate = async (
+    action: "claudeSessionNameTemplate" | "next",
+  ): Promise<boolean> => {
+    if (!canSave) return false;
+    const ok = await writeOptions(action, {
       claudeSessionNameTemplate: trimmed.length === 0 ? undefined : trimmed,
     });
     if (ok) setTemplateDraft(null);
@@ -341,10 +362,11 @@ function ClaudeSessionNameOptionGroup(props: {
       mode={mode}
       canEdit={canEdit}
       pending={pending}
-      onReset={() => {
-        void props.onReset().then((ok) => {
-          if (ok) setTemplateDraft(null);
-        });
+      resetKeys={["claudeSessionNameTemplate"]}
+      onReset={async (keys) => {
+        const ok = await props.onReset(keys);
+        if (ok) setTemplateDraft(null);
+        return ok;
       }}
     >
       <SettingsGroup
@@ -356,6 +378,11 @@ function ClaudeSessionNameOptionGroup(props: {
       >
         <SettingsRow
           row={PROVIDERS.definitions.sessionNameTemplate}
+          status={
+            clearingInherited
+              ? "This host inherits the environment’s template. Enter a template to override it."
+              : undefined
+          }
           control={
             <div className="flex flex-wrap items-center gap-2">
               <Input
@@ -364,32 +391,34 @@ function ClaudeSessionNameOptionGroup(props: {
                 value={displayedTemplate}
                 onChange={(event) => setTemplateDraft(event.target.value)}
                 maxLength={SESSION_NAME_TEMPLATE_MAX_LENGTH}
-                placeholder="{task}"
+                placeholder={clearingInherited ? effectiveTemplate : "{task}"}
                 aria-label="Session name template"
                 autoComplete="off"
                 spellCheck={false}
-                disabled={pending || !canEdit}
+                disabled={pending !== null || !canEdit}
                 size="sm"
                 className="w-48 max-w-full"
                 data-testid="cloud-claude-session-name-input"
               />
-              {templateChanged && canEdit ? (
+              {canSave ? (
                 <>
                   <Button
                     type="button"
                     size="sm"
-                    disabled={pending}
+                    disabled={pending !== null}
+                    aria-busy={saving}
                     onClick={() => {
-                      void saveTemplate();
+                      void saveTemplate("claudeSessionNameTemplate");
                     }}
                   >
+                    {saving ? <MutedAgentSpinner /> : null}
                     Save
                   </Button>
                   {mode.kind === "host" ? (
                     <SaveAndNextButton
                       hasField={() => true}
-                      disabled={pending}
-                      save={saveTemplate}
+                      disabled={pending !== null}
+                      save={() => saveTemplate("next")}
                     />
                   ) : null}
                 </>
@@ -409,11 +438,9 @@ function ClaudeOnlyOptionsGroups(props: {
   readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
-  readonly pending: boolean;
-  readonly writeOptions: (
-    patch: Partial<ProviderOptionsValue>,
-  ) => Promise<boolean>;
-  readonly onReset: (keys: readonly ProviderOptionKey[]) => Promise<boolean>;
+  readonly pending: OptionWrite | null;
+  readonly writeOptions: WriteOptions;
+  readonly onReset: ResetOptions;
 }): ReactNode {
   const {
     effective,
@@ -447,9 +474,8 @@ function ClaudeOnlyOptionsGroups(props: {
         mode={mode}
         canEdit={canEdit}
         pending={pending}
-        onReset={() => {
-          void onReset(["claudeArtifacts"]);
-        }}
+        resetKeys={["claudeArtifacts"]}
+        onReset={onReset}
       >
         <SettingsGroup
           group={PROVIDERS.definitions.claudeArtifacts}
@@ -462,16 +488,18 @@ function ClaudeOnlyOptionsGroups(props: {
             row={PROVIDERS.definitions.claudeArtifactsAllowed}
             control={
               <div className="flex items-center gap-2">
-                {pending ? <MutedAgentSpinner /> : null}
+                {pending === "claudeArtifacts" ? <MutedAgentSpinner /> : null}
                 <Switch
                   checked={claudeArtifacts}
-                  disabled={pending || !canEdit}
+                  disabled={pending !== null || !canEdit}
                   aria-label={
                     PROVIDERS.definitions.claudeArtifactsAllowed.label
                   }
                   data-testid="cloud-claude-artifacts-switch"
                   onCheckedChange={(checked) => {
-                    void writeOptions({ claudeArtifacts: checked });
+                    void writeOptions("claudeArtifacts", {
+                      claudeArtifacts: checked,
+                    });
                   }}
                 />
               </div>
@@ -486,12 +514,11 @@ function ClaudeOnlyOptionsGroups(props: {
         mode={mode}
         canEdit={canEdit}
         pending={pending}
-        onReset={() => {
-          void onReset([
-            "claudeAgentLaunchNativeMemory",
-            "claudeAgentLaunchLeanSkills",
-          ]);
-        }}
+        resetKeys={[
+          "claudeAgentLaunchNativeMemory",
+          "claudeAgentLaunchLeanSkills",
+        ]}
+        onReset={onReset}
       >
         <SettingsGroup
           group={PROVIDERS.definitions.claudeAgentLaunch}
@@ -504,16 +531,18 @@ function ClaudeOnlyOptionsGroups(props: {
             row={PROVIDERS.definitions.claudeAgentLaunchNativeMemory}
             control={
               <div className="flex items-center gap-2">
-                {pending ? <MutedAgentSpinner /> : null}
+                {pending === "claudeAgentLaunchNativeMemory" ? (
+                  <MutedAgentSpinner />
+                ) : null}
                 <Switch
                   checked={launchNativeMemory}
-                  disabled={pending || !canEdit}
+                  disabled={pending !== null || !canEdit}
                   aria-label={
                     PROVIDERS.definitions.claudeAgentLaunchNativeMemory.label
                   }
                   data-testid="cloud-claude-launch-memory-switch"
                   onCheckedChange={(checked) => {
-                    void writeOptions({
+                    void writeOptions("claudeAgentLaunchNativeMemory", {
                       claudeAgentLaunchNativeMemory: checked,
                     });
                   }}
@@ -525,16 +554,18 @@ function ClaudeOnlyOptionsGroups(props: {
             row={PROVIDERS.definitions.claudeAgentLaunchLeanSkills}
             control={
               <div className="flex items-center gap-2">
-                {pending ? <MutedAgentSpinner /> : null}
+                {pending === "claudeAgentLaunchLeanSkills" ? (
+                  <MutedAgentSpinner />
+                ) : null}
                 <Switch
                   checked={launchLeanSkills}
-                  disabled={pending || !canEdit}
+                  disabled={pending !== null || !canEdit}
                   aria-label={
                     PROVIDERS.definitions.claudeAgentLaunchLeanSkills.label
                   }
                   data-testid="cloud-claude-launch-lean-skills-switch"
                   onCheckedChange={(checked) => {
-                    void writeOptions({
+                    void writeOptions("claudeAgentLaunchLeanSkills", {
                       claudeAgentLaunchLeanSkills: checked,
                     });
                   }}
@@ -553,7 +584,7 @@ function ClaudeOnlyOptionsGroups(props: {
         canEdit={canEdit}
         pending={pending}
         writeOptions={writeOptions}
-        onReset={() => onReset(["claudeSessionNameTemplate"])}
+        onReset={onReset}
       />
     </>
   );
@@ -566,11 +597,9 @@ function ModelListTimeoutGroup(props: {
   readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
-  readonly pending: boolean;
-  readonly writeOptions: (
-    patch: Partial<ProviderOptionsValue>,
-  ) => Promise<boolean>;
-  readonly onReset: () => void;
+  readonly pending: OptionWrite | null;
+  readonly writeOptions: WriteOptions;
+  readonly onReset: ResetOptions;
 }): ReactNode {
   const { customTimeout, canEdit, pending, writeOptions } = props;
   const sameForAll = customTimeout === null;
@@ -594,6 +623,7 @@ function ModelListTimeoutGroup(props: {
       mode={props.mode}
       canEdit={canEdit}
       pending={pending}
+      resetKeys={["catalogProbeTimeoutSeconds"]}
       onReset={props.onReset}
     >
       <SettingsGroup
@@ -607,19 +637,23 @@ function ModelListTimeoutGroup(props: {
           row={PROVIDERS.definitions.modelListTimeout}
           control={
             <div className="flex items-center gap-2">
-              {pending ? <MutedAgentSpinner /> : null}
+              {pending === "catalogProbeTimeoutSeconds" ? (
+                <MutedAgentSpinner />
+              ) : null}
               <SettingsSegmentedControl
                 value={String(shownTimeout)}
                 options={timeoutOptions.map((opt) => ({
                   value: String(opt.seconds),
                   label: opt.label,
                 }))}
-                disabled={pending || !canEdit || sameForAll}
+                disabled={pending !== null || !canEdit || sameForAll}
                 ariaLabel="Model list timeout"
                 onChange={(value) => {
                   const parsed = Number.parseInt(value, 10);
                   if (!Number.isFinite(parsed) || parsed <= 0) return;
-                  void writeOptions({ catalogProbeTimeoutSeconds: parsed });
+                  void writeOptions("catalogProbeTimeoutSeconds", {
+                    catalogProbeTimeoutSeconds: parsed,
+                  });
                 }}
               />
             </div>
@@ -629,19 +663,26 @@ function ModelListTimeoutGroup(props: {
           row={PROVIDERS.definitions.modelListSameForAll}
           status={timeoutStatus}
           control={
-            <Switch
-              checked={sameForAll}
-              disabled={pending || !canEdit || environmentTimeout !== undefined}
-              aria-label="Same for all providers"
-              data-testid="cloud-provider-timeout-same-for-all"
-              onCheckedChange={(checked) => {
-                void writeOptions({
-                  catalogProbeTimeoutSeconds: checked
-                    ? undefined
-                    : shownTimeout,
-                });
-              }}
-            />
+            <div className="flex items-center gap-2">
+              {pending === "sameForAll" ? <MutedAgentSpinner /> : null}
+              <Switch
+                checked={sameForAll}
+                disabled={
+                  pending !== null ||
+                  !canEdit ||
+                  environmentTimeout !== undefined
+                }
+                aria-label="Same for all providers"
+                data-testid="cloud-provider-timeout-same-for-all"
+                onCheckedChange={(checked) => {
+                  void writeOptions("sameForAll", {
+                    catalogProbeTimeoutSeconds: checked
+                      ? undefined
+                      : shownTimeout,
+                  });
+                }}
+              />
+            </div>
           }
         />
       </SettingsGroup>
@@ -671,7 +712,8 @@ export function CloudProviderOptionsGroups(
   const putEnv = usePutProviderEnvironmentItemMutation();
   const putHost = usePutHostOverrideMutation();
   const deleteHost = useDeleteHostOverrideMutation();
-  const pending = putEnv.isPending || putHost.isPending || deleteHost.isPending;
+  const write = useWriteSlot<OptionWrite>();
+  const pending = write.holder;
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
 
   const putHostOptionsValue = async (
@@ -691,10 +733,10 @@ export function CloudProviderOptionsGroups(
     return answer.outcome === "saved";
   };
 
-  const writeOptions = async (
-    patch: Partial<ProviderOptionsValue>,
-  ): Promise<boolean> => {
+  const writeOptions: WriteOptions = async (action, patch) => {
     if (!canEdit) return false;
+    const release = write.take(action);
+    if (release === null) return false;
     setIssue(null);
     const failedLine =
       mode.kind === "host"
@@ -725,15 +767,17 @@ export function CloudProviderOptionsGroups(
     } catch {
       setIssue({ kind: "refused", line: failedLine });
       return false;
+    } finally {
+      release();
     }
   };
 
-  const resetHostOptions = async (
-    keys: readonly ProviderOptionKey[],
-  ): Promise<boolean> => {
+  const resetHostOptions: ResetOptions = async (keys) => {
     if (!canEdit || mode.kind !== "host" || hostOverrideRow === null) {
       return false;
     }
+    const release = write.take(`reset:${keys[0]}`);
+    if (release === null) return false;
     setIssue(null);
     try {
       const remaining = omitOptionKeys(hostOptions, keys);
@@ -756,6 +800,8 @@ export function CloudProviderOptionsGroups(
     } catch {
       setIssue({ kind: "refused", line: OVERRIDE_WRITE_FAILED });
       return false;
+    } finally {
+      release();
     }
   };
 
@@ -829,9 +875,7 @@ export function CloudProviderOptionsGroups(
         canEdit={canEdit}
         pending={pending}
         writeOptions={writeOptions}
-        onReset={() => {
-          void resetHostOptions(["catalogProbeTimeoutSeconds"]);
-        }}
+        onReset={resetHostOptions}
       />
     </div>
   );

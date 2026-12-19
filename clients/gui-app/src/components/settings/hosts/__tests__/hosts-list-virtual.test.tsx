@@ -135,6 +135,31 @@ function renderPane(
   render(pane(presentation, extra));
 }
 
+function computerPane(
+  envHosts: readonly HostListRowItem[],
+  query: string,
+  reveal: HostsListPaneProps["reveal"],
+  onQueryChange: HostsListPaneProps["onQueryChange"],
+): ReactElement {
+  return pane(
+    present({
+      envHosts,
+      stillLocalHosts: [],
+      query,
+      differs: false,
+      localOfflineShown: false,
+    }),
+    {
+      query,
+      differs: false,
+      reveal,
+      onQueryChange,
+      onToggleDiffers: () => undefined,
+      onShowLocalOffline: () => undefined,
+    },
+  );
+}
+
 function hostButtons(): HTMLButtonElement[] {
   return [
     ...document.querySelectorAll<HTMLButtonElement>(
@@ -165,15 +190,22 @@ function restoreProperty(
   Object.defineProperty(target, key, previous);
 }
 
-function isScrollPane(element: HTMLElement): boolean {
+function isScrollPane(element: Element): boolean {
   return element.getAttribute("data-testid") === "hosts-virtual-scroll";
 }
 
-function elementExtent(element: HTMLElement, axis: "width" | "height"): number {
+function elementExtent(element: Element, axis: "width" | "height"): number {
   if (axis === "width") {
     return 280;
   }
-  return isScrollPane(element) ? 640 : 36;
+  if (isScrollPane(element)) return 640;
+  if (
+    element.hasAttribute("data-index") &&
+    element.querySelector('[data-testid="hosts-list-row-tall"]') !== null
+  ) {
+    return 2 * ROW_ESTIMATE_PX;
+  }
+  return ROW_ESTIMATE_PX;
 }
 
 function contentHeight(element: HTMLElement): number {
@@ -234,9 +266,7 @@ function installVirtualLayout(scrollTops: number[]): () => void {
     configurable: true,
     writable: true,
     value(this: Element): DOMRect {
-      const height =
-        this.getAttribute("data-testid") === "hosts-virtual-scroll" ? 640 : 36;
-      return new DOMRect(0, 0, 280, height);
+      return new DOMRect(0, 0, 280, elementExtent(this, "height"));
     },
   });
   Object.defineProperty(HTMLElement.prototype, "scrollTo", {
@@ -410,6 +440,22 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
     expect(screen.queryByTestId("hosts-list-row-h000")).toBeNull();
   });
 
+  it("drops a measured height when an offscreen host is replaced", () => {
+    const hosts = manyComputers(HOST_COUNT);
+    const withTall = [computerRow("tall", "Tall", false), ...hosts.slice(1)];
+    const onQueryChange = vi.fn();
+    const view = render(computerPane(withTall, "", null, onQueryChange));
+    const scroll = screen.getByTestId("hosts-virtual-scroll");
+    expect(contentHeight(scroll)).toBe((HOST_COUNT + 1) * ROW_ESTIMATE_PX);
+    view.rerender(
+      computerPane(withTall, "", { hostId: "h282", at: 1 }, onQueryChange),
+    );
+    expect(screen.queryByTestId("hosts-list-row-tall")).toBeNull();
+    view.rerender(computerPane(hosts, "", null, onQueryChange));
+    expect(screen.queryByTestId("hosts-list-row-h000")).toBeNull();
+    expect(contentHeight(scroll)).toBe(HOST_COUNT * ROW_ESTIMATE_PX);
+  });
+
   it("moves focus and selects the next host kind with ArrowRight", () => {
     const built = rowsFromRecords(
       [
@@ -466,27 +512,11 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
   it("does not repeat a reveal on refresh but accepts a fresh reveal token", () => {
     const envHosts = manyComputers(HOST_COUNT);
     const reveal = { hostId: "h282", at: 1 };
+    const onQueryChange = vi.fn();
     const filteredPane = (
       query: string,
       request: HostsListPaneProps["reveal"],
-    ): ReactElement =>
-      pane(
-        present({
-          envHosts,
-          stillLocalHosts: [],
-          query,
-          differs: false,
-          localOfflineShown: false,
-        }),
-        {
-          query,
-          differs: false,
-          reveal: request,
-          onQueryChange: () => undefined,
-          onToggleDiffers: () => undefined,
-          onShowLocalOffline: () => undefined,
-        },
-      );
+    ): ReactElement => computerPane(envHosts, query, request, onQueryChange);
     const view = render(filteredPane("no match", reveal));
     const scroll = screen.getByTestId("hosts-virtual-scroll");
     expect(scrollTops).toEqual([]);
@@ -537,7 +567,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
     ).toBe(false);
   });
 
-  it("hides Search hosts at 8 rows and shows it at 9", () => {
+  it("hides Search hosts at 8 rows and restores focus after clearing at 9", () => {
     const eight = present({
       envHosts: manyComputers(8),
       stillLocalHosts: [],
@@ -559,26 +589,20 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
 
     const onQueryChange = vi.fn();
     const nineHosts = manyComputers(9);
-    const nine = present({
-      envHosts: nineHosts,
-      stillLocalHosts: [],
-      query: "",
-      differs: false,
-      localOfflineShown: false,
-    });
-    expect(nine.searchVisible).toBe(true);
-    renderPane(nine, {
-      query: "",
-      differs: false,
-      reveal: null,
-      onQueryChange,
-      onToggleDiffers: () => undefined,
-      onShowLocalOffline: () => undefined,
-    });
-    fireEvent.change(screen.getByTestId("hosts-search-input"), {
-      target: { value: "Computer h008" },
-    });
+    const search = (query: string): ReactElement =>
+      computerPane(nineHosts, query, null, onQueryChange);
+    const view = render(search(""));
+    const input = screen.getByRole("textbox", { name: "Search hosts" });
+    fireEvent.change(input, { target: { value: "Computer h008" } });
     expect(onQueryChange).toHaveBeenCalledWith("Computer h008");
+
+    view.rerender(search("Computer h008"));
+    const clear = screen.getByRole("button", { name: "Clear search" });
+    act(() => clear.focus());
+    fireEvent.click(clear);
+    expect(onQueryChange).toHaveBeenLastCalledWith("");
+    view.rerender(search(""));
+    expect(document.activeElement).toBe(input);
   });
 
   it("filters by name or short id and offers Differs when a host differs", () => {

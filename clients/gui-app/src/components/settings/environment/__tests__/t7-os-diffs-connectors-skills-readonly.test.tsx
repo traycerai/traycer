@@ -91,6 +91,7 @@ vi.mock("@/components/settings/secrets/secret-row", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   openHostCalls.calls.length = 0;
   windowHostBoundary.hostId = null;
   useSettingsEnvironmentPickStore.setState({ pick: null });
@@ -878,32 +879,37 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
         }),
     );
 
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    render(<EnvironmentMcpServersPage />, {
-      wrapper: delayedConnectors.Wrapper,
-    });
-    await screen.findByText("GitHub");
-    const summaryKey = hostOverrideQueryKeys.summary("env-a", TEAM_TEST_VIEWER);
-    await waitFor(() => {
+    vi.useFakeTimers();
+    try {
+      render(<EnvironmentMcpServersPage />, {
+        wrapper: delayedConnectors.Wrapper,
+      });
+      const summaryKey = hostOverrideQueryKeys.summary(
+        "env-a",
+        TEAM_TEST_VIEWER,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(screen.getByText("GitHub")).toBeTruthy();
       expect(
         delayedConnectors.queryClient.getQueryData(summaryKey),
       ).toMatchObject([
         { hostId: "host-stale-codex" },
         { hostId: "host-offline-linux" },
       ]);
-    });
-    // Deliver the summary observer's scheduled update with membership still held.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(screen.queryByTestId("differs-on-link")).toBeNull();
+      expect(screen.queryByTestId("differs-on-link")).toBeNull();
 
-    act(() => {
+      await act(async () => {
+        releaseConnectorHosts();
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      const delayedLink = screen.getByTestId("differs-on-link");
+      expect(delayedLink.textContent).toContain("Differs on Offline Linux");
+      fireEvent.click(delayedLink);
+    } finally {
       releaseConnectorHosts();
-    });
-    const delayedLink = await screen.findByTestId("differs-on-link");
-    expect(delayedLink.textContent).toContain("Differs on Offline Linux");
-    await user.click(delayedLink);
+    }
     expect(openHostCalls.calls[0]).toMatchObject({
       hostId: "host-offline-linux",
       tab: "providers",
@@ -1074,6 +1080,12 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
             events: null,
             actionSnapshot: EMPTY_ACTION_SNAPSHOT,
           },
+          {
+            catalogueId: "discord",
+            tools: null,
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+          },
         ],
       }),
     }));
@@ -1100,7 +1112,11 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
 
     cleanup();
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    expect(await screen.findByText("Not connected")).toBeTruthy();
+    for (const name of ["GitHub", "Discord"]) {
+      const row = (await screen.findByText(name)).closest("li");
+      if (row === null) throw new Error(`Missing ${name} connector row`);
+      expect(within(row).getByText("Not connected")).toBeTruthy();
+    }
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
 
     // Mid-session demotion via useCanEditConfigurationNow flips Editor -> Viewer and blocks writes.

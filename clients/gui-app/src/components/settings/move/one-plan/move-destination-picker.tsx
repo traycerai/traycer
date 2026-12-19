@@ -318,45 +318,48 @@ export function MoveDestinationPicker(props: {
             onRetry={() => void envList.refetch()}
           />
         ) : null}
-        {envList.isPending && options.length === 0 ? (
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-14 w-full rounded-xl" />
-            <Skeleton className="h-14 w-full rounded-xl" />
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {visible.map((option) => (
-              <Button
-                key={option.id}
-                type="button"
-                variant="card-row"
-                size="card-row"
-                className="w-full items-center"
-                data-testid={`move-destination-${option.id}`}
-                onClick={() => onSelect(option.destination)}
-              >
-                <PickerIcon icon={option.icon} />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="truncate text-ui-sm font-medium text-foreground">
-                    {option.title}
-                  </span>
-                  <span className="truncate text-ui-xs font-normal text-muted-foreground">
-                    {option.subtitle}
-                  </span>
+        <div className="flex flex-col gap-2">
+          {visible.map((option) => (
+            <Button
+              key={option.id}
+              type="button"
+              variant="card-row"
+              size="card-row"
+              className="w-full items-center"
+              data-testid={`move-destination-${option.id}`}
+              onClick={() => onSelect(option.destination)}
+            >
+              <PickerIcon icon={option.icon} />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-ui-sm font-medium text-foreground">
+                  {option.title}
                 </span>
-                <ChevronRight
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              </Button>
-            ))}
-            {visible.length === 0 ? (
-              <p className="py-4 text-center text-ui-sm text-muted-foreground">
-                No matching destinations.
-              </p>
-            ) : null}
-          </div>
-        )}
+                <span className="truncate text-ui-xs font-normal text-muted-foreground">
+                  {option.subtitle}
+                </span>
+              </span>
+              <ChevronRight
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+            </Button>
+          ))}
+          {envList.isPending ? (
+            <div
+              role="status"
+              aria-label="Loading teams"
+              className="flex flex-col gap-2"
+            >
+              <Skeleton className="h-14 w-full rounded-xl" />
+              <Skeleton className="h-14 w-full rounded-xl" />
+            </div>
+          ) : null}
+          {!envList.isPending && visible.length === 0 ? (
+            <p className="py-4 text-center text-ui-sm text-muted-foreground">
+              No matching destinations.
+            </p>
+          ) : null}
+        </div>
       </div>
       <DialogFooter>
         <Button type="button" variant="outline" size="sm" onClick={onClose}>

@@ -1,5 +1,5 @@
 import "@/components/settings/environment/host-overrides.css";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
@@ -46,6 +46,7 @@ export interface HostsListPaneProps {
 
 export function HostsListPane(props: HostsListPaneProps): ReactNode {
   const { presentation } = props;
+  const searchRef = useRef<HTMLInputElement>(null);
   const segments = [
     {
       value: "computers",
@@ -75,6 +76,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
                 aria-hidden
               />
               <input
+                ref={searchRef}
                 type="text"
                 value={props.query}
                 onChange={(event) => props.onQueryChange(event.target.value)}
@@ -89,7 +91,10 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
                   type="button"
                   aria-label="Clear search"
                   data-testid="hosts-search-clear"
-                  onClick={() => props.onQueryChange("")}
+                  onClick={() => {
+                    searchRef.current?.focus();
+                    props.onQueryChange("");
+                  }}
                   className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
                 >
                   <X className="size-3" aria-hidden />
@@ -177,9 +182,15 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrolledReveal = useRef<HostsListPaneProps["reveal"]>(null);
 
+  const getItemKey = useCallback(
+    (index: number) => presentation.virtualItems[index].key,
+    [presentation.virtualItems],
+  );
+
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: presentation.virtualItems.length,
+    getItemKey,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT_ESTIMATE_PX,
     overscan: VIRTUAL_OVERSCAN,

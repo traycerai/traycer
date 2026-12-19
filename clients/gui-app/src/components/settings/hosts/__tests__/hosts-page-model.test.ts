@@ -6,9 +6,15 @@ import {
   buildHostsListPresentation,
   buildHostsPageRows,
   compareSemver,
+  resolveHostOverviewRow,
   type BuildHostsPageRowsInput,
+  type HostListRowItem,
   type HostsListPresentation,
 } from "@/components/settings/hosts/hosts-page-model";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const OVERRIDE = {
   kind: "variable",
@@ -199,6 +205,99 @@ it("keeps a host's own update signal when its directory release is missing", () 
     summaryByHostId: null,
   });
   expect(envHosts[0]?.canUpdate).toBe(true);
+});
+
+it("withholds a fallback row from Overview until the detail host matches", () => {
+  const { envHosts } = buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: [{ ...reachableHost, hostId: "host-b", appVersion: "2.0.0" }],
+    fallbackMembers: [],
+    stillLocalRows: [],
+    scopeHosts: [],
+    listedSandboxes: [],
+    summaryByHostId: new Map([["host-b", [OVERRIDE]]]),
+  });
+  expect(resolveHostOverviewRow(envHosts[0], "host-a")).toBeNull();
+  expect(resolveHostOverviewRow(envHosts[0], "host-b")).toMatchObject({
+    versionFacts: { currentVersion: "2.0.0" },
+    overrideEntries: [OVERRIDE],
+  });
+});
+
+it("uses registry Auto-update only when the directory omits the policy", () => {
+  const record = { ...reachableHost, latestAvailableVersion: "2.0.1" };
+  const { envHosts } = buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: [
+      record,
+      { ...record, hostId: "host-b", updatePolicy: "manual" },
+    ],
+    fallbackMembers: [],
+    stillLocalRows: [],
+    scopeHosts: [record.hostId, "host-b"].map((hostId) =>
+      hostScopeOptionFixture({
+        hostId,
+        isLocalMachine: hostId === record.hostId,
+        version: "2.0.0",
+        item: {
+          ...sandboxHostListItemFixture(hostId, null, false),
+          kind: "personal",
+          updatePolicy: "auto",
+        },
+      }),
+    ),
+    listedSandboxes: [],
+    summaryByHostId: null,
+  });
+  expect(envHosts[0].versionFacts).toMatchObject({
+    autoUpdate: true,
+    line: "2.0.1 installs on its own",
+  });
+  expect(envHosts[1].versionFacts).toMatchObject({
+    autoUpdate: false,
+    line: "2.0.1 is available",
+  });
+});
+
+it("routes team writes only through the matching listed sandbox", () => {
+  const cached = sandboxSummaryFixture({ id: "old", hostId: "host-a" });
+  const routes = (
+    listedSandboxes: BuildHostsPageRowsInput["listedSandboxes"],
+  ): HostListRowItem["policyRoute"][] =>
+    buildHostsPageRows({
+      isTeamEnvironment: true,
+      envRecords: [cached.hostId, "host-b"].map((hostId) => ({
+        ...reachableHost,
+        hostId,
+        kind: "sandbox" as const,
+        sandboxState: "awake",
+      })),
+      fallbackMembers: [],
+      stillLocalRows: [],
+      scopeHosts: [
+        hostScopeOptionFixture({
+          hostId: cached.hostId,
+          isLocalMachine: false,
+          kind: "sandbox",
+          sandbox: {
+            state: "awake",
+            registryState: "awake",
+            frozen: false,
+            summary: cached,
+            teamOwned: true,
+            ownerKind: "team",
+          },
+        }),
+      ],
+      listedSandboxes,
+      summaryByHostId: null,
+    }).envHosts.map((host) => host.policyRoute);
+  expect(routes(null)).toEqual([{ kind: "unknown" }, { kind: "unknown" }]);
+  const listed = sandboxSummaryFixture({ id: "new", hostId: "host-b" });
+  expect(routes([listed])).toEqual([
+    { kind: "denied" },
+    { kind: "sandbox", sandboxId: "new" },
+  ]);
 });
 
 describe("compareSemver", () => {

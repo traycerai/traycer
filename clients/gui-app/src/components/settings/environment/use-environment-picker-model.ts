@@ -118,7 +118,7 @@ export function useEnvironmentPickerModel(
   );
   const statuses = model.statuses;
   const shown = pick ?? shownDefault;
-  const holdLocal = useHoldLocalPick(pick, statuses);
+  const holdLocal = useHoldLocalPick(shown, statuses);
   const moved =
     !holdLocal &&
     shown?.kind === "local" &&
@@ -132,7 +132,12 @@ export function useEnvironmentPickerModel(
     isStaleLocalPick(pick, model.picker, statuses)
       ? pick.hostId
       : null;
-  const { defaultPick } = model.picker;
+  // Page and sidebar read this default directly, before the store sync runs.
+  const picker =
+    holdLocal && shownDefault?.kind === "local"
+      ? { ...model.picker, defaultPick: shownDefault }
+      : model.picker;
+  const { defaultPick } = picker;
   const defaultMoved = pick === null && moved !== null;
   // Syncs host-reported state into the window's pick: the store is read by
   // pages that do not mount this hook.
@@ -155,5 +160,5 @@ export function useEnvironmentPickerModel(
       setPickUnprompted(PERSONAL_PICK);
     }
   }, [staleHostId, setPickUnprompted]);
-  return { ...model, moved };
+  return { picker, statuses, moved };
 }

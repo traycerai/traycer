@@ -432,15 +432,16 @@ interface StatusFeed {
 }
 
 type Verdict = "committed" | "closed";
+type VerdictAnswer = Verdict | Promise<Verdict>;
 const verdicts = new Map<
   string,
-  { move: PendingMove["move"]; verdict: Verdict }
+  { move: PendingMove["move"]; verdict: VerdictAnswer }
 >();
 
 function watchMove({
   verdict,
   ...pending
-}: PendingMove & { readonly verdict: Verdict }): void {
+}: PendingMove & { readonly verdict: VerdictAnswer }): void {
   const { move } = pending;
   verdicts.set(
     `/api/v3/hosts/${move.hostId}/move-acceptances/${move.acceptanceId}`,
@@ -538,7 +539,7 @@ function mountOnWithExtra(
     },
   });
   const verdictPaths: string[] = [];
-  const authn = fakeEnvironmentCloud((request) => {
+  const authn = fakeEnvironmentCloud(async (request) => {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path.includes("/move-acceptances/")) {
       verdictPaths.push(path);
@@ -546,7 +547,7 @@ function mountOnWithExtra(
       if (receipt === undefined)
         throw new Error(`Unexpected verdict request: ${path}`);
       const { move } = receipt;
-      const committed = receipt.verdict === "committed";
+      const committed = (await receipt.verdict) === "committed";
       return {
         status: 200,
         body: committed
@@ -663,7 +664,7 @@ function openOnePlan(input: {
   readonly targetEnvironmentId?: string | null;
   readonly commitGeneration?: number;
   readonly commitKnown?: boolean;
-  readonly verdict?: Verdict;
+  readonly verdict?: VerdictAnswer;
   readonly onLocal?: () => void;
 }): void {
   act(() => {
@@ -2342,8 +2343,7 @@ describe("<MoveProgressDialog />", () => {
     it.each([false, true])(
       "discards only this host's first pre-execute answer (later committed %s)",
       async (committed) => {
-        // A rejected Team → Personal move leaves the computer on Team A
-        // at the original generation. Only a fresh read can confirm that.
+        // Closure needs no host answer. A commit still needs a fresh one.
         const source = atRest({ kind: "team", teamName: "A" }, 4);
         const harness = mount(
           committed ? atRest({ kind: "personal" }, 5) : source,
@@ -2390,15 +2390,18 @@ describe("<MoveProgressDialog />", () => {
           commitGeneration: 5,
           commitKnown: false,
         });
-        releaseOld();
-        await Promise.all([first, other]);
-        await settle();
-        expect(cancelled).toEqual([HOST_ID]);
-        expect(dialogIsGone()).toBe(false);
-        expect(
-          useSettingsEnvironmentPickStore.getState().pendingMoves,
-        ).toHaveLength(1);
-        releaseFresh();
+        try {
+          releaseOld();
+          await Promise.all([first, other]);
+          await settle();
+          expect(cancelled).toEqual([HOST_ID]);
+          expect(dialogIsGone()).toBe(!committed);
+          expect(
+            useSettingsEnvironmentPickStore.getState().pendingMoves,
+          ).toHaveLength(committed ? 1 : 0);
+        } finally {
+          releaseFresh();
+        }
         await settle();
         expect(
           useSettingsEnvironmentPickStore.getState().pendingMoves,
@@ -2410,46 +2413,66 @@ describe("<MoveProgressDialog />", () => {
       },
     );
 
-    it("stays on Moving while the host reads a move with no verdict yet, and is done when the commit lands late", async () => {
-      const harness = mount(
-        environmentStatusFixture({
-          principal: { kind: "team", teamName: "Alpha" },
-          setup: { stage: "moving_settings", state: "running" },
-          sharingGeneration: 4,
-          moveDestination: { kind: "personal" },
-        }),
-      );
-      openOnePlan({
-        planId: "plan-landing",
-        movedCount: 0,
-        destinationLabel: "Personal",
-        destinationKind: "personal",
-        commitGeneration: 5,
-        commitKnown: false,
-      });
-      await settle();
-      expect(screen.getByText("Moving Old laptop to Personal")).toBeTruthy();
+    it.each(["closed", "committed"] as const)(
+      "waits for a late %s verdict while the host is moving and requires placement only for a commit",
+      async (verdict) => {
+        const receipt = Promise.withResolvers<Verdict>();
+        const harness = mount(
+          environmentStatusFixture({
+            principal: { kind: "team", teamName: "Alpha" },
+            setup: { stage: "moving_settings", state: "running" },
+            sharingGeneration: 4,
+            moveDestination: { kind: "personal" },
+          }),
+        );
+        openOnePlan({
+          planId: "plan-landing",
+          movedCount: 0,
+          destinationLabel: "Personal",
+          destinationKind: "personal",
+          commitGeneration: 5,
+          commitKnown: false,
+          verdict: receipt.promise,
+        });
+        try {
+          await waitFor(() => expect(harness.verdictPaths).toHaveLength(1));
+          expect(
+            screen.getByText("Moving Old laptop to Personal"),
+          ).toBeTruthy();
+          expect(
+            useSettingsEnvironmentPickStore.getState().pendingMoves,
+          ).toHaveLength(1);
+        } finally {
+          receipt.resolve(verdict);
+        }
+        await settle();
+        if (verdict === "closed") {
+          expect(dialogIsGone()).toBe(true);
+          expect(
+            useSettingsEnvironmentPickStore.getState().pendingMoves,
+          ).toHaveLength(0);
+          expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+          expect(useHostsPageStore.getState().reveal).toBeNull();
+          return;
+        }
 
-      // Into a team the host names no destination: moving_settings says it.
-      harness.feed.answer = environmentStatusFixture({
-        principal: { kind: "team", teamName: "Alpha" },
-        setup: { stage: "moving_settings", state: "running" },
-        sharingGeneration: 4,
-        moveDestination: null,
-      });
-      await deliverNextStatusRead();
-      expect(screen.getByText("Moving Old laptop to Personal")).toBeTruthy();
+        // A committed receipt cannot finish a move that still owes work.
+        expect(screen.getByText("Moving Old laptop to Personal")).toBeTruthy();
+        harness.feed.answer = { ...harness.feed.answer, moveDestination: null };
+        await deliverNextStatusRead();
+        expect(screen.getByText("Moving Old laptop to Personal")).toBeTruthy();
 
-      harness.feed.answer = atRest({ kind: "personal" }, 5);
-      await deliverNextStatusRead();
-      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-        kind: "personal",
-      });
-    });
+        harness.feed.answer = atRest({ kind: "personal" }, 5);
+        await deliverNextStatusRead();
+        expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+          kind: "personal",
+        });
+      },
+    );
 
     it("never reads a move the host said the cloud committed as never committed", async () => {
-      mount(atRest({ kind: "team", teamName: "Alpha" }, 4));
+      const harness = mount(atRest({ kind: "team", teamName: "Alpha" }, 4));
       openOnePlan({
         planId: "plan-owed",
         movedCount: 2,
@@ -2461,6 +2484,15 @@ describe("<MoveProgressDialog />", () => {
       await settle();
 
       expect(dialogIsGone()).toBe(false);
+      harness.feed.answer = unfollowedStatus();
+      await deliverSteadyStatusRead();
+      harness.feed.answer = {
+        ...localStatus(),
+        sharingGeneration: 6,
+        moveDestination: { kind: "local" },
+      };
+      await deliverNextStatusRead();
+      expect(screen.getByText("Moving Old laptop to Personal")).toBeTruthy();
       expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     });
 
@@ -2548,8 +2580,12 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
       expect(screen.getByText("Moving Old laptop to Acme")).toBeTruthy();
 
-      harness.feed.answer = teamAt("Acme", 5);
+      harness.feed.answer = teamAt("Acme", 4);
       await deliverNextStatusRead();
+      expect(screen.getByText("Moving Old laptop to Acme")).toBeTruthy();
+
+      harness.feed.answer = teamAt("Acme", 5);
+      await deliverSteadyStatusRead();
       expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
     });
 
@@ -2649,12 +2685,43 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
     });
 
+    it.each([
+      {
+        destinationKind: "personal",
+        destinationLabel: "Personal",
+        placement: localStatus(),
+      },
+      {
+        destinationKind: "local",
+        destinationLabel: "Local",
+        placement: environmentStatusFixture({}),
+      },
+    ] as const)(
+      "retires a known $destinationKind move when the first answer is settled elsewhere at a later generation",
+      async ({ destinationKind, destinationLabel, placement }) => {
+        mount({ ...placement, sharingGeneration: 6 });
+        openOnePlan({
+          planId: "plan-superseded",
+          movedCount: 2,
+          destinationLabel,
+          destinationKind,
+          commitGeneration: 5,
+          commitKnown: true,
+        });
+
+        await settle();
+        expect(dialogIsGone()).toBe(true);
+        expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+        expect(useHostsPageStore.getState().reveal).toBeNull();
+      },
+    );
+
     it("is not done on the generation while a step is still owed, or on another kind of environment", async () => {
       const harness = mount(
         environmentStatusFixture({
           principal: { kind: "personal" },
           setup: { stage: "done", state: "done" },
-          sharingGeneration: 6,
+          sharingGeneration: 5,
         }),
       );
       openOnePlan({

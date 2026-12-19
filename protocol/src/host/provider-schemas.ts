@@ -46,6 +46,7 @@ import {
   nativeListQuerySchemaV1016,
   nativeListResultSchema,
   nativeListResultSchemaV1016,
+  nativeListResultSchemaV1022,
   nativeListResultSchemaBeforeMcpRemedies,
   nativeListResultSchemaV101Preimage,
   nativeListResultSchemaV70Preimage,
@@ -64,6 +65,7 @@ import {
   providerNativeCapabilitiesSchemaBeforeMcpRemedies,
   providerNativeCapabilitiesSchemaV70,
   providerNativeCapabilitiesSchemaV70Preimage,
+  providerSkillRemovalIdSchema,
   type ModelProviderAuthAction,
   type ModelProviderAuthCancelContext,
   type ModelProviderAuthPollContext,
@@ -2437,11 +2439,12 @@ const providerCliStateSchemaV1018Preimage = lazySchema(() =>
 );
 
 /** List-only record routing, the CLI picker flag, the observed Antigravity CLI, and sibling provenance. */
-export const providerCliStateSchema = lazySchema(() =>
+const providerCliStateSchemaV1021Preimage = lazySchema(() =>
   providerCliStateSchemaV1018Preimage.extend({
     provenance: providerCliStateBaseShape.provenance,
   }),
 );
+export const providerCliStateSchema = providerCliStateSchemaV1021Preimage;
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
 
 /**
@@ -3152,15 +3155,22 @@ export const providersListResponseSchemaV1020Preimage = lazySchema(() =>
   }),
 );
 
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.21 response with provider provenance and no skill removal IDs. */
+export const providersListResponseSchemaV1021Preimage = lazySchema(() =>
   providersListResponseSchemaV1020Preimage.extend({
     providers: z.array(
-      providerCliStateSchema.extend({
+      providerCliStateSchemaV1021Preimage.extend({
         usageReporting: z.boolean().optional(),
         profiles: z.array(providerProfileProjectionSchema).catch([]),
         localSignIn: providerLocalSignInSchema.optional(),
       }),
     ),
+  }),
+);
+
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1021Preimage.extend({
+    native: nativeListResultSchemaV1022.nullable().default(null),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -5291,6 +5301,26 @@ export const providersNativeMutateRequestSchemaV16 = lazySchema(() =>
 );
 export type ProvidersNativeMutateRequestV16 = z.infer<
   typeof providersNativeMutateRequestSchemaV16
+>;
+
+/** Guarded removals require the 1.7 send floor, since older parsers strip the guard. */
+export const providersNativeMutateRequestSchemaV17 = lazySchema(() =>
+  providersNativeMutateRequestSchemaV16
+    .extend({
+      expectedSkillRemovalId: providerSkillRemovalIdSchema.optional(),
+    })
+    .refine(
+      ({ expectedSkillRemovalId, mutation }) =>
+        expectedSkillRemovalId === undefined ||
+        (mutation.kind === "skills" && mutation.mutation.action === "remove"),
+      {
+        path: ["expectedSkillRemovalId"],
+        message: "A folder identity is only valid for skill removal",
+      },
+    ),
+);
+export type ProvidersNativeMutateRequestV17 = z.infer<
+  typeof providersNativeMutateRequestSchemaV17
 >;
 
 /**
