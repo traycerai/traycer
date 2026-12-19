@@ -8,6 +8,7 @@ import {
   Paperclip,
   Shield,
   SlidersHorizontal,
+  Target,
 } from "lucide-react";
 import {
   SHOW_HIDE_VERBS,
@@ -172,6 +173,23 @@ export const TODO_REGION: LayoutRegion<"todo"> = {
   whereByHost: null,
   hint: null,
   keywords: ["todo", "todos", "tasks", "checklist", "plan", "progress"],
+  rows: [DOCK_ORDER_ROW],
+  shellGate: alwaysAvailable,
+  availability: alwaysLive,
+  quickVerbs: SIZED_VERBS,
+  stateWord: sizedStateWord,
+};
+
+/** `Target`: the glyph the Goal row and pill print. */
+export const GOAL_REGION: LayoutRegion<"goal"> = {
+  id: "goal",
+  name: "Goal",
+  surface: "composer",
+  icon: Target,
+  where: "Composer - above the message box",
+  whereByHost: null,
+  hint: null,
+  keywords: ["goal", "objective", "codex"],
   rows: [DOCK_ORDER_ROW],
   shellGate: alwaysAvailable,
   availability: alwaysLive,

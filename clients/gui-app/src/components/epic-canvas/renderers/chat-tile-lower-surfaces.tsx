@@ -217,6 +217,7 @@ import {
 import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 
 type ComposerSlotBottomSpacing = "normal" | "none";
 
@@ -238,6 +239,8 @@ export interface ChatLowerInteractionSurfacesProps {
   readonly queue: ChatLowerQueueState;
   readonly composer: ChatLowerComposerState;
   readonly todo: PinnedTodoSnapshot | null;
+  /** A Codex chat's goal (`chat.subscribe@1.65`), `null` when it has none. */
+  readonly codexGoal: CodexGoal | null;
   readonly restoreContext: ChatRestoreContextValue;
   /**
    * The chat's provider-fallback state, straight off the frame.
@@ -819,6 +822,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       sandboxes,
       queue: props.queue.value,
       todo: props.todo,
+      codexGoal: props.codexGoal,
     });
     // What each dock member DRAWS below the transcript, and what that means for
     // the composer's top edge: `lowerSurfaceFrame`
@@ -852,6 +856,10 @@ const ChatLowerInteractionSurfacesBody = memo(
         chrome.hotspots.sandboxes.hasContent,
       ),
       queueItemCount: props.queue.value.items.length,
+      goalHasContent: onScreen(
+        "goal",
+        props.runtime.snapshotLoaded && props.codexGoal !== null,
+      ),
     });
     const dockLine = drawnDockLine({
       dockShown,
@@ -980,6 +988,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                       selfAgent={stopControls.self}
                       activeAgents={activeAgents}
                       todo={props.todo}
+                      codexGoal={props.codexGoal}
                       restore={props.restoreContext}
                       queue={props.queue.value}
                       folded={chrome.folded}
@@ -1115,6 +1124,7 @@ function drawnDockFrame(
     backgroundHasContent: false,
     sandboxesHasContent: false,
     queueItemCount: 0,
+    goalHasContent: false,
   });
 }
 

@@ -196,6 +196,7 @@ function DockHarnessWithBackground(props: {
               },
             ]}
             todo={null}
+            codexGoal={null}
             restore={RESTORE}
             queue={EMPTY_QUEUE}
             folded={new Set(PILL_SECTIONS)}
@@ -206,6 +207,7 @@ function DockHarnessWithBackground(props: {
               background: hotspot(true),
               sandboxes: hotspot(false),
               todo: hotspot(false),
+              goal: hotspot(false),
             }}
             backgroundItems={props.backgroundItems}
             sandboxes={[]}

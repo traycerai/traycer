@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -37,6 +38,8 @@ import type { SegmentTodoItem } from "@/stores/composer/chat-store";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 
 interface CapturedDndContextProps {
   readonly children: ReactNode;
@@ -79,6 +82,12 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: { readonly label: string }) => (
     <button type="button">{props.label}</button>
   ),
+}));
+
+// The goal row's controls send through the tab's host; no test here presses
+// one (`chat-codex-goal-panel.test.tsx` does).
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
 }));
 
 // The background panel reaches for the managed half's RPCs whether or not any
@@ -376,6 +385,114 @@ describe("<ChatLowerDock />", () => {
     expect(attached.compareDocumentPosition(queue)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+  });
+
+  describe("a Codex chat's goal", () => {
+    it.each<{
+      readonly order: ReadonlyArray<ChatDockSection>;
+      readonly drawn: ReadonlyArray<string>;
+    }>([
+      {
+        order: DEFAULT_DOCK_ORDER,
+        drawn: [
+          "pinned-todo-panel",
+          "codex-goal-panel",
+          "accumulated-changes-panel",
+        ],
+      },
+      {
+        order: [
+          "filesChanged",
+          "todo",
+          "activeAgents",
+          "background",
+          "sandboxes",
+          "goal",
+        ],
+        drawn: [
+          "accumulated-changes-panel",
+          "pinned-todo-panel",
+          "codex-goal-panel",
+        ],
+      },
+    ])(
+      "draws the goal row where the dock order puts it: $drawn",
+      ({ order, drawn }) => {
+        renderDock({
+          ...emptyDock(),
+          todo: todoSnapshot([todoItem("Current task")]),
+          changes: [fileChange()],
+          codexGoal: codexGoal({ status: "paused" }),
+          dockOrder: order,
+        });
+
+        const frame = screen.getByTestId("chat-dock-frame");
+        const rows = drawn.map((testId) => screen.getByTestId(testId));
+        expect(rows.every((row) => frame.contains(row))).toBe(true);
+        for (const [index, row] of rows.slice(1).entries()) {
+          expect(rows[index]?.compareDocumentPosition(row)).toBe(
+            Node.DOCUMENT_POSITION_FOLLOWING,
+          );
+        }
+      },
+    );
+
+    it("draws nothing for a chat with no goal", () => {
+      renderDock({ ...emptyDock(), codexGoal: null });
+
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+      expect(screen.queryByTestId("chat-lower-dock")).toBeNull();
+    });
+
+    it("draws no goal before the chat's snapshot has landed", () => {
+      renderDock({
+        ...emptyDock(),
+        todo: todoSnapshot([todoItem("Current task")]),
+        codexGoal: codexGoal({}),
+        snapshotLoaded: false,
+      });
+
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+    });
+
+    it("offers a read-only chat's goal with no controls", () => {
+      renderDock({
+        ...emptyDock(),
+        codexGoal: codexGoal({ status: "active" }),
+        readOnly: true,
+      });
+
+      const panel = screen.getByTestId("codex-goal-panel");
+      fireEvent.click(within(panel).getByRole("button", { name: /^Goal/ }));
+      expect(within(panel).getByTestId("codex-goal-usage")).toBeTruthy();
+      expect(within(panel).queryByRole("button", { name: "Pause" })).toBeNull();
+      expect(within(panel).queryByRole("button", { name: "Clear" })).toBeNull();
+    });
+
+    it("draws a folded goal only as its open pill's attached panel, above the queue", () => {
+      renderDock({
+        ...emptyDock(),
+        queue: queueState([queuedItem("queue-1", "Queued prompt")]),
+        codexGoal: codexGoal({ status: "active" }),
+        folded: new Set(["goal"]),
+        chips: [compactChip("goal")],
+        openSection: "goal",
+      });
+
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+      const attached = screen.getByTestId("chat-dock-attached-panel");
+      expect(attached.getAttribute("data-dock-section")).toBe("goal");
+      expect(
+        within(attached)
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["Pause", "Edit", "Clear"]);
+      expect(
+        attached.compareDocumentPosition(
+          screen.getByTestId("queued-message-rows"),
+        ),
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
   });
 
   // A pill can exist while its panel draws nothing: `dockPanelContent`
@@ -770,14 +887,22 @@ interface DockInput {
   readonly onBackgroundItemClick: (item: BackgroundItem) => void;
   readonly onBackgroundItemStop: (taskId: string) => string | null;
   readonly onBackgroundItemsStopAll: () => string | null;
+  /** A Codex chat's goal; none when omitted. */
+  readonly codexGoal?: CodexGoal | null;
+  /** The dock's member order; `DEFAULT_DOCK_ORDER` when omitted. */
+  readonly dockOrder?: ReadonlyArray<ChatDockSection>;
+  /** Whether the chat's snapshot has landed; it has when omitted. */
+  readonly snapshotLoaded?: boolean;
+  readonly readOnly?: boolean;
 }
 
 /** `DEFAULT_DOCK_ORDER` as the registry holds it: today's top-to-bottom frame
- *  (Todo, then the three reorderable rows), so a user who never opens the
+ *  (Todo, Goal, then the reorderable rows), so a user who never opens the
  *  editor sees exactly the dock they see now. The queue is not a dock region
  *  (G1-G2) and is never part of this order - it always draws fixed, last. */
 const DEFAULT_DOCK_ORDER: ReadonlyArray<ChatDockSection> = [
   "todo",
+  "goal",
   "filesChanged",
   "activeAgents",
   "background",
@@ -813,6 +938,9 @@ function dockHotspotsFor(
     ),
     sandboxes: dockHotspot((input.sandboxes?.length ?? 0) > 0),
     todo: dockHotspot(input.todo !== null),
+    goal: dockHotspot(
+      (input.snapshotLoaded ?? true) && (input.codexGoal ?? null) !== null,
+    ),
   };
 }
 
@@ -852,66 +980,73 @@ function renderDock(input: DockInput) {
   return render(dockElement(input));
 }
 
+// The goal row's controls hold a mutation, which needs a query client.
+const queryClient = new QueryClient();
+
 function dockElement(input: DockInput) {
   return (
-    // The dock's background panel reads the tile's bound host to open a
-    // managed command's output window, the same as it does inside a real tile.
-    <TabHostProvider hostId="host-1">
-      <TooltipProvider delayDuration={0}>
-        <ChatDockCompactStripProvider
-          value={{
-            chips: input.chips ?? [],
-            openSection: input.openSection ?? null,
-            panelId: "dock-panel-1",
-            onToggle: () => undefined,
-          }}
-        >
-          <ChatLowerDock
-            snapshotLoaded
-            epicId="epic-1"
-            chatId="chat-1"
-            viewTabId="tab-1"
-            selfAgent={input.selfAgent}
-            activeAgents={input.activeAgents}
-            todo={input.todo}
-            restore={baseRestore(input.changes)}
-            queue={input.queue}
-            folded={input.folded ?? new Set()}
-            dockOrder={DEFAULT_DOCK_ORDER}
-            hotspots={dockHotspotsFor(input)}
-            backgroundItems={input.backgroundItems}
-            sandboxes={input.sandboxes ?? []}
-            sandboxRow={(sandbox) => <span>{sandbox.displayName}</span>}
-            runningManagedCommandCount={0}
-            heldManagedCommandCount={input.heldManagedCommandCount}
-            portForwardCount={0}
-            backgroundStopPendingTaskIds={new Set()}
-            backgroundStopAllPending={false}
-            backgroundSessionStopPending={false}
-            activeTurnStatus={
-              input.activeTurnStatus === undefined
-                ? "running"
-                : input.activeTurnStatus
-            }
-            canAct
-            readOnly={false}
-            editingQueueItemId={null}
-            topSpacing="normal"
-            scrollRegionMaxHeightClass="max-h-96"
-            onQueueEdit={vi.fn()}
-            onQueueCancel={vi.fn()}
-            onQueueAbortSteer={vi.fn()}
-            onQueueReorder={vi.fn()}
-            onQueueLegacyResume={null}
-            onQueueSteerNow={vi.fn()}
-            onBackgroundItemClick={input.onBackgroundItemClick}
-            onBackgroundItemStop={input.onBackgroundItemStop}
-            onBackgroundItemsStopAll={input.onBackgroundItemsStopAll}
-            onBackgroundSessionStop={() => null}
-          />
-        </ChatDockCompactStripProvider>
-      </TooltipProvider>
-    </TabHostProvider>
+    <QueryClientProvider client={queryClient}>
+      {/* The dock's background panel reads the tile's bound host to open a
+        managed command's output window, the same as it does inside a real
+        tile. */}
+      <TabHostProvider hostId="host-1">
+        <TooltipProvider delayDuration={0}>
+          <ChatDockCompactStripProvider
+            value={{
+              chips: input.chips ?? [],
+              openSection: input.openSection ?? null,
+              panelId: "dock-panel-1",
+              onToggle: () => undefined,
+            }}
+          >
+            <ChatLowerDock
+              snapshotLoaded={input.snapshotLoaded ?? true}
+              epicId="epic-1"
+              chatId="chat-1"
+              viewTabId="tab-1"
+              selfAgent={input.selfAgent}
+              activeAgents={input.activeAgents}
+              todo={input.todo}
+              codexGoal={input.codexGoal ?? null}
+              restore={baseRestore(input.changes)}
+              queue={input.queue}
+              folded={input.folded ?? new Set()}
+              dockOrder={input.dockOrder ?? DEFAULT_DOCK_ORDER}
+              hotspots={dockHotspotsFor(input)}
+              backgroundItems={input.backgroundItems}
+              sandboxes={input.sandboxes ?? []}
+              sandboxRow={(sandbox) => <span>{sandbox.displayName}</span>}
+              runningManagedCommandCount={0}
+              heldManagedCommandCount={input.heldManagedCommandCount}
+              portForwardCount={0}
+              backgroundStopPendingTaskIds={new Set()}
+              backgroundStopAllPending={false}
+              backgroundSessionStopPending={false}
+              activeTurnStatus={
+                input.activeTurnStatus === undefined
+                  ? "running"
+                  : input.activeTurnStatus
+              }
+              canAct
+              readOnly={input.readOnly ?? false}
+              editingQueueItemId={null}
+              topSpacing="normal"
+              scrollRegionMaxHeightClass="max-h-96"
+              onQueueEdit={vi.fn()}
+              onQueueCancel={vi.fn()}
+              onQueueAbortSteer={vi.fn()}
+              onQueueReorder={vi.fn()}
+              onQueueLegacyResume={null}
+              onQueueSteerNow={vi.fn()}
+              onBackgroundItemClick={input.onBackgroundItemClick}
+              onBackgroundItemStop={input.onBackgroundItemStop}
+              onBackgroundItemsStopAll={input.onBackgroundItemsStopAll}
+              onBackgroundSessionStop={() => null}
+            />
+          </ChatDockCompactStripProvider>
+        </TooltipProvider>
+      </TabHostProvider>
+    </QueryClientProvider>
   );
 }
 
