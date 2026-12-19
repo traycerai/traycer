@@ -37,9 +37,10 @@ import {
   formatSandboxDollars,
   idleAndRestingLine,
   idleLine,
+  sandboxAfterFailedWake,
   sandboxSizeLabel,
-  NODE_DELETED_HISTORY_VERB,
-  SANDBOX_NODE_DELETED_CODE,
+  STOPPED_UNEXPECTEDLY_VERB,
+  sandboxStoppedUnexpectedly,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
 
@@ -887,9 +888,25 @@ export function sandboxWakeCancelled(summary: SandboxSummary): boolean {
 }
 
 /**
+ * A Start that failed and left the row stopped where it was. History reads
+ * it as a failed wake whatever code the failure left, and so does the lead.
+ */
+function startFailedBackToStopped(summary: SandboxSummary): boolean {
+  const operation = summary.operation;
+  return (
+    operation !== null &&
+    operation.fromState === "stopped" &&
+    operation.state === "stopped" &&
+    operation.outcomeCause === "failure" &&
+    !sandboxWakeCancelled(summary)
+  );
+}
+
+/**
  * Who or what stopped the row: `Stopped by you`, `Stopped unexpectedly` for
- * a stop its node's deletion caused, `Stopped after a failed wake` for a wake
- * rolled back to stopped, else `Stopped`.
+ * a stop nobody asked for (its node deleted, or its provider lost it),
+ * `Stopped after a failed wake` for a wake rolled back to stopped, else
+ * `Stopped`.
  */
 function stoppedLead(
   summary: SandboxSummary,
@@ -897,21 +914,21 @@ function stoppedLead(
 ): string {
   const word = hostSandboxStateWord(summary.state);
   const operation = summary.operation;
+  if (startFailedBackToStopped(summary)) return sandboxAfterFailedWake(word);
   // The card keys on the failure code, so the row agrees without an operation.
   if (
-    summary.failureCode === SANDBOX_NODE_DELETED_CODE ||
+    sandboxStoppedUnexpectedly(summary.failureCode) ||
     (operation?.state === "stopped" &&
-      operation.outcomeDetail === SANDBOX_NODE_DELETED_CODE)
+      sandboxStoppedUnexpectedly(operation.outcomeDetail))
   )
-    return NODE_DELETED_HISTORY_VERB;
+    return STOPPED_UNEXPECTEDLY_VERB;
   if (
     operation === null ||
     operation.state !== "stopped" ||
     sandboxWakeCancelled(summary)
   )
     return word;
-  if (operation.outcomeCause === "failure")
-    return `${word} after a failed wake`;
+  if (operation.outcomeCause === "failure") return sandboxAfterFailedWake(word);
   if (operation.actor === null) return word;
   const who = facingMemberName(operation.actor, viewerUserId);
   if (who === null) return word;
