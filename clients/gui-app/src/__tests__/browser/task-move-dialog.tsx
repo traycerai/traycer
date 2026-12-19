@@ -20,6 +20,7 @@ import {
   taskMoveEndedLine,
   taskMoveHiddenLine,
   taskMoveRequestLine,
+  taskMoveSlowLines,
   type TaskMoveSurroundings,
 } from "@/lib/task-move/task-move-progress";
 import { createRoot } from "react-dom/client";
@@ -54,7 +55,8 @@ import "@/index.css";
  * agent's old copy), `copied` (a folder with no remote copied), `change`,
  * `outdated` or `limits` (unpushed work the package cannot carry all of); after the start, over a sample task,
  * `moving`, `stop` (a busy agent), `problem` (a folder that failed),
- * `undoing`, `hidden`, `finishing` (after the owner changed), `done`, `done-paused` (Slack
+ * `undoing`, `undo-long` (the undo is taking long), `stuck` (agents still
+ * being saved after two minutes), `hidden`, `finishing` (after the owner changed), `done`, `done-paused` (Slack
  * threads and a Jira issue it paused), `cancelled`, `stale` (a tab left on the old
  * computer), `stale-copy` (that tab offering to delete the copy left there),
  * `stale-dialog` and `stale-dialog-kept` (its confirm, and the copy kept), and `walk` (overview, Move, the move running, done). A team's
@@ -550,6 +552,16 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
       ["copied", "copied", "pending", "pending", "pending"],
       FOLDERS_READY,
     ),
+    "undo-long": sampleMove(
+      "rolling_back",
+      ["copied", "copied", "pending", "pending", "pending"],
+      FOLDERS_READY,
+    ),
+    stuck: sampleMove(
+      "preparing",
+      ["pending", "pending", "pending", "pending", "pending"],
+      FOLDERS_READY,
+    ),
     hidden: sampleMove(
       "preparing",
       ["adopted", "adopted", "pending", "copying", "pending"],
@@ -722,6 +734,14 @@ function MovingFixture(): ReactElement {
       <TaskMoveSurfaceLayer>
         <TaskMoveMovingView
           model={model}
+          slowLines={taskMoveSlowLines(move, SURROUNDINGS, {
+            // Every agent and the undo have shown for over two minutes.
+            waitingChatIds:
+              STATE === "stuck"
+                ? new Set(AGENTS.map((chat) => chat.chatId))
+                : new Set(),
+            undoingLong: STATE === "undo-long",
+          })}
           cancelling={false}
           actions={ACTIONS}
         />
@@ -834,6 +854,7 @@ function WalkFixture(): ReactElement {
         ) : (
           <TaskMoveMovingView
             model={buildTaskMoveMovingModel(move, surroundings)}
+            slowLines={[]}
             cancelling={false}
             actions={ACTIONS}
           />

@@ -164,6 +164,37 @@ test("a cancel puts everything back", async ({ page }, testInfo) => {
   await picture(page, testInfo, "undoing");
 });
 
+test("a long undo says the person can use their other tasks", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "undo-long");
+  await expect(page.getByTestId("task-move-slow")).toHaveText(
+    "This is taking longer than usual. You can use your other tasks; this one opens again when it is done.",
+  );
+  await picture(page, testInfo, "undo-long");
+});
+
+test("agents still being saved after two minutes are named with their computer", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "stuck");
+  await expect(page.getByTestId("task-move-slow").first()).toContainText(
+    "from Anurag’s MacBook Pro. If that computer is off or offline, turn it on, or cancel.",
+  );
+  await picture(page, testInfo, "stuck");
+});
+
+test("a folder not on GitHub is never called not a git repo", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "choices");
+  await expect(dialog).toContainText(
+    "latency-notes is not on GitHub. Should it come along?",
+  );
+  await expect(dialog).not.toContainText("not a git repo");
+  await picture(page, testInfo, "not-on-github");
+});
+
 test("a hidden move leaves a bar over the read-only task", async ({
   page,
 }, testInfo) => {
@@ -408,7 +439,7 @@ test("the member's computer must already have the repos, and a folder with no re
     "Anurag’s MacBook Pro needs its own copy of acme/checkout-api and acme/web. Agents whose repository it lacks move without the code.",
   );
   await expect(dialog).toContainText(
-    "latency-notes stays on build-box-01. Only repositories with a remote come to your computer, so its agents move without its code.",
+    "latency-notes stays on build-box-01. Only repositories on GitHub come to your computer, so its agents move without its code.",
   );
   await expect(dialog).not.toContainText("Should it come along?");
   await expect(dialog).not.toContainText("cloned");

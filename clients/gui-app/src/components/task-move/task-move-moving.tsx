@@ -1,6 +1,6 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
@@ -28,6 +28,7 @@ import {
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { useSampledNowWhen } from "@/lib/relative-time";
 import {
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
@@ -43,6 +44,8 @@ import {
   type TaskMoveFolderProblem,
   type TaskMoveMovingModel,
   type TaskMoveSurroundings,
+  taskMoveSlowLines,
+  type TaskMoveSlowSteps,
 } from "@/lib/task-move/task-move-progress";
 import {
   useTaskMoveDialogStore,
@@ -102,6 +105,8 @@ function WorkingDots(): ReactNode {
 /** The moving dialog's bands, drawn from its model alone. */
 export function TaskMoveMovingView(props: {
   readonly model: TaskMoveMovingModel;
+  /** Muted lines for a step that is taking long; empty otherwise. */
+  readonly slowLines: ReadonlyArray<string>;
   readonly cancelling: boolean;
   readonly actions: TaskMoveMovingActions;
 }): ReactNode {
@@ -215,6 +220,15 @@ export function TaskMoveMovingView(props: {
             </MovingRow>
           ))}
         </ul>
+        {props.slowLines.map((line) => (
+          <p
+            key={line}
+            className="text-ui-sm text-muted-foreground"
+            data-testid="task-move-slow"
+          >
+            {line}
+          </p>
+        ))}
       </div>
       <DialogFooter className="items-center sm:justify-start">
         {model.canCancel || model.undoing ? (
@@ -369,6 +383,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   );
   useMovedTabSwap(epicId, move, surroundings.agentTitles);
   const moving = useMovingActions(epicId, move, surroundings, nudge);
+  const slow = useSlowMoveSteps(move);
   const setFinalMoveId = useTaskMoveDialogStore(
     (state) => state.setFinalMoveId,
   );
@@ -385,12 +400,61 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
       ) : (
         <TaskMoveMovingView
           model={movingModel}
+          slowLines={taskMoveSlowLines(move, surroundings, slow)}
           cancelling={moving.cancelling}
           actions={moving.actions}
         />
       )}
     </TaskMoveSurfaceLayer>
   );
+}
+
+const SLOW_STEP_MS = 2 * 60 * 1000;
+
+/**
+ * When each agent was first seen waiting at its first step, and when the undo
+ * was first seen, read against the app's minute clock: no timer of its own.
+ */
+function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
+  const waitingKey =
+    move === null
+      ? ""
+      : move.chats
+          .filter((chat) => chat.state === "pending")
+          .map((chat) => chat.chatId)
+          .join("\n");
+  const undoKey = move?.state === "rolling_back" ? `undo\n${move.moveId}` : "";
+  const key = `${waitingKey}\n\n${undoKey}`;
+  // When each step was first seen, kept across renders and advanced during
+  // render when the steps change (the derived-state idiom). The minute clock
+  // below only ever lags the time taken here, so a line can come late, never
+  // early.
+  const [tracked, setTracked] = useState<{
+    readonly key: string;
+    readonly since: ReadonlyMap<string, number>;
+  }>({ key: "", since: new Map() });
+  if (tracked.key !== key) {
+    const keys = [
+      ...(waitingKey.length === 0 ? [] : waitingKey.split("\n")),
+      ...(undoKey.length === 0 ? [] : [undoKey]),
+    ];
+    setTracked((held) => ({
+      key,
+      since: new Map(
+        keys.map((step) => [step, held.since.get(step) ?? Date.now()]),
+      ),
+    }));
+  }
+  const { since } = tracked;
+  const now = useSampledNowWhen(since.size > 0);
+  const slow = (step: string) => {
+    const at = since.get(step);
+    return at !== undefined && now - at > SLOW_STEP_MS;
+  };
+  return {
+    waitingChatIds: new Set([...since.keys()].filter(slow)),
+    undoingLong: undoKey.length > 0 && slow(undoKey),
+  };
 }
 
 /** The move's computers, as one key so the nudge stays the same callback. */

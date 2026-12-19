@@ -260,7 +260,7 @@ describe("buildMoveOverview folders the move does not bring", () => {
     ]);
     expect(overview.staysBehind).toEqual([
       "checkout-api stays on MacBook Pro. Its agents move without its code.",
-      "latency-notes stays on MacBook Pro. Only repositories with a remote come to your computer, so its agents move without its code.",
+      "latency-notes stays on MacBook Pro. Only repositories on GitHub come to your computer, so its agents move without its code.",
       "web stays behind. Its agents move without its code.",
     ]);
     expect(overview.comesAlong).toBe("2 agents");
@@ -280,7 +280,7 @@ describe("buildMoveOverview folders the move does not bring", () => {
       ANSWERED,
     );
     expect(overview.staysBehind).toEqual([
-      "checkout-api and latency-notes stay on MacBook Pro. Only repositories with a remote come to your computer, so their agents move without their code.",
+      "checkout-api and latency-notes stay on MacBook Pro. Only repositories on GitHub come to your computer, so their agents move without their code.",
     ]);
   });
 
@@ -386,6 +386,34 @@ describe("buildMoveOverview coverage of repos whose folders stay", () => {
     );
     expect(buildMoveOverview(withCoverage(true), ANSWERED).notes).not.toContain(
       notIncluded,
+    );
+  });
+});
+
+describe("buildMoveOverview folders not on GitHub", () => {
+  // The facts say only that a folder has no GitHub repo: it may be a plain
+  // folder, a repository with no remote, or one hosted elsewhere.
+  it("never calls such a folder not a git repo, asked about or not brought", () => {
+    const asked = buildMoveOverview(INPUTS, INITIAL_MOVE_CHOICES);
+    expect(asked.choices.find((row) => row.kind === "no-remote")).toMatchObject(
+      {
+        question: "latency-notes is not on GitHub. Should it come along?",
+      },
+    );
+    const stays = buildMoveOverview(
+      withPreview({
+        foldersNotBrought: [
+          {
+            sourceHostId: LAPTOP,
+            folderPath: "/code/latency-notes",
+            reason: "other-members-computer",
+          },
+        ],
+      }),
+      ANSWERED,
+    );
+    expect(stays.folders.find((row) => row.name === "latency-notes")?.sub).toBe(
+      "1 agent · not on GitHub",
     );
   });
 });

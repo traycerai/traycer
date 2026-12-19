@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -365,6 +365,54 @@ describe("TaskMoveLayer", () => {
       });
     },
   );
+});
+
+describe("a move step that is taking long", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("names the agents still being saved after two minutes, and drops the line once they advance", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    harness.surroundings = surroundingsOf({
+      hostLabels: new Map([
+        ["host-box", "build-box-01"],
+        ["host-laptop", "MacBook Pro"],
+      ]),
+    });
+    harness.move = moveIn("preparing", {});
+    const rerender = mount();
+    expect(screen.queryByTestId("task-move-slow")).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
+    });
+    expect(screen.getByTestId("task-move-slow").textContent).toBe(
+      "Still saving “Find the p99 regression” from MacBook Pro. If that computer is off or offline, turn it on, or cancel.",
+    );
+
+    harness.move = moveIn("preparing", {
+      chats: [{ chatId: "chat-1", state: "copying" }],
+    });
+    rerender();
+    await waitFor(() =>
+      expect(screen.queryByTestId("task-move-slow")).toBeNull(),
+    );
+  });
+
+  it("says a long undo is taking longer than usual", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    harness.move = moveIn("rolling_back", {});
+    mount();
+    expect(screen.queryByTestId("task-move-slow")).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
+    });
+    expect(screen.getByTestId("task-move-slow").textContent).toBe(
+      "This is taking longer than usual. You can use your other tasks; this one opens again when it is done.",
+    );
+  });
 });
 
 describe("connector threads a move paused", () => {

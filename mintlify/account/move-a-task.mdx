@@ -32,7 +32,7 @@ A move is refused while:
 Start from any of these:
 
 - **Sharing panel.** Under **Teams**, click **Move here** on the team's row. See [Sharing](/panels/sharing#teams).
-- **Task menu.** Open the Task's menu in your task list and choose **Move to…**, then the team.
+- **Task menu.** On the home page, right-click the Task under **Current tasks** or in **History** (on a phone, tap its **⋯** in History), choose **Move to…**, then the team.
 - **A Task that runs on a team's computers.** If you own a Task that already runs on a team's computers, its team row in the Sharing panel reads "You still own this task." Click **Make it _team_'s task**.
 
 Traycer checks the Task first, then opens the overview.
@@ -59,7 +59,7 @@ Some agents may not have an account for their provider on the team's computer. T
 A **Your choice** row is a question only you can answer. The footer counts the questions left, and the move button stays off until you answer them all.
 
 - **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent. Work the agent did after its last sync stays on that computer.
-- **A folder that is not a git repository, or has no remote.** Choose **Copy it to _team computer_**, where everyone in the team can read it, or **Leave it on _your computer_**. If you leave it, its agents move without the folder. A copied folder lands as a new folder on that computer. Files hidden by `.gitignore`, folders inside it that are git repositories, empty folders, and files your computer can't read stay behind.
+- **A folder that is not on GitHub.** Choose **Copy it to _team computer_**, where everyone in the team can read it, or **Leave it on _your computer_**. If you leave it, its agents move without the folder. A copied folder lands as a new folder on that computer. Files hidden by `.gitignore`, folders inside it that are git repositories, empty folders, and files your computer can't read stay behind.
 - **A repository the team's computer does not have.** Choose the team's sandbox, which clones the repository and uses team credits while awake, or **Move its agents without code**. You can also add the repository to that computer and check again.
 - **A folder with a merge, rebase or conflict that is not finished.** Choose **Move its agents without code**, or finish it on your computer and check again.
 
@@ -84,6 +84,8 @@ The overview tells you what to fix:
 
 ## Unpushed Work
 
+Only repositories on GitHub travel as repositories. Any other folder moves without its code, unless you copy it to a team computer (see [Your Choice](#your-choice)).
+
 **Bring my unpushed work** is on by default. It brings, for each folder that comes along:
 
 - commits you have not pushed
@@ -94,7 +96,7 @@ Files your repository ignores are not brought.
 
 Only the team's chosen computer can open your unpushed work. It is removed once it is applied there. Each agent goes back on the branch it was on. If the team's computer already uses that branch name for other work, the branch gets a new name.
 
-Turn it off to leave your unpushed work on your computer. A folder with no remote that you copy comes whole, with all its history, whatever this setting. What does not come along is listed in [What Does Not Move](#what-does-not-move).
+Turn it off to leave your unpushed work on your computer. A folder you copy comes whole, with all its history, whatever this setting. What does not come along is listed in [What Does Not Move](#what-does-not-move).
 
 ## While the Task Moves
 

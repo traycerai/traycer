@@ -345,6 +345,56 @@ function recipientName(
   return surroundings.names.get(move.to.userId) ?? "them";
 }
 
+/** What the moving view knows about time: steps that are taking long. */
+export interface TaskMoveSlowSteps {
+  /** Agents seen waiting at their first step for more than two minutes. */
+  readonly waitingChatIds: ReadonlySet<string>;
+  /** Putting everything back has shown for more than two minutes. */
+  readonly undoingLong: boolean;
+}
+
+/**
+ * Muted lines for a move that is slow: the agents still being saved from
+ * their computer, by computer, or a long undo. Empty while nothing is slow.
+ */
+export function taskMoveSlowLines(
+  move: TaskMove,
+  surroundings: TaskMoveSurroundings,
+  slow: TaskMoveSlowSteps,
+): ReadonlyArray<string> {
+  if (move.state === "rolling_back") {
+    return slow.undoingLong
+      ? [
+          "This is taking longer than usual. You can use your other tasks; this one opens again when it is done.",
+        ]
+      : [];
+  }
+  const byComputer = new Map<string, string[]>();
+  for (const chat of move.chats) {
+    if (chat.state !== "pending") continue;
+    if (!slow.waitingChatIds.has(chat.chatId)) continue;
+    if (surroundings.busyChatIds.has(chat.chatId)) continue;
+    const title = surroundings.agentTitles.get(chat.chatId);
+    if (title === undefined) continue;
+    const hostId = surroundings.agentHosts.get(chat.chatId);
+    const computer =
+      (hostId === undefined
+        ? undefined
+        : surroundings.hostLabels.get(hostId)) ?? "its computer";
+    byComputer.set(computer, [
+      ...(byComputer.get(computer) ?? []),
+      `“${title}”`,
+    ]);
+  }
+  const orCancel = canCancelTaskMove(move, surroundings.viewer)
+    ? ", or cancel"
+    : "";
+  return [...byComputer].map(
+    ([computer, titles]) =>
+      `Still saving ${listWords(titles)} from ${computer}. If that computer is off or offline, turn it on${orCancel}.`,
+  );
+}
+
 /** The hidden dialog's quiet line: "Moving to Acme · 2 of 6 agents". */
 export function taskMoveHiddenLine(model: TaskMoveMovingModel): string {
   return `${model.title} · ${String(model.moved)} of ${String(model.total)} agents`;

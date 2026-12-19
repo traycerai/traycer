@@ -628,7 +628,7 @@ function noRemoteFolder(
       {
         kind: "no-remote",
         folderKey: entry.key,
-        question: `${name} is not a git repo. Should it come along?`,
+        question: `${name} is not on GitHub. Should it come along?`,
         copyLabel: `Copy it to ${context.targetName}`,
         copySub: context.destination.readers,
         leaveLabel: `Leave it on ${entry.sourceLabel}`,
@@ -639,7 +639,7 @@ function noRemoteFolder(
     row: {
       folderKey: entry.key,
       name,
-      sub: `${plural(entry.agentCount, "agent", "agents")} · not a git repo`,
+      sub: `${plural(entry.agentCount, "agent", "agents")} · not on GitHub`,
       value,
       isPath: false,
       answer,
@@ -663,7 +663,7 @@ function notBroughtFolder(entry: SourceFolder): FolderOutcome {
     row: {
       folderKey: entry.key,
       name: basenameOfPath(entry.folder.folderPath),
-      sub: `${plural(entry.agentCount, "agent", "agents")} · ${repo === null ? "not a git repo" : repoKey(repo)}`,
+      sub: `${plural(entry.agentCount, "agent", "agents")} · ${repo === null ? "not on GitHub" : repoKey(repo)}`,
       value: "Without its code",
       isPath: false,
       answer: null,
@@ -1261,7 +1261,7 @@ function notBroughtLines(inputs: MoveInputs): ReadonlyArray<string> {
       return `${list} ${stays} on ${where}. ${its} agents move without ${code}.`;
     }
     if (reason === "no-remote-to-person") {
-      return `${list} ${stays} on ${where}. Only repositories with a remote come to your computer, so ${its.toLowerCase()} agents move without ${code}.`;
+      return `${list} ${stays} on ${where}. Only repositories on GitHub come to your computer, so ${its.toLowerCase()} agents move without ${code}.`;
     }
     return `${list} ${stays} behind. ${its} agents move without ${code}.`;
   });
