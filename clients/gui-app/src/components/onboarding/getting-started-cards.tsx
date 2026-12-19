@@ -143,15 +143,15 @@ function openMoveCardTarget(
   thisComputersMove: ThisComputersMove,
 ): void {
   const progress = useMoveProgressDialogStore.getState();
-  if (progress.target !== null && progress.target.hostId === hostId) {
-    progress.openDialog(progress.target);
-    return;
-  }
   const picks = useSettingsEnvironmentPickStore.getState();
   const userId = signedInUserId(useAuthStore.getState());
   const pending = activePendingMoveForHost(picks, hostId, userId);
   if (pending !== null) {
     progress.openDialog(progressTargetFromPendingMove(pending));
+    return;
+  }
+  if (progress.target !== null && progress.target.hostId === hostId) {
+    progress.openDialog(progress.target);
     return;
   }
   if (

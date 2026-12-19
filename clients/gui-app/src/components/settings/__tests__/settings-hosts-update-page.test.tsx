@@ -159,7 +159,7 @@ interface InventoryHost {
   readonly hostName: string;
   readonly hostKind: "personal" | "sandbox";
   readonly online: boolean;
-  readonly appVersion: string;
+  readonly appVersion: string | null;
   readonly sandboxState: SandboxSummary["state"] | null;
   readonly automation: boolean;
 }
@@ -247,11 +247,10 @@ class InventoryServer {
     return this.hosts;
   }
 
-  /** The sandbox starts: every read sent from now on lists it awake. */
-  wake(hostId: string): void {
+  reportAwake(hostId: string, appVersion: string | null): void {
     this.hosts = this.hosts.map((host) =>
       host.hostId === hostId
-        ? { ...host, online: true, sandboxState: "awake" }
+        ? { ...host, online: true, sandboxState: "awake", appVersion }
         : host,
     );
   }
@@ -259,6 +258,7 @@ class InventoryServer {
   holdNext(): HeldRead {
     const sent = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
+    onTestFinished(() => released.resolve());
     this.holds.push({ sent: sent.resolve, released: released.promise });
     return { sent: sent.promise, release: released.resolve };
   }
@@ -323,8 +323,6 @@ interface Venue {
   readonly teamRouteWrites: string[];
   /** For each write, the `host.update.install` requests already sent. */
   readonly installsBeforeWrite: Map<string, number>;
-  /** Holds this host's next policy write unanswered until released. */
-  readonly holdWrite: (hostId: string) => () => void;
   /** Holds this host's next policy write with a `sent` signal and `release`. */
   readonly holdWriteGate: (hostId: string) => HeldRead;
 }
@@ -389,17 +387,10 @@ function serveHosts(hosts: readonly InventoryHost[], latest: string): Venue {
     policyWrites,
     teamRouteWrites,
     installsBeforeWrite,
-    holdWrite: (hostId) => {
-      const gate = Promise.withResolvers<void>();
-      heldWrites.set(hostId, {
-        sent: () => undefined,
-        released: gate.promise,
-      });
-      return gate.resolve;
-    },
     holdWriteGate: (hostId) => {
       const sent = Promise.withResolvers<void>();
       const gate = Promise.withResolvers<void>();
+      onTestFinished(() => gate.resolve());
       heldWrites.set(hostId, { sent: sent.resolve, released: gate.promise });
       return { sent: sent.promise, release: gate.resolve };
     },
@@ -438,6 +429,7 @@ function policyMutationSettled(
         reject(new Error(`${name} failed`));
       }
     });
+    onTestFinished(unsubscribe);
   });
 }
 
@@ -462,6 +454,7 @@ function desiredOnCachedList(
       resolve();
     };
     const unsubscribe = client.getQueryCache().subscribe(check);
+    onTestFinished(unsubscribe);
     check();
   });
 }
@@ -533,8 +526,8 @@ function serveComputerFleet(): Venue {
 }
 
 async function startSpares(venue: Venue): Promise<void> {
-  venue.server.wake(SPARE_ONE);
-  venue.server.wake(SPARE_TWO);
+  venue.server.reportAwake(SPARE_ONE, BEHIND);
+  venue.server.reportAwake(SPARE_TWO, BEHIND);
   await act(() => readLists(venue.harness.queryClient));
 }
 
@@ -820,7 +813,7 @@ describe("Update N hosts on the Hosts page", () => {
 
     const observationKey = uiQueryKeys.hostUpdateObservation(RESTING);
     expect(harness.queryClient.getQueryState(observationKey)).toBeUndefined();
-    server.wake(RESTING);
+    server.reportAwake(RESTING, null);
     await act(() => readLists(harness.queryClient));
     expect(screen.getByTestId("hosts-batch-update-summary").textContent).toBe(
       "2 updating",
@@ -858,6 +851,8 @@ describe("Update N hosts on the Hosts page", () => {
     expect(progress("waiting-for-work", LATEST, now)).toBe(
       "1 updating · 1 waiting on busy sessions",
     );
+    server.reportAwake(RESTING, BEHIND);
+    await act(() => readHostList(harness.queryClient));
     expect(progress("failed", NEXT, now)).toBe("2 updating");
     expect(progress("failed", LATEST, 0)).toBe("2 updating");
     expect(progress("failed", LATEST, now)).toBe("1 updating · 1 failed");
@@ -922,7 +917,7 @@ describe("Update N hosts on the Hosts page", () => {
     const early = server.holdNext();
     const earlyRead = readHostList(harness.queryClient);
     await early.sent;
-    const releaseAwakeWrite = venue.holdWrite(AWAKE);
+    const awakeWrite = venue.holdWriteGate(AWAKE);
     const studioWritten = desiredOnCachedList(
       harness.queryClient,
       STUDIO_ID,
@@ -946,7 +941,7 @@ describe("Update N hosts on the Hosts page", () => {
     expect(studioLine()).toBe(`Updating to ${NEXT}`);
 
     const afterAnswer = server.holdNext();
-    releaseAwakeWrite();
+    awakeWrite.release();
     await act(() => settled);
     await afterAnswer.sent;
     expect(batchButton()?.textContent).toContain("Update 2 hosts");
@@ -1029,6 +1024,9 @@ describe("Update N hosts on the Hosts page", () => {
 
       const sent = Promise.withResolvers<void>();
       const install = Promise.withResolvers<InstallAnswer>();
+      const releaseInstall = () =>
+        install.resolve({ outcome: "accepted", attemptId: null });
+      onTestFinished(releaseInstall);
       answerUpdateInstall(() => {
         sent.resolve();
         return install.promise;
@@ -1044,7 +1042,7 @@ describe("Update N hosts on the Hosts page", () => {
         view.rerender(tree(replacement));
         expect(screen.getByTestId("hosts-batch-update-pending")).toBeTruthy();
       } finally {
-        install.resolve({ outcome: "accepted", attemptId: null });
+        releaseInstall();
       }
       const receipt = unwrapBatchReceipt(await act(() => settled));
       expect(policyWrites).toEqual([]);
@@ -1354,6 +1352,7 @@ describe("Update N hosts when sign-in switches mid-batch", () => {
 
       const installSent = Promise.withResolvers<void>();
       const installGate = Promise.withResolvers<void>();
+      onTestFinished(() => installGate.resolve());
       answerUpdateInstall(async () => {
         installSent.resolve();
         await installGate.promise;

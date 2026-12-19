@@ -466,6 +466,19 @@ function applyProviderDirective(
   return false;
 }
 
+function connectorSettings(value: Readonly<Record<string, unknown>>) {
+  const args =
+    Array.isArray(value.args) &&
+    value.args.every((arg): arg is string => typeof arg === "string")
+      ? [...value.args]
+      : undefined;
+  return {
+    ...(typeof value.url === "string" ? { url: value.url } : {}),
+    ...(typeof value.command === "string" ? { command: value.command } : {}),
+    ...(args === undefined ? {} : { args }),
+  };
+}
+
 function applyResourceDirective(
   item: MoveEnvironmentItem,
   value: Readonly<Record<string, unknown>>,
@@ -506,6 +519,7 @@ function applyResourceDirective(
       scope: "environment",
       name: item.key,
       transport: value.transport,
+      ...connectorSettings(value),
       enabledByHarness,
     });
     return;
@@ -623,6 +637,7 @@ function applyMachineOverrides(
         harnessId,
         name,
         transport: override.value.transport,
+        ...connectorSettings(override.value),
         enabled,
       });
     } else if (

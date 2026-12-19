@@ -1389,14 +1389,23 @@ visible for the open visit and is not counted, so the heading can read
 **No differences**. **Update N hosts** writes through `useHostPolicyWriteRoute`
 (`hosts-batch-update.ts`): a `denied` route is left out, the target is
 `latestAvailableVersion`, and one press is one batch. **Remove N offline
-sandboxes** destroys stopped, failed and released sandboxes after a typed-name
-confirm; destroyed, destroying and automation sandboxes are left out, and
-Cancel sends nothing. **Save and next** walks the filtered Differs list
+sandboxes** offers only stopped or failed sandboxes. It excludes automation
+and frozen sandboxes. The server rechecks the freeze under the transition
+lock for both offline and idle batches. A target with sessions requires
+typed confirmation. Cancel sends nothing. **Save and next** walks the filtered Differs list
 (Alt+ArrowDown), one write in flight, and stays on a 409 or 403. **Add a host**
 opens the existing add-host dialog. The old "My Hosts" policy list is not a
 second page: per-host lifecycle stays on that host's Overview, and the fleet
 writes live on this list. Each of those writes takes `useWriteSlot` once per
 press.
+
+**Removing a folder skill from Hosts.** In Providers → Skills the selected
+host lists its local folders alongside environment skills. A confirmation
+belongs to one settled read of that host, provider and account. A refresh
+requires a new confirmation. The host supplies an opaque folder identity
+on `providers.list@10.22` and checks it on `providers.nativeMutate@1.7`.
+An older host can list skills but needs an update for removal from this
+page. The client never retries a refused removal without the identity.
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up

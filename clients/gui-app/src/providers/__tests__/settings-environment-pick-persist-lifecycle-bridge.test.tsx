@@ -4,7 +4,10 @@ import { useLayoutEffect } from "react";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  progressTargetFromPendingMove,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { settingsEnvironmentPickKey } from "@/lib/persist";
 import {
@@ -99,7 +102,11 @@ function resetState(): void {
   window.localStorage.clear();
   tab.id = "tab-1";
   useAuthStore.getState().setSignedOutUnclassified();
-  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    pendingMoves: [],
+    moveActs: new Map(),
+  });
   useSettingsHostScopeStore.getState().reset();
 }
 
@@ -179,11 +186,18 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     act(() => picks.setPick(ALICE_TEAM));
     expect(savedFor(ALICE_ID, tab.id)).toEqual({
       version: 1,
+      state: { pick: ALICE_TEAM, host: null, cloudReconciliations: [move] },
+    });
+    signIn(BOB_ID);
+    expect(useSettingsEnvironmentPickStore.getState().pendingMoves).toEqual([]);
+    expect(savedFor(ALICE_ID, tab.id)).toEqual({
+      version: 1,
       state: { pick: ALICE_TEAM, host: null },
     });
   });
 
-  it("keeps the watch through a failed sign-in and restores only its dispatch identity", () => {
+  it("restores the plan identity after a failed sign-in without assuming the move committed", () => {
+    const planId = "33333333-3333-4333-8333-333333333333";
     mountBridge();
     signIn(ALICE_ID);
     const picks = useSettingsEnvironmentPickStore.getState();
@@ -194,6 +208,14 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
         userId: ALICE_ID,
         move,
         executing: true,
+        progressTarget: {
+          hostId: move.hostId,
+          hostName: move.hostName,
+          acceptanceId: move.acceptanceId,
+          planId,
+          commitKnown: false,
+          destinationLabel: "Team B",
+        },
         onLocal: vi.fn(),
       });
       useAuthStore.getState().setSignedOutUnclassified();
@@ -204,13 +226,22 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     ).toHaveLength(1);
     expect(savedFor(ALICE_ID, tab.id)).toEqual({
       version: 1,
-      state: { pick: ALICE_TEAM, host: null, waitingForMove: move },
+      state: {
+        pick: ALICE_TEAM,
+        host: null,
+        waitingForMove: { ...move, planId },
+      },
     });
     cleanup();
     useSettingsEnvironmentPickStore.setState({ pendingMoves: [] });
     mountBridge();
     const restored = useSettingsEnvironmentPickStore.getState().pendingMoves[0];
-    expect(restored.move).toEqual(move);
+    expect(restored.move).toEqual({ ...move, planId });
+    expect(progressTargetFromPendingMove(restored)).toMatchObject({
+      acceptanceId: move.acceptanceId,
+      planId,
+      commitKnown: false,
+    });
     expect(restored.executing).toBeUndefined();
     expect(restored.onLocal).toBeUndefined();
   });

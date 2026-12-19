@@ -41,6 +41,7 @@ import {
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -188,27 +189,46 @@ export function useOnePlanMovePlanQuery(args: {
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const queryKey = onePlanMoveKeys.plan({
+    viewerId,
+    hostId,
+    direction,
+    targetTeamId,
+    source,
+    isThisHost,
+    opening: args.opening,
+  });
+  // Only the plan read drives this query. Every retry needs a new snapshot
+  // and an invalidation must never independently replace a reviewed snapshot.
+  const { refetch: readSnapshot } = useHostQuery<
+    HostRpcRegistry,
+    "host.effectiveSettings.read"
+  >({
+    client: source === "live" ? client : null,
+    method: "host.effectiveSettings.read",
+    params: {},
+    cacheKeyIdentity: queryKey,
+    options: {
+      enabled: false,
+      gcTime: 0,
+      retry: false,
+    },
+  });
   return useQuery(
-    // `cloud` and `client` are the sign-in and host the key already names.
+    // The key names the viewer and the exact host read for this opening.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<OnePlanMoveReading>({
-      queryKey: onePlanMoveKeys.plan({
-        viewerId,
-        hostId,
-        direction,
-        targetTeamId,
-        source,
-        isThisHost,
-        opening: args.opening,
-      }),
+      queryKey,
       meta: signInReadMeta(viewerId, null),
       queryFn: async () => {
         if (cloud === null) throw new Error("Sign in to move this computer.");
         const operation = cloud();
-        const sourceSnapshot =
-          source === "live" && client !== null
-            ? await client.request("host.effectiveSettings.read", {})
-            : null;
+        let sourceSnapshot: OnePlanMoveTarget["sourceSnapshot"] = null;
+        if (source === "live") {
+          const snapshot = await readSnapshot({ throwOnError: true });
+          if (!snapshot.isSuccess) throw new OnePlanMovePlanStaleError();
+          sourceSnapshot = snapshot.data;
+        }
         const target: OnePlanMoveTarget = {
           direction,
           targetEnvironmentId: null,
@@ -236,12 +256,11 @@ export function useOnePlanMovePlanQuery(args: {
   );
 }
 
-/** Read only while the computer has a fresh, settled answer. */
-export function useMoveVerdict(
-  move: OnePlanMoveIntent,
-  userId: string,
-  enabled: boolean,
-) {
+/**
+ * A fresh closed verdict can retire a move on its own. Following a commit
+ * also needs settled placement.
+ */
+export function useMoveVerdict(move: OnePlanMoveIntent, userId: string) {
   const cloud = useEnvironmentCloud();
   return useQuery(
     // The key names the actor, computer and immutable acceptance.
@@ -249,7 +268,7 @@ export function useMoveVerdict(
     queryOptions<OnePlanMoveVerdict>({
       queryKey: onePlanMoveKeys.verdict(userId, move.hostId, move.acceptanceId),
       meta: signInReadMeta(userId, null),
-      enabled: enabled && cloud !== null,
+      enabled: cloud !== null,
       queryFn: async () =>
         cloud === null
           ? { kind: "waiting" }
@@ -265,7 +284,8 @@ export function useMoveVerdict(
 }
 
 export interface OnePlanMoveConfirm {
-  readonly onDispatch: (acceptanceId: string) => void;
+  readonly isCurrent: () => boolean;
+  readonly onDispatch: (acceptanceId: string) => boolean;
   readonly reading: OnePlanMoveReading;
   readonly sourceEnvironmentId: string | null;
   readonly profileMode: EnvironmentMoveExecuteProfileMode | null;
@@ -377,6 +397,8 @@ export function useOnePlanMoveConfirmMutation(args: {
       mutationFn: async (confirm, pressed) => {
         if (pressed.cloud === null)
           throw new Error("Sign in to move this computer.");
+        if (!confirm.isCurrent() || !pressed.cloud.onOriginSignIn())
+          return { kind: "stale" };
         const { plan, target } = confirm.reading;
         const claim = target.sourceSnapshot === null;
         let acceptanceId: string;
@@ -414,6 +436,10 @@ export function useOnePlanMoveConfirmMutation(args: {
           throw error;
         }
         if (claim) return { kind: "completed", profileResults: [] };
+        // Acceptance can outlive the account that started it. The host
+        // resolves its request context at dispatch, after the cloud await.
+        if (!confirm.isCurrent() || !pressed.cloud.onOriginSignIn())
+          return { kind: "stale" };
         return executeOnHost(client, confirm, acceptanceId);
       },
       onSettled: (data) => {
@@ -496,7 +522,7 @@ async function executeOnHost(
   const { plan, target } = confirm.reading;
   // Nothing was sent: no computer took a move, so none was committed.
   if (client === null) return { kind: "conflict" };
-  confirm.onDispatch(acceptanceId);
+  if (!confirm.onDispatch(acceptanceId)) return { kind: "stale" };
   try {
     const answer = await client.request("environment.move.execute", {
       planId: plan.planId,

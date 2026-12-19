@@ -27,13 +27,16 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { queryKeys } from "@/lib/query-keys";
 import {
   PERSONAL_PICK,
   UNRESOLVED_PICK,
 } from "@/lib/settings-environment-pages";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
+import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
@@ -46,7 +49,7 @@ function render(ui: ReactElement) {
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
   }
-  return testingRender(ui, { wrapper: Wrapper });
+  return { ...testingRender(ui, { wrapper: Wrapper }), client };
 }
 
 const reads = vi.hoisted(
@@ -313,6 +316,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useMoveProgressDialogStore.getState().closeDialog();
 });
 
 describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and EnvironmentPickUpkeep", () => {
@@ -795,6 +799,49 @@ describe("a Local pick whose computer moved to Personal", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
+    expect(shownUnderPersonal()).toEqual(oldShown);
+  });
+
+  it("holds the window's Local default through a pending move and status invalidation", async () => {
+    answer("old", awaiting, V11);
+    runningOn(["old"], {});
+    showMacUnderPersonal();
+    const view = renderPicker("old");
+    const progress = useMoveProgressDialogStore.getState();
+    act(() => {
+      progress.openDialog({
+        hostId: oldLocal.hostId,
+        hostName: oldLocal.hostName,
+        destinationKind: "local",
+      });
+    });
+    movesOldToPersonal(view, "old");
+
+    const store = useSettingsEnvironmentPickStore;
+    expect(store.getState()).toMatchObject({
+      defaultPick: oldLocal,
+      pick: null,
+    });
+    const trigger = screen.getByTestId("environment-picker-trigger");
+    expect(trigger.textContent).toContain("Old laptop");
+    expect(shownUnderPersonal()).toEqual(macShown);
+
+    const queryKey = queryKeys.hostMethod<
+      HostRpcRegistry,
+      "environment.status"
+    >("old", "environment.status", {});
+    await act(async () => {
+      view.client.setQueryData(queryKey, running);
+      await view.client.invalidateQueries({ queryKey, refetchType: "none" });
+      progress.closeDialog();
+    });
+    expect(store.getState().defaultPick).toEqual(oldLocal);
+    expect(trigger.textContent).toContain("Old laptop");
+
+    act(() => {
+      view.client.setQueryData(queryKey, running);
+    });
+    expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 

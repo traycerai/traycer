@@ -9,13 +9,15 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Toaster, toast } from "sonner";
 import { z } from "zod";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import type {
   ProvidersDetectVersionResponse,
   ProvidersListResponse,
@@ -27,7 +29,10 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
-import { HostCliSegment } from "@/components/settings/hosts/tabs/providers/host-cli-segment";
+import {
+  HostCliSegment,
+  HostProviderFocusKeyProvider,
+} from "@/components/settings/hosts/tabs/providers/host-cli-segment";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -212,6 +217,11 @@ async function mountPersonalProviders(
 }
 
 async function mountHostsPageProviderFallback(): Promise<TeamPageHarness> {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.dataset.testid === "hosts-virtual-scroll" ? 640 : 36;
+    },
+  );
   queueHostMocks.hosts = [
     hostScopeOptionFixture({
       hostId: ALPHA_HOST_ID,
@@ -240,21 +250,14 @@ async function mountHostsPageProviderFallback(): Promise<TeamPageHarness> {
   const harness = mountSignedInTeamPage(poolSource("editor"), {
     ...providerHandlers(() => items),
     "environment.host.list": () => ({
-      hosts: [
-        {
-          ...reachableHost,
-          hostId: ALPHA_HOST_ID,
-          hostLabel: "Alpha",
-          hostPlatform: "linux",
-          reachable: false,
-        },
-        {
-          ...reachableHost,
-          hostId: HOST_ID,
-          hostLabel: "Beta",
-          reachable: true,
-        },
-      ],
+      hosts: queueHostMocks.hosts.map(({ hostId, name }) => ({
+        ...reachableHost,
+        hostId,
+        hostLabel: name,
+        hostPlatform:
+          hostId === ALPHA_HOST_ID ? "linux" : reachableHost.hostPlatform,
+        reachable: hostId === HOST_ID,
+      })),
     }),
     "providers.list": (): ProvidersListResponse => ({
       providers: [
@@ -318,6 +321,16 @@ const cliProps = {
   liveState: null,
 } as const;
 
+function holdCliPut(
+  harness: TeamPageHarness,
+  route: string,
+): PromiseWithResolvers<EnvironmentTransportAnswer> {
+  const pending = Promise.withResolvers<EnvironmentTransportAnswer>();
+  onTestFinished(() => pending.resolve({ status: 403, text: "{}" }));
+  harness.cloudResponses.set(route, () => pending.promise);
+  return pending;
+}
+
 function pathWrites(harness: TeamPageHarness): unknown[] {
   return harness.cloudRequests
     .filter(
@@ -342,8 +355,7 @@ afterEach(() => {
 describe("HostCliSegment regressions", () => {
   it("locks the custom path and Cancel until its save settles", async () => {
     const harness = await mountCli({});
-    const pending = Promise.withResolvers<EnvironmentTransportAnswer>();
-    harness.cloudResponses.set(PUT_PATH, () => pending.promise);
+    const pending = holdCliPut(harness, PUT_PATH);
     const user = userEvent.setup();
     render(<HostCliSegment {...cliProps} />, { wrapper: harness.Wrapper });
     await user.click(screen.getByRole("button", { name: "Add custom path" }));
@@ -369,6 +381,129 @@ describe("HostCliSegment regressions", () => {
     await waitFor(() =>
       expect(screen.queryByLabelText("Custom path")).toBeNull(),
     );
+  });
+
+  it("keeps the first edit's CLI revision and retries only against the conflict row", async () => {
+    const harness = await mountCli({});
+    const initial = cliOverride("/old", ["/old"], "1");
+    const refreshed = cliOverride("/other", ["/other"], "2");
+    const current = cliOverride("/new", ["/other", "/new"], "3");
+    harness.cloudResponses.set(PUT_PATH, () => ({
+      status: 409,
+      text: JSON.stringify({ code: "revision_conflict", current }),
+    }));
+    const view = render(
+      <HostCliSegment {...cliProps} overrides={[initial]} />,
+      { wrapper: harness.Wrapper },
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Add custom path" }));
+    const input = screen.getByLabelText("Custom path");
+    await user.type(input, "/opt/");
+    view.rerender(<HostCliSegment {...cliProps} overrides={[refreshed]} />);
+    await user.type(input, "draft");
+    const save = screen.getByRole("button", { name: "Save" });
+    await user.click(save);
+    await screen.findByText(/Changed by another member/);
+    expect(input).toHaveProperty("value", "/opt/draft");
+    expect(pathWrites(harness)).toEqual([
+      {
+        key: "claude",
+        revision: "1",
+        value: {
+          selection: "custom",
+          path: "/opt/draft",
+          customPaths: ["/old", "/opt/draft"],
+        },
+      },
+    ]);
+
+    const saved = cliOverride(
+      "/opt/draft",
+      ["/other", "/new", "/opt/draft"],
+      "4",
+    );
+    harness.cloudResponses.set(PUT_PATH, () =>
+      jsonEnvironmentAnswer({ override: saved }),
+    );
+    await user.click(save);
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Custom path")).toBeNull(),
+    );
+    expect(pathWrites(harness).at(1)).toEqual({
+      key: "claude",
+      revision: "3",
+      value: saved.value,
+    });
+  });
+
+  it("focuses the CLI paths group for viewers and the checked radio for editors", async () => {
+    const harness = await mountCli({});
+    const row = cliOverride("/opt/claude", [], "1");
+    const segment = (canEdit: boolean, focusKey: string | null): ReactNode => (
+      <HostProviderFocusKeyProvider
+        focusKey={focusKey}
+        overridesReady
+        envItemsReady
+      >
+        <HostCliSegment {...cliProps} overrides={[row]} canEdit={canEdit} />
+      </HostProviderFocusKeyProvider>
+    );
+    const view = render(segment(false, "cli_path"), {
+      wrapper: harness.Wrapper,
+    });
+    const radio = screen.getByRole("radio", { name: "Use /opt/claude" });
+    expect(radio).toHaveProperty("disabled", true);
+    expect(document.activeElement).toBe(
+      screen.getByRole("group", { name: "Claude Code CLI paths" }),
+    );
+    view.rerender(segment(true, null));
+    view.rerender(segment(true, "claude"));
+    expect(document.activeElement).toBe(radio);
+  });
+
+  it("waits for a pending CLI write and edit access before consuming an arrival", async () => {
+    const harness = await mountCli({});
+    const pending = holdCliPut(harness, PUT_PATH);
+    const row = cliOverride("/first", ["/first", "/second"], "1");
+    const arrival: SaveAndNextArrival = {
+      token: 7,
+      environmentId: ENVIRONMENT_ID,
+      tab: "providers",
+      fromHostId: NEXT_HOST_ID,
+      hostId: HOST_ID,
+      field: { kind: "cli_path", providerId: "claude-code", key: "claude" },
+    };
+    const consumeArrival = vi.fn();
+    const segment = (canEdit: boolean, arriving: boolean): ReactNode => (
+      <HostSaveFeedbackProvider
+        feedback={null}
+        arrival={{ arrival: arriving ? arrival : null, consumeArrival }}
+      >
+        <HostCliSegment {...cliProps} overrides={[row]} canEdit={canEdit} />
+      </HostSaveFeedbackProvider>
+    );
+    const view = render(segment(true, false), { wrapper: harness.Wrapper });
+    await userEvent
+      .setup()
+      .click(screen.getByRole("radio", { name: "Use /second" }));
+    await waitFor(() => expect(pathWrites(harness)).toHaveLength(1));
+    view.rerender(segment(true, true));
+    expect(consumeArrival).not.toHaveBeenCalled();
+    view.rerender(segment(false, true));
+    pending.resolve(
+      jsonEnvironmentAnswer({
+        override: cliOverride("/second", ["/first", "/second"], "2"),
+      }),
+    );
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(consumeArrival).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Custom path")).toBeNull();
+    view.rerender(segment(true, true));
+    const input = await screen.findByLabelText("Custom path");
+    expect(document.activeElement).toBe(input);
+    expect(input).toHaveProperty("value", "");
+    expect(consumeArrival).toHaveBeenCalledExactlyOnceWith(7);
   });
 
   it("keeps saved siblings and asks for another selection before removing the active path", async () => {
@@ -733,26 +868,26 @@ describe("HostCliSegment regressions", () => {
   it("uses the real Providers tab and Alt+Down to open the default provider's Custom path on the next host", async () => {
     const harness = await mountPersonalProviders(false);
     const path = "/opt/claude";
-    harness.cloudResponses.set(
+    const pending = holdCliPut(
+      harness,
       `PUT /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/${HOST_ID}/cli_path`,
-      () =>
-        jsonEnvironmentAnswer({
-          override: cliOverride(path, [path], "2"),
-        }),
     );
     const arrivals: Array<{
       readonly hostId: string;
       readonly field: SaveAndNextField | null;
     }> = [];
     const consumed = vi.fn();
-    render(
+    const queue = (filteredHostIds: readonly string[]): ReactNode => (
       <ProvidersQueueHarness
+        filteredHostIds={filteredHostIds}
         providerId="claude-code"
         arrivals={arrivals}
         consumed={consumed}
-      />,
-      { wrapper: harness.Wrapper },
+      />
     );
+    const view = render(queue([HOST_ID, NEXT_HOST_ID]), {
+      wrapper: harness.Wrapper,
+    });
     await waitFor(() => {
       expect(
         screen.getByTestId("host-provider-menu-trigger").textContent,
@@ -766,6 +901,17 @@ describe("HostCliSegment regressions", () => {
       key: "ArrowDown",
       altKey: true,
     });
+    const saved = cliOverride(path, [path], "2");
+    await waitFor(() =>
+      expect(pathWrites(harness)).toEqual([
+        { key: "claude", revision: null, value: saved.value },
+      ]),
+    );
+    expect(arrivals).toHaveLength(0);
+    expect(screen.getByTestId("queue-host").textContent).toBe(HOST_ID);
+    // Another host now sorts ahead of Beta. The press still belongs to Beta.
+    view.rerender(queue([HOST_ID, "host-intervening", NEXT_HOST_ID]));
+    pending.resolve(jsonEnvironmentAnswer({ override: saved }));
     await waitFor(() => expect(arrivals).toHaveLength(1));
     expect(arrivals[0]).toEqual({
       hostId: NEXT_HOST_ID,
@@ -800,6 +946,7 @@ describe("HostCliSegment regressions", () => {
     }> = [];
     render(
       <ProvidersQueueHarness
+        filteredHostIds={[HOST_ID, NEXT_HOST_ID]}
         providerId="grok"
         arrivals={arrivals}
         consumed={vi.fn()}
@@ -842,12 +989,69 @@ describe("HostCliSegment regressions", () => {
     expect(screen.getByTestId("queue-host").textContent).toBe(HOST_ID);
   });
 
-  it("arrives on the saved Codex editor after the store's unavailable Grok falls back on Alpha", async () => {
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
-      function (this: HTMLElement) {
-        return this.dataset.testid === "hosts-virtual-scroll" ? 640 : 36;
-      },
+  it("saves once on Alpha without preparing an arrival when Beta leaves the filtered inventory", async () => {
+    const harness = await mountHostsPageProviderFallback();
+    const pending = holdCliPut(
+      harness,
+      `PUT /api/v3/environments/env-a/host-overrides/${ALPHA_HOST_ID}/cli_path`,
     );
+    render(<Toaster />);
+    onTestFinished(() => {
+      toast.dismiss();
+    });
+    render(<HostsPage />, { wrapper: harness.Wrapper });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByTestId(`hosts-list-row-${ALPHA_HOST_ID}`),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Add custom path" }),
+    );
+    await user.type(screen.getByLabelText("Custom path"), "/opt/codex");
+    const advance = await screen.findByTestId("hosts-save-and-next");
+    expect(advance.textContent).toContain("Beta");
+    await user.click(advance);
+    await waitFor(() => expect(pathWrites(harness)).toHaveLength(1));
+
+    queueHostMocks.hosts = queueHostMocks.hosts.filter(
+      (host) => host.hostId !== HOST_ID,
+    );
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: environmentCloudQuery(
+          "environment.host.list",
+          { environmentId: ENVIRONMENT_ID },
+          TEAM_TEST_VIEWER,
+          [],
+        ).queryKey,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("hosts-save-and-next")).toBeNull();
+      expect(screen.queryByTestId(`hosts-list-row-${HOST_ID}`)).toBeNull();
+    });
+    const saved = {
+      ...cliOverride("/opt/codex", ["/opt/codex"], "1"),
+      hostId: ALPHA_HOST_ID,
+      key: "codex",
+    };
+    pending.resolve(jsonEnvironmentAnswer({ override: saved }));
+    await screen.findByText(
+      "Saved on Alpha. Stayed here because this setting is unavailable on Beta.",
+    );
+    expect(pathWrites(harness)).toEqual([
+      { key: "codex", revision: null, value: saved.value },
+    ]);
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment["team:env-a"]
+        ?.hostId,
+    ).toBe(ALPHA_HOST_ID);
+    // A CLI arrival would have selected the fallback provider in the store.
+    expect(useHostsPageStore.getState().providerId).toBeNull();
+    expect(screen.queryByLabelText("Custom path")).toBeNull();
+  });
+
+  it("arrives on the saved Codex editor after the store's unavailable Grok falls back on Alpha", async () => {
     const harness = await mountHostsPageProviderFallback();
     render(<HostsPage />, { wrapper: harness.Wrapper });
     const user = userEvent.setup();
@@ -918,6 +1122,7 @@ describe("HostCliSegment regressions", () => {
 });
 
 function ProvidersQueueHarness(props: {
+  readonly filteredHostIds: readonly string[];
   readonly providerId: string;
   readonly arrivals: Array<{
     readonly hostId: string;
@@ -933,8 +1138,10 @@ function ProvidersQueueHarness(props: {
   const navigation: HostsListNavigation = {
     currentHostId: hostId,
     readCurrentHostId: () => hostId,
-    readNextHostId: (currentHostId) =>
-      currentHostId === HOST_ID ? NEXT_HOST_ID : null,
+    readNextHostId: (currentHostId) => {
+      const index = props.filteredHostIds.indexOf(currentHostId);
+      return index < 0 ? null : (props.filteredHostIds[index + 1] ?? null);
+    },
     hostLabel: (targetHostId) => targetHostId,
     selectHost: setHostId,
     registerAdvance: () => () => undefined,
@@ -945,6 +1152,8 @@ function ProvidersQueueHarness(props: {
         <output data-testid="queue-host">{hostId}</output>
         <SaveAndNextQueueProvider
           enabled
+          environmentId={PERSONAL_ENVIRONMENT_ID}
+          editableHostIds={props.filteredHostIds}
           detailContainer={detailContainer}
           envItems={[]}
           hostOsById={new Map<string, null>()}

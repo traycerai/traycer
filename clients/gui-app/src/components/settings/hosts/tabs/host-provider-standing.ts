@@ -74,8 +74,9 @@ export function useHostProviderExistingAuth(args: {
   readonly liveReadable: boolean;
   readonly liveProviders: ProvidersListResponse["providers"] | undefined;
 }): {
+  readonly identityGeneration: number;
   readonly hasExistingAuth: (providerId: ProviderId) => boolean;
-  readonly loading: boolean;
+  readonly fetchingFor: (providerId: ProviderId | null) => boolean;
 } {
   const enabled = args.environmentId !== null;
   const environmentId = args.environmentId ?? "";
@@ -126,9 +127,25 @@ export function useHostProviderExistingAuth(args: {
     ],
   );
   return {
+    identityGeneration: keyScope.identityGeneration,
     hasExistingAuth,
-    loading:
-      plansQuery.isLoading || secretsQuery.isLoading || keyQuery.isLoading,
+    fetchingFor: (providerId) => {
+      if (plansQuery.isFetching) return true;
+      if (providerId === null) {
+        return keyQuery.isFetching || secretsQuery.isFetching;
+      }
+      if (isProviderKeyProviderId(providerId)) {
+        return (
+          keyQuery.isFetching ||
+          (keyRecords?.profileSyncEnabled === false && secretsQuery.isFetching)
+        );
+      }
+      // The legacy standing requires both lists before it reports a plan.
+      return (
+        secretsQuery.isFetching &&
+        linkedPlanFor(plans, harnessIdOfProvider(providerId))
+      );
+    },
   };
 }
 

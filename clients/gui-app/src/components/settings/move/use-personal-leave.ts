@@ -24,6 +24,7 @@ import {
 } from "@/hooks/host/use-host-negotiated-method-version";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const PREVIEW = {
   method: "environment.move.stopPreview",
@@ -117,6 +118,7 @@ export function usePersonalLeaveProviders(
 }
 
 interface HeldSignIn {
+  readonly userId: string | null;
   readonly providerId: EnvironmentMovePersonalProfile["providerId"];
   readonly holderId: string;
 }
@@ -127,6 +129,7 @@ export function usePersonalLeaveAccounts(
   const [states, setStates] = useState<PersonalLeaveAccountStates>(
     () => new Map(),
   );
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const cancel = useProvidersCancelLoginForClient(client);
   // This sheet's own claims on its staged admissions, by folder. Another
   // window can hold the same admission, so a claim is released by its holder
@@ -135,6 +138,10 @@ export function usePersonalLeaveAccounts(
   const cancelHeld = cancel.mutateAsync;
   const release = useCallback(
     (signIn: HeldSignIn): void => {
+      // Cleanup can run after the client has switched to another account.
+      const currentUser =
+        useAuthStore.getState().contextMetadata?.userId ?? null;
+      if (currentUser !== signIn.userId) return;
       void cancelHeld({
         providerId: signIn.providerId,
         profileId: null,
@@ -157,6 +164,7 @@ export function usePersonalLeaveAccounts(
     const address = personalLeaveAddress(row);
     if (state?.kind === "signed-in" && state.holderId !== null)
       held.current.set(address, {
+        userId,
         providerId: row.providerId,
         holderId: state.holderId,
       });

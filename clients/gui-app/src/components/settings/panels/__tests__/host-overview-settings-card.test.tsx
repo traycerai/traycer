@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -57,6 +58,7 @@ import {
   pendingUploadFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
@@ -533,12 +535,12 @@ describe("<HostOverviewSettingsCard />", () => {
     });
   });
 
-  it("shows the unfinished give line for needs_person", async () => {
+  it("shows the unfinished give line for needs_person even after the team leaves the directory", async () => {
     setEnvironmentDirectory(
       [GIVE_DIRECTORY_ROW],
       [[GIVE_ENVIRONMENT_ID, "admin"]],
     );
-    renderCardWithBinding(
+    const client = renderCardWithBinding(
       giveMoveStatus("needs_person", GIVE_ATTEMPT_ID),
       {},
       {
@@ -550,10 +552,27 @@ describe("<HostOverviewSettingsCard />", () => {
       },
     );
 
-    expect(
-      (await screen.findByTestId("host-settings-card-give-not-finished"))
-        .textContent,
-    ).toBe("Giving this computer to Admin team was not finished.");
+    const notice = () =>
+      screen.getByTestId("host-settings-card-give-not-finished").textContent;
+    await waitFor(() => {
+      expect(notice()).toBe(
+        "Giving this computer to Admin team was not finished.",
+      );
+    });
+
+    directoryAnswer = { kind: "ok", list: { environments: [] } };
+    await act(() =>
+      client.refetchQueries({
+        predicate: (query) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "environment.list",
+          ),
+      }),
+    );
+    await waitFor(() => {
+      expect(notice()).toBe("Giving this computer to a team was not finished.");
+    });
   });
 
   it("keeps a successful empty team list free of the read error", () => {

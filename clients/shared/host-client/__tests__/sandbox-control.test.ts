@@ -1132,6 +1132,7 @@ describe("destroySandboxViaHttp", () => {
       status: 409,
       code: "sandbox_transition_conflict",
     });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toBe(
       `${BASE}/api/sandboxes/sbx_1?onlyIfIdle=offline`,
     );

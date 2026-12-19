@@ -152,13 +152,8 @@ function resolveProviderTarget(args: {
     args;
   if (requested !== null) {
     const mapped = providerIdOfHarness(requested);
-    // Set for one host can name a provider without a row to focus. Its
-    // return link distinguishes that destination from a remembered choice.
-    if (
-      focusKey !== null ||
-      requestedSegment === "model-providers" ||
-      requested === args.sourceProviderId
-    ) {
+    // A focus key or matching return link pins a named destination.
+    if (focusKey !== null || requested === args.sourceProviderId) {
       return mapped;
     }
     return (
@@ -191,14 +186,73 @@ function resolveProviderTarget(args: {
   return enabledProviders.at(0) ?? null;
 }
 
+interface ProviderEditorInput {
+  readonly scopeKey: string;
+  readonly requested: string | null;
+  readonly enabledTarget: ProviderId | null;
+  readonly enabledProviders: readonly ProviderId[];
+  readonly items: readonly ConfigurationItem[];
+  readonly itemsFetching: boolean;
+  readonly authFetchingFor: (providerId: ProviderId | null) => boolean;
+  readonly liveFetching: boolean;
+}
+
+function providerReadsPending(
+  args: ProviderEditorInput,
+  requested: ProviderId | null,
+): boolean {
+  // A pending sign-in cannot override an explicit disable or opt Traycer in.
+  const authCanEnable =
+    requested === null ||
+    resolveCloudProviderEnabled({
+      providerId: requested,
+      items: args.items,
+      hasExistingAuth: true,
+    });
+  return (
+    args.itemsFetching ||
+    (authCanEnable && (args.authFetchingFor(requested) || args.liveFetching))
+  );
+}
+
+/** A newly linked plan may add a picker option without replacing an open draft. */
+function useProviderEditor(args: ProviderEditorInput): {
+  readonly activeProvider: ProviderId | null;
+  readonly fetchingProviders: boolean;
+  readonly clearFallback: () => void;
+} {
+  const [openFallback, setOpenFallback] = useState<{
+    readonly scopeKey: string;
+    readonly providerId: ProviderId;
+  } | null>(null);
+  const { scopeKey, enabledTarget, enabledProviders } = args;
+  const requested =
+    args.requested === null ? null : providerIdOfHarness(args.requested);
+  const fetchingProviders = providerReadsPending(args, requested);
+  const retained =
+    openFallback?.scopeKey === scopeKey &&
+    enabledProviders.includes(openFallback.providerId);
+  const needsFallback =
+    requested !== null && enabledTarget !== null && enabledTarget !== requested;
+  let next = retained ? openFallback : null;
+  if (next === null && needsFallback && !fetchingProviders) {
+    next = { scopeKey, providerId: enabledTarget };
+  }
+  if (openFallback !== next) setOpenFallback(next);
+  return {
+    activeProvider: next?.providerId ?? (needsFallback ? null : enabledTarget),
+    fetchingProviders,
+    clearFallback: () => setOpenFallback(null),
+  };
+}
+
 function unavailableProviderMessage(args: {
   readonly targetProvider: ProviderId | null;
   readonly requested: string | null;
   readonly focusKey: string | null;
   readonly itemsStatus: QueryStatus;
   readonly overridesStatus: QueryStatus;
-  readonly authLoading: boolean;
-  readonly liveLoading: boolean;
+  readonly fetchingProviders: boolean;
 }): string {
   const resolvingOverride = args.requested === null && args.focusKey !== null;
   if (
@@ -209,8 +263,7 @@ function unavailableProviderMessage(args: {
   }
   if (
     args.itemsStatus === "pending" ||
-    args.authLoading ||
-    args.liveLoading ||
+    args.fetchingProviders ||
     (resolvingOverride && args.overridesStatus === "pending")
   ) {
     return "Loading providers…";
@@ -671,15 +724,14 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
 
   const envItems = envItemsQuery.data ?? EMPTY_ITEMS;
   const overrides = overridesQuery.data ?? EMPTY_OVERRIDES;
-  const { hasExistingAuth, loading: authLoading } = useHostProviderExistingAuth(
-    {
+  const { hasExistingAuth, fetchingFor, identityGeneration } =
+    useHostProviderExistingAuth({
       environmentId,
       items: envItems,
       itemsReady: envItemsQuery.isSuccess,
       liveReadable: readiness.liveReadable,
       liveProviders: liveProvidersQuery.data?.providers,
-    },
-  );
+    });
 
   const itemsKnown = envItemsQuery.data !== undefined;
   const enabledProviders = useMemo(() => {
@@ -704,8 +756,27 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     enabledProviders,
     overrides,
   });
-  const activeProvider =
-    enabledProviders.find((id) => id === targetProvider) ?? null;
+  const { activeProvider, fetchingProviders, clearFallback } =
+    useProviderEditor({
+      scopeKey: JSON.stringify([
+        viewerId,
+        identityGeneration,
+        environmentId,
+        hostId,
+        props.providerId,
+        props.segment,
+        focusKey,
+        sourceProviderId,
+      ]),
+      requested: props.providerId,
+      enabledProviders,
+      enabledTarget:
+        enabledProviders.find((id) => id === targetProvider) ?? null,
+      items: envItems,
+      itemsFetching: envItemsQuery.isFetching,
+      authFetchingFor: fetchingFor,
+      liveFetching: liveProvidersActive && liveProvidersQuery.isFetching,
+    });
   const availableSegments = segmentsForProvider(activeProvider);
   const activeSegment = resolveActiveSegment(props.segment, availableSegments);
 
@@ -782,7 +853,11 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
       enabledProviders={enabledProviders}
       countsByProvider={countsByProvider}
       onTransferFocusToSegments={() => selectedTabRef.current?.focus()}
-      onSelect={onSelect}
+      onSelect={(providerId, segment) => {
+        // Choosing the remembered provider can leave the parent props unchanged.
+        clearFallback();
+        onSelect(providerId, segment);
+      }}
     />
   );
 
@@ -793,8 +868,7 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
       focusKey,
       itemsStatus: envItemsQuery.status,
       overridesStatus: overridesQuery.status,
-      authLoading,
-      liveLoading: liveProvidersQuery.isLoading,
+      fetchingProviders,
     });
     return (
       <div className="flex flex-col gap-4" data-testid="host-providers-tab">

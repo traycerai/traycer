@@ -1,5 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Toaster, toast } from "sonner";
 import { useMemo, type ReactNode } from "react";
 import {
   act,
@@ -531,6 +532,12 @@ async function mountRealEditorsQueue(options: {
   return { harness, getHostOverrides, setHostOverrides };
 }
 
+function holdEditorRequest(): PromiseWithResolvers<void> {
+  const gate = Promise.withResolvers<void>();
+  onTestFinished(() => gate.resolve());
+  return gate;
+}
+
 describe("Save and next queue", () => {
   let restoreVirtual: (() => void) | null = null;
 
@@ -986,7 +993,11 @@ describe("Save and next queue", () => {
   it("stays on Alpha if Beta loses the host-only field during save", async () => {
     restoreVirtual = installVirtualLayout([]);
     const user = userEvent.setup();
-    const pending = Promise.withResolvers<void>();
+    const pending = holdEditorRequest();
+    render(<Toaster />);
+    onTestFinished(() => {
+      toast.dismiss();
+    });
     const alpha = makeQueueOverride({
       hostId: "host-a",
       kind: "host_variable",
@@ -1033,6 +1044,11 @@ describe("Save and next queue", () => {
       expect(screen.queryByTestId("hosts-save-and-next")).toBeNull(),
     );
     pending.resolve();
+    expect(
+      await screen.findByText(
+        "Saved on Alpha. Stayed here because this setting is unavailable on Beta.",
+      ),
+    ).toBeTruthy();
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
       expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
@@ -1111,9 +1127,9 @@ describe("Save and next queue", () => {
       initialSegment: null,
       onPut: async ({ hostId, body, setHostOverrides }) => {
         if (holdHostId === hostId) {
-          await new Promise<void>((resolve) => {
-            releaseHeldPut = resolve;
-          });
+          const gate = holdEditorRequest();
+          releaseHeldPut = gate.resolve;
+          await gate.promise;
         }
         if (hostId === "host-a" && body.value.value === "production") {
           // Simulate host-a matching Personal and dropping out of summary differences.
@@ -1296,9 +1312,9 @@ describe("Save and next queue", () => {
       initialSegment: null,
       onPut: async ({ hostId, body, setHostOverrides }) => {
         if (holdPut) {
-          await new Promise<void>((resolve) => {
-            releasePut = resolve;
-          });
+          const gate = holdEditorRequest();
+          releasePut = gate.resolve;
+          await gate.promise;
         }
         const saved = makeQueueOverride({
           hostId,
@@ -1361,9 +1377,9 @@ describe("Save and next queue", () => {
         const url = new URL(request.url);
         const hostId = url.searchParams.get("hostId") ?? "";
         if (hostId === "host-b") {
-          await new Promise<void>((resolve) => {
-            releaseBetaGet = resolve;
-          });
+          const gate = holdEditorRequest();
+          releaseBetaGet = gate.resolve;
+          await gate.promise;
         }
         return jsonEnvironmentAnswer({
           overrides: getHostOverrides(hostId),
@@ -1464,9 +1480,9 @@ describe("Save and next queue", () => {
         getHostOverrides,
       }) => {
         if (holdNextPut) {
-          await new Promise<void>((resolve) => {
-            releasePut = resolve;
-          });
+          const gate = holdEditorRequest();
+          releasePut = gate.resolve;
+          await gate.promise;
         }
         const existing = getHostOverrides(hostId).filter(
           (row) => !(row.kind === kind && row.key === body.key),
@@ -1567,9 +1583,9 @@ describe("Save and next queue", () => {
         setHostOverrides,
         getHostOverrides,
       }) => {
-        await new Promise<void>((resolve) => {
-          releasePut = resolve;
-        });
+        const gate = holdEditorRequest();
+        releasePut = gate.resolve;
+        await gate.promise;
         if (putMode === "409") {
           return {
             status: 409,

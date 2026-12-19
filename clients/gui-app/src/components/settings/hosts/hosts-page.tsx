@@ -60,6 +60,7 @@ import {
   buildHostsPageRows,
   compareSemver,
   formatHostsPageSubtitle,
+  resolveHostOverviewRow,
   summaryByHostIdFromAnswer,
   SUSPENDED_SANDBOXES_INITIAL_LIMIT,
   type HostListRowItem,
@@ -1260,6 +1261,7 @@ function HostsPageDetailContent(props: {
   readonly listNavigation: HostsListNavigation;
   readonly detailContainer: HTMLDivElement | null;
   readonly envItems: readonly ConfigurationItem[] | null;
+  readonly editableHostIds: readonly string[];
   readonly hostOsById: ReadonlyMap<string, HostOs | null>;
   readonly summaryByHostId: ReadonlyMap<
     string,
@@ -1285,6 +1287,8 @@ function HostsPageDetailContent(props: {
         enabled={props.showListPane}
         detailContainer={props.detailContainer}
         envItems={props.envItems}
+        environmentId={props.overviewPageContext.environmentId}
+        editableHostIds={props.editableHostIds}
         hostOsById={props.hostOsById}
         summaryByHostId={props.summaryByHostId}
         readNavigationGeneration={props.readNavigationGeneration}
@@ -1440,9 +1444,10 @@ function HostsPageBody(props: {
       presentation,
     });
 
+  const detailRow = resolveHostOverviewRow(selectedRow, detailScope.hostId);
   const overviewPageContext = useMemo(
-    () => buildOverviewPageContext({ inventory, selectedRow }),
-    [inventory, selectedRow],
+    () => buildOverviewPageContext({ inventory, selectedRow: detailRow }),
+    [inventory, detailRow],
   );
 
   const totalRows =
@@ -1603,6 +1608,9 @@ function HostsPageBody(props: {
       listNavigation={listNavigation}
       detailContainer={detailContainer}
       envItems={envItems}
+      editableHostIds={
+        inventory.canEdit ? presentation.settableFilteredHostIds : []
+      }
       hostOsById={inventory.hostOsById}
       summaryByHostId={inventory.summaryByHostId}
       prepareArrival={prepareArrival}

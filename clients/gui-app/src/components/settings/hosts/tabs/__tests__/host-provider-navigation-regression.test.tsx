@@ -237,6 +237,21 @@ describe("HostProvidersTab navigation regressions", () => {
     expect(screen.queryByRole("tabpanel")).toBeNull();
   });
 
+  it("falls back to an enabled CLI for a remembered Model Providers segment on another host", async () => {
+    useHostsPageStore.getState().selectTab("providers");
+    useHostsPageStore.getState().selectProvider("opencode", "model-providers");
+    useHostsPageStore.getState().noteDetailHost(OFFLINE_HOST.hostId);
+
+    await renderOfflineProviderTab();
+
+    expect(
+      await screen.findByRole("tabpanel", { name: "CLI & Args" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("host-provider-menu-trigger").textContent,
+    ).toContain("Claude Code");
+  });
+
   it("Env destination lets an ordinary remembered OpenCode choice fall back to Claude Code", async () => {
     useHostsPageStore.getState().selectTab("providers");
     useHostsPageStore.getState().selectProvider("opencode", "env");
@@ -259,11 +274,17 @@ it("distinguishes same-name team members without Hosts page or scope rows", asyn
   admitCurrentUserToTeamWindow();
   harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
     jsonEnvironmentAnswer({
-      hosts: ["sbx-build1111", "sbx-build2222"].map((hostId) => ({
+      hosts: [
+        { hostId: "sbx-build1111", hostName: "Build" },
+        { hostId: "sbx-build2222", hostName: "Build" },
+        { hostId: "sbx-build3333", hostName: "the host" },
+        { hostId: "sbx-build4444", hostName: null },
+      ].map(({ hostId, hostName }) => ({
         hostId,
-        hostName: "Build",
+        hostName,
         hostKind: "sandbox",
-        sandboxState: "destroying",
+        // The visible row collides only with the unnamed member's fallback.
+        sandboxState: hostId === "sbx-build3333" ? "awake" : "destroying",
         reportedAt: 1,
         online: false,
         purgePending: false,
@@ -279,6 +300,8 @@ it("distinguishes same-name team members without Hosts page or scope rows", asyn
     expect(result.current.map((host) => host.displayName)).toEqual([
       "Build · 1111",
       "Build · 2222",
+      "the host · 3333",
+      "the host · 4444",
     ]);
   });
 });

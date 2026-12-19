@@ -1,5 +1,6 @@
 import "../../../../../../__tests__/test-browser-apis";
 import {
+  act,
   within,
   cleanup,
   render,
@@ -14,6 +15,7 @@ import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-o
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   markMayHaveReachedHost,
@@ -48,6 +50,8 @@ import {
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import {
   handlers as providerHandlers,
@@ -71,6 +75,10 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 }));
 
 const localHostId = mockLocalHostEntry.hostId;
+const removalMethods = {
+  "providers.list": SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION.version,
+  "providers.nativeMutate": SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION.version,
+};
 const connectorPath = "GET /api/v3/environments/env-a/mcp-servers";
 
 async function mountHostHarness(
@@ -241,6 +249,15 @@ function emptySegmentProps() {
   };
 }
 
+function folderSkill(name: string) {
+  return {
+    name,
+    description: "Folder skill",
+    path: `/skills/${name}`,
+    source: "provider" as const,
+  };
+}
+
 function plugin(name: string) {
   return {
     id: name,
@@ -363,6 +380,7 @@ describe("host extension segments", () => {
               kind: "skills",
               skills: [
                 {
+                  removalId: "a".repeat(64),
                   name: "local-after-retry",
                   description: "Local",
                   path: "/skills/local-after-retry",
@@ -375,6 +393,7 @@ describe("host extension segments", () => {
         return { providers: [providerStateForTest(true, true)], native: null };
       },
     });
+    negotiateMethodsOn(localHostId, removalMethods);
     const props = {
       ...emptySegmentProps(),
       readiness: readiness(),
@@ -497,6 +516,299 @@ describe("host extension segments", () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    {
+      method: "providers.list",
+      version: { major: 10, minor: 21 },
+    },
+    {
+      method: "providers.nativeMutate",
+      version: { major: 1, minor: 6 },
+    },
+  ])(
+    "keeps folders readable and refuses a pending removal after $method downgrades",
+    async ({ method, version }) => {
+      const harness = await mountHostHarness({
+        "providers.list": () => ({
+          providers: [],
+          native: {
+            ok: true,
+            kind: "skills",
+            skills: [{ ...folderSkill("selected"), removalId: "a".repeat(64) }],
+          },
+        }),
+      });
+      negotiateMethodsOn(localHostId, removalMethods);
+      render(
+        <HostSkillsSegment
+          {...emptySegmentProps()}
+          readiness={readiness()}
+          liveState={providerStateForTest(true, true)}
+        />,
+        { wrapper: harness.Wrapper },
+      );
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole("button", { name: "Remove selected" }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      const downgrade = () =>
+        negotiateMethodsOn(localHostId, {
+          ...removalMethods,
+          [method]: version,
+        });
+      // Cover both boundaries: an open dialog and the gap between a
+      // confirmation and the mutation function receiving its request.
+      if (method === "providers.list") act(downgrade);
+      const stop = harness.queryClient.getMutationCache().subscribe((event) => {
+        if (method === "providers.nativeMutate" && event.type === "added") {
+          downgrade();
+        }
+      });
+      try {
+        await user.click(
+          within(dialog).getByRole("button", { name: "Remove" }),
+        );
+        expect((await screen.findByRole("alert")).textContent).toBe(
+          "Removing skills needs an updated host.",
+        );
+      } finally {
+        stop();
+      }
+      const row = within(screen.getByTestId("host-local-skill-selected"));
+      expect(row.getByText("selected")).toBeTruthy();
+      expect(
+        row.getByText("Removing skills needs an updated host."),
+      ).toBeTruthy();
+      expect(row.queryByRole("button")).toBeNull();
+      expect(harness.paramsOf("providers.nativeMutate")).toEqual([]);
+      expect(harness.paramsOf("providers.list")).toHaveLength(1);
+    },
+  );
+
+  it("distinguishes unknown versions and missing or malformed folder IDs from an old host", async () => {
+    const harness = await mountHostHarness({
+      "providers.list": () => ({
+        providers: [],
+        native: {
+          ok: true,
+          kind: "skills",
+          skills: [
+            { ...folderSkill("verified"), removalId: "a".repeat(64) },
+            folderSkill("missing"),
+            { ...folderSkill("malformed"), removalId: "X".repeat(64) },
+          ],
+        },
+      }),
+    });
+    recordNegotiatedHostMethods(localHostId, Object.keys(removalMethods));
+    render(
+      <HostSkillsSegment
+        {...emptySegmentProps()}
+        readiness={readiness()}
+        liveState={providerStateForTest(true, true)}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const verified = within(
+      await screen.findByTestId("host-local-skill-verified"),
+    );
+    const unavailable = "Couldn't verify this folder for removal.";
+    expect(verified.getByText(unavailable)).toBeTruthy();
+    expect(verified.queryByRole("button")).toBeNull();
+    act(() => negotiateMethodsOn(localHostId, removalMethods));
+    expect(
+      verified.getByRole("button", { name: "Remove verified" }),
+    ).toBeTruthy();
+    for (const name of ["missing", "malformed"]) {
+      const row = within(screen.getByTestId(`host-local-skill-${name}`));
+      expect(row.getByText(unavailable)).toBeTruthy();
+      expect(row.queryByRole("button")).toBeNull();
+    }
+    expect(
+      screen.queryByText("Removing skills needs an updated host."),
+    ).toBeNull();
+    expect(harness.paramsOf("providers.list")).toHaveLength(1);
+    expect(harness.paramsOf("providers.nativeMutate")).toEqual([]);
+  });
+
+  it("sends the confirmed Antigravity folder ID and requires a fresh list before the next removal", async () => {
+    const context = managedAntigravityContext();
+    const first = folderSkill("first");
+    const second = folderSkill("second");
+    const listings = [
+      [
+        { ...first, removalId: "a".repeat(64) },
+        { ...second, removalId: "b".repeat(64) },
+      ],
+      [{ ...second, removalId: "c".repeat(64) }],
+      [],
+    ];
+    let writes = 0;
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const harness = await mountHostHarness({
+      "providers.list": async (raw): Promise<ProvidersListResponse> => {
+        if (raw.native === null || raw.native.kind !== "skills") {
+          return { providers: [context.state], native: null };
+        }
+        if (writes === 1) {
+          reached.resolve();
+          await release.promise;
+        }
+        const skills = listings[writes];
+        return { providers: [], native: { ok: true, kind: "skills", skills } };
+      },
+      "providers.nativeMutate": () => {
+        writes += 1;
+        return {
+          result: {
+            ok: true,
+            kind: "skills",
+            skills: writes === 1 ? [second] : [],
+          },
+        };
+      },
+    });
+    negotiateMethodsOn(localHostId, removalMethods);
+    render(
+      <HostSkillsSegment
+        {...emptySegmentProps()}
+        providerId="antigravity"
+        readiness={readiness()}
+        liveState={context.state}
+        antigravityContext={context}
+        antigravitySelection={antigravityAccountSelectionFor(context)}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const user = userEvent.setup();
+    const confirm = async (name: string) => {
+      await user.click(
+        await screen.findByRole("button", { name: `Remove ${name}` }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+    };
+    try {
+      await confirm(first.name);
+      await reached.promise;
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(harness.paramsOf("providers.nativeMutate")).toHaveLength(1);
+    } finally {
+      release.resolve();
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await confirm(second.name);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const mutations = harness.messenger.calls.filter(
+      (call) => call.method === "providers.nativeMutate",
+    );
+    expect(mutations).toHaveLength(2);
+    for (const [index, skill] of [first, second].entries()) {
+      expect(mutations[index].requiredHostMethodVersion).toEqual(
+        SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
+      );
+      expect(mutations[index].params).toEqual({
+        providerId: "antigravity",
+        account: { kind: "managed", profileId: "reviewer" },
+        expectedEnvironmentId: "env-a",
+        executableWriteGrant: null,
+        expectedSkillRemovalId: (index === 0 ? "a" : "c").repeat(64),
+        mutation: {
+          kind: "skills",
+          scope: "global",
+          workspaceRoot: null,
+          mutation: { action: "remove", name: skill.name, path: skill.path },
+        },
+      });
+    }
+  });
+
+  it("rejects folder removal on invalidation, during refresh and after an identical re-read", async () => {
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let hold = false;
+    const harness = await mountHostHarness({
+      "providers.list": async (raw): Promise<ProvidersListResponse> => {
+        if (raw.native === null || raw.native.kind !== "skills") {
+          return {
+            providers: [providerStateForTest(true, true)],
+            native: null,
+          };
+        }
+        if (hold) {
+          reached.resolve();
+          await release.promise;
+        }
+        return {
+          providers: [],
+          native: {
+            ok: true,
+            kind: "skills",
+            skills: [
+              {
+                removalId: "a".repeat(64),
+                name: "replaceable",
+                description: "Original",
+                path: "/skills/replaceable",
+                source: "provider",
+              },
+            ],
+          },
+        };
+      },
+    });
+    negotiateMethodsOn(localHostId, removalMethods);
+    const user = userEvent.setup();
+    render(
+      <HostSkillsSegment
+        {...emptySegmentProps()}
+        readiness={readiness()}
+        liveState={providerStateForTest(true, true)}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const list = {
+      queryKey: providersNativeQueryKeys.skillsList(localHostId, globalList),
+      exact: true,
+    };
+    const open = async () => {
+      await user.click(
+        await screen.findByRole("button", { name: "Remove replaceable" }),
+      );
+      return within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Remove",
+      });
+    };
+    const first = await open();
+    await harness.queryClient.invalidateQueries({
+      ...list,
+      refetchType: "none",
+    });
+    await user.click(first);
+    const failure = "Couldn't remove this skill.";
+    expect(await screen.findByText(failure)).toBeTruthy();
+    await harness.queryClient.refetchQueries(list);
+    const second = await open();
+    hold = true;
+    const refresh = harness.queryClient.refetchQueries(list);
+    try {
+      await reached.promise;
+      await user.click(second);
+      expect(await screen.findByText(failure)).toBeTruthy();
+    } finally {
+      release.resolve();
+      await refresh;
+    }
+
+    const third = await open();
+    await harness.queryClient.refetchQueries(list);
+    await user.click(third);
+    expect(await screen.findByText(failure)).toBeTruthy();
+    expect(harness.paramsOf("providers.nativeMutate")).toEqual([]);
+  });
+
   it("refuses folder-skill removal when a refreshed list marks the open target conflicted", async () => {
     const skillPath = "/skills/review-ready";
     let listCalls = 0;
@@ -512,6 +824,7 @@ describe("host extension segments", () => {
               kind: "skills",
               skills: [
                 {
+                  removalId: "a".repeat(64),
                   name: "review-ready",
                   description: "Review changes",
                   path: skillPath,
@@ -535,6 +848,7 @@ describe("host extension segments", () => {
         };
       },
     });
+    negotiateMethodsOn(localHostId, removalMethods);
     const props = {
       ...emptySegmentProps(),
       readiness: readiness(),
@@ -668,6 +982,84 @@ describe("host extension segments", () => {
     expect(harness.queryClient.getQueryData(pluginsKey)).toEqual({
       plugins: installed,
     });
+  });
+
+  it("reports connector toggle and reset refusals and drops them on a scope change", async () => {
+    const harness = await mountHostHarness({});
+    const row: HostOverrideRow = {
+      hostId: localHostId,
+      kind: "mcp_server_toggle",
+      key: "claude:docs",
+      value: { enabled: true },
+      revision: "3",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    };
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({ servers: [{ id: "docs", name: "Docs" }] }),
+    );
+    const path = `/api/v3/environments/env-a/host-overrides/${localHostId}/mcp_server_toggle`;
+    harness.cloudResponses.set(`PUT ${path}`, () => ({
+      status: 409,
+      text: JSON.stringify({ code: "revision_conflict", current: null }),
+    }));
+    harness.cloudResponses.set(`DELETE ${path}`, () => ({
+      status: 403,
+      text: null,
+    }));
+    const props = { ...emptySegmentProps(), overrides: [row] };
+    const view = render(<HostConnectorsSegment {...props} />, {
+      wrapper: harness.Wrapper,
+    });
+    const user = userEvent.setup();
+    const toggle = await screen.findByRole("switch", {
+      name: "Docs for Claude Code on Mock Mac",
+    });
+    await user.click(toggle);
+    const conflict = "Changed by another member a moment ago";
+    expect(await screen.findByText(conflict)).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "Use Acme's value" }));
+    const forbidden = "You no longer have access to change these settings.";
+    expect(await screen.findByText(forbidden)).toBeTruthy();
+    expect(screen.queryByText(conflict)).toBeNull();
+    view.rerender(<HostConnectorsSegment {...props} providerId="codex" />);
+    expect(screen.queryByText(forbidden)).toBeNull();
+  });
+
+  it("reports a refused host skill removal and clears it after a successful toggle", async () => {
+    const harness = await mountHostHarness({});
+    const added: HostOverrideRow = {
+      hostId: localHostId,
+      kind: "host_skill",
+      key: "claude:added",
+      value: { enabled: true, origin: "added" },
+      revision: "2",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    };
+    harness.cloudResponses.set(
+      `DELETE /api/v3/environments/env-a/host-overrides/${localHostId}/host_skill`,
+      () => ({ status: 409, text: JSON.stringify({ code: "host_not_bound" }) }),
+    );
+    const save = holdPut(harness, "host_skill");
+    render(
+      <HostSkillsSegment
+        {...emptySegmentProps()}
+        readiness={{ ...readiness(), liveReadable: false, client: null }}
+        liveState={null}
+        overrides={[added]}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    const failure = "Couldn't save this host's value.";
+    expect(await screen.findByText(failure)).toBeTruthy();
+    await user.click(
+      screen.getByRole("switch", { name: "added for Claude Code on Mock Mac" }),
+    );
+    await save.reached;
+    await save.finish();
+    expect(screen.queryByText(failure)).toBeNull();
   });
 
   it("shows connector conflict feedback and keeps the add draft", async () => {
@@ -1012,6 +1404,91 @@ describe("host extension segments", () => {
         expect(deletion?.state.status).toBe("success");
       });
       expect(harness.messenger.calls).toHaveLength(callsBeforeOffline);
+    },
+  );
+
+  it.each(["error", "not_served"])(
+    "blocks following skill writes on catalog %s until retry resolves the rename",
+    async (outcome) => {
+      let reads = 0;
+      const harness = await mountHostHarness({
+        "environment.builtInSkills.list": () => {
+          reads += 1;
+          if (reads === 1) {
+            if (outcome === "error") throw new Error("Catalog unavailable");
+            return { outcome: "not_served" };
+          }
+          return {
+            outcome: "listed",
+            release: "app-v2",
+            skills: [
+              { id: "review", name: "review-v2", description: "Review" },
+            ],
+          };
+        },
+        "providers.list": () => ({
+          providers: [],
+          native: { ok: true, kind: "skills", skills: [] },
+        }),
+      });
+      const copy = listedSkill({
+        skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
+        builtIn: { id: "review", name: "review", settled: "v1" },
+        inUse: null,
+        mode: "follows",
+      });
+      harness.skillsRequest.mockResolvedValue({
+        kind: "answered",
+        status: 200,
+        text: JSON.stringify({
+          skills: [copy, listedSkill({ skillId: "independent" })],
+        }),
+      });
+      const save = holdPut(harness, "skill_provider_toggle");
+      render(
+        <HostSkillsSegment
+          {...emptySegmentProps()}
+          liveState={providerStateForTest(true, true)}
+          readiness={readiness()}
+          overrides={[
+            {
+              hostId: localHostId,
+              kind: "skill_provider_toggle",
+              key: "claude:builtin:review",
+              value: { enabled: false },
+              revision: "7",
+              updatedAt: "2026-12-18T00:00:00.000Z",
+            },
+          ]}
+        />,
+        { wrapper: harness.Wrapper },
+      );
+      const error = "Couldn't read this host's built-in skills.";
+      expect(await screen.findByText(error)).toBeTruthy();
+      const toggle = screen.getByRole("switch", {
+        name: "review for Claude Code on Mock Mac",
+      });
+      expect(toggle).toHaveProperty("disabled", true);
+      expect(
+        screen.getByRole("button", { name: "Use Acme's value" }),
+      ).toHaveProperty("disabled", true);
+      expect(
+        screen.getByRole("switch", {
+          name: "independent for Claude Code on Mock Mac",
+        }),
+      ).toHaveProperty("disabled", false);
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
+      expect(screen.queryByText(error)).toBeNull();
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      await user.click(toggle);
+      expect(await save.reached).toEqual({
+        key: `claude:store:${copy.skillId}`,
+        value: { enabled: false },
+        revision: null,
+      });
+      await save.finish();
     },
   );
 

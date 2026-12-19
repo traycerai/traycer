@@ -123,13 +123,20 @@ export interface HostListRowItem {
   readonly canUpdate: boolean;
   readonly isQueuedForUpdate: boolean;
   /**
-   * What the environment host list says about this host's updates, the one
-   * source its Overview's version line, Auto-update switch and pending tag
-   * read. `null` when the list carries no record for it.
+   * Shared by Overview's version line, Auto-update switch and pending tag.
+   * `null` when the environment host list carries no record for this host.
    */
   readonly versionFacts: HostRowVersionFacts | null;
   readonly overrideEntries: readonly HostOverrideSummaryEntry[];
   readonly hasDifferences: boolean;
+}
+
+/** A list fallback can precede the scope change that binds Overview's controls. */
+export function resolveHostOverviewRow(
+  selectedRow: HostListRowItem | null,
+  detailHostId: string | null,
+): HostListRowItem | null {
+  return selectedRow?.hostId === detailHostId ? selectedRow : null;
 }
 
 export const SUSPENDED_SANDBOXES_INITIAL_LIMIT = 4;
@@ -202,7 +209,7 @@ export function computeHostUpdateEligibility(input: {
   return { canUpdate: input.scopeUpdateAvailable, isQueuedForUpdate: false };
 }
 
-/** One host's update facts, all read from its environment host list record. */
+/** A host's update facts, including registry fallbacks for older records. */
 export interface HostRowVersionFacts {
   readonly currentVersion: string | null;
   /** The version line; `null` says nothing. */
@@ -712,10 +719,13 @@ function resolveRowPolicyRoute(
   const isTeamSandbox =
     isSandbox &&
     (ctx.input.isTeamEnvironment || scopeHost?.sandbox?.teamOwned === true);
+  // Only the listed row can authorize a write, even if scope has a summary.
+  const listed = ctx.sandboxByHostId.get(hostId);
+  const matches = listed === undefined ? [] : [listed];
   return resolveHostPolicyWriteRoute({
     hostId,
     isTeamSandbox,
-    listedSandboxes: ctx.input.listedSandboxes,
+    listedSandboxes: ctx.input.listedSandboxes === null ? null : matches,
   });
 }
 
@@ -835,6 +845,8 @@ function buildSingleHostRow(
     policyRoute,
   });
 
+  const autoUpdate =
+    (record?.updatePolicy ?? scopeHost?.item?.updatePolicy) === "auto";
   const versionFacts =
     record === undefined
       ? null
@@ -848,9 +860,9 @@ function buildSingleHostRow(
             desiredVersion: versions.desiredVersion,
             latestAvailableVersion: versions.latestAvailableVersion,
             updatesExternallyManaged: versions.updatesExternallyManaged,
-            autoUpdate: record.updatePolicy === "auto",
+            autoUpdate,
           }),
-          autoUpdate: record.updatePolicy === "auto",
+          autoUpdate,
           updateAsked: isUpdateAsked(
             versions.currentVersion,
             versions.desiredVersion,

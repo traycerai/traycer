@@ -243,16 +243,18 @@ function MoveProgressDialogBody(props: {
       clearInterval(interval);
     };
   }, [awaitingCount, queryClient, statusHash]);
-  // Once the status has shown this move past the accept, a computer read back
-  // as Local (asked again, given to a team, or a plane still local) has no
-  // move here to show: the dialog closes rather than wait on a bar that never
-  // fills. A computer that runs the destination and is still finishing is not
-  // read back: the Done rule above waits for it. Before the accept, Local is
-  // the status from before it.
+  // The legacy sheet has no commit generation. Only a return to Local
+  // after seeing the move can retire it. A one-plan move instead needs a
+  // settled placement at a later generation to prove displacement.
   const pastAccept = useRef(false);
   const kind = state?.kind ?? null;
   useEffect(() => {
-    if (target.commitKnown === false || destinationKind !== "personal") return;
+    if (
+      target.commitKnown === false ||
+      target.commitGeneration !== undefined ||
+      destinationKind !== "personal"
+    )
+      return;
     if (kind === "moving" || kind === "move_stopped") {
       pastAccept.current = true;
       return;
@@ -266,6 +268,7 @@ function MoveProgressDialogBody(props: {
       onClose();
   }, [
     target.commitKnown,
+    target.commitGeneration,
     destinationKind,
     kind,
     moved,
@@ -444,9 +447,7 @@ function laterTeamBindingSpec(input: {
   if (
     target.commitKnown === false ||
     target.verified === true ||
-    destinationKind !== "team" ||
     typeof commitGeneration !== "number" ||
-    typeof targetEnvironmentId !== "string" ||
     statusGeneration === null ||
     statusGeneration <= commitGeneration
   ) {
@@ -454,7 +455,8 @@ function laterTeamBindingSpec(input: {
   }
   const actual = settledActualPlacement(data ?? undefined);
   if (actual === null) return null;
-  if (actual !== "team") return "displaced";
+  if (actual !== destinationKind) return "displaced";
+  if (actual !== "team" || typeof targetEnvironmentId !== "string") return null;
   return {
     targetEnvironmentId,
     statusGeneration,
@@ -487,7 +489,7 @@ function resolveLaterTeamBindingVerdict(input: {
 }
 
 /**
- * On a known team commit, a status settled at a higher sharing generation may
+ * On a known commit, a status settled at a higher sharing generation may
  * already reflect a subsequent move. The status distinguishes Local and
  * Personal, but only a current binding can distinguish two teams.
  */
@@ -608,42 +610,30 @@ function PendingMoveWatch({
   const actual = settledActualPlacement(data);
   const generation = data?.sharingGeneration ?? null;
   const advanced = generation !== null && generation >= move.commitGeneration;
-  const source =
-    generation === move.commitGeneration - 1 &&
-    actual !== null &&
-    move.direction.startsWith(actual + "_to_");
   const candidate = pendingWatchCandidate({
     actual,
     destinationKind: move.destinationKind,
     advanced,
     generation,
   });
-  // A closed acceptance is definitive even before the computer knows its
-  // generation. A committed one still needs a qualifying placement.
-  const readVerdict =
-    source || candidate || (actual !== null && generation === null);
-  const receipt = useMoveVerdict(move, userId, readVerdict);
+  // Only the server can close this acceptance, even while the computer
+  // is unreachable or still moving. A commit also needs settled placement.
+  const receipt = useMoveVerdict(move, userId);
   const verdict =
     receipt.isSuccess && receipt.isFetchedAfterMount ? receipt.data.kind : null;
   useEffect(() => {
+    if (verdict === "closed") {
+      resolvePendingMove(pending, false);
+      return;
+    }
     if (status === null || !status.isCurrent() || actual === null) return;
     if (advanced && actual !== move.destinationKind) {
       resolvePendingMove(pending, false);
       return;
     }
-    if (verdict === "closed" && readVerdict) resolvePendingMove(pending, false);
     if (candidate && actual === "local" && verdict === "committed")
       resolvePendingMove(pending, true);
-  }, [
-    pending,
-    status,
-    actual,
-    advanced,
-    readVerdict,
-    candidate,
-    move,
-    verdict,
-  ]);
+  }, [pending, status, actual, advanced, candidate, move, verdict]);
   if (!candidate || actual === "local" || status === null) return null;
   return (
     <ConfirmPlacement

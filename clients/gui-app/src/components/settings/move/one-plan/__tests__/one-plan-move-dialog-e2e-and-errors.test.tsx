@@ -13,6 +13,8 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { providersMutationKeys } from "@/lib/query-keys";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -29,12 +31,17 @@ import type {
   MoveCloudEnvironmentSnapshot,
   MoveDirection,
   MoveOperation,
+  MoveRow,
   MoveStoredTeamSource,
 } from "@traycer/protocol/environment/move-plan";
 import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import type { EnvironmentMovePersonalProfile } from "@traycer/protocol/host/environment/move-contracts";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import {
+  advanceLegendListTime,
+  installLegendListTestClock,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import { providerState } from "@/components/providers/__tests__/profile-pin-fixtures";
 import { needsUpdateSubtitle } from "@/components/settings/environment/environment-picker-model";
 import {
@@ -244,17 +251,20 @@ vi.mock("@/components/settings/move/this-computer", () => ({
   }),
 }));
 
+interface ServedPlan {
+  readonly planId: string;
+  readonly planHash: string;
+  readonly sharingGeneration: number;
+  readonly rows: readonly MoveRow[];
+  readonly operations: readonly MoveOperation[];
+}
+
 interface E2eHarness {
   readonly disconnect: () => void;
   readonly queryClient: QueryClient;
   /** How many times the account's environment list has been read. */
   readonly environmentListReads: () => number;
-  readonly plansServed: Array<{
-    readonly planId: string;
-    readonly planHash: string;
-    readonly sharingGeneration: number;
-    readonly operations: readonly MoveOperation[];
-  }>;
+  readonly plansServed: ServedPlan[];
   /** Every move-plan call, including a refusal that served no plan. */
   readonly planCalls: Array<{
     readonly direction: MoveDirection;
@@ -306,12 +316,7 @@ function handleE2eMovePlan(
     readonly environments: readonly EnvironmentDescriptorV11[];
     readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
     readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
-    readonly plansServed: Array<{
-      readonly planId: string;
-      readonly planHash: string;
-      readonly sharingGeneration: number;
-      readonly operations: readonly MoveOperation[];
-    }>;
+    readonly plansServed: ServedPlan[];
   },
 ) {
   const body = rawBody as {
@@ -347,6 +352,7 @@ function handleE2eMovePlan(
     planId: built.response.planId,
     planHash: built.response.planHash,
     sharingGeneration: built.response.sharingGeneration,
+    rows: built.response.rows,
     operations: built.operations,
   });
   return jsonEnvironmentAnswer(built.response);
@@ -438,12 +444,7 @@ function mountE2eDialog(input: {
   let acceptanceAttempt = 0;
   let executeAttempt = 0;
   let environmentListReads = 0;
-  const plansServed: Array<{
-    readonly planId: string;
-    readonly planHash: string;
-    readonly sharingGeneration: number;
-    readonly operations: readonly MoveOperation[];
-  }> = [];
+  const plansServed: ServedPlan[] = [];
   const planCalls: Array<{
     readonly direction: MoveDirection;
     readonly sourceEnvironmentId: string | null;
@@ -864,7 +865,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
             name: "docs",
             transport: "http",
             url: "https://docs.example",
-            enabledByHarness: { claude: true, codex: true },
+            enabledByHarness: { claude: true, codex: true, antigravity: true },
           },
           {
             scope: "machine_only",
@@ -872,7 +873,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
             name: "host-only-mcp",
             transport: "stdio",
             command: "local-cmd",
-            args: [],
+            args: ["--root", "local workspace"],
             enabled: true,
           },
         ],
@@ -945,24 +946,59 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     const served = harness.plansServed.at(0);
     if (served === undefined) throw new Error("Expected a served plan");
 
-    // Rendered UI reflects only server rows.
-    const replaced = within(body).getByTestId("one-plan-move-section-replaced");
-    expect(within(replaced).getByText("Codex CLI")).toBeTruthy();
-    expect(within(replaced).getByText("Managed · 1.2.0")).toBeTruthy();
-    expect(within(replaced).getByText("OVERRIDDEN_VAR")).toBeTruthy();
-    expect(within(replaced).getByText("personal-authoritative")).toBeTruthy();
-    expect(
-      within(body).getByTestId("one-plan-move-section-gain").textContent,
-    ).toContain("PERSONAL_GAIN");
-    expect(
-      within(body).getByTestId("one-plan-move-section-stay").textContent,
-    ).toContain("host-only-mcp");
-    expect(
-      within(body).getByTestId("one-plan-move-section-move").textContent,
-    ).toContain("MOVING_VAR");
-    expect(
-      within(body).getByTestId("one-plan-move-section-same").textContent,
-    ).toContain("SHARED_KEEP");
+    // Compare every cell in order so duplicate rows and misplaced values fail.
+    // This plan moves one variable, shell, connector and skill.
+    const rows = (category: MoveRow["category"]) =>
+      served.rows.filter((row) => row.category === category);
+    const rendered = within(body)
+      .getAllByTestId(/^one-plan-move-section-/u)
+      .map((section) => [
+        section.dataset.testid,
+        ...Array.from(
+          section.querySelectorAll("span"),
+          (cell) => cell.textContent,
+        ),
+      ]);
+    expect(rendered).toEqual([
+      [
+        "one-plan-move-section-replaced",
+        "Replaced, not kept",
+        `${TEST_HOST_NAME} now`,
+        "After the move",
+        ...rows("replaced").flatMap((row) =>
+          [
+            row.label,
+            row.before,
+            row.beforeDetail,
+            row.after,
+            row.afterDetail,
+          ].filter((cell) => cell !== null),
+        ),
+      ],
+      [
+        "one-plan-move-section-gain",
+        "From Personal · 1",
+        ...rows("gain").map((row) => row.label),
+      ],
+      [
+        "one-plan-move-section-stay",
+        `1 stay on ${TEST_HOST_NAME}`,
+        ...rows("stay").map((row) => row.label),
+      ],
+      [
+        "one-plan-move-section-move",
+        ...rows("move").flatMap((row) =>
+          row.settingKind === "shell"
+            ? [row.label]
+            : [`1 ${row.settingKind}`, row.label],
+        ),
+      ],
+      [
+        "one-plan-move-section-same",
+        "Already the same · 1",
+        ...rows("same").map((row) => row.label),
+      ],
+    ]);
 
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
     await waitFor(() =>
@@ -1018,9 +1054,9 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       path: "/bin/zsh",
       args: ["-l"],
     });
-    expect(
-      postMove.declarative.mcpServers.map((server) => server.name).sort(),
-    ).toEqual(["docs", "host-only-mcp"]);
+    expect(postMove.declarative.mcpServers).toEqual(
+      initialSnapshot.declarative.mcpServers,
+    );
     expect(postMove.declarative.skills.map((skill) => skill.name)).toEqual([
       "git-review",
     ]);
@@ -1398,6 +1434,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
   });
 
   it("stops after one reread when the computer is still not where that plan starts", async () => {
+    installLegendListTestClock();
     const harness = mountE2eDialog({
       initialSnapshot: localMoveSnapshot(),
       destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
@@ -1432,9 +1469,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     const alert = await screen.findByTestId("one-plan-move-plan-error");
     expect(alert.textContent).toBe("The settings request was refused.");
     await waitFor(() => expect(harness.planCalls).toHaveLength(2));
-    await act(async () => {
-      await Promise.resolve();
-    });
+    // Cover even the longest default Query retry delay after the refusal.
+    await advanceLegendListTime(30_001);
     expect(harness.planCalls.map((call) => call.direction)).toEqual([
       "local_to_personal",
       "team_to_personal",
@@ -1474,6 +1510,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
   });
 
   it("shows the refused sentence when a reread of the plan is still stale", async () => {
+    installLegendListTestClock();
     const harness = mountE2eDialog({
       initialSnapshot: localMoveSnapshot(),
       destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
@@ -1500,6 +1537,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(alert.textContent).toBe("The settings request was refused.");
     expect(screen.queryByText("E_MOVE_PLAN_STALE")).toBeNull();
     await waitFor(() => expect(harness.planCalls).toHaveLength(2));
+    await advanceLegendListTime(30_001);
     expect(harness.planCalls).toHaveLength(2);
   });
 
@@ -1595,6 +1633,48 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     );
     expect(harness.acceptanceRequests).toHaveLength(1);
   });
+
+  it.each(["switch", "pause", "switch back"])(
+    "does not start execute when the accepting account changes during a held acceptance (%s)",
+    async (change) => {
+      const harness = mountConfirmableLocalToPersonal();
+      const held = harness.holdAcceptance();
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+      fireEvent.click(await screen.findByTestId("one-plan-move-confirm"));
+      await held.reached;
+      act(() => {
+        if (change === "pause") {
+          useAuthStore.setState({ status: "unverified" });
+        } else {
+          useAuthStore.setState({
+            contextMetadata: { userId: "user-next", username: "user-next" },
+          });
+          if (change === "switch back")
+            useAuthStore.setState({
+              contextMetadata: { userId: TEST_USER_ID, username: TEST_USER_ID },
+            });
+        }
+      });
+      held.release();
+      await waitFor(() =>
+        expect(
+          harness.queryClient.isMutating({
+            mutationKey: onePlanMoveKeys.confirm(),
+          }),
+        ).toBe(0),
+      );
+      expect(harness.acceptanceRequests).toHaveLength(1);
+      expect(harness.executeRequests).toEqual([]);
+      expect(useSettingsEnvironmentPickStore.getState().pendingMoves).toEqual(
+        [],
+      );
+      expect(boundary.openedHostTargets).toEqual([]);
+    },
+  );
 
   it("keeps a newer dialog when a held confirm completes after Escape", async () => {
     const harness = mountConfirmableLocalToPersonal();
@@ -1725,6 +1805,9 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
 
   it.each([
     "stale",
+    "stale during verification",
+    "pending installation on account switch",
+    "account switches before submission",
     "lost after dismissal",
     "refused after dismissal",
   ] as const)(
@@ -1738,6 +1821,10 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       const status = new Promise<void>((resolve) => {
         answerStatus = resolve;
       });
+      const dismissed =
+        answer === "lost after dismissal" ||
+        answer === "refused after dismissal";
+      let installing = false;
       const workProfile: EnvironmentMovePersonalProfile = {
         providerId: "codex",
         profileId: "work",
@@ -1779,7 +1866,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         acceptanceResponder: () => null,
         watchMove: answer === "lost after dismissal",
         executeResponder: async (attempt, request) => {
-          if (answer !== "stale") {
+          if (dismissed) {
             await executing;
             if (answer === "refused after dismissal")
               return { outcome: "plan_stale", newEnvironmentId: null };
@@ -1794,7 +1881,23 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
             markMayHaveReachedHost(lost);
             throw lost;
           }
+          if (answer === "pending installation on account switch") {
+            installing = true;
+            return {
+              outcome: "completed",
+              newEnvironmentId: null,
+              newSharingGeneration: 3,
+              profileResults: [
+                {
+                  providerId: "codex",
+                  profileId: "work",
+                  signIn: "installation-pending",
+                },
+              ],
+            };
+          }
           if (attempt === 1) {
+            if (answer === "stale during verification") await executing;
             return {
               outcome: "sign-ins-stale",
               newEnvironmentId: TEST_PERSONAL_ENV_ID,
@@ -1891,14 +1994,17 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
             targetRefusal: null,
             acceptsCode: null,
           }),
-          "providers.awaitLogin": () => ({
-            state: null,
-            existingProfileId: null,
-            codeRejected: false,
-            refusal: null,
-            installation: null,
-            profileOutcome: { kind: "staged-for-leave", profileId: "work" },
-          }),
+          "providers.awaitLogin": async () => {
+            if (installing) await status;
+            return {
+              state: null,
+              existingProfileId: null,
+              codeRejected: false,
+              refusal: null,
+              installation: null,
+              profileOutcome: { kind: "staged-for-leave", profileId: "work" },
+            };
+          },
         },
       });
 
@@ -1919,9 +2025,72 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         within(spareRow).getByText("Skipped. Not kept on this computer."),
       ).toBeTruthy();
 
+      const switchAccount = () =>
+        act(() => {
+          useAuthStore.setState({
+            contextMetadata: { userId: "user-next", username: "user-next" },
+          });
+        });
+      if (answer === "account switches before submission") {
+        switchAccount();
+        expect(useOnePlanMoveStore.getState().request).toBeNull();
+        expect(
+          harness.queryClient.getMutationCache().findAll({
+            mutationKey: providersMutationKeys.cancelLogin(),
+          }),
+        ).toHaveLength(0);
+        expect(harness.acceptanceRequests).toEqual([]);
+        return;
+      }
       fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
 
-      if (answer !== "stale") {
+      if (answer === "pending installation on account switch") {
+        try {
+          const pending = () =>
+            harness.queryClient.getMutationCache().find({
+              mutationKey: providersMutationKeys.awaitLogin(),
+              status: "pending",
+            });
+          await waitFor(() => expect(pending()).toBeDefined());
+          const variables: unknown = pending()?.state.variables;
+          if (
+            typeof variables !== "object" ||
+            variables === null ||
+            !("signal" in variables) ||
+            !(variables.signal instanceof AbortSignal)
+          )
+            throw new Error("Missing pending installation signal");
+          expect(variables.signal.aborted).toBe(false);
+          expect(useOnePlanMoveStore.getState().request).toBeNull();
+          const waiting = toast
+            .getToasts()
+            .find(
+              (notice) =>
+                "title" in notice && notice.title === "Work: Not ready yet",
+            );
+          expect(waiting).toBeDefined();
+          switchAccount();
+          expect(variables.signal.aborted).toBe(true);
+          expect(
+            toast.getToasts().some((notice) => notice.id === waiting?.id),
+          ).toBe(false);
+        } finally {
+          answerStatus();
+        }
+        return;
+      }
+      if (answer === "stale during verification") {
+        await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
+        act(() => useAuthStore.setState({ status: "unverified" }));
+        answerExecute();
+        await waitFor(() =>
+          expect(
+            useSettingsEnvironmentPickStore.getState().pendingMoves,
+          ).toHaveLength(0),
+        );
+        act(() => useAuthStore.setState({ status: "signed-in" }));
+      }
+      if (dismissed) {
         await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
         expect(
           useSettingsEnvironmentPickStore.getState().pendingMoves[0],

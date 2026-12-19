@@ -1687,6 +1687,34 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
     ).toThrow(/sourceEnvironmentId and sourceTeamId/u);
   });
 
+  it("team_to_local: only fills missing source IDs from the same stored binding", () => {
+    const context = makeContext({
+      direction: "team_to_local",
+      sourceOnline: false,
+      storedSourceTeamSnapshot: {
+        environment: makeCloudSnapshot({
+          kind: "team",
+          environmentId: "env-a",
+          teamId: "team-a",
+          label: "Team A",
+        }),
+        hostOverrides: [],
+      },
+    });
+    const plan = computeMovePlan(null, null, context);
+    expect(
+      computeMovePlan(null, null, { ...context, sourceEnvironmentId: "env-a" }),
+    ).toEqual(plan);
+    for (const conflict of [
+      { sourceEnvironmentId: "env-b" },
+      { sourceTeamId: "team-b" },
+    ]) {
+      expect(() =>
+        computeMovePlan(null, null, { ...context, ...conflict }),
+      ).toThrow(/must match the stored team binding/u);
+    }
+  });
+
   it("team_to_team: transitions remote access without stay leakage from Team A and clears source team", () => {
     const source = makeDeclarative({
       providerEnabled: { claude: true },
@@ -1868,6 +1896,93 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       ),
     ).rows.filter((row) => row.settingKind === "shell");
     expect(equal).toMatchObject([{ category: "same", key: "shell" }]);
+  });
+
+  it("distinguishes two provider accounts from one comma-separated account label", () => {
+    const dest = makeCloudSnapshot({
+      hostCount: 1,
+      items: [
+        {
+          kind: "managed_profile",
+          key: "claude:11111111-1111-4111-8111-111111111111",
+          os: "any",
+          value: {
+            harnessId: "claude",
+            name: "Build, Release",
+            accountIdentity: null,
+            color: null,
+            enabled: true,
+            needsLink: false,
+          },
+        },
+      ],
+    });
+    const accountRow = (labels: string[]) =>
+      computeMovePlan(
+        makeDeclarative({
+          providerAccounts: labels.map((label) => ({
+            harnessId: "claude",
+            label,
+          })),
+        }),
+        dest,
+        makeContext({}),
+      ).rows.find((row) => row.key === "acct:claude");
+
+    expect(accountRow(["Release", "Build"])).toMatchObject({
+      category: "replaced",
+      before: '"Build", "Release"',
+      after: '"Build, Release"',
+    });
+    expect(accountRow(["Build, Release"])).toMatchObject({
+      category: "same",
+      label: "Claude Code · Build, Release",
+      before: "Build, Release",
+      after: "Build, Release",
+    });
+  });
+
+  it("shows mixed source-only connector and skill states for the harnesses that stay enabled", () => {
+    const enabledByHarness = { claude: true, codex: false, antigravity: false };
+    const plan = computeMovePlan(
+      makeDeclarative({
+        providerEnabled: { antigravity: false },
+        mcpServers: [
+          {
+            scope: "environment",
+            name: "docs",
+            transport: "stdio",
+            command: "docs",
+            enabledByHarness,
+          },
+        ],
+        skills: [
+          {
+            scope: "environment",
+            skillKey: "builtin:review",
+            name: "Review",
+            enabledByHarness,
+          },
+        ],
+      }),
+      makeCloudSnapshot({
+        kind: "team",
+        environmentId: "env-team",
+        teamId: "team-a",
+        label: "Team A",
+      }),
+      makeContext({
+        direction: "personal_to_team",
+        sourceEnvironmentId: "env-personal",
+      }),
+    );
+    for (const key of ["conn:docs", "skill:builtin:review"]) {
+      expect(plan.rows.find((row) => row.key === key)).toMatchObject({
+        category: "replaced",
+        before: "Off for Codex",
+        after: "Not in Team A",
+      });
+    }
   });
 
   it("uses destination enablement for all-off connector and mixed skill gains", () => {
@@ -2124,6 +2239,9 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       plan.operations.some(
         (op) =>
           ("harnessId" in op && op.harnessId === "opencode") ||
+          (op.op === "put_environment_item" &&
+            op.kind === "provider_enabled" &&
+            op.key === "opencode") ||
           ("key" in op &&
             typeof op.key === "string" &&
             op.key.startsWith("opencode:")),

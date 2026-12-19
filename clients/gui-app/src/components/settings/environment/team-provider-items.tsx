@@ -1,4 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
@@ -22,7 +23,14 @@ import { Switch } from "@/components/ui/switch";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
-import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  environmentCloudQuery,
+  useEnvironmentCloudMutation,
+} from "@/hooks/environment/use-environment-cloud";
+import { environmentMutationKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -325,6 +333,36 @@ function PackUpdatesGroup(props: {
   );
 }
 
+/** A create followed by deletion can return the very same empty array. */
+function usePackPolicyReadback(environmentId: string, packId: string) {
+  const viewerId = useCloudChatViewerId();
+  const { queryKey } = environmentCloudQuery(
+    "environment.configuration.items",
+    { environmentId },
+    viewerId,
+    ["providers"],
+  );
+  const queryClient = useQueryClient();
+  const subscribe = useQueryEntrySubscribe(queryKey);
+  const snapshot = () => {
+    const state =
+      queryClient.getQueryState<readonly ConfigurationItem[]>(queryKey);
+    if (
+      state?.status !== "success" ||
+      state.fetchStatus !== "idle" ||
+      state.isInvalidated ||
+      state.data === undefined ||
+      state.data.some(
+        (item) => item.kind === "pack_policy" && item.key === packId,
+      )
+    )
+      return 0;
+    return state.dataUpdateCount;
+  };
+  const absence = useSyncExternalStore(subscribe, snapshot, snapshot);
+  return { queryKey, absence };
+}
+
 export function TeamPackItem(props: {
   readonly providerName: string;
   readonly packId: string;
@@ -337,17 +375,58 @@ export function TeamPackItem(props: {
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const mayWrite = useCanEditConfigurationNow();
-  const { put } = useConfigurationItemMutations();
   const slot = useWriteSlot<EnvironmentPackAction>();
-  const saved = readPackPolicy(props.item);
-  const [accepted, setAccepted] = useState(() => ({
-    value: saved,
-    revision: props.item?.revision ?? null,
-  }));
+  const queries = useQueryClient();
+  const { queryKey, absence } = usePackPolicyReadback(
+    source.kind === "pool" ? source.environmentId : "",
+    props.packId,
+  );
   const itemRevision = props.item?.revision ?? null;
-  const propsAreNewer = revisionIsNewer(itemRevision, accepted.revision);
-  const stored = propsAreNewer ? saved : accepted.value;
-  const revision = propsAreNewer ? itemRevision : accepted.revision;
+  const read = {
+    value: readPackPolicy(props.item),
+    revision: itemRevision,
+    readRevision: itemRevision,
+    updates: absence,
+  };
+  const [accepted, setAccepted] = useState(read);
+  const confirmedAbsent =
+    itemRevision === null &&
+    accepted.revision !== null &&
+    absence > accepted.updates;
+  if (itemRevision !== accepted.readRevision || confirmedAbsent) {
+    setAccepted(
+      itemRevision !== null && revisionIsNewer(accepted.revision, itemRevision)
+        ? { ...accepted, readRevision: itemRevision }
+        : read,
+    );
+  }
+  const { value: stored, revision } = accepted;
+  const put = useEnvironmentCloudMutation({
+    method: "environment.configuration.items.put",
+    mutationKey: environmentMutationKeys.configurationItemsPut(),
+    errorMessage: "Couldn't save these settings.",
+    invalidateMethods: [],
+    onSuccess: (result, request) => {
+      if (result.outcome === "saved") {
+        // Sample before invalidating so even an immediate answer counts.
+        const updates = queries.getQueryState(queryKey)?.dataUpdateCount ?? 0;
+        const writtenRevision = result.revision ?? request.revision;
+        const value = configurationPackValueSchema.parse(request.value);
+        setAccepted((current) => {
+          if (
+            (current !== accepted && current.readRevision === null) ||
+            revisionIsNewer(current.revision, writtenRevision)
+          ) {
+            return current;
+          }
+          return { ...current, value, revision: writtenRevision, updates };
+        });
+      }
+      invalidateConfigurationReads(queries, request.environmentId, [
+        "environment.configuration.items",
+      ]);
+    },
+  });
   const pending = slot.holder !== null;
 
   // Both controls write this environment pack_policy item. The switch sends
@@ -380,12 +459,6 @@ export function TeamPackItem(props: {
           revision,
           from: null,
         });
-        if (result.outcome === "saved") {
-          setAccepted({
-            value: sent,
-            revision: result.revision ?? revision,
-          });
-        }
         props.onOutcome(result);
       } catch {
         // useEnvironmentCloudMutation already reports the failure.

@@ -17,6 +17,8 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
@@ -3406,9 +3408,9 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const localHostId = mockLocalHostEntry.hostId;
     negotiateMethodsOn(localHostId, {
       "environment.status": { major: 1, minor: 0 },
-      "providers.list": ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+      "providers.list": SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION.version,
       "providers.nativeMutate":
-        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
+        SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION.version,
     });
     let liveSkills = [
       {
@@ -3457,7 +3459,10 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
             native: {
               ok: true as const,
               kind: "skills" as const,
-              skills: liveSkills,
+              skills: liveSkills.map((skill, index) => ({
+                ...skill,
+                removalId: String(index + 1).repeat(64),
+              })),
             },
           };
         }
@@ -4070,9 +4075,9 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
   it("P15 review regression: respects Antigravity readOnly skills list and drops or refuses open Remove confirmation on account switch or readOnly refresh with zero writes", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     negotiateMethodsOn(localHostId, {
-      "providers.list": ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+      "providers.list": SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION.version,
       "providers.nativeMutate":
-        ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
+        SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION.version,
     });
 
     const agyProfileA = teamProviderProfile({
@@ -4095,6 +4100,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const skillMutations: unknown[] = [];
     const folderSkill = {
       name: "agy-local-helper",
+      removalId: "a".repeat(64),
       description: "Antigravity folder skill",
       path: "/Users/dev/.gemini/antigravity/skills/agy-local-helper/SKILL.md",
       source: "provider" as const,

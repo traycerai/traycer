@@ -576,6 +576,7 @@ function mountShell(generation: (() => number) | undefined): {
     },
     holdBinding: () => {
       const old = deferred();
+      onTestFinished(old.resolve);
       const oldBinding = macBinding();
       const key = hostQueryKeys.method<
         HostRpcRegistry,
@@ -1012,16 +1013,21 @@ describe("Settings after the window's computer moved out of a team", () => {
   });
 
   it.each([
-    { name: "the accepted destination", displaced: false, reloadWindow: false },
+    { name: "the accepted destination", displaced: false, reloadAt: null },
     {
       name: "another team at the same generation",
       displaced: true,
-      reloadWindow: false,
+      reloadAt: null,
     },
-    { name: "another team after reload", displaced: true, reloadWindow: true },
+    { name: "another team after reload", displaced: true, reloadAt: "pending" },
+    {
+      name: "the accepted destination after a later choice and reload",
+      displaced: false,
+      reloadAt: "after choice",
+    },
   ])(
     "resolves the exact press against a fresh binding for $name",
-    async ({ displaced, reloadWindow }) => {
+    async ({ displaced, reloadAt }) => {
       let generation = 5;
       const { tree, freshCache, refresh, installVerdict, holdBinding } =
         mountShell(() => generation);
@@ -1073,10 +1079,17 @@ describe("Settings after the window's computer moved out of a team", () => {
           destinationLabel: "Team U",
         });
       });
-      if (reloadWindow) {
-        act(() => useMoveProgressDialogStore.getState().closeDialog());
+      if (reloadAt !== null) {
+        act(() => {
+          useMoveProgressDialogStore.getState().closeDialog();
+          if (reloadAt === "after choice")
+            useSettingsEnvironmentPickStore.getState().setPick(TEAM_PICK);
+        });
         reload(tree, freshCache);
         await showsTeamEmpty("reloaded on the source");
+        expect(
+          useSettingsEnvironmentPickStore.getState().pendingMoves[0]?.move,
+        ).toEqual(move);
       }
       if (displaced)
         macPlace = {
@@ -1105,7 +1118,7 @@ describe("Settings after the window's computer moved out of a team", () => {
       } finally {
         old.resolve();
       }
-      if (displaced) {
+      if (displaced || reloadAt === "after choice") {
         expect(verified).not.toHaveBeenCalled();
         expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
         expect(useMoveProgressDialogStore.getState().target).toBeNull();

@@ -113,18 +113,12 @@ export function EnvironmentSidebarGroupTop(props: {
       summaryByHostId: null,
     }).envHosts.length;
   }, [props.globalScope.hosts, sandboxList, teamRecords]);
-  const teamLabelById = new Map<string, string>();
-  for (const entry of environments) {
-    if (entry.ownerKind === "organization") {
-      teamLabelById.set(entry.environmentId, entry.label);
-    }
-  }
 
   const thisMac = resolveThisMacEnvironment({
     scope: props.globalScope,
     status,
     personal: running,
-    teamLabelById,
+    environments,
   });
   const returnTarget =
     thisMac !== null &&

@@ -698,7 +698,7 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
 describe("providers.list@10.21 provenance", () => {
   it("parses scalar and per-option provenance on @10.21 while preserving enabled, autoJudge, and hiddenModelProviders types", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(21);
+    expect(line.latestMinor).toBe(22);
     expect(line.versions[21].contract).toBe(providersListV1021);
     expect(line.versions[21].upgradeFromPreviousVersion?.from).toEqual({
       major: 10,
@@ -761,6 +761,9 @@ describe("providers.list@10.21 provenance", () => {
       native: null,
     });
 
+    expect(
+      providersListV1021.responseSchema.parse(payload).providers[0].provenance,
+    ).toEqual(rowWithProvenance.provenance);
     const parsedV1020 = providersListV1020.responseSchema.parse(payload);
     expect(parsedV1020.providers).toHaveLength(1);
     expect("provenance" in parsedV1020.providers[0]).toBe(false);

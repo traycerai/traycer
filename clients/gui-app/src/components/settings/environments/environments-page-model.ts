@@ -1,4 +1,7 @@
-import type { EnvironmentEffectiveRole } from "@traycer/protocol/host/environment/contracts";
+import type {
+  EnvironmentDescriptorV11,
+  EnvironmentEffectiveRole,
+} from "@traycer/protocol/host/environment/contracts";
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import type { EnvironmentPickerStatusModel } from "@/components/settings/environment/use-environment-picker-model";
@@ -35,32 +38,25 @@ export type ResolvedEnvironmentPick = Exclude<
 
 const RESOLVED_PERSONAL_PICK = { kind: "personal" } as const;
 
-function findTeamIdByNameOrId(
-  teamLabelById: ReadonlyMap<string, string>,
-  teamName: string,
-  ownerId: string | null,
-): { readonly environmentId: string; readonly label: string } | null {
-  for (const [environmentId, label] of teamLabelById) {
-    if (label === teamName || (ownerId !== null && environmentId === ownerId)) {
-      return { environmentId, label };
-    }
-  }
-  return null;
-}
-
 function resolveThisMacTeam(
   host: HostScopeOption,
   reportedName: string | null,
-  teamLabelById: ReadonlyMap<string, string>,
+  environments: readonly EnvironmentDescriptorV11[],
 ): ThisMacEnvironmentInfo | null {
-  let match =
-    reportedName === null
-      ? null
-      : findTeamIdByNameOrId(teamLabelById, reportedName, null);
+  const teams = environments.filter(
+    (entry) => entry.ownerKind === "organization",
+  );
   const owner = host.item?.owner;
-  if (match === null && owner?.kind === "team") {
-    match = findTeamIdByNameOrId(teamLabelById, owner.name, owner.id);
-  }
+  const teamOwner = owner?.kind === "team" ? owner : null;
+  // Status alone names the team. A shared label cannot identify it.
+  const byName = (name: string | null) => {
+    const matches = teams.filter((team) => team.label === name);
+    return matches.length === 1 ? matches[0] : null;
+  };
+  const match =
+    teams.find((team) => team.ownerId === teamOwner?.id) ??
+    byName(reportedName) ??
+    byName(teamOwner?.name ?? null);
   if (match === null) return null;
   return {
     hostId: host.hostId,
@@ -81,7 +77,7 @@ export function resolveThisMacEnvironment(input: {
     HostsRunningConfiguration,
     "state" | "hosts" | "thisComputerUnread"
   >;
-  readonly teamLabelById: ReadonlyMap<string, string>;
+  readonly environments: readonly EnvironmentDescriptorV11[];
 }): ThisMacEnvironmentInfo | null {
   const hereHost = input.scope.hosts.find((host) => host.isLocalMachine);
   if (hereHost === undefined) return null;
@@ -103,7 +99,7 @@ export function resolveThisMacEnvironment(input: {
   const principal = input.status.statuses.get(hereHost.hostId)?.principal;
   const teamName = principal?.kind === "team" ? principal.teamName : null;
   if (teamName !== null || hereHost.item?.owner?.kind === "team") {
-    return resolveThisMacTeam(hereHost, teamName, input.teamLabelById);
+    return resolveThisMacTeam(hereHost, teamName, input.environments);
   }
   if (input.personal.thisComputerUnread) return null;
   if (
@@ -364,7 +360,8 @@ export function buildLocalDetailViewModel(
     displayName: local.name,
     shortId: local.isDuplicateName ? local.shortId : null,
     metaLine: parts.join(" · "),
-    moveButtonDisabled: !local.isOnline || needsUpdate,
+    moveButtonDisabled:
+      !local.isOnline || needsUpdate || local.pickerRow.kind === "setup",
     moveButtonLabel: local.isOnline ? "Move to Personal…" : "Move when online",
     openSettingsDisabled: needsUpdate,
   };

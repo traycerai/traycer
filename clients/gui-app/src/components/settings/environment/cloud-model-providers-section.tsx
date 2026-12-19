@@ -15,6 +15,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { ListFilter, Search } from "lucide-react";
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import type { ModelProviderAuthResult } from "@traycer/protocol/host/provider-native-schemas";
 import {
@@ -32,9 +33,11 @@ import {
 import type {
   HostOverrideRow,
   HostOverrideSummaryHostRead,
+  HostOverrideWriteAnswer,
 } from "@traycer-clients/shared/environment/host-overrides";
 import type {
   ModelProviderKeyAddress,
+  ModelProviderKeyChangeAnswer,
   ModelProviderKeyRead,
 } from "@traycer-clients/shared/environment/model-provider-keys";
 import { Button } from "@/components/ui/button";
@@ -58,6 +61,7 @@ import {
 } from "@/lib/query-keys/host-override-keys";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
+  OVERRIDE_WRITE_FAILED,
   useDeleteHostOverrideMutation,
   usePutHostOverrideMutation,
 } from "@/hooks/environment/use-host-override-mutations";
@@ -67,6 +71,7 @@ import {
   useModelProviderKeysQuery,
 } from "@/hooks/environment/use-model-provider-keys";
 import {
+  ENVIRONMENT_ITEM_WRITE_FAILED,
   modelProviderConfigValueSchema,
   readModelProviderHidden,
   usePutProviderEnvironmentItemMutation,
@@ -201,7 +206,7 @@ function ConnectedRowTrailingAction(props: {
   readonly entryName: string;
   readonly canEdit: boolean;
   readonly pending: boolean;
-  readonly nativeRemoving: boolean;
+  readonly nativeRemovingId: string | null;
   readonly hasHostOverride: boolean;
   readonly removableNative: HostNativeModelProvider | null;
   readonly onDisconnect: () => void;
@@ -213,7 +218,7 @@ function ConnectedRowTrailingAction(props: {
     entryName,
     canEdit,
     pending,
-    nativeRemoving,
+    nativeRemovingId,
     hasHostOverride,
     removableNative,
   } = props;
@@ -251,11 +256,13 @@ function ConnectedRowTrailingAction(props: {
           type="button"
           size="sm"
           variant="outline"
-          disabled={pending || nativeRemoving}
+          disabled={pending || nativeRemovingId !== null}
           aria-label={`Remove ${entryName}`}
           onClick={() => props.onRequestNativeRemove(removableNative)}
         >
-          {nativeRemoving ? <MutedAgentSpinner /> : null}
+          {nativeRemovingId === removableNative.id ? (
+            <MutedAgentSpinner />
+          ) : null}
           Remove
         </Button>
       ) : null}
@@ -349,7 +356,8 @@ function ConnectedModelProviderRow(props: {
   readonly mode: CloudModelProvidersMode;
   readonly canEdit: boolean;
   readonly pending: boolean;
-  readonly nativeRemoving: boolean;
+  readonly nativeRemovingId: string | null;
+  readonly writingKey: string | null;
   readonly rowErrorMessage: string | null;
   readonly onRegisterRow: (id: string, node: HTMLLIElement | null) => void;
   readonly onToggleVisibility: (id: string, shown: boolean) => void;
@@ -365,7 +373,7 @@ function ConnectedModelProviderRow(props: {
     mode,
     canEdit,
     pending,
-    nativeRemoving,
+    nativeRemovingId,
     rowErrorMessage,
   } = props;
   const {
@@ -413,6 +421,7 @@ function ConnectedModelProviderRow(props: {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {props.writingKey === key ? <MutedAgentSpinner /> : null}
           <Switch
             checked={shown}
             disabled={pending || !canEdit}
@@ -426,7 +435,7 @@ function ConnectedModelProviderRow(props: {
             entryName={entry.name}
             canEdit={canEdit}
             pending={pending}
-            nativeRemoving={nativeRemoving}
+            nativeRemovingId={nativeRemovingId}
             hasHostOverride={hasHostOverride}
             removableNative={removableNative}
             onDisconnect={() => props.onDisconnect(entry.id)}
@@ -976,6 +985,41 @@ function buildModelProviderCatalog(
   return [...byId.values()];
 }
 
+function useModelProviderWrites(harnessId: string) {
+  const submittedKey = useSubmittedSecretInput<string>(
+    "Couldn't save the API key.",
+  );
+
+  const createKeyMutation = useCreateModelProviderKeyMutation(
+    submittedKey.read,
+  );
+  const keyMutation = useModelProviderKeyMutation();
+  const putEnv = usePutProviderEnvironmentItemMutation();
+  const putHost = usePutHostOverrideMutation();
+  const deleteHost = useDeleteHostOverrideMutation();
+  const pendingVisibility = [putEnv, putHost, deleteHost].find(
+    (write) => write.isPending,
+  );
+  const pending =
+    createKeyMutation.isPending ||
+    keyMutation.isPending ||
+    pendingVisibility !== undefined;
+  const writingKey = keyMutation.isPending
+    ? `${harnessId}:${keyMutation.variables.address.modelProviderId}`
+    : (pendingVisibility?.variables.key ?? null);
+
+  return {
+    submittedKey,
+    createKeyMutation,
+    keyMutation,
+    putEnv,
+    putHost,
+    deleteHost,
+    pending,
+    writingKey,
+  };
+}
+
 export function CloudModelProvidersSection(props: {
   readonly environmentId: string;
   readonly providerId: ProviderId;
@@ -991,12 +1035,18 @@ export function CloudModelProvidersSection(props: {
   const [filter, setFilter] = useState<ModelProvidersFilterMode>("all");
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [keyDraft, setKeyDraft] = useState("");
-  const [keyWriteIssue, setKeyWriteIssue] =
-    useState<ConfigurationWriteIssue>(null);
+  const [writeIssue, setWriteIssue] = useState<ConfigurationWriteIssue>(null);
   const createKeyInFlightRef = useRef(false);
-  const submittedKey = useSubmittedSecretInput<string>(
-    "Couldn't save the API key.",
-  );
+  const {
+    submittedKey,
+    createKeyMutation,
+    keyMutation,
+    putEnv,
+    putHost,
+    deleteHost,
+    pending,
+    writingKey,
+  } = useModelProviderWrites(harnessId);
 
   const queryClient = useQueryClient();
   const viewerId = useCloudChatViewerId();
@@ -1013,13 +1063,6 @@ export function CloudModelProvidersSection(props: {
     keysQuery.isSuccess &&
     !keysQuery.isFetching &&
     keysCacheState?.isInvalidated !== true;
-  const createKeyMutation = useCreateModelProviderKeyMutation(
-    submittedKey.read,
-  );
-  const keyMutation = useModelProviderKeyMutation();
-  const putEnv = usePutProviderEnvironmentItemMutation();
-  const putHost = usePutHostOverrideMutation();
-  const deleteHost = useDeleteHostOverrideMutation();
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const registerRow = useCallback(
     (id: string, node: HTMLLIElement | null): void => {
@@ -1114,14 +1157,6 @@ export function CloudModelProvidersSection(props: {
 
   const showConnected = filter !== "available" && connected.length > 0;
   const showAvailable = filter !== "connected" && available.length > 0;
-  const pending = [
-    createKeyMutation,
-    keyMutation,
-    putEnv,
-    putHost,
-    deleteHost,
-  ].some((write) => write.isPending);
-
   const saveApiKey = (modelProviderId: string): void => {
     const trimmed = keyDraft.trim();
     if (
@@ -1144,28 +1179,28 @@ export function CloudModelProvidersSection(props: {
       return;
     }
     createKeyInFlightRef.current = true;
-    setKeyWriteIssue(null);
+    setWriteIssue(null);
     submittedKey.set(trimmed);
     void createKeyMutation
       .mutateAsync({ environmentId, harnessId, modelProviderId })
       .then(
         (answer) => {
           if (answer.outcome === "saved") {
-            setKeyWriteIssue(null);
+            setWriteIssue(null);
             setKeyDraft("");
             setConnectingId(null);
             return;
           }
           if (answer.outcome === "conflict") {
-            setKeyWriteIssue({ kind: "conflict", changedBy: null });
+            setWriteIssue({ kind: "conflict", changedBy: null });
             setKeyDraft("");
             setConnectingId(null);
             return;
           }
-          setKeyWriteIssue({ kind: "forbidden" });
+          setWriteIssue({ kind: "forbidden" });
         },
         () => {
-          setKeyWriteIssue({
+          setWriteIssue({
             kind: "refused",
             line: MODEL_PROVIDER_KEY_FAILED,
           });
@@ -1177,29 +1212,72 @@ export function CloudModelProvidersSection(props: {
       });
   };
 
+  const reportWrite = (
+    write: Promise<
+      | EnvironmentConfigurationItemWriteResponse
+      | HostOverrideWriteAnswer
+      | ModelProviderKeyChangeAnswer
+    >,
+    failedLine: string,
+  ): void => {
+    setWriteIssue(null);
+    void write.then(
+      (answer) => {
+        switch (answer.outcome) {
+          case "saved":
+            return;
+          case "conflict":
+            setWriteIssue({
+              kind: "conflict",
+              changedBy:
+                answer.current !== null && "changedBy" in answer.current
+                  ? answer.current.changedBy
+                  : null,
+            });
+            return;
+          case "forbidden":
+            setWriteIssue({ kind: "forbidden" });
+            return;
+          case "host_not_bound":
+            setWriteIssue({ kind: "refused", line: failedLine });
+        }
+      },
+      () => setWriteIssue({ kind: "refused", line: failedLine }),
+    );
+  };
+
   const toggleVisibility = (modelProviderId: string, shown: boolean): void => {
     if (!canEdit || pending) return;
     const key = `${harnessId}:${modelProviderId}`;
-    const envRead = readModelProviderHidden(items, providerId, modelProviderId);
-    if (mode.kind === "environment") {
-      putEnv.mutate({
-        environmentId,
-        kind: "model_provider_config",
-        key,
-        value: { hidden: !shown },
-        revision: envRead.item?.revision ?? null,
-      });
-      return;
-    }
-    const existing = hostOverrideByKey.get(key) ?? null;
-    putHost.mutate({
+    const change = {
       environmentId,
-      hostId: mode.hostId,
-      kind: "model_provider_config",
+      kind: "model_provider_config" as const,
       key,
       value: { hidden: !shown },
-      revision: existing?.revision ?? null,
-    });
+    };
+    if (mode.kind === "environment") {
+      const { item } = readModelProviderHidden(
+        items,
+        providerId,
+        modelProviderId,
+      );
+      reportWrite(
+        putEnv.mutateAsync({
+          ...change,
+          revision: item?.revision ?? null,
+        }),
+        ENVIRONMENT_ITEM_WRITE_FAILED,
+      );
+      return;
+    }
+    reportWrite(
+      putHost.mutateAsync({
+        ...change,
+        hostId: mode.hostId,
+        revision: hostOverrideByKey.get(key)?.revision ?? null,
+      }),
+      OVERRIDE_WRITE_FAILED,
+    );
   };
 
   // Hoisted out of JSX so `react/jsx-no-leaked-render` never widens booleans to `boolean | null`.
@@ -1227,7 +1305,7 @@ export function CloudModelProvidersSection(props: {
           }}
         />
       ) : null}
-      <ConfigurationWriteFeedback issue={keyWriteIssue} />
+      <ConfigurationWriteFeedback issue={writeIssue} />
 
       {mode.kind === "host" && mode.offlineNote !== null ? (
         <p
@@ -1269,7 +1347,8 @@ export function CloudModelProvidersSection(props: {
                 mode={mode}
                 canEdit={canEdit}
                 pending={pending || !sharedKeysReady}
-                nativeRemoving={nativeRemove.nativeRemovingId === entry.id}
+                writingKey={writingKey}
+                nativeRemovingId={nativeRemove.nativeRemovingId}
                 rowErrorMessage={
                   nativeRemove.nativeRowError?.modelProviderId === entry.id
                     ? nativeRemove.nativeRowError.message
@@ -1278,21 +1357,31 @@ export function CloudModelProvidersSection(props: {
                 onRegisterRow={registerRow}
                 onToggleVisibility={toggleVisibility}
                 onDisconnect={(id) => {
-                  setKeyWriteIssue(null);
-                  keyMutation.mutate({
-                    address: { environmentId, harnessId, modelProviderId: id },
-                    change: { action: "clear" },
-                  });
+                  if (!canEdit || pending) return;
+                  reportWrite(
+                    keyMutation.mutateAsync({
+                      address: {
+                        environmentId,
+                        harnessId,
+                        modelProviderId: id,
+                      },
+                      change: { action: "clear" },
+                    }),
+                    MODEL_PROVIDER_KEY_FAILED,
+                  );
                 }}
                 onResetOverride={(key, revision) => {
-                  if (mode.kind !== "host") return;
-                  deleteHost.mutate({
-                    environmentId,
-                    hostId: mode.hostId,
-                    kind: "model_provider_config",
-                    key,
-                    revision,
-                  });
+                  if (!canEdit || pending || mode.kind !== "host") return;
+                  reportWrite(
+                    deleteHost.mutateAsync({
+                      environmentId,
+                      hostId: mode.hostId,
+                      kind: "model_provider_config",
+                      key,
+                      revision,
+                    }),
+                    OVERRIDE_WRITE_FAILED,
+                  );
                 }}
                 onRequestNativeRemove={(target) => {
                   nativeRemove.setNativeRowError(null);
@@ -1323,17 +1412,17 @@ export function CloudModelProvidersSection(props: {
                   pending={pending || !sharedKeysReady}
                   keyPending={createKeyMutation.isPending}
                   onToggleConnect={() => {
-                    setKeyWriteIssue(null);
+                    setWriteIssue(null);
                     setConnectingId(isConnecting ? null : entry.id);
                     setKeyDraft("");
                   }}
                   onKeyDraftChange={(next) => {
-                    setKeyWriteIssue(null);
+                    setWriteIssue(null);
                     setKeyDraft(next);
                   }}
                   onSave={() => saveApiKey(entry.id)}
                   onCancel={() => {
-                    setKeyWriteIssue(null);
+                    setWriteIssue(null);
                     setConnectingId(null);
                     setKeyDraft("");
                   }}

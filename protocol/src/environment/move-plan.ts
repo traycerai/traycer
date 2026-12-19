@@ -414,6 +414,10 @@ function shellText(shell: HostEffectiveShell): string {
     .join(" ");
 }
 
+function quotedAccountLabels(labels: readonly string[]): string {
+  return labels.map((label) => JSON.stringify(label)).join(", ");
+}
+
 function normalizeProviderOptions(
   o: HostEffectiveProviderOptions | undefined,
 ): HostEffectiveProviderOptions {
@@ -1858,10 +1862,10 @@ function diffSharedToggleItem<TSource, TDest>(
       });
       spec.onMove(ctx.activeDestHarnesses);
     } else {
-      const allOff = basis.every(
-        (id) => spec.sourceEnabledByHarness[id] === false,
+      const bef = enablementText(
+        basis.map((id) => spec.sourceEnabledByHarness[id] !== false),
+        basis,
       );
-      const bef = onOff(!allOff);
       const aft = `Not in ${ctx.destLabel}`;
       ctx.rows.push({
         ...makeRow(
@@ -1985,17 +1989,23 @@ function planTeamToLocal(
   telemetryPathVersions: Readonly<Record<string, string | null>>,
   context: MovePlanContext,
 ): MovePlan {
+  const stored = context.storedSourceTeamSnapshot;
   const sourceEnvId =
-    context.sourceEnvironmentId ??
-    context.storedSourceTeamSnapshot?.environment.environmentId ??
-    null;
+    context.sourceEnvironmentId ?? stored?.environment.environmentId ?? null;
   const sourceTeamId =
-    context.sourceTeamId ??
-    context.storedSourceTeamSnapshot?.environment.teamId ??
-    null;
+    context.sourceTeamId ?? stored?.environment.teamId ?? null;
   if (sourceEnvId === null || sourceTeamId === null) {
     throw new Error(
       `computeMovePlan requires non-null sourceEnvironmentId and sourceTeamId for direction "${context.direction}"`,
+    );
+  }
+  if (
+    stored &&
+    (stored.environment.environmentId !== sourceEnvId ||
+      stored.environment.teamId !== sourceTeamId)
+  ) {
+    throw new Error(
+      "sourceEnvironmentId and sourceTeamId must match the stored team binding",
     );
   }
 
@@ -2014,11 +2024,8 @@ function planTeamToLocal(
   ];
   const effectiveSource =
     sourceDeclarative ??
-    (context.storedSourceTeamSnapshot
-      ? synthesizeStoredTeamDeclarative(
-          context.storedSourceTeamSnapshot,
-          context.sourceHostOs,
-        )
+    (stored
+      ? synthesizeStoredTeamDeclarative(stored, context.sourceHostOs)
       : null);
   if (effectiveSource !== null) {
     collectSourceSnapshotRows(
@@ -2316,19 +2323,18 @@ function planToCloudEnvironment(
   for (const id of harnesses) {
     if (destOff.get(id) === true) continue;
     const sAcc = sourceAccounts.get(id) ?? [];
-    const dLabels = dest.accountsByHarness.get(id) ?? [];
-    if (sAcc.length === 0 && dLabels.length === 0) continue;
+    const dAcc = dest.accountsByHarness.get(id) ?? [];
+    if (sAcc.length === 0 && dAcc.length === 0) continue;
     const hName = harnessName(id);
-    const sSum =
-      sAcc.length > 0
-        ? [...new Set(sAcc.map((a) => a.label))]
-            .sort(compareCodeUnits)
-            .join(", ")
-        : null;
-    const dSum =
-      dLabels.length > 0
-        ? [...new Set(dLabels)].sort(compareCodeUnits).join(", ")
-        : null;
+    const sLabels = [...new Set(sAcc.map((a) => a.label))].sort(
+      compareCodeUnits,
+    );
+    const dLabels = [...dAcc].sort(compareCodeUnits);
+    const isSame = stringArraysEqual(sLabels, dLabels);
+    const sSum = sLabels.length > 0 ? sLabels.join(", ") : null;
+    const dSum = dLabels.length > 0 ? dLabels.join(", ") : null;
+    // Quote only collisions so other reviews keep their plan hash.
+    const ambiguous = !isSame && sSum === dSum;
     scalar({
       kind: "provider_account",
       key: `acct:${id}`,
@@ -2337,8 +2343,9 @@ function planToCloudEnvironment(
       moveLabel: `${hName} · ${sSum ?? ""}`,
       gainLabel: `${hName} · ${dSum ?? ""}`,
       sameLabel: `${hName} · ${dSum ?? ""}`,
-      source: sSum,
-      dest: dSum,
+      source: ambiguous ? quotedAccountLabels(sLabels) : sSum,
+      dest: ambiguous ? quotedAccountLabels(dLabels) : dSum,
+      isSame,
       canMove: isFromLocalToPersonal,
       onMove: () => {
         const seen = new Set<string>();
