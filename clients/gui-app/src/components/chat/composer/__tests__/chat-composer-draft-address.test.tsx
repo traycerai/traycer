@@ -1,3 +1,4 @@
+import { recordMapStorageKey } from "@/lib/persist/keys";
 /**
  * Ordinary typing into the real `ChatComposer` saves one draft, under the
  * composer's own task and its chat: never under a missing or empty task. The
@@ -384,8 +385,16 @@ describe("typing into a chat's composer", () => {
           .object({
             state: z.object({ drafts: z.record(z.string(), z.unknown()) }),
           })
-          .parse(JSON.parse(window.localStorage.getItem(BY_TASK_KEY) ?? "{}"))
-          .state.drafts,
+          .parse(
+            JSON.parse(
+              window.localStorage.getItem(
+                recordMapStorageKey(
+                  recordMapStorageKey(BY_TASK_KEY, USER),
+                  JSON.stringify(["drafts", stampDraftKey(USER, key)]),
+                ),
+              ) ?? "{}",
+            ),
+          ).state.drafts,
       ),
     ).toEqual([stampDraftKey(USER, key)]);
   });

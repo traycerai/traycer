@@ -608,6 +608,42 @@ function mergeWindowAnnotationsIntoDrafts(
   }
 }
 
+function detachedSubmittedRow(current: DraftState): DraftState {
+  return {
+    ...current,
+    draftId: null,
+    returnedDraftDeliveries: undefined,
+    hostRevision: 0,
+    ownerHostId: null,
+    origin: null,
+    // The one-shot pointer belonged to the id being retired;
+    // the next minted id owes the ancestor nothing (the caller
+    // retracts it alongside this fence).
+    supersedes: null,
+    publication: null,
+    syncedGeneration: current.generation,
+  };
+}
+
+function recoverInterruptedDetaches(
+  drafts: Partial<Record<string, DraftState>>,
+  pendingSubmittedDraftDeletes: ComposerDraftStore["pendingSubmittedDraftDeletes"],
+): string[] {
+  // The delete receipt is persisted first. A crash or quota refusal
+  // can leave the submitted ID on disk beside that receipt.
+  const detached: string[] = [];
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (
+      draft?.draftId &&
+      pendingSubmittedDraftDeletes[draft.draftId]?.retract === false
+    ) {
+      drafts[key] = detachedSubmittedRow(draft);
+      detached.push(key);
+    }
+  }
+  return detached;
+}
+
 let phoneStorage: PhoneDraftStorage | null = null;
 
 function savedComposerRows(
@@ -808,20 +844,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                   },
             drafts: {
               ...state.drafts,
-              [key]: {
-                ...current,
-                draftId: null,
-                returnedDraftDeliveries: undefined,
-                hostRevision: 0,
-                ownerHostId: null,
-                origin: null,
-                // The one-shot pointer belonged to the id being retired;
-                // the next minted id owes the ancestor nothing (the caller
-                // retracts it alongside this fence).
-                supersedes: null,
-                publication: null,
-                syncedGeneration: current.generation,
-              },
+              [key]: detachedSubmittedRow(current),
             },
           };
         });
@@ -1026,13 +1049,22 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         }
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(scopedState);
-        phoneStorage?.hydrated({
-          drafts: savedComposerRows(drafts, owner),
-          pendingSubmittedDraftDeletes: stampRecordEntries(
+        if (phoneStorage !== null) {
+          const detached = recoverInterruptedDetaches(
+            drafts,
             pendingSubmittedDraftDeletes,
-            owner,
-          ),
-        });
+          );
+          phoneStorage.hydrated(
+            {
+              drafts: savedComposerRows(drafts, owner),
+              pendingSubmittedDraftDeletes: stampRecordEntries(
+                pendingSubmittedDraftDeletes,
+                owner,
+              ),
+            },
+            { movedFences, detached },
+          );
+        }
         sendFenceMoves(movedFences, owner);
         if (
           readHoldsOnlyHeld(

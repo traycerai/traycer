@@ -1,3 +1,4 @@
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
@@ -6,9 +7,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 
-const KEY = persistKey(STORE_KEYS.newConversationDraft);
 const EPIC_ID = "epic-persist";
 const USER_ID = "user-new-conv-persist";
+const KEY = recordMapStorageKey(
+  recordMapStorageKey(persistKey(STORE_KEYS.newConversationDraft), USER_ID),
+  JSON.stringify(["draftPatchesByEpicId", stampDraftKey(USER_ID, EPIC_ID)]),
+);
 
 function typed(text: string): JsonContent {
   return {
@@ -116,7 +120,9 @@ describe("new-conversation modal store: persistence", () => {
       KEY,
       JSON.stringify({
         version: 1,
-        state: { draftPatchesByEpicId: { [EPIC_ID]: broken } },
+        state: {
+          draftPatchesByEpicId: { [stampDraftKey(USER_ID, EPIC_ID)]: broken },
+        },
       }),
     );
 
@@ -134,7 +140,7 @@ describe("new-conversation modal store: persistence", () => {
         version: 1,
         state: {
           draftPatchesByEpicId: {
-            [EPIC_ID]: {
+            [stampDraftKey(USER_ID, EPIC_ID)]: {
               content: typed("later"),
               workspace: null,
               composerMode: "terminal",

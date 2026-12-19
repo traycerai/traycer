@@ -1,3 +1,6 @@
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { z } from "zod";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -60,6 +63,7 @@ function seedRetired(rows: Record<string, Record<string, unknown>>): void {
 
 async function rehydrate(): Promise<void> {
   await useComposerDraftStore.persist.rehydrate();
+  await withAccountStorageLock(() => undefined);
 }
 
 function textOf(address: { epicId: string; chatId: string }): string | null {
@@ -152,6 +156,8 @@ function rowWithDraftId(
   });
   return draftId === "missing" ? rest : { ...rest, draftId };
 }
+
+beforeEach(() => installFakeWebLocks().restore);
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -424,7 +430,7 @@ describe("the rest of the retired record", () => {
     await rehydrate();
 
     expect(window.localStorage.getItem(RETIRED_KEY)).not.toBeNull();
-    expect(savedRecord().drafts).toEqual({});
+    expect(window.localStorage.getItem(BY_TASK_KEY)).toBeNull();
     refusal.mockRestore();
 
     await rehydrate();
@@ -994,8 +1000,21 @@ describe("a retired draft with no draft id", () => {
       epicId: string;
       chatId: string;
     }): Record<string, unknown> | undefined {
-      const row = savedRecord().drafts[stamped(chatDraftKey(address))];
-      return z.record(z.string(), z.unknown()).optional().parse(row);
+      const key = stamped(chatDraftKey(address));
+      const storageKey = recordMapStorageKey(
+        recordMapStorageKey(BY_TASK_KEY, USER_ID),
+        JSON.stringify(["drafts", key]),
+      );
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw === null) return undefined;
+      const record = z
+        .object({
+          state: z.object({
+            drafts: z.record(z.string(), z.record(z.string(), z.unknown())),
+          }),
+        })
+        .parse(JSON.parse(raw));
+      return record.state.drafts[key];
     }
 
     async function loadWithRefusedAnnotationWrite(): Promise<{
@@ -1013,18 +1032,20 @@ describe("a retired draft with no draft id", () => {
       return refusal;
     }
 
-    it("keeps its annotation when another chat's edit rewrites the saved drafts between the refused write and the retry", async () => {
+    it("keeps its annotation when another chat is edited between the refused write and the retry", async () => {
       const refusal = await loadWithRefusedAnnotationWrite();
-      const before = savedRow(ADDRESS_X);
+      const before = savedRecord().drafts[stamped(chatDraftKey(ADDRESS_X))];
+      expect(before).toMatchObject({ draftId: null });
 
       useComposerDraftStore
         .getState()
         .setSnapshot(OTHER, doc("elsewhere"), null);
 
       expect(savedRow(OTHER)).toBeDefined();
-      const after = savedRow(ADDRESS_X);
-      expect(after?.draftId ?? null).toBeNull();
-      expect(after?.content).toEqual(before?.content);
+      expect(savedRow(ADDRESS_X)).toBeUndefined();
+      expect(savedRecord().drafts[stamped(chatDraftKey(ADDRESS_X))]).toEqual(
+        before,
+      );
       refusal.mockRestore();
 
       await rehydrate();
@@ -1040,7 +1061,9 @@ describe("a retired draft with no draft id", () => {
 
     it("keeps its annotation when the caret is placed in the draft between a refused annotation write and the retry", async () => {
       const refusal = await loadWithRefusedAnnotationWrite();
-      expect(savedRow(ADDRESS_X)?.draftId ?? null).toBeNull();
+      expect(
+        savedRecord().drafts[stamped(chatDraftKey(ADDRESS_X))],
+      ).toMatchObject({ draftId: null });
 
       useComposerDraftStore
         .getState()

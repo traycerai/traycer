@@ -1,3 +1,5 @@
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import {
   mountTestSelectionAuthority,
@@ -110,7 +112,10 @@ const DIRTY_CONTENT: JsonContent = {
   content: [{ type: "paragraph", content: [{ type: "text", text: "dirty" }] }],
 };
 
-const NEW_CHAT_DRAFT_STORAGE_KEY = persistKey(STORE_KEYS.newConversationDraft);
+const NEW_CHAT_DRAFT_STORAGE_KEY = recordMapStorageKey(
+  recordMapStorageKey(persistKey(STORE_KEYS.newConversationDraft), "user-1"),
+  JSON.stringify(["draftPatchesByEpicId", stampDraftKey("user-1", "epic-1")]),
+);
 
 const STAGING_KEY = newConversationModalStagingKey("host-a", "epic-1", null);
 const STAGING_KEY_ID = worktreeStagingKeyString(STAGING_KEY);

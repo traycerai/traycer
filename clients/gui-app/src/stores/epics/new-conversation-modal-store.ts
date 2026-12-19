@@ -600,7 +600,10 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
               draftPatchesByEpicId[epicId] = held;
           }
         }
-        phoneStorage?.hydrated(savedNewChatRows(draftPatchesByEpicId, owner));
+        phoneStorage?.hydrated(
+          savedNewChatRows(draftPatchesByEpicId, owner),
+          null,
+        );
         return {
           ...currentState,
           draftPatchesByEpicId: {

@@ -13,6 +13,8 @@ import {
   deleteNewChatDraftRow,
 } from "@/lib/drafts/draft-inventory-actions";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   markReturnedSandboxRestored,
@@ -97,7 +99,10 @@ function giveBack(): void {
 /** A reload: the composer's stage is gone with the window, drafts are read back. */
 async function reload(): Promise<void> {
   cleanup();
-  const key = persistKey(STORE_KEYS.newConversationDraft);
+  const key = recordMapStorageKey(
+    recordMapStorageKey(persistKey(STORE_KEYS.newConversationDraft), "user-a"),
+    JSON.stringify(["draftPatchesByEpicId", stampDraftKey("user-a", EPIC_ID)]),
+  );
   const saved = localStorage.getItem(key);
   useStagedSandboxStore.getState().clear(SURFACE);
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });

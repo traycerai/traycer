@@ -462,8 +462,16 @@ export function restoringPhoneDrafts(): boolean {
   return claimingPhoneDrafts;
 }
 
+interface ComposerRecovery {
+  readonly movedFences: readonly {
+    readonly from: string;
+    readonly to: string;
+  }[];
+  readonly detached: readonly string[];
+}
+
 export interface PhoneDraftStorage extends StateStorage {
-  readonly hydrated: (state: object) => void;
+  readonly hydrated: (state: object, recovery: ComposerRecovery | null) => void;
 }
 
 /** Per-entry writes keep edits to unrelated chats independent, even in two
@@ -480,6 +488,8 @@ export function phoneDraftStorage(
   let observed = new Map<string, string>();
   let projected = new Map<string, string>();
   let lastRead = new Map<string, string>();
+  const aliases = new Map<string, Set<string>>();
+  const detached = new Set<string>();
   let active: DraftOwnerLifetime | null = null;
 
   function rowKey(
@@ -522,26 +532,42 @@ export function phoneDraftStorage(
       active = lifetime;
       observed = new Map();
       projected = new Map();
+      aliases.clear();
+      detached.clear();
     }
+    const legacy = entries(name, owner, parsePhoneRecord(local.getItem(name)));
+    const unchanged = (key: string) => {
+      const previous = observed.get(key);
+      return (
+        previous !== undefined &&
+        (local.getItem(key) ?? legacy.get(key)) === previous
+      );
+    };
     for (const [key, value] of current) {
-      if (projected.get(key) === value) continue;
+      // Recovered detaches need a durable write before their fence can go
+      // away, even if the first operation after restart is completion.
+      if (
+        projected.get(key) === value &&
+        !(detached.has(key) && unchanged(key))
+      )
+        continue;
       local.setItem(key, value);
+      detached.delete(key);
       // A later entry can exceed quota. Clear must still see this one.
       observed.set(key, value);
       projected.set(key, value);
     }
-    const legacy = entries(name, owner, parsePhoneRecord(local.getItem(name)));
     for (const key of projected.keys()) {
       if (current.has(key)) continue;
-      const previous = observed.get(key);
-      if (
-        previous !== undefined &&
-        (local.getItem(key) ?? legacy.get(key)) === previous
-      ) {
-        if (legacy.has(key)) local.setItem(key, "null");
-        else local.removeItem(key);
+      for (const original of [key, ...(aliases.get(key) ?? [])]) {
+        if (unchanged(original)) {
+          if (legacy.has(original)) local.setItem(original, "null");
+          else local.removeItem(original);
+        }
+        observed.delete(original);
       }
-      observed.delete(key);
+      aliases.delete(key);
+      detached.delete(key);
       projected.delete(key);
     }
   }
@@ -582,7 +608,7 @@ export function phoneDraftStorage(
       );
       return JSON.stringify({ version: CURRENT_PERSIST_VERSION, state });
     },
-    hydrated: (state) => {
+    hydrated: (state, recovery) => {
       active = readDraftOwnerLifetimeSnapshot();
       if (active === null) return;
       observed = lastRead;
@@ -591,6 +617,27 @@ export function phoneDraftStorage(
         active.owner,
         parsePhoneRecord(JSON.stringify({ state })),
       );
+      aliases.clear();
+      detached.clear();
+      if (recovery === null) return;
+      const owner = active.owner;
+      for (const key of recovery.detached)
+        detached.add(
+          rowKey(recordKey, owner, "drafts", stampDraftKey(owner, key)),
+        );
+      const fenceKey = (id: string) =>
+        rowKey(
+          recordKey,
+          owner,
+          "pendingSubmittedDraftDeletes",
+          stampDraftKey(owner, id),
+        );
+      for (const { from, to } of recovery.movedFences) {
+        const key = fenceKey(to);
+        const originals = aliases.get(key) ?? new Set<string>();
+        originals.add(fenceKey(from));
+        aliases.set(key, originals);
+      }
     },
     setItem: (name, value) => save(name, value),
     removeItem: (name) => save(name, null),

@@ -1910,6 +1910,194 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     ).toBeNull();
   });
 
+  it.each(["edit", "settlement"])(
+    "recovers a refused detach when %s happens first after restart",
+    async (first) => {
+      const initial = await loadPhoneModules();
+      signInVerified(initial.useAuthStore, ACCT_A, EMAIL_A);
+      const composer = initial.composerMod.useComposerDraftStore;
+      composer.getState().setSnapshot(ADDRESS, typed("submitted text"), {
+        from: 1,
+        to: 1,
+      });
+      const submittedId =
+        initial.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+      if (submittedId === null)
+        throw new Error("expected the submitted draft identity");
+      const rowKey = recordMapStorageKey(
+        recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+        JSON.stringify(["drafts", stampedKey(ACCT_A, CHAT_KEY)]),
+      );
+      const fenceKey = recordMapStorageKey(
+        recordMapStorageKey(COMPOSER_KEY, ACCT_A),
+        JSON.stringify([
+          "pendingSubmittedDraftDeletes",
+          stampedKey(ACCT_A, submittedId),
+        ]),
+      );
+      const local = window.localStorage.setItem.bind(window.localStorage);
+      const session = window.sessionStorage.setItem.bind(window.sessionStorage);
+      let fenceWritten = false;
+      let draftWriteRefused = false;
+      const refuseDetach = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, key, value) {
+          if (this === window.localStorage && key === fenceKey) {
+            local(key, value);
+            fenceWritten = true;
+            return;
+          }
+          if (this === window.localStorage && key === rowKey) {
+            expect(fenceWritten).toBe(true);
+            draftWriteRefused = true;
+            throw new DOMException("quota", "QuotaExceededError");
+          }
+          (this === window.localStorage ? local : session)(key, value);
+        });
+      try {
+        expect(() =>
+          composer
+            .getState()
+            .fenceAndDetachSubmittedDraft(ADDRESS, submittedId, "host-1"),
+        ).toThrow("quota");
+      } finally {
+        refuseDetach.mockRestore();
+      }
+      expect(fenceWritten).toBe(true);
+      expect(draftWriteRefused).toBe(true);
+
+      const afterRestart = await loadPhoneModules();
+      signInVerified(afterRestart.useAuthStore, ACCT_A, EMAIL_A);
+      expect(
+        afterRestart.composerMod.useComposerDraftStore.getState()
+          .pendingSubmittedDraftDeletes[submittedId],
+      ).toEqual({ hostId: "host-1", retract: false });
+      expect(
+        afterRestart.composerMod.readStoredComposerDraftContent(ADDRESS),
+      ).toEqual(typed("submitted text"));
+      if (first === "settlement") {
+        afterRestart.composerMod.useComposerDraftStore
+          .getState()
+          .completeSubmittedDraftDelete(submittedId);
+        const recovered = await loadPhoneModules();
+        signInVerified(recovered.useAuthStore, ACCT_A, EMAIL_A);
+        expect(
+          recovered.composerMod.readComposerDraftSnapshot(ADDRESS),
+        ).toMatchObject({
+          content: typed("submitted text"),
+          draftId: null,
+        });
+        expect(
+          recovered.composerMod.useComposerDraftStore.getState()
+            .pendingSubmittedDraftDeletes,
+        ).toEqual({});
+        return;
+      }
+      afterRestart.composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, typed("edit before completion"), {
+          from: 2,
+          to: 2,
+        });
+      const beforeCompletion =
+        afterRestart.composerMod.readComposerDraftSnapshot(ADDRESS);
+      if (beforeCompletion.draftId === null)
+        throw new Error(
+          "expected the recovered draft to have a fresh identity",
+        );
+      expect(beforeCompletion.draftId).not.toBe(submittedId);
+      expect(beforeCompletion.content).toEqual(typed("edit before completion"));
+      expect(
+        afterRestart.composerMod.useComposerDraftStore.getState()
+          .pendingSubmittedDraftDeletes[submittedId],
+      ).toEqual({ hostId: "host-1", retract: false });
+
+      afterRestart.composerMod.useComposerDraftStore
+        .getState()
+        .completeSubmittedDraftDelete(submittedId);
+      expect(
+        afterRestart.composerMod.useComposerDraftStore.getState()
+          .pendingSubmittedDraftDeletes[submittedId],
+      ).toBeUndefined();
+      expect(
+        afterRestart.composerMod.readComposerDraftSnapshot(ADDRESS),
+      ).toMatchObject({
+        content: typed("edit before completion"),
+        draftId: beforeCompletion.draftId,
+      });
+      afterRestart.composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, typed("edit after completion"), {
+          from: 3,
+          to: 3,
+        });
+
+      const finalReload = await loadPhoneModules();
+      signInVerified(finalReload.useAuthStore, ACCT_A, EMAIL_A);
+      expect(
+        finalReload.composerMod.readComposerDraftSnapshot(ADDRESS),
+      ).toMatchObject({
+        content: typed("edit after completion"),
+        draftId: beforeCompletion.draftId,
+      });
+      expect(
+        finalReload.composerMod.useComposerDraftStore.getState()
+          .pendingSubmittedDraftDeletes,
+      ).toEqual({});
+    },
+  );
+
+  it("does not restore a completed legacy-composer fence on a fresh reload", async ({
+    onTestFinished,
+  }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const legacyId = "legacy-composer-7f1c1d2a-9b4e-4d8e-8f2a-3c5b6d7e8f90";
+    window.localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        version: 1,
+        state: {
+          drafts: {
+            [CHAT_KEY]: rawComposerRow(legacyId, "legacy submitted text"),
+          },
+          pendingSubmittedDraftDeletes: {
+            [legacyId]: { hostId: "host-legacy", retract: false },
+          },
+        },
+      }),
+    );
+    const first = await loadPhoneModules();
+    signInVerified(first.useAuthStore, ACCT_A, EMAIL_A);
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    const pending =
+      first.composerMod.useComposerDraftStore.getState()
+        .pendingSubmittedDraftDeletes;
+    expect(Object.keys(pending)).toHaveLength(1);
+    const derivedId = "de1163cc-8dfa-5d11-9ad0-a350cc095612";
+    expect(pending[derivedId]).toEqual({
+      hostId: "host-legacy",
+      retract: false,
+    });
+    first.composerMod.useComposerDraftStore
+      .getState()
+      .completeSubmittedDraftDelete(derivedId);
+    expect(
+      first.composerMod.useComposerDraftStore.getState()
+        .pendingSubmittedDraftDeletes,
+    ).toEqual({});
+
+    const reloaded = await loadPhoneModules();
+    signInVerified(reloaded.useAuthStore, ACCT_A, EMAIL_A);
+    expect(
+      reloaded.composerMod.useComposerDraftStore.getState()
+        .pendingSubmittedDraftDeletes,
+    ).toEqual({});
+  });
+
   it("refuses drafts-claim-ownerless via applyDevicePreferenceOperation with CLAIM_TAKEN when another owner holds the claim", () => {
     const parsedClaimed: unknown = structuredClone({
       version: 1,
