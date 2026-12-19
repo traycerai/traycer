@@ -2,11 +2,17 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
 import { conversationLinkOf } from "@/lib/bots-in-tasks";
+import {
+  classifiableChat,
+  unresolvedTaskChatParent,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks/classify-task-chat";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { notificationEntityFromPayload } from "@/lib/notifications/notification-entity";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import {
   useMergedNotificationSelector,
   type MergedNotificationRow,
@@ -67,11 +73,13 @@ const NO_ANCESTORS: readonly PromptAncestor[] = [];
 
 /**
  * For each prompt of this task still waiting on the person whose chat is
- * held, the first link its walk to its bot or thread misses, as the task
- * list's count walks it: an archived agent between the prompt's chat and
- * its conversation. Its level counts from the prompt's chat, so a link
- * found once an earlier one is held continues that count. Each once, by
- * id; none while every chat is listed or before the list first answers.
+ * held, the chat its walk to its bot or thread still needs, as the task
+ * list's count walks it: the first link it misses, an archived agent between
+ * the prompt's chat and its conversation, or, where it stops at a held chat
+ * whose role waits on a parent the task does not hold, that parent. Its
+ * level counts from the prompt's chat, so a link found once an earlier one
+ * is held continues that count. Each once, by id; none while every chat is
+ * listed or before the list first answers.
  */
 export function useTaskPromptAncestors(
   store: StoreApi<OpenEpicState>,
@@ -91,16 +99,33 @@ export function useTaskPromptAncestors(
     const levels = new Map<string, number>();
     for (const { chatId } of prompts) {
       if (chatId === null || !Object.hasOwn(chats.byId, chatId)) continue;
-      const { id, links } = conversationLinkOf(chatId, chats.byId, census);
-      if (Object.hasOwn(chats.byId, id)) continue;
-      const held = levels.get(id);
-      if (held === undefined || links < held) levels.set(id, links);
+      const needed = promptWalkNeedOf(chatId, chats.byId, census);
+      if (needed === null) continue;
+      const held = levels.get(needed.chatId);
+      if (held === undefined || needed.level < held) {
+        levels.set(needed.chatId, needed.level);
+      }
     }
     if (levels.size === 0) return NO_ANCESTORS;
     return [...levels]
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([chatId, level]) => ({ chatId, level }));
   }, [census, chats, prompts]);
+}
+
+/**
+ * The chat the walk from `chatId` to its conversation still needs, and its
+ * level above `chatId`; `null` once the walk is settled on held chats.
+ */
+function promptWalkNeedOf(
+  chatId: string,
+  byId: ChatsSlice["byId"],
+  census: TaskChatCensus,
+): PromptAncestor | null {
+  const { id, links } = conversationLinkOf(chatId, byId, census);
+  if (!Object.hasOwn(byId, id)) return { chatId: id, level: links };
+  const parentId = unresolvedTaskChatParent(classifiableChat(byId[id]), census);
+  return parentId === null ? null : { chatId: parentId, level: links + 1 };
 }
 
 function useWarmChatIds(epicId: string | null): readonly string[] {

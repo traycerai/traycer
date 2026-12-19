@@ -459,4 +459,44 @@ describe("the needs-you count of a task whose prompt's chain passes an archived 
     expect(host.requests.slice(before)).toEqual([["control"]]);
     expect(needsYou()).toBe(0);
   });
+
+  it("reads again, once the list answers, a failed parent a held legacy agent's role waits on", async () => {
+    serve({
+      p: agent("x"),
+      x: { parentChatId: "y", ...ARCHIVED },
+      y: { ...agent("bot"), ...ARCHIVED },
+      bot: BOT,
+    });
+    const served = host.answer;
+    let yReadable = false;
+    host.answer = (ids) => {
+      if (ids.includes("y") && !yReadable) throw lookupFailure("RPC_ERROR");
+      return served(ids);
+    };
+    await mountList();
+    listed(["p", "bot"]);
+    const first = host.requests.length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    promptFrom(["p"]);
+    await vi.waitFor(() => {
+      expect(heldIds()).toContain("x");
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    vi.useRealTimers();
+
+    expect(host.requests.slice(first)).toEqual([["x"], ["y"], ["y"], ["y"]]);
+    yReadable = true;
+    const before = host.requests.length;
+    act(() => {
+      session.store
+        .getState()
+        .recordChatPublicationRedirectRevision(null, false, 1, null);
+    });
+
+    await waitFor(() => {
+      expect(needsYou()).toBe(1);
+    });
+    expect(host.requests.slice(before)).toEqual([["y"]]);
+  });
 });
