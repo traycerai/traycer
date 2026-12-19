@@ -14,6 +14,7 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_ANSWER_ONCE_RECORDED_KEY,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   type SandboxLifecycleVerb,
   type SandboxLifecycleVerbRequest,
   type SandboxSummary,
@@ -27,7 +28,10 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
+import {
+  requestSandboxWake,
+  sandboxWakeRequestPending,
+} from "@/lib/sandboxes/sandbox-wake-request";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import {
@@ -196,6 +200,8 @@ async function directWake(
       PRESS_REQUEST,
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
+  // A tab open's wake that did not ask to wait can still be unanswered.
+  const besideTileOpen = sandboxWakeRequestPending(auth, id, false);
   const request = requestSandboxWake({
     auth,
     row: initial,
@@ -251,7 +257,7 @@ async function directWake(
   try {
     const result = await Promise.race([request, ended.promise]);
     if (!current() || result === null) return null;
-    return directWakeAnswer(result, listed(), observedId);
+    return directWakeAnswer(result, listed(), observedId, besideTileOpen);
   } finally {
     clearInterval(poll);
     unsubscribe();
@@ -265,8 +271,18 @@ function directWakeAnswer(
   result: SandboxLifecycleVerbFetchResult,
   row: SandboxSummary | undefined,
   observedId: string | undefined,
+  besideTileOpen: boolean,
 ): SandboxLifecycleVerbFetchResult | null {
+  // Another wake's queue cannot hide a refusal of this press. A transition
+  // conflict is that queue answering, or the tab open's wake this press was
+  // sent beside, so the list keeps it.
+  if (
+    result.kind === "refused" &&
+    result.code !== SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT
+  )
+    return result;
   if (row !== undefined && sandboxCapacityWait(row) !== null) return null;
+  if (besideTileOpen && result.kind === "refused") return null;
   if (result.kind !== "ok") return result;
   if (result.settled && atRest(result.state)) return null;
   if (observedId !== undefined && result.wakeOperationId !== observedId)
