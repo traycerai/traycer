@@ -473,6 +473,71 @@ describe("a reply to a read by id that a stream write overtook", () => {
     await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
   });
 
+  it("keeps no refusal for an id whose record facts moved while its read was out, and reads it again once asked for again while out", async () => {
+    const refuse: Array<() => void> = [];
+    host.answer = () =>
+      new Promise<LookupReply>((_resolve, reject) => {
+        refuse.push(() => {
+          reject(lookupFailure("FORBIDDEN"));
+        });
+      });
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => refuse.length).toBe(1);
+    const { applyChatRecordRefs } = session.store.getState();
+    applyChatRecordRefs(
+      [
+        {
+          chatId: "x",
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: "host-1",
+          title: "x",
+          publicId: null,
+          pendingMove: false,
+        },
+      ],
+      null,
+      true,
+      LOOKUP_VIEWER,
+    );
+    applyChatRecordRefs(
+      [],
+      session.store.getState().chatRecordRefs.seq,
+      true,
+      LOOKUP_VIEWER,
+    );
+    ensureChatsHeld(session.store, ["x"]);
+    host.answer = allAbsent;
+
+    refuse[0]();
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+  });
+
+  it("keeps no refusal for an id that was held and dropped while its read was out, with no record-facts change", async () => {
+    const refuse: Array<() => void> = [];
+    host.answer = () =>
+      new Promise<LookupReply>((_resolve, reject) => {
+        refuse.push(() => {
+          reject(lookupFailure("FORBIDDEN"));
+        });
+      });
+    attach(host);
+    ensureChatsHeld(session.store, ["x"]);
+    await expect.poll(() => refuse.length).toBe(1);
+    const { applyChatRecords, peekChatIngestSeq } = session.store.getState();
+    applyChatRecords([lookupRow("x", {})], null);
+    applyChatRecords([lookupRow("other", {})], peekChatIngestSeq());
+    expect(Object.hasOwn(session.store.getState().chats.byId, "x")).toBe(false);
+
+    refuse[0]();
+    await answerSettled();
+    host.answer = allAbsent;
+    ensureChatsHeld(session.store, ["x"]);
+
+    await expect.poll(() => host.requests).toEqual([["x"], ["x"]]);
+  });
+
   it("reads an id answered as not a chat again through a sender that is not equivalent to the one that answered", async () => {
     host.answer = () => ({
       kind: "rows",

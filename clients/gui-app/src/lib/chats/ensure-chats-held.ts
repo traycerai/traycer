@@ -120,8 +120,9 @@ interface SentBatch {
   /** The chat ingest counter when its latest attempt left: a row written after it is newer than the answer. */
   issuedAtSeq: number;
   /**
-   * Its ids whose record facts moved while its latest attempt was out, even
-   * if they moved back: its answer for them is not the newest.
+   * Its ids whose record facts moved, or that came to be held, while its
+   * latest attempt was out, even if they moved back or left again: its
+   * answer for them is not the newest.
    */
   readonly moved: Set<string>;
   /**
@@ -200,7 +201,7 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
   };
   store.subscribe((state, previous) => {
     noteMoved(reader, state, previous);
-    forgetHeld(reader, state, previous);
+    noteJoined(reader, state, previous);
   });
   readersByStore.set(store, reader);
   return reader;
@@ -555,19 +556,24 @@ function foundByWalk(
  * Ends the verdict about each id that came to be held between `previous` and
  * `state`, asked for or not: one dropped again later, as a snapshot drops an
  * archived row, is read again even with its record facts back where they
- * were when the verdict was given. No verdict is written for a held id, so
- * only the ids joining the held ones are looked at, and only when their list
- * moved.
+ * were when the verdict was given. An id of the read still out counts as
+ * moved, so its answer, which a row overtook, is not kept even once the row
+ * has left again. No verdict is written for a held id, so only the ids
+ * joining the held ones are looked at, and only when their list moved.
  */
-function forgetHeld(
+function noteJoined(
   reader: ChatLookupReader,
   state: OpenEpicState,
   previous: OpenEpicState,
 ): void {
   const { allIds } = state.chats;
-  if (reader.settled.size === 0 || allIds === previous.chats.allIds) return;
+  if (allIds === previous.chats.allIds) return;
+  const out = reader.inFlight?.sent;
+  if (reader.settled.size === 0 && out === undefined) return;
   for (const id of allIds) {
-    if (!Object.hasOwn(previous.chats.byId, id)) reader.settled.delete(id);
+    if (Object.hasOwn(previous.chats.byId, id)) continue;
+    reader.settled.delete(id);
+    if (out?.ids.includes(id) === true) out.moved.add(id);
   }
 }
 
@@ -969,13 +975,20 @@ function markUnanswered(
         answerSequence: state.chatRecordListAnswerSequence,
         sender: senderKeyOf(reader),
       };
+  // Moved or held since it left: as with an answer, no verdict about it is
+  // kept, and it is read again if it was asked for again while out.
+  const unknown: string[] = [];
   for (const id of sent.ids) {
-    // Held since it left: no verdict about it is kept, so none outlives the
-    // row.
-    if (!Object.hasOwn(state.chats.byId, id)) {
+    if (sent.moved.has(id) || Object.hasOwn(state.chats.byId, id)) {
+      unknown.push(id);
+    } else {
       reader.settled.set(id, settlement);
     }
   }
+  requeue(
+    reader,
+    unknown.filter((id) => sent.askedAgain.has(id)),
+  );
 }
 
 /**
