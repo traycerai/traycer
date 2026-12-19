@@ -339,6 +339,35 @@ describe("BrowserPeekTile opening on the phone's size", () => {
     expect(pictureShown()).toBe(true);
   });
 
+  it("keeps accessible Connecting through Fit claim loss and layout ACK until its JPEG paints", () => {
+    const { stream, show } = openOnTheOldLayout();
+
+    emitLayout(stream, 2, PHONE);
+    show(
+      { ...FIRST_LIST, fitOwnerId: "second-computer" },
+      { visible: true, focused: true },
+    );
+
+    expect(screen.getByRole("status").textContent).toContain("Connecting");
+    expect(screen.getAllByTestId("screencast-connecting")).toHaveLength(1);
+    expect(pictureShown()).toBe(true);
+
+    queueFrame(stream, 2);
+
+    expect(stream.sentFrames).toContainEqual(
+      expect.objectContaining({ kind: "ack", sequence: 2 }),
+    );
+    expect(screen.getByRole("status").textContent).toContain("Connecting");
+    expect(screen.getAllByTestId("screencast-connecting")).toHaveLength(1);
+    expect(pictureShown()).toBe(true);
+
+    fireEvent.load(screen.getByAltText<HTMLImageElement>("Browser screencast"));
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+    expect(pictureShown()).toBe(true);
+  });
+
   it("keeps the cached preview marked through ACK and a late load from the previous viewport", () => {
     openOnTheOldLayout();
     const cached =

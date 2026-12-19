@@ -722,17 +722,26 @@ export function useScreencastSession(
     [controller, hostId, sessionId, tabId],
   );
 
-  const retirePicture = useEffectEvent(() => {
-    // A gesture can arrive before React commits the new presentation.
-    if (picture === "current" && !inputHeldRef.current) {
-      inputHeldRef.current = true;
-      controller.setInputAccess("navigation");
-    }
-    setPicture((current) => {
-      if (current === "opening" || current === "retained") return current;
-      return visible ? "obsolete" : "retained";
-    });
-  });
+  const retirePicture = useEffectEvent(
+    (reason: "layout" | "stream" | "fallback") => {
+      // A gesture can arrive before React commits the new presentation.
+      if (picture === "current" && !inputHeldRef.current) {
+        inputHeldRef.current = true;
+        controller.setInputAccess("navigation");
+      }
+      setPicture((current) => {
+        if (current === "opening" || current === "retained") return current;
+        // Losing Fit can uncover the old picture before the new layout paints.
+        // Keep the opening cue only when the covered layout was retired.
+        if (
+          !visible ||
+          (reason === "layout" && options.openingLayout !== undefined)
+        )
+          return "retained";
+        return "obsolete";
+      });
+    },
+  );
   const onStreamStarted = useEffectEvent(() => options.onStreamStarted());
   const onStreamStopped = useEffectEvent((failure: string | null) =>
     options.onStreamStopped(failure),
@@ -858,10 +867,10 @@ export function useScreencastSession(
 
     // A cover can share the first announced epoch, but never a later layout
     // or document. Retire its run too, so a late load cannot revive it.
-    const invalidatePicture = (): void => {
+    const invalidatePicture = (reason: "layout" | "stream"): void => {
       controller.retirePresentedFrame();
       videoDecodedRef.current = false;
-      retirePicture();
+      retirePicture(reason);
     };
 
     const hasPageFocus = (): boolean => {
@@ -888,7 +897,7 @@ export function useScreencastSession(
       if (status !== "open" && continuity !== "held") {
         videoPlane.resetAttachment();
         attemptedVideo = false;
-        invalidatePicture();
+        invalidatePicture("stream");
         // Plane state cannot outlive the transport that established it: the
         // next subscription starts on JPEG until the host says otherwise.
         controller.noteViewportEpoch(null);
@@ -960,7 +969,7 @@ export function useScreencastSession(
       if (mode === "jpeg") {
         if (previousMode !== mode) {
           captureVideo();
-          retirePicture();
+          retirePicture("fallback");
         }
       } else {
         if (previousMode !== mode) videoGeometryRef.current = null;
@@ -1008,7 +1017,8 @@ export function useScreencastSession(
       frame: Extract<BrowserScreencastServerFrame, { kind: "viewportEpoch" }>,
     ): void => {
       const previous = controller.viewportEpoch();
-      if (previous !== null && previous !== frame.epoch) invalidatePicture();
+      if (previous !== null && previous !== frame.epoch)
+        invalidatePicture("layout");
       controller.noteViewportEpoch(frame.epoch);
       logicalViewportRef.current = frame.logicalViewport;
       patchStreamState({ logicalViewport: frame.logicalViewport });
@@ -1023,7 +1033,7 @@ export function useScreencastSession(
       // A fresh capture the client has not presented yet: the ack-tracking
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
-        invalidatePicture();
+        invalidatePicture(frame.kind === "resized" ? "layout" : "stream");
         freshJpegReceipts.current = null;
       }
       if (frame.kind === "frame") {
@@ -1176,7 +1186,7 @@ export function useScreencastSession(
         );
       }
       freshJpegReceipts.current = null;
-      invalidatePicture();
+      invalidatePicture("stream");
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
       controller.setInputTransport(null);
@@ -1482,6 +1492,7 @@ export function useScreencastSession(
       subscribed && streamState.client === client && streamState.hostSilent,
   });
   useLayoutEffect(() => {
+    controller.setOpening(presentation.presentation === "opening");
     inputHeldRef.current = presentation.pageInputAccess !== "all";
     controller.setInputAccess(presentation.pageInputAccess);
   });

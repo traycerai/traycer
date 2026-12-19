@@ -215,7 +215,7 @@ function presentLiveFrame(stream: FakeStreamSession): void {
   fireEvent.load(image);
 }
 
-function renderTile(): FakeStreamSession {
+function mountTile(): FakeStreamSession {
   renderPeekTile(
     <BrowserPeekTile
       scope={{ kind: "epic", epicId: "epic-1" }}
@@ -227,7 +227,10 @@ function renderTile(): FakeStreamSession {
       completeMeans="ended"
     />,
   );
-  const stream = liveStream();
+  return liveStream();
+}
+
+function paintTile(stream: FakeStreamSession): void {
   presentLiveFrame(stream);
   const negotiatedLine = stream.negotiatedSchemaVersion;
   if (
@@ -241,6 +244,11 @@ function renderTile(): FakeStreamSession {
       );
     });
   }
+}
+
+function renderTile(): FakeStreamSession {
+  const stream = mountTile();
+  paintTile(stream);
   return stream;
 }
 
@@ -531,6 +539,34 @@ describe("BrowserPeekTile touch translation", () => {
     setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("never scrolls from a translated contact begun under the first-picture spinner", async () => {
+    vi.useFakeTimers();
+    const stream = mountTile();
+    const button = overlayButton();
+    const finger = (clientY: number, buttons: number) => ({
+      ...touchInit({ clientX: 400, clientY, buttons }),
+      isPrimary: true,
+    });
+    expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
+    fireEvent.pointerDown(button, finger(400, 1));
+    // Grant any request the covered down made, so queued scrolls are observable.
+    if (stream.sentFrames.some((frame) => frame.kind === "arm"))
+      emitArmed(stream);
+    paintTile(stream);
+    expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+    fireEvent.pointerUp(button, finger(300, 0));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "pointer"),
+    ).toEqual([]);
+    expect(stream.sentFrames.some((frame) => frame.kind === "arm")).toBe(false);
+
+    fireEvent.pointerDown(button, finger(400, 1));
+    emitArmed(stream);
+    fireEvent.pointerUp(button, finger(300, 0));
+    expect(pointerFrames(stream, "wheel")).toMatchObject([{ deltaY: 100 }]);
   });
 
   it("turns a finger drag into wheel frames instead of a mouse drag", () => {

@@ -92,6 +92,25 @@ describe("a native touch made before the arm is granted", () => {
     expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", "touchEnd 1/1"]);
   });
 
+  it.each([
+    { travel: 0, end: "touchEnd" },
+    { travel: 40, end: "touchCancel" },
+  ])(
+    "sends $end after a native finger moves $travel px out and back under navigation-only access",
+    ({ travel, end }) => {
+      const { controller, overlay, sent } = phone(true, false);
+      finger(overlay, "pointerDown", 300);
+      controller.noteArmed(1);
+      controller.setInputAccess("navigation");
+      finger(overlay, "pointerMove", 300 - travel);
+      finger(overlay, "pointerMove", 300);
+      controller.setInputAccess("all");
+      finger(overlay, "pointerUp", 300);
+
+      expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", `${end} 1/1`]);
+    },
+  );
+
   it("waits for the grant when something made before it is held", () => {
     const { controller, overlay, imeInput, sent } = phone(true, false);
 
