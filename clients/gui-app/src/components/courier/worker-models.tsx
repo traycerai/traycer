@@ -1,4 +1,5 @@
 import {
+  useId,
   useLayoutEffect,
   useMemo,
   useState,
@@ -45,19 +46,21 @@ type ModelsRequest = HostRequestSpec<HostRpcRegistry, "agent.gui.listModels">;
 
 const NO_LABELS: ReadonlyMap<string, string> = new Map();
 
-interface HostWorkers {
+interface HostWorkerChunks {
   readonly hostId: string;
-  readonly chatIds: ReadonlyArray<string>;
+  readonly chunks: ReadonlyArray<ReadonlyArray<string>>;
+  readonly chunkIndexByChatId: ReadonlyMap<string, number>;
 }
 
 /**
  * Reads the model each listed worker runs, once per opening of the list:
- * mounted with the open list (and remounted for the other list), it takes the
- * workers listed when it mounts and asks each of their hosts one batched read
- * of their saved run settings (up to 50 workers a call), fetched fresh even
- * where an earlier opening's answer is cached. Nothing else asks again while
- * the list stays open: a worker that joins it, or a model chosen meanwhile,
- * shows the next time the list opens. A closed list asks nothing.
+ * mounted with the open list (and remounted for the other list), it snapshots
+ * the workers listed when it mounts into fixed 50-worker chunks per host and
+ * activates each chunk once a worker in it is mounted during this opening,
+ * fetched fresh even where an earlier opening's answer is cached. Nothing else
+ * asks again while the list stays open: an already-read chunk is not re-read on
+ * scroll, and a worker that joins later or a model chosen meanwhile shows the
+ * next time the list opens. A closed list asks nothing.
  *
  * Only a host that advertises the batched read is asked; a worker on any other
  * host shows no model. A model's name comes only from the model list of the
@@ -69,24 +72,32 @@ interface HostWorkers {
 export function WorkerModelsReader(props: {
   readonly epicId: string;
   readonly workers: ReadonlyArray<CourierWorker>;
+  /**
+   * Mounted worker ids when the list windows its rows, or `null` when every
+   * listed worker is mounted.
+   */
+  readonly activeWorkerIds: ReadonlyArray<string> | null;
   readonly onModels: Dispatch<SetStateAction<WorkerModels>>;
 }): ReactNode {
-  const { epicId, onModels } = props;
-  // The workers listed when the list opened.
-  const [hosts] = useState(() => hostWorkers(props.workers));
+  const { epicId, activeWorkerIds, onModels } = props;
+  // The workers listed when the list opened, partitioned into stable chunks.
+  const [hosts] = useState(() => hostWorkerChunks(props.workers));
+  const openingId = useId();
   return hosts.map((host) => (
     <HostWorkerModelsReader
       key={host.hostId}
       epicId={epicId}
+      openingId={openingId}
       host={host}
+      activeWorkerIds={activeWorkerIds}
       onModels={onModels}
     />
   ));
 }
 
-function hostWorkers(
+function hostWorkerChunks(
   workers: ReadonlyArray<CourierWorker>,
-): ReadonlyArray<HostWorkers> {
+): ReadonlyArray<HostWorkerChunks> {
   const byHost = new Map<string, Array<string>>();
   for (const worker of workers) {
     if (worker.hostId === null) continue;
@@ -94,15 +105,76 @@ function hostWorkers(
     chatIds.push(worker.id);
     byHost.set(worker.hostId, chatIds);
   }
-  return [...byHost].map(([hostId, chatIds]) => ({ hostId, chatIds }));
+  return [...byHost].map(([hostId, chatIds]) => {
+    const split = chunks(chatIds, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS);
+    const chunkIndexByChatId = new Map<string, number>();
+    split.forEach((chunk, chunkIndex) => {
+      for (const chatId of chunk) {
+        chunkIndexByChatId.set(chatId, chunkIndex);
+      }
+    });
+    return { hostId, chunks: split, chunkIndexByChatId };
+  });
+}
+
+function activeChunkIndexes(
+  host: HostWorkerChunks,
+  activeWorkerIds: ReadonlyArray<string> | null,
+): ReadonlyArray<number> {
+  if (activeWorkerIds === null) {
+    return host.chunks.map((_chunk, index) => index);
+  }
+  const indexes = new Set<number>();
+  for (const chatId of activeWorkerIds) {
+    const chunkIndex = host.chunkIndexByChatId.get(chatId);
+    if (chunkIndex !== undefined) indexes.add(chunkIndex);
+  }
+  return [...indexes].sort((left, right) => left - right);
+}
+
+function containsAllSorted(
+  superset: ReadonlyArray<number>,
+  subset: ReadonlyArray<number>,
+): boolean {
+  if (subset.length === 0) return true;
+  if (subset.length > superset.length) return false;
+  let supIndex = 0;
+  let subIndex = 0;
+  while (supIndex < superset.length && subIndex < subset.length) {
+    if (superset[supIndex] === subset[subIndex]) {
+      supIndex += 1;
+      subIndex += 1;
+    } else if (superset[supIndex] < subset[subIndex]) {
+      supIndex += 1;
+    } else {
+      return false;
+    }
+  }
+  return subIndex === subset.length;
+}
+
+function useLatchedChunkIndexes(
+  host: HostWorkerChunks,
+  activeWorkerIds: ReadonlyArray<string> | null,
+): ReadonlyArray<number> {
+  const needed = activeChunkIndexes(host, activeWorkerIds);
+  const [latched, setLatched] = useState(needed);
+  if (containsAllSorted(latched, needed)) return latched;
+  const merged = [...new Set<number>([...latched, ...needed])].sort(
+    (left, right) => left - right,
+  );
+  setLatched(merged);
+  return merged;
 }
 
 function HostWorkerModelsReader(props: {
   readonly epicId: string;
-  readonly host: HostWorkers;
+  readonly openingId: string;
+  readonly host: HostWorkerChunks;
+  readonly activeWorkerIds: ReadonlyArray<string> | null;
   readonly onModels: Dispatch<SetStateAction<WorkerModels>>;
 }): ReactNode {
-  const { epicId, host, onModels } = props;
+  const { epicId, openingId, host, activeWorkerIds, onModels } = props;
   const { hostId } = host;
   // The worker's own host, never the tab's: only it holds the chat's settings.
   const client = useHostClientForHostId(hostId);
@@ -112,17 +184,25 @@ function HostWorkerModelsReader(props: {
       useRequesterHostId(client),
       "epic.getChatRunSettingsBatch",
     ) === true;
+  const latchedChunks = useLatchedChunkIndexes(host, activeWorkerIds);
   const settingsRequests = useMemo(
     () =>
-      chunks(host.chatIds, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS).map(
-        (chatIds): SettingsRequest => ({
-          method: "epic.getChatRunSettingsBatch",
-          params: { epicId, chatIds: [...chatIds] },
-        }),
-      ),
-    [epicId, host.chatIds],
+      latchedChunks.flatMap((chunkIndex): ReadonlyArray<SettingsRequest> => {
+        const chatIds = host.chunks.at(chunkIndex);
+        return chatIds === undefined
+          ? []
+          : [
+              {
+                method: "epic.getChatRunSettingsBatch",
+                params: { epicId, chatIds: [...chatIds] },
+                cacheKeyIdentity: [viewerUserId, openingId],
+              },
+            ];
+      }),
+    [epicId, host.chunks, latchedChunks, openingId, viewerUserId],
   );
-  // Keyed by viewer, since the host answers for the caller's own chats only.
+  // Scoped to viewer and this list opening so chunks read lazily on scroll
+  // during a reopen always fetch fresh without retaining closed-list caches.
   const settingsReads = useHostQueries<
     HostRpcRegistry,
     "epic.getChatRunSettingsBatch"
@@ -132,7 +212,8 @@ function HostWorkerModelsReader(props: {
     requests: settingsRequests,
     options: {
       enabled: batchAdvertised && viewerUserId.length > 0,
-      refetchOnMount: "always",
+      staleTime: Infinity,
+      gcTime: 0,
       refetchOnWindowFocus: false,
       retry: false,
     },

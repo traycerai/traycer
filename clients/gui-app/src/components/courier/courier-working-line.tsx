@@ -1,14 +1,28 @@
 import {
+  memo,
   use,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
+import {
+  defaultRangeExtractor,
+  measureElement as measureRenderedElement,
+  useVirtualizer,
+  type Range,
+  type Rect,
+  type VirtualItem,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
+import { QueryClientContext } from "@tanstack/react-query";
 import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
@@ -62,6 +76,11 @@ import {
   workerSegmentId,
 } from "@/components/courier/courier-worker-sections";
 import { WorkerModelsReader } from "@/components/courier/worker-models";
+import {
+  HostDirectoryReadingContext,
+  useHostDirectoryReading,
+} from "@/hooks/host/use-host-directory-reading";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 
 /**
  * The least time one wording of the line stays up, so a turn moving quickly
@@ -279,15 +298,133 @@ export function CourierWorkingStatus(props: {
  */
 const STATUS_DOTS_REST_OPACITY = 0.9;
 
+type WorkerVirtualizer = Virtualizer<HTMLDivElement, HTMLDivElement>;
+
 /**
- * The open list. In the dock it fills the frame where a pill's list opens,
- * which draws its outline; where the dock is not drawn it stands in a card of
- * its own on a line under the row. Escape anywhere in it closes it
- * and leaves focus on the segment that opened it, in one press: a worker's
- * title shows a tooltip while it holds focus, and the tooltip's own dismissal
- * of the same key does not keep the list open.
+ * Short and medium lists mount their rows directly, keeping them free of
+ * virtualizer observers; larger lists mount only the visible window and
+ * overscan.
  */
-export function CourierWorkerList(props: {
+const WORKER_LIST_WINDOW_THRESHOLD = 64;
+const WORKER_ROW_OVERSCAN = 8;
+const WORKER_ROW_ESTIMATE_PX = 32;
+const WORKER_ROW_COARSE_ESTIMATE_PX = 44;
+const WORKER_LIST_UNMEASURED_WIDTH_PX = 320;
+const WORKER_LIST_UNMEASURED_VIEWPORT_PX = 360;
+
+function defaultWorkerRowEstimatePx(): number {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  ) {
+    return WORKER_ROW_COARSE_ESTIMATE_PX;
+  }
+  return WORKER_ROW_ESTIMATE_PX;
+}
+
+function observeWorkerListRect(
+  instance: WorkerVirtualizer,
+  cb: (rect: Rect) => void,
+): void | (() => void) {
+  const element = instance.scrollElement;
+  if (element === null) return;
+  const publish = (): void => {
+    const width = element.clientWidth || element.offsetWidth;
+    const height = element.clientHeight || element.offsetHeight;
+    cb({
+      width: width > 0 ? width : WORKER_LIST_UNMEASURED_WIDTH_PX,
+      height: height > 0 ? height : WORKER_LIST_UNMEASURED_VIEWPORT_PX,
+    });
+  };
+  publish();
+  const targetWindow = instance.targetWindow;
+  if (
+    targetWindow === null ||
+    typeof targetWindow.ResizeObserver !== "function"
+  ) {
+    return;
+  }
+  const observer = new targetWindow.ResizeObserver(publish);
+  observer.observe(element);
+  return () => observer.disconnect();
+}
+
+function scrollWorkerList(
+  offset: number,
+  options: {
+    readonly adjustments?: number;
+    readonly behavior?: "auto" | "smooth" | "instant";
+  },
+  instance: WorkerVirtualizer,
+): void {
+  const element = instance.scrollElement;
+  if (element === null) return;
+  const top = offset + (options.adjustments ?? 0);
+  if (typeof element.scrollTo === "function") {
+    element.scrollTo({
+      top,
+      behavior: options.behavior === "smooth" ? "smooth" : "auto",
+    });
+  }
+  if (element.scrollTop === top) return;
+  element.scrollTop = top;
+  element.dispatchEvent(new Event("scroll"));
+}
+
+function measureWorkerRow(
+  element: HTMLDivElement,
+  entry: ResizeObserverEntry | undefined,
+  instance: WorkerVirtualizer,
+): number {
+  const measured = measureRenderedElement(element, entry, instance);
+  if (measured > 0) return measured;
+  const index = instance.indexFromElement(element);
+  return index < 0
+    ? WORKER_ROW_ESTIMATE_PX
+    : instance.options.estimateSize(index);
+}
+
+function sameActiveWorkerIds(
+  left: ReadonlyArray<string> | null,
+  right: ReadonlyArray<string> | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  if (left.length !== right.length) return false;
+  return left.every((id, index) => id === right[index]);
+}
+
+function WorkerSpacer(props: { readonly height: number }): ReactNode {
+  if (props.height <= 0) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="col-span-full overflow-hidden"
+      style={{ height: props.height }}
+    />
+  );
+}
+
+function WorkerStopColumnSizer(): ReactNode {
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none invisible col-span-full grid h-0 grid-cols-subgrid overflow-hidden pr-1 pl-2.5"
+    >
+      <span />
+      <span />
+      <span />
+      <span className="inline-flex">
+        <span className="inline-flex shrink-0 border border-transparent px-2">
+          <span className="size-3" />
+        </span>
+      </span>
+    </div>
+  );
+}
+
+interface CourierWorkerListProps {
   readonly epicId: string;
   readonly chatId: string;
   readonly list: WorkerList;
@@ -301,16 +438,58 @@ export function CourierWorkerList(props: {
    * all's row is painted as it, so rows scrolling under it do not show.
    */
   readonly surface: WorkerListSurface;
-}) {
-  const { epicId, chatId, list, listId } = props;
-  const mobileTarget = use(MobileTileOpenTargetContext);
-  // Under the phone's switcher the list is its selected tab's panel, named by
-  // that tab.
-  const phoneLine = use(ChatDockPhoneLineContext);
-  const tab = phoneLine === null ? null : phoneLine.tab;
-  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
+}
+
+function WorkingHostDirectoryScope(props: {
+  readonly enabled: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const inherited = use(HostDirectoryReadingContext);
+  const queryClient = use(QueryClientContext);
+  if (!props.enabled || inherited !== null || queryClient === undefined) {
+    return props.children;
+  }
+  return <LiveHostDirectoryScope>{props.children}</LiveHostDirectoryScope>;
+}
+
+function LiveHostDirectoryScope(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const reading = useHostDirectoryReading(true);
+  return (
+    <HostDirectoryReadingContext value={reading}>
+      {props.children}
+    </HostDirectoryReadingContext>
+  );
+}
+
+/**
+ * The open list. In the dock it fills the frame where a pill's list opens,
+ * which draws its outline; where the dock is not drawn it stands in a card of
+ * its own on a line under the row. Escape anywhere in it closes it
+ * and leaves focus on the segment that opened it, in one press: a worker's
+ * title shows a tooltip while it holds focus, and the tooltip's own dismissal
+ * of the same key does not keep the list open.
+ */
+export function CourierWorkerList(props: CourierWorkerListProps): ReactNode {
+  const scopeKey = `${props.epicId}\0${props.chatId}\0${props.list}`;
+  return (
+    <WorkingHostDirectoryScope enabled={props.list === "working"}>
+      <CourierWorkerListScoped key={scopeKey} {...props} />
+    </WorkingHostDirectoryScope>
+  );
+}
+
+const NO_VIRTUAL_ITEMS: ReadonlyArray<VirtualItem> = [];
+
+function useWorkerListEscape(input: {
+  readonly listRef: RefObject<HTMLDivElement | null>;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly listId: string;
+  readonly list: WorkerList;
+}): void {
+  const { listRef, epicId, chatId, listId, list } = input;
   useEffect(() => {
     const listNode = listRef.current;
     if (listNode === null) return undefined;
@@ -337,11 +516,313 @@ export function CourierWorkerList(props: {
     return () => {
       listNode.removeEventListener("keydown", onKeyDown);
     };
-  }, [epicId, chatId, listId, list]);
-  const onOpenWorker = (worker: CourierWorker): void => {
-    setWorkerListOpen(epicId, chatId, null);
-    openTaskChat(epicId, worker.id, mobileTarget);
+  }, [listRef, epicId, chatId, listId, list]);
+}
+
+function isWorkerRowFocusable(
+  worker: CourierWorker | undefined,
+  stopTargetsById: ReadonlyMap<string, AgentRow> | null,
+): boolean {
+  if (worker === undefined) return false;
+  if (!worker.pendingMove) return true;
+  return stopTargetsById !== null && stopTargetsById.has(worker.id);
+}
+
+function findNeighborFocusableIndex(
+  workers: ReadonlyArray<CourierWorker>,
+  stopTargetsById: ReadonlyMap<string, AgentRow> | null,
+  start: number,
+  step: -1 | 1,
+): number | null {
+  for (
+    let index = start + step;
+    index >= 0 && index < workers.length;
+    index += step
+  ) {
+    if (isWorkerRowFocusable(workers[index], stopTargetsById)) {
+      return index;
+    }
+  }
+  return null;
+}
+
+function extractPinnedWorkerRange(
+  range: Range,
+  focusedIndex: number | undefined,
+  workers: ReadonlyArray<CourierWorker>,
+  stopTargetsById: ReadonlyMap<string, AgentRow> | null,
+): number[] {
+  const base = defaultRangeExtractor(range);
+  if (focusedIndex === undefined) return base;
+  const pinned = new Set<number>(base);
+  pinned.add(focusedIndex);
+  const before = findNeighborFocusableIndex(
+    workers,
+    stopTargetsById,
+    focusedIndex,
+    -1,
+  );
+  if (before !== null) pinned.add(before);
+  const after = findNeighborFocusableIndex(
+    workers,
+    stopTargetsById,
+    focusedIndex,
+    1,
+  );
+  if (after !== null) pinned.add(after);
+  return [...pinned].sort((left, right) => left - right);
+}
+
+function resolveFocusedWorkerIndex(
+  windowed: boolean,
+  focusedWorkerId: string | null,
+  workers: ReadonlyArray<CourierWorker>,
+): number | undefined {
+  if (!windowed || focusedWorkerId === null) return undefined;
+  const found = workers.findIndex((worker) => worker.id === focusedWorkerId);
+  return found >= 0 ? found : undefined;
+}
+
+function activeWorkerIdsForItems(
+  windowed: boolean,
+  workers: ReadonlyArray<CourierWorker>,
+  virtualItems: ReadonlyArray<VirtualItem>,
+): ReadonlyArray<string> | null {
+  if (!windowed) return null;
+  return virtualItems.flatMap((item) => {
+    const worker = workers.at(item.index);
+    return worker === undefined ? [] : [worker.id];
+  });
+}
+
+function needsWorkerStopColumnSizer(input: {
+  readonly windowed: boolean;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly virtualItems: ReadonlyArray<VirtualItem>;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+}): boolean {
+  const { windowed, workers, virtualItems, stopTargetsById } = input;
+  if (!windowed || stopTargetsById === null || stopTargetsById.size === 0) {
+    return false;
+  }
+  const anyHasStop = workers.some((worker) => stopTargetsById.has(worker.id));
+  if (!anyHasStop) return false;
+  return !virtualItems.some((item) => {
+    const worker = workers.at(item.index);
+    return worker !== undefined && stopTargetsById.has(worker.id);
+  });
+}
+
+function focusedWorkerIdFromTarget(
+  container: HTMLElement,
+  target: EventTarget | null,
+): string | null {
+  if (!(target instanceof Element)) return null;
+  const row = target.closest<HTMLElement>("[data-worker-id]");
+  if (row === null || !container.contains(row)) return null;
+  return row.dataset.workerId ?? null;
+}
+
+function buildDirectWorkerRows(input: {
+  readonly epicId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly list: WorkerList;
+  readonly models: WorkerModels;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+  readonly onOpenWorker: (worker: CourierWorker) => void;
+}): ReactNode[] {
+  return input.workers.map((worker) => (
+    <CourierWorkerRow
+      key={worker.id}
+      epicId={input.epicId}
+      worker={worker}
+      list={input.list}
+      index={null}
+      measure={null}
+      model={workerModel(input.models, worker)}
+      stopTarget={input.stopTargetsById?.get(worker.id) ?? null}
+      onOpenWorker={input.onOpenWorker}
+    />
+  ));
+}
+
+function buildWindowedWorkerRows(input: {
+  readonly epicId: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly list: WorkerList;
+  readonly models: WorkerModels;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+  readonly onOpenWorker: (worker: CourierWorker) => void;
+  readonly virtualItems: ReadonlyArray<VirtualItem>;
+  readonly totalSize: number;
+  readonly measure: (element: HTMLDivElement | null) => void;
+}): ReactNode[] {
+  const rows: ReactNode[] = [];
+  let cursorPx = 0;
+  let previousIndex = -2;
+  for (const item of input.virtualItems) {
+    const worker = input.workers.at(item.index);
+    if (worker === undefined) continue;
+    const gapPx = item.index === previousIndex + 1 ? 0 : item.start - cursorPx;
+    if (gapPx > 0) {
+      rows.push(
+        <WorkerSpacer
+          key={`spacer-before-${String(item.index)}`}
+          height={gapPx}
+        />,
+      );
+    }
+    rows.push(
+      <CourierWorkerRow
+        key={worker.id}
+        epicId={input.epicId}
+        worker={worker}
+        list={input.list}
+        index={item.index}
+        measure={input.measure}
+        model={workerModel(input.models, worker)}
+        stopTarget={input.stopTargetsById?.get(worker.id) ?? null}
+        onOpenWorker={input.onOpenWorker}
+      />,
+    );
+    cursorPx = item.end;
+    previousIndex = item.index;
+  }
+  const trailingPx = input.totalSize - cursorPx;
+  if (trailingPx > 0) {
+    rows.push(<WorkerSpacer key="spacer-after" height={trailingPx} />);
+  }
+  return rows;
+}
+
+function useWorkerListWindow(input: {
+  readonly listRef: RefObject<HTMLDivElement | null>;
+  readonly workers: ReadonlyArray<CourierWorker>;
+  readonly windowed: boolean;
+  readonly focusedWorkerId: string | null;
+  readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
+}): {
+  readonly virtualItems: ReadonlyArray<VirtualItem>;
+  readonly totalSize: number;
+  readonly measureElement: (element: HTMLDivElement | null) => void;
+  readonly activeWorkerIds: ReadonlyArray<string> | null;
+  readonly needsStopColumnSizer: boolean;
+} {
+  const { listRef, workers, windowed, focusedWorkerId, stopTargetsById } =
+    input;
+  const focusedIndex = useMemo(
+    () => resolveFocusedWorkerIndex(windowed, focusedWorkerId, workers),
+    [windowed, focusedWorkerId, workers],
+  );
+  const extractWorkerRange = useCallback(
+    (range: Range): number[] =>
+      extractPinnedWorkerRange(range, focusedIndex, workers, stopTargetsById),
+    [focusedIndex, workers, stopTargetsById],
+  );
+  const getScrollElement = useCallback(() => listRef.current, [listRef]);
+  const [rowEstimatePx] = useState(defaultWorkerRowEstimatePx);
+  const estimateRowSize = useCallback(() => rowEstimatePx, [rowEstimatePx]);
+  const getRowKey = useCallback(
+    (index: number) => workers.at(index)?.id ?? index,
+    [workers],
+  );
+  // `useVirtualizer` returns fresh function identities each render; this
+  // hook memoizes its own derived inputs and row callbacks around it.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count: windowed ? workers.length : 0,
+    enabled: windowed,
+    getScrollElement,
+    estimateSize: estimateRowSize,
+    getItemKey: getRowKey,
+    overscan: WORKER_ROW_OVERSCAN,
+    rangeExtractor: extractWorkerRange,
+    observeElementRect: observeWorkerListRect,
+    measureElement: measureWorkerRow,
+    scrollToFn: scrollWorkerList,
+    useAnimationFrameWithResizeObserver: true,
+    useFlushSync: false,
+    initialRect: {
+      width: WORKER_LIST_UNMEASURED_WIDTH_PX,
+      height: WORKER_LIST_UNMEASURED_VIEWPORT_PX,
+    },
+  });
+  const virtualItems = windowed
+    ? virtualizer.getVirtualItems()
+    : NO_VIRTUAL_ITEMS;
+  const activeWorkerIds = useStableValue(
+    activeWorkerIdsForItems(windowed, workers, virtualItems),
+    sameActiveWorkerIds,
+  );
+  const needsStopColumnSizer = needsWorkerStopColumnSizer({
+    windowed,
+    workers,
+    virtualItems,
+    stopTargetsById,
+  });
+  return {
+    virtualItems,
+    totalSize: windowed ? virtualizer.getTotalSize() : 0,
+    measureElement: virtualizer.measureElement,
+    activeWorkerIds,
+    needsStopColumnSizer,
   };
+}
+
+function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
+  const { epicId, chatId, list, listId, workers, stopTargets } = props;
+  const mobileTarget = use(MobileTileOpenTargetContext);
+  // Under the phone's switcher the list is its selected tab's panel, named by
+  // that tab.
+  const phoneLine = use(ChatDockPhoneLineContext);
+  const tab = phoneLine === null ? null : phoneLine.tab;
+  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [focusedWorkerId, setFocusedWorkerId] = useState<string | null>(null);
+  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
+  useWorkerListEscape({ listRef, epicId, chatId, listId, list });
+  const onOpenWorker = useCallback(
+    (worker: CourierWorker): void => {
+      setWorkerListOpen(epicId, chatId, null);
+      openTaskChat(epicId, worker.id, mobileTarget);
+    },
+    [epicId, chatId, mobileTarget],
+  );
+  const stopTargetsById = useMemo(
+    () =>
+      list === "working"
+        ? new Map(stopTargets.map((agent) => [agent.id, agent]))
+        : null,
+    [list, stopTargets],
+  );
+  const windowed = workers.length > WORKER_LIST_WINDOW_THRESHOLD;
+  const windowState = useWorkerListWindow({
+    listRef,
+    workers,
+    windowed,
+    focusedWorkerId,
+    stopTargetsById,
+  });
+  const renderedRows = windowed
+    ? buildWindowedWorkerRows({
+        epicId,
+        workers,
+        list,
+        models,
+        stopTargetsById,
+        onOpenWorker,
+        virtualItems: windowState.virtualItems,
+        totalSize: windowState.totalSize,
+        measure: windowState.measureElement,
+      })
+    : buildDirectWorkerRows({
+        epicId,
+        workers,
+        list,
+        models,
+        stopTargetsById,
+        onOpenWorker,
+      });
   return (
     <div
       ref={listRef}
@@ -353,6 +834,23 @@ export function CourierWorkerList(props: {
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
+      onFocusCapture={(event) => {
+        const nextWorkerId = focusedWorkerIdFromTarget(
+          event.currentTarget,
+          event.target,
+        );
+        setFocusedWorkerId((previous) =>
+          previous === nextWorkerId ? previous : nextWorkerId,
+        );
+      }}
+      onBlurCapture={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
+          setFocusedWorkerId((previous) =>
+            previous === null ? previous : null,
+          );
+        }
+      }}
       // Capped, and in the dock fitted to the room the pane has left, so a
       // long list leaves the conversation, its chip and the message box in
       // view and scrolls on its own. One grid whose columns every row
@@ -377,11 +875,10 @@ export function CourierWorkerList(props: {
           : "grid-cols-[auto_minmax(0,1fr)_auto]",
       )}
     >
-      {/* Each list's opening is its own read. */}
       <WorkerModelsReader
-        key={list}
         epicId={epicId}
-        workers={props.workers}
+        workers={workers}
+        activeWorkerIds={windowState.activeWorkerIds}
         onModels={setModels}
       />
       {list === "working" ? (
@@ -391,22 +888,8 @@ export function CourierWorkerList(props: {
           surface={props.surface}
         />
       ) : null}
-      {props.workers.map((worker) => (
-        <CourierWorkerRow
-          key={worker.id}
-          epicId={epicId}
-          worker={worker}
-          list={list}
-          model={workerModel(models, worker)}
-          stopTarget={
-            list === "working"
-              ? (props.stopTargets.find((agent) => agent.id === worker.id) ??
-                null)
-              : null
-          }
-          onOpenWorker={onOpenWorker}
-        />
-      ))}
+      {windowState.needsStopColumnSizer ? <WorkerStopColumnSizer /> : null}
+      {renderedRows}
     </div>
   );
 }
@@ -521,10 +1004,12 @@ function useHeldLine(
   return shown;
 }
 
-function CourierWorkerRow(props: {
+const CourierWorkerRow = memo(function CourierWorkerRow(props: {
   readonly epicId: string;
   readonly worker: CourierWorker;
   readonly list: WorkerList;
+  readonly index: number | null;
+  readonly measure: ((element: HTMLDivElement | null) => void) | null;
   /** The model it runs, by name, once its host has said; else `null`. */
   readonly model: string | null;
   /**
@@ -534,9 +1019,15 @@ function CourierWorkerRow(props: {
   readonly stopTarget: AgentRow | null;
   readonly onOpenWorker: (worker: CourierWorker) => void;
 }) {
-  const { epicId, worker, list, stopTarget } = props;
+  const { epicId, worker, list, index, measure, stopTarget } = props;
   const name = displayTitle(worker.title, "agent");
   const press = useRowPress();
+  const bind = useCallback(
+    (element: HTMLDivElement | null) => {
+      measure?.(element);
+    },
+    [measure],
+  );
   return (
     // A row of the list's shared columns. Every cell is at least the row's
     // height and centres its content in it, and the row aligns them at the
@@ -555,6 +1046,9 @@ function CourierWorkerRow(props: {
     // itself takes no role, and while the title holds keyboard focus the row
     // lights up as it does under the pointer.
     <div
+      ref={measure === null ? undefined : bind}
+      data-index={index === null ? undefined : index}
+      data-worker-id={worker.id}
       role="presentation"
       className={cn(
         "group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5 has-[[data-worker-open]:focus-visible]:bg-foreground/5",
@@ -628,7 +1122,7 @@ function CourierWorkerRow(props: {
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * The working list's last cell: the worker's Stop, or nothing where this chat
