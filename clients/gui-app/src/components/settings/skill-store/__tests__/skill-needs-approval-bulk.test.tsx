@@ -1859,6 +1859,49 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     expect(within(strip).getByText("2 selected")).toBeTruthy();
   });
 
+  it("auto-closes the bulk confirmation dialog when a selected customized skill's shared base advances", async () => {
+    const triage = ordinaryChangeSkill(
+      "triage",
+      "triage-w1",
+      "Sort bugs.",
+      minutesAgo(60),
+    );
+    const customized = customizedBuiltInUpdate({
+      at: minutesAgo(30),
+      owner: { kind: "team", name: "Acme" },
+    });
+    const shell = shellWithSettlement([triage, customized]);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await tickSkill(user, strip, "triage");
+    await tickSkill(user, strip, "traycer-changed");
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await screen.findByRole("dialog", { name: "Accept 2 selected changes?" });
+
+    shell.skills = [
+      triage,
+      {
+        ...customized,
+        shared: "copy-changed-v2",
+        inUse:
+          customized.inUse === null
+            ? null
+            : { ...customized.inUse, version: "copy-changed-v2" },
+      },
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(shell.writes()).toEqual([]);
+    expect(within(strip).getByText("2 selected")).toBeTruthy();
+  });
+
   it("keeps competing Accept and Decline disabled until the comparison redraws against a newer shared version", async () => {
     const competing = competingBuiltInSkill({ reviewer: true });
     const shell = shellWithSettlement([competing]);
@@ -2002,5 +2045,108 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const closedTab = within(dialog).getByRole("tab", { name: /A bot/ });
     expect(closedTab.querySelector(".lucide-bot")).not.toBeNull();
     expect(markCounts(closedTab)).toEqual(NO_MARK);
+  });
+
+  it("pins reviewed competing versions so Decline both omits an unseen replacement proposal, while tabbing to it includes it on Accept", async () => {
+    async function mountAndReplaceInactiveTab(): Promise<{
+      readonly shell: SkillStoreShell;
+      readonly user: UserEvent;
+      readonly dialog: HTMLElement;
+    }> {
+      const competing = competingBuiltInSkill({ reviewer: true });
+      const shell = shellWithSettlement([competing]);
+      shell.addVersion(
+        "review-traycer-w3",
+        { "SKILL.md": "Proposed review-traycer-w3 for copy-review.\n" },
+        { name: "traycer-review" },
+      );
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+
+      await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+      const dialog = await screen.findByRole("dialog", {
+        name: "traycer-review",
+      });
+      await waitFor(() => {
+        expect(
+          within(dialog)
+            .getByRole("button", { name: "Decline both" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+
+      shell.skills = [
+        {
+          ...competing,
+          waiting: [
+            competing.waiting[0],
+            waitingChange({
+              version: "review-traycer-w3",
+              name: "traycer-review",
+              by: BY_TRAYCER,
+              reason: "",
+              at: minutesAgo(30),
+            }),
+          ],
+        },
+      ];
+      await act(async () => {
+        await harness.queryClient.invalidateQueries({
+          queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        });
+      });
+      await waitFor(() => {
+        expect(
+          within(dialog).getByRole("tab", { name: /Traycer.*30m/ }),
+        ).toBeTruthy();
+      });
+
+      return { shell, user, dialog };
+    }
+
+    const first = await mountAndReplaceInactiveTab();
+    await first.user.click(
+      within(first.dialog).getByRole("button", { name: "Decline both" }),
+    );
+    await waitFor(() => {
+      expect(first.shell.writes()).toEqual([
+        expect.objectContaining({
+          kind: "reconcile",
+          skillId: "copy-review",
+          replaced: ["review-agent-w1", "review-traycer-w2"],
+          reason: "Declined",
+        }),
+      ]);
+    });
+    unmountSkillsPage();
+
+    const second = await mountAndReplaceInactiveTab();
+    await second.user.click(
+      within(second.dialog).getByRole("tab", { name: /Traycer/ }),
+    );
+    await waitFor(() => {
+      expect(
+        within(second.dialog)
+          .getByRole("button", { name: "Accept Traycer's" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    await second.user.click(
+      within(second.dialog).getByRole("button", { name: "Accept Traycer's" }),
+    );
+    await waitFor(() => {
+      expect(second.shell.writes()).toEqual([
+        expect.objectContaining({
+          kind: "reconcile",
+          skillId: "copy-review",
+          replaced: ["review-agent-w1", "review-traycer-w3"],
+          result: { version: "review-traycer-w3" },
+          reason: "Accepted",
+        }),
+      ]);
+    });
   });
 });

@@ -1114,6 +1114,62 @@ describe("Traycer's update review", () => {
       ]);
     });
   });
+
+  it("falls back to shared and Now/Traycer's when a built-in becomes uncustomized while Traycer's changes is selected", async () => {
+    const change = traycerUpdate("traycer-v1");
+    const shell = shellWith(builtinSkill([change], {}));
+    shell.addVersion(
+      "pinned-v1",
+      { "SKILL.md": "pinned wording\n" },
+      { name: "traycer-review" },
+    );
+    const harness = mountReviewPage(shell);
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    await user.click(
+      within(review).getByRole("button", { name: "Traycer's changes" }),
+    );
+    expect(await within(review).findByText("Before")).toBeTruthy();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["the settled wording"],
+        added: ["traycer-v1 wording"],
+      });
+    });
+
+    shell.skills = [
+      builtinSkill([change], {
+        mode: "frozen",
+        frozen: true,
+        shared: "pinned-v1",
+        inUse: null,
+      }),
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(review).queryByRole("button", { name: "Traycer's changes" }),
+      ).toBeNull();
+      expect(
+        within(review).queryByRole("button", { name: "Against yours" }),
+      ).toBeNull();
+    });
+    expect(await within(review).findByText("Now")).toBeTruthy();
+    expect(within(review).getByText("Traycer's")).toBeTruthy();
+    expect(within(review).queryByText("Before")).toBeNull();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["pinned wording"],
+        added: ["traycer-v1 wording"],
+      });
+    });
+  });
 });
 
 describe("accepting an agent or member change on a Follows skill", () => {
