@@ -417,6 +417,7 @@ function deliverRequestedRange(
 }
 
 const VIEWPORT_DEMAND_QUIET_MS = 100;
+const VIEWPORT_PRESSURE_SETTLE_MS = 750;
 function scrollOverlappingRows(harness: ViewportHarness): void {
   const report = harness.handle.store.getState().reportVisibleTranscriptRange;
   for (let fromOrdinal = 1; fromOrdinal <= 11; fromOrdinal += 1)
@@ -2939,7 +2940,7 @@ describe("chat session viewport hydration: the outstanding-request cap supersede
           fromOrdinal: ordinal,
           toOrdinal: ordinal + 1,
         });
-        vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS + 1);
+        vi.advanceTimersByTime(VIEWPORT_PRESSURE_SETTLE_MS + 1);
       }
 
       // One ordinary request per report, plus the ONE wider replacement
@@ -3697,7 +3698,7 @@ describe("chat session viewport hydration: a read made while the client holds an
           fromOrdinal: ordinal,
           toOrdinal: ordinal + 1,
         });
-        vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS + 1);
+        vi.advanceTimersByTime(VIEWPORT_PRESSURE_SETTLE_MS + 1);
       }
       const wider = harness.requests().at(-1);
       expect(wider?.fromOrdinal).toBeLessThanOrEqual(SAVED_ROW);
