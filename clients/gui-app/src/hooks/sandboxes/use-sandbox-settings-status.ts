@@ -87,15 +87,22 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     sandbox?.guestConfigured === false
       ? sandboxSettingsEvidence(query.data?.items ?? [], false)
       : readiness.failure;
+  function episodeNow(): string {
+    const { liveHost, liveEpoch } = readLiveHostAndEpoch(
+      hostId,
+      directory,
+      host,
+    );
+    const liveUserId = client?.getRequestContextUserId() ?? null;
+    return sandboxSettingsEpisode(sandbox, liveHost, liveUserId, {
+      stamp: setupFor(hostId ?? "")?.stamp,
+      registrationEpoch: liveEpoch,
+    });
+  }
   // A receipt can change in the cache before React renders the next poll, and a
   // setup or registration change since this render begins an episode this receipt does not answer.
   function statusNow(): SandboxSettingsStatusNow {
-    if (setupFor(hostId ?? "")?.stamp !== stamp) return "pending";
-    if (
-      readLiveHostAndEpoch(hostId, directory, host).liveEpoch !==
-      registrationEpoch
-    )
-      return "pending";
+    if (episodeNow() !== episode.identity) return "pending";
     if (supported !== true) return legacyReady ? "ready" : "pending";
     const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
     if (current === undefined) return "pending";
@@ -111,18 +118,6 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
   }
   function readyNow(): boolean {
     return statusNow() === "ready";
-  }
-  function episodeNow(): string {
-    const { liveHost, liveEpoch } = readLiveHostAndEpoch(
-      hostId,
-      directory,
-      host,
-    );
-    const liveUserId = client?.getRequestContextUserId() ?? userId;
-    return sandboxSettingsEpisode(sandbox, liveHost, liveUserId, {
-      stamp: setupFor(hostId ?? "")?.stamp,
-      registrationEpoch: liveEpoch,
-    });
   }
   return {
     ...query,

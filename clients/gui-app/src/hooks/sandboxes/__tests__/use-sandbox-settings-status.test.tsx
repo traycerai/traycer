@@ -800,6 +800,8 @@ it.each([
     const view = mountOwnedRow(row);
     await act(async () => view.firstAnswered);
     expect(view.result.current.ready).toBe(true);
+    const { statusNow, readyNow } = view.result.current;
+    expect(statusNow()).toBe("ready");
     const before = view.result.current.episode;
     const refreshed = view.answered();
 
@@ -821,6 +823,9 @@ it.each([
             },
           }),
         );
+        // The issue callback still belongs to the prior commit.
+        expect(statusNow()).toBe("pending");
+        expect(readyNow()).toBe(false);
       }
     });
 

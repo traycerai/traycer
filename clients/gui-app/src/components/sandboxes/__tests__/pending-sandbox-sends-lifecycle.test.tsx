@@ -1,3 +1,4 @@
+import * as annotationImages from "@/lib/composer/annotation-image-atoms";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 // Load the shared boundary mocks before importing the components under test.
 import {
@@ -2598,6 +2599,33 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
     expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
   });
 
+  it("refreshes a recorded settings failure when failed steps change on the same admission", async () => {
+    await mountWaitingOnSettings("chat");
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    mocks.settingsReady = false;
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+      kind: "settings",
+      steps: { notApplied: ["Variables"] },
+    });
+
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "secret", status: "failed" }],
+    };
+    mocks.settingsReady = false;
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+      kind: "settings",
+      steps: { notApplied: ["Secrets"] },
+    });
+  });
+
   it("keeps a terminal pending when its ready receipt turns unready after render", async () => {
     await mountWaitingOnSettings("terminal");
     answerReadySettings();
@@ -3575,6 +3603,43 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       ]);
     },
   );
+
+  it("restarts preparation for a replacement request after the held preparation releases", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const prepare = vi
+      .spyOn(annotationImages, "resolveAnnotationImageAtoms")
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await release.promise;
+        return [];
+      });
+    onTestFinished(() => prepare.mockRestore());
+    mount();
+    await started.promise;
+    const before = readStagedSandbox(SURFACE);
+    if (!before) throw new Error("missing initial stage");
+    const replacementRequestId = `${before.clientRequestId}:replacement`;
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        clientRequestId: replacementRequestId,
+      });
+    });
+    expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(
+      replacementRequestId,
+    );
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(createChatCalls()).toEqual([]);
+    await act(async () => {
+      release.resolve();
+      await release.promise;
+    });
+    await settleAsyncWork();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(createChatCalls()).toHaveLength(1);
+  });
 
   it("still holds a claiming-page claim when host registration flaps A -> B -> A on the same start", async () => {
     seed(SEEDED);

@@ -59,7 +59,7 @@ import {
   pendingSandboxSendMessageId,
 } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { useStore } from "zustand";
+import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
@@ -1064,6 +1064,10 @@ function PendingSendDelivery(
     sandbox.environment,
     props.chatLineReady,
   );
+  const waitingForEarlierRequest = usePreparingDeliveries((running) => {
+    const earlier = running.get(send.id);
+    return earlier !== undefined && !sameHandoffTarget(earlier, stage);
+  });
   // Preparation can outlive the settings read, the connection or this row.
   const liveSettings = useRef<(() => ConfirmedClaim | null) | null>(null);
   useLayoutEffect(() => {
@@ -1102,9 +1106,13 @@ function PendingSendDelivery(
     );
     if (resolved === null || executePendingStageDecision(resolved, runner))
       return;
+    if (
+      waitingForEarlierRequest &&
+      resolved.decision.effects.includes("prepare")
+    )
+      return;
     function settingsCurrent(latest: StagedSandbox) {
-      return latest.clientRequestId === stage.clientRequestId &&
-        latest.createdSandboxId === stage.createdSandboxId
+      return sameHandoffTarget(latest, stage)
         ? (liveSettings.current?.() ?? null)
         : null;
     }
@@ -1132,6 +1140,7 @@ function PendingSendDelivery(
     requested.profiles,
     requested.readiness,
     requested.removedProfiles,
+    waitingForEarlierRequest,
     prepareFixFile,
     rowState,
     send,
@@ -1350,6 +1359,7 @@ function preparePendingReadySend(input: {
   else if (client !== null)
     prepareAndDeliverSend({
       send,
+      stage,
       settingsCurrent: input.settingsCurrent,
       hostId,
       client,
@@ -1793,7 +1803,12 @@ function useWatchedSandboxRow(
     const proof = admittedSettingsProof(row.row, stamp);
     if (!proof) return;
     if (stage.failure) {
-      if (stageBlocker(stage) !== "settings" || proof.has(stage.failure))
+      if (stageBlocker(stage) !== "settings") return;
+      if (
+        stage.failure.kind === "settings" &&
+        proof.has(stage.failure) &&
+        JSON.stringify(stage.failure.steps) === JSON.stringify(steps)
+      )
         return;
     } else if (stage.phase !== "handoff") return;
     const failure: StagedSandboxFailure = {
@@ -2105,6 +2120,7 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
  */
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
+  readonly stage: StagedSandbox;
   readonly settingsCurrent: SettingsCurrent;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
@@ -2114,7 +2130,9 @@ function prepareAndDeliverSend(input: {
 }): void {
   const { send, hostId, settings } = input;
   const surfaceKey = pendingSendSurfaceKey(send.id);
-  if (deliveriesPreparing.has(send.id)) return;
+  const running = usePreparingDeliveries.getState();
+  if (running.has(send.id) || !isCurrentHandoff(surfaceKey, input.stage))
+    return;
   // A message to a chat its tile reads as on an older computer is not
   // delivered: that tile takes none. Its line keeps the text, with Retry and
   // give back, and the person is told what the tile says.
@@ -2137,7 +2155,14 @@ function prepareAndDeliverSend(input: {
     );
     return;
   }
-  deliveriesPreparing.add(send.id);
+  usePreparingDeliveries.setState(
+    new Map(running).set(send.id, input.stage),
+    true,
+  );
+  const stillPreparing = () =>
+    isCurrentHandoff(surfaceKey, input.stage) &&
+    preparingSendCurrent(send) &&
+    sendsAsQueueOwner(input.client, send.userId);
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
   void preparePendingChatContent(hostId, input.client, send.content, {
@@ -2145,11 +2170,7 @@ function prepareAndDeliverSend(input: {
     ownerUserId: send.userId,
   })
     .then(async (prepared) => {
-      if (
-        !preparingSendCurrent(send) ||
-        !sendsAsQueueOwner(input.client, send.userId)
-      )
-        return;
+      if (!stillPreparing()) return;
       if (prepared?.kind !== "ready") {
         reportPendingCapturePreparationFailure(prepared?.kind ?? "missing");
         const decision = transitionPendingSend(
@@ -2165,15 +2186,9 @@ function prepareAndDeliverSend(input: {
           send.sandboxSetupFixFile,
           prepared.content,
           { hostId, client: input.client },
-          () =>
-            preparingSendCurrent(send) &&
-            sendsAsQueueOwner(input.client, send.userId),
+          stillPreparing,
         );
-        if (
-          !preparingSendCurrent(send) ||
-          !sendsAsQueueOwner(input.client, send.userId)
-        )
-          return;
+        if (!stillPreparing()) return;
       }
       const latest = readStagedSandbox(surfaceKey);
       const decision = transitionPendingSend(
@@ -2202,6 +2217,7 @@ function prepareAndDeliverSend(input: {
       });
     })
     .catch(() => {
+      if (!stillPreparing()) return;
       const decision = transitionPendingSend(
         pendingSendState(send, stageBlocker(readStagedSandbox(surfaceKey))),
         "prepare-failed",
@@ -2209,7 +2225,11 @@ function prepareAndDeliverSend(input: {
       );
       if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
     })
-    .finally(() => deliveriesPreparing.delete(send.id));
+    .finally(() => {
+      const next = new Map(usePreparingDeliveries.getState());
+      next.delete(send.id);
+      usePreparingDeliveries.setState(next, true);
+    });
 }
 
 /**
@@ -2308,8 +2328,19 @@ function preparingSendCurrent(send: PendingSandboxSend): boolean {
   ).effects.includes("persist-claim");
 }
 
-/** Sends preparing images before their durable dispatch claim. */
-const deliveriesPreparing = new Set<string>();
+/** Only a replacement waits for release. Same-request rerenders must not
+ * schedule another preparation when their own work finishes. */
+const usePreparingDeliveries = create<ReadonlyMap<string, StagedSandbox>>(
+  () => new Map(),
+);
+
+function sameHandoffTarget(left: StagedSandbox, right: StagedSandbox): boolean {
+  return (
+    left.clientRequestId === right.clientRequestId &&
+    left.createdSandboxId === right.createdSandboxId &&
+    left.createdHostId === right.createdHostId
+  );
+}
 
 /** The sandbox is up and the message did not reach it: Retry or another host. */
 function notSent(surfaceKey: string): void {
@@ -5270,7 +5301,7 @@ function usePendingTerminalSandbox(
   };
 }
 
-function isCurrentTerminalHandoff(
+function isCurrentHandoff(
   surfaceKey: string,
   stage: StagedSandbox | null,
 ): boolean {
@@ -5278,9 +5309,7 @@ function isCurrentTerminalHandoff(
   return (
     stage?.phase === "handoff" &&
     live?.phase === "handoff" &&
-    live.clientRequestId === stage.clientRequestId &&
-    live.createdSandboxId === stage.createdSandboxId &&
-    live.createdHostId === stage.createdHostId
+    sameHandoffTarget(live, stage)
   );
 }
 
@@ -5308,7 +5337,7 @@ function useOpenTerminalWhenUp(
     const { sends } = usePendingSandboxSendStore.getState();
     if (!Object.hasOwn(sends, sendId)) return;
     const current = sends[sendId];
-    if (!isCurrentTerminalHandoff(surfaceKey, stage)) return;
+    if (!isCurrentHandoff(surfaceKey, stage)) return;
     const decision = transitionPendingSend(
       pendingSendState(current, stageBlocker(stage)),
       "observe",
@@ -5321,10 +5350,7 @@ function useOpenTerminalWhenUp(
     );
     if (!decision.effects.includes("open-terminal")) return;
     // Readiness may resume a persisted ask; it is not a new button click.
-    if (
-      openTerminal("automatic") &&
-      isCurrentTerminalHandoff(surfaceKey, stage)
-    )
+    if (openTerminal("automatic") && isCurrentHandoff(surfaceKey, stage))
       completePendingSandboxTerminal(sendId);
   }, [
     stage,

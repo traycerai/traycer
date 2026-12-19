@@ -89,8 +89,8 @@ it("offline evidence starts with a dead lease alone and survives directory omiss
     { initialProps: { data: old } },
   );
   expect(view.result.current, "omission lost outage").toBe("held");
-  const absent = await read(false);
-  view.rerender({ data: absent });
+  await read(true);
+  view.rerender({ data: await read(false) });
   expect(view.result.current).toBe("held");
   act(() => observeSandboxSetup([sandboxHostEntry(hostId, null)], new Set()));
   expect(view.result.current).toBe("held");

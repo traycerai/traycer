@@ -1247,6 +1247,7 @@ vi.mock(
             registrationEpoch: liveEpoch,
           });
         };
+        const failure = computeMockFailure(row);
         return {
           // A failed item keeps the host's settings unready, as the real read does.
           ready:
@@ -1259,8 +1260,10 @@ vi.mock(
           data: mocks.settingsStatus,
           episode: renderEpisode,
           episodeNow,
-          failure: computeMockFailure(row),
-          failureNow: () => computeMockFailure(row),
+          failure,
+          // A replacement query does not erase the captured query's receipt.
+          failureNow: () =>
+            episodeNow() === renderEpisode ? computeMockFailure(row) : failure,
         };
       },
     };
