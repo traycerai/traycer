@@ -2828,7 +2828,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     expect(createChatCalls()).toEqual([]);
   });
 
-  it("offers Cancel, not Cancel the message, while a pending terminal send waits for capacity", async () => {
+  it("offers Don’t open terminal for a signed-in client that cannot cancel the wait", async () => {
     onTestFinished(installImmediateExclusiveLocks());
     seed({
       ...SEEDED,
@@ -2850,20 +2850,46 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     mocks.listReadAt = FRESH;
     mocks.sandboxes = [queued];
     mocks.listSandboxes.mockResolvedValue(listAnswers([queued]));
-    mount();
-
-    await waitFor(() => {
-      expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBe(
-        queued.wakeOperationId,
-      );
+    const listed = Promise.withResolvers<void>();
+    const unsubscribe = useStagedSandboxStore.subscribe(() => {
+      if (
+        readStagedSandbox(SURFACE)?.wakeOperationId === queued.wakeOperationId
+      )
+        listed.resolve();
     });
+    onTestFinished(unsubscribe);
+    const { client } = mountDroppableStrip();
+    await act(async () => listed.promise);
+    const binding = renderHook(() => useHostBinding()).result.current;
+    if (binding === null) throw new Error("Expected a host binding");
     expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
       "Waiting for room in this region",
     );
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+    const withdraw = screen.getByRole("button", {
+      name: "Don’t open terminal",
+    });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Cancel the message" }),
     ).toBeNull();
+
+    fireEvent.click(withdraw);
+
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID],
+    ).toBeUndefined();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(
+      client.getQueryData(sandboxQueryKeys.list(binding.auth, "user-1")),
+    ).toMatchObject({
+      sandboxes: [
+        {
+          id: queued.id,
+          capacityWait: { operationId: queued.wakeOperationId },
+        },
+      ],
+    });
+    expect(mocks.cancelSandboxWake).not.toHaveBeenCalled();
   });
 
   describe("where the wait can be cancelled", () => {

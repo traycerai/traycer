@@ -1667,29 +1667,40 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     expect(buttonNames()).not.toContain("Open terminal");
   });
 
-  it("offers Cancel in the capacity wait", () => {
+  it("offers Don’t open terminal without a user, preserving the queued wait", () => {
+    const previousAuth = useAuthStore.getState();
+    onTestFinished(() => useAuthStore.setState(previousAuth, true));
+    useAuthStore.getState().setSignedOut();
+    mocks.capacityWaitSupported = true;
     stageExisting();
     terminalOnly();
-    mocks.sandboxes = [
-      sandboxSummaryFixture({
-        id: "sbx-1",
-        hostId: NEW_HOST,
-        state: "resuming",
-        capacityWait: {
-          operationId: "550e8400-e29b-41d4-a716-446655440000",
-          since: Date.now() - 240_000,
-        },
-        wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
-        capacityWaitSupported: true,
-      }),
-    ];
+    const queued = sandboxSummaryFixture({
+      id: "sbx-1",
+      hostId: NEW_HOST,
+      state: "resuming",
+      capacityWait: {
+        operationId: "550e8400-e29b-41d4-a716-446655440000",
+        since: Date.now() - 240_000,
+      },
+      wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
+      capacityWaitSupported: true,
+    });
+    mocks.sandboxes = [queued];
     mount(vi.fn());
 
     expect(screen.getByText("Waiting for room in this region")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+    const withdraw = screen.getByRole("button", {
+      name: "Don’t open terminal",
+    });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+
     expect(
       screen.queryByRole("button", { name: "Cancel and keep the draft" }),
     ).toBeNull();
+    fireEvent.click(withdraw);
+
+    expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "staged" });
+    expect(mocks.cancelSandboxWake).not.toHaveBeenCalled();
   });
 
   describe("where the wait can be cancelled", () => {

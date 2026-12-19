@@ -824,6 +824,7 @@ export function takingLongerDetail(input: {
 export const KEEP_WAITING = "Keep waiting";
 export const CANCEL_AND_KEEP_THE_DRAFT = "Cancel and keep the draft";
 export const CANCEL = "Cancel";
+export const DONT_OPEN_TERMINAL = "Don’t open terminal";
 
 export function couldntStartLine(name: string): string {
   return `Couldn't start ${name}`;

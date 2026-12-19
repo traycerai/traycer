@@ -33,6 +33,7 @@ import {
   CHANGE_SHAPE_OR_REGION,
   CHOOSE_A_SMALLER_SHAPE,
   DETAILS,
+  DONT_OPEN_TERMINAL,
   COPY_SUPPORT_REFERENCE,
   COULDNT_VERIFY_BALANCE,
   KEEP_WAITING,
@@ -153,7 +154,7 @@ function SandboxSetupLineFrame(props: {
 /** What the line's buttons do, wired by the surface that owns the stage. */
 export interface SandboxSetupLineActions {
   readonly onKeepWaiting: () => void;
-  /** Before dispatch: Cancel and keep the draft; never destroys the sandbox. */
+  /** Withdraw the local start or message without cancelling a queued wake. */
   readonly onCancel: (() => void) | null;
   /**
    * A terminal-only start's wait for room was cancelled: take that start off
@@ -328,10 +329,9 @@ export function SandboxSetupLine(props: {
 }
 
 /**
- * A start waiting for room. One that only opens a terminal has one Cancel:
- * the wait's own where this window can cancel the wait, which then also takes
- * the start off its surface, else the line's. A start that carries a message
- * keeps both, the wait's beside the one that keeps its draft or message.
+ * The wait's Cancel also withdraws the terminal request once cancellation
+ * succeeds. Without that capability the local action withdraws only the
+ * terminal request. A message keeps its separate withdrawal action.
  */
 function SandboxCapacityWaitLine(props: {
   readonly name: string;
@@ -389,7 +389,7 @@ function capacityWaitCancelLabel(
   terminalOnly: boolean,
   withdrawalAllowed: boolean | undefined,
 ): string {
-  if (terminalOnly) return CANCEL;
+  if (terminalOnly) return DONT_OPEN_TERMINAL;
   return withdrawalAllowed === undefined
     ? CANCEL_AND_KEEP_THE_DRAFT
     : CANCEL_THE_MESSAGE;
