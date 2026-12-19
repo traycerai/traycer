@@ -23,11 +23,15 @@ import {
   type IndexedTranscriptRows,
 } from "@/components/chat/chat-stable-rows";
 import {
+  captureCourierAnchorBodyInset,
+  courierReplayViewOffset,
+  savedCourierBodyInsetFor,
   savedReaderAnchorFields,
   readingViewOffset,
   resolveReaderAnchorNode,
   placeChatReaderAnchor,
   sameReaderAnchorPlacements,
+  type SavedCourierAnchorBodyInset,
 } from "@/components/chat/chat-reader-anchor";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import { type ChatMessageActions } from "@/components/chat/chat-message";
@@ -720,6 +724,10 @@ interface PersistedTimelineRestorePolicy {
   /** Where in the row the reader was reading (`readingViewOffset`); null
    *  places the row by its offset alone. */
   readonly reading: SavedChatReaderAnchorReading | null;
+  /** Pre-collapse inset from `messageId`'s outer top to its Courier message
+   *  body, so a transient day heading added or removed while collapsed does
+   *  not move the visible message body on replay. */
+  readonly courierBodyInset?: number | null;
 }
 
 interface NavigationRestoreRecovery {
@@ -4518,6 +4526,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     SaveChatTabStateInput,
     "identity"
   > | null>(null);
+  const lastVisibleCourierBodyInsetRef =
+    useRef<SavedCourierAnchorBodyInset | null>(null);
   // The raw `scrollTop` the last `scroll` event reported while this surface
   // was visible and measurable. A collapse (`display:none`, a zeroed hosted
   // rect) resets `scrollTop` WITHOUT a scroll event, so a hide-time read that
@@ -4586,6 +4596,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // moves that tick too.
       minimapInViewRefreshRef.current();
       if (next === "following-end") {
+        lastVisibleCourierBodyInsetRef.current = null;
         if (releasePersistenceGate) {
           restorePersistencePendingRef.current = false;
         }
@@ -5557,6 +5568,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ),
   );
 
+  const recordVisibleScrollSnapshot = useCallback(
+    (snapshot: Omit<SaveChatTabStateInput, "identity">): void => {
+      lastVisibleScrollSnapshotRef.current = snapshot;
+      lastVisibleCourierBodyInsetRef.current = captureCourierAnchorBodyInset({
+        courierSkin,
+        list: chatTimelineRef.current,
+        mode: snapshot.mode,
+        key: snapshot.anchorMessageId,
+        outerOffset: snapshot.offset,
+      });
+    },
+    [courierSkin],
+  );
+
   // Must run SYNCHRONOUSLY inside the scroll event handler, never
   // rAF-throttled. A reader who scrolls then immediately switches away
   // hides the pane in the SAME tick the scroll event was dispatched - a
@@ -5573,9 +5598,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     const snapshot = captureLiveChatTabScrollSnapshot();
     if (snapshot !== null) {
-      lastVisibleScrollSnapshotRef.current = snapshot;
+      recordVisibleScrollSnapshot(snapshot);
     }
-  }, [captureLiveChatTabScrollSnapshot]);
+  }, [captureLiveChatTabScrollSnapshot, recordVisibleScrollSnapshot]);
 
   const handleScroll = useCallback((): void => {
     // Listener consolidation: drives the minimap's in-view highlighting
@@ -6013,7 +6038,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // At another width the reader's paragraph sits elsewhere in its row:
       // the row is placed so the paragraph is where it was read.
       const targetViewOffset = (): number =>
-        readingViewOffset(list, messageId, viewOffset, reading);
+        reading === null
+          ? courierReplayViewOffset(
+              list,
+              messageId,
+              viewOffset,
+              policy.courierBodyInset,
+            )
+          : readingViewOffset(list, messageId, viewOffset, reading);
       const landedAtSavedLocation = (): boolean => {
         const index = targetIndex();
         if (index === null) return false;
@@ -6195,7 +6227,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // snapshot the acceptance criterion asks for.
           const settledSnapshot = captureLiveChatTabScrollSnapshot();
           if (settledSnapshot !== null) {
-            lastVisibleScrollSnapshotRef.current = settledSnapshot;
+            recordVisibleScrollSnapshot(settledSnapshot);
           }
         },
         onSettledInvalid: () => {
@@ -6218,6 +6250,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       captureLiveChatTabScrollSnapshot,
       claimNavigationSettle,
       holdsSavedCoordinate,
+      recordVisibleScrollSnapshot,
       revealRowInSlice,
       noteRestoreIssued,
       setTimelineMode,
@@ -7221,6 +7254,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
     // The recorded hide is spent: the box can answer again, so a request
     // arriving from here on is issued rather than parked.
+    const wasCollapsedHide = concealedWithCollapsedBoxRef.current;
     concealedWithCollapsedBoxRef.current = false;
     const keptInPlace = closeKeptConcealment();
 
@@ -7288,6 +7322,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       replay.offset,
       {
         reading: null,
+        courierBodyInset: savedCourierBodyInsetFor(
+          lastVisibleCourierBodyInsetRef.current,
+          replay.anchorMessageId,
+          replay.offset,
+          wasCollapsedHide,
+        ),
         isAborted: () => false,
         onValidated: () => undefined,
         onExhausted: acceptFailedReplayLanding,

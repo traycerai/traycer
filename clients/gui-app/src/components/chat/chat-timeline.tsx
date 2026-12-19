@@ -1378,6 +1378,7 @@ function CourierNewDivider() {
   return (
     <div
       data-unread-divider
+      data-legend-list-anchor-skip=""
       className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-info-foreground before:h-px before:flex-1 before:bg-info-foreground/45 after:h-px after:flex-1 after:bg-info-foreground/45"
     >
       New
@@ -1452,7 +1453,10 @@ function CourierTimelineRow({
       style={{ maxWidth: readingWidth.maxWidth }}
     >
       {day === undefined ? null : (
-        <span className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground">
+        <span
+          data-legend-list-anchor-skip=""
+          className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground"
+        >
           {day}
         </span>
       )}
