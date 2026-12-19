@@ -4,6 +4,11 @@ import { useStore, type StoreApi } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  useTaskFeedChatIds,
+  useTaskPromptAncestors,
+  type PromptAncestor,
+} from "@/hooks/chats/use-task-feed-chat-ids";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -14,6 +19,7 @@ import {
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import {
   attachChatLookupTransport,
+  ensureChatAncestorsHeld,
   ensureChatParentsHeld,
   ensureChatsHeld,
   resumeChatLookups,
@@ -49,17 +55,32 @@ const WHOLE_LIST_FACTS: { readonly coverage: "whole" } = Object.freeze({
 /**
  * Reads by id the chats a tab of the task shows or classifies and the task
  * does not hold: every chat tile and both agents of a conversation tile, on
- * open, on restore and as tiles are added, and the parent a held chat's role
- * waits on. Mounted while the task's session is, and not while it is parked:
- * a read opens the task on its host.
+ * open, on restore and as tiles are added; the chats the task's activity,
+ * needs-you and notification feeds name, so an archived agent that is
+ * working or waits on the person joins the lists built from held chats once
+ * read, and the archived agent between a waiting prompt's chat and its bot
+ * or thread; and the parent a held chat's role waits on. Mounted while the
+ * task's session is, and not while it is parked: a read opens the task on
+ * its host.
  */
 export function useTaskChatLookups(tabId: string): void {
   const store = useOpenEpicHandle().store;
   const sender = useChatLookupSender(store);
   const tileIds = useStableIds(tileChatIds(useEpicCanvas(tabId)));
+  const feedIds = useStableIds(useTaskFeedChatIds(store));
+  const promptAncestors = useStableList(
+    useTaskPromptAncestors(store),
+    samePromptAncestor,
+  );
   const parentAsks = useUnresolvedParentAsks(store);
   useAskOnLookupFacts(store, sender, tileIds, ensureChatsHeld);
+  useAskOnLookupFacts(store, sender, feedIds, ensureChatsHeld);
+  useAskOnLookupFacts(store, sender, promptAncestors, ensureChatAncestorsHeld);
   useAskOnLookupFacts(store, sender, parentAsks, ensureChatParentsHeld);
+}
+
+function samePromptAncestor(a: PromptAncestor, b: PromptAncestor): boolean {
+  return a.chatId === b.chatId && a.level === b.level;
 }
 
 /**

@@ -181,6 +181,10 @@ export interface MergedNotificationRow {
    * cloud presentation, else its payload), so a row from another host never
    * takes a name from this host's store. Absent or `null` when it names none. */
   readonly filedChatTitle?: string | null;
+  /** The task and chat a host or cloud row is about, from the row itself
+   * rather than its payload, so a payload this build cannot read still names
+   * them. Absent on every other row, whose payload names them. */
+  readonly entity?: HostNotificationsEntityRef | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly globalEntry: NotificationEntry | null;
@@ -3133,6 +3137,7 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
       requestKind: requestKindOfKnown(known),
       chatSender,
       filedChatTitle: promptChatTitleOfKnown(known),
+      entity: notificationEntityFromHostEntry(entry),
       hostKind: entry.kind,
       appLocalKind: null,
       globalEntry: null,
@@ -3238,6 +3243,7 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     filedChatTitle:
       nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
       promptChatTitleOfKnown(known),
+    entity: notificationEntityFromHostEntry(row.entry),
     hostKind: row.entry.kind,
     appLocalKind: null,
     globalEntry: null,

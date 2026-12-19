@@ -13,6 +13,7 @@ export {
   type TaskChatRole,
   type TaskChatSource,
 } from "./classify-task-chat";
+export { conversationLinkOf } from "./conversation-link";
 export { openInSidePane, openThread } from "./open-task-pane";
 export {
   createBotThread,

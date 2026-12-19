@@ -177,6 +177,12 @@ interface ChatLookupReader {
    * a parent only a walk names.
    */
   readonly walkDemand: Set<string>;
+  /**
+   * Ids asked for as a link above another chat, as a prompt's missing
+   * ancestor is: like a parent a walk found, one held and archived continues
+   * no walk once no caller wants it.
+   */
+  readonly askedAbove: Set<string>;
   /** Each record-facts table's rows grouped by chat id, built once per table. */
   readonly refsIndexes: WeakMap<
     ChatRecordRefs["byKey"],
@@ -200,6 +206,7 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     bases: new Map(),
     levels: new Map(),
     walkDemand: new Set(),
+    askedAbove: new Set(),
     refsIndexes: new WeakMap(),
     inFlight: null,
     pumpScheduled: false,
@@ -454,6 +461,34 @@ export function ensureChatParentsHeld(
 }
 
 /**
+ * Reads by id each chat a held chain is missing, `level` parent levels above
+ * the chat a caller asks for now. The level counts from that chat, as a walk
+ * from it does, so a link found later in the same chain continues its count
+ * rather than starting one, and past {@link CHAT_LOOKUP_PARENT_DEPTH} nothing
+ * is read. Each is one a walk found: once no caller asks for it, nothing
+ * above it is read from it afresh.
+ */
+export function ensureChatAncestorsHeld(
+  store: StoreApi<OpenEpicState>,
+  ancestors: ReadonlyArray<{
+    readonly chatId: string;
+    readonly level: number;
+  }>,
+): void {
+  const reader = readerOf(store);
+  const state = store.getState();
+  syncWalkAuthority(reader, state);
+  const asks: Array<readonly [string, number]> = [];
+  for (const { chatId, level } of ancestors) {
+    if (level > CHAT_LOOKUP_PARENT_DEPTH) continue;
+    askFor(reader, state, chatId, level);
+    reader.askedAbove.add(chatId);
+    asks.push([chatId, level]);
+  }
+  enqueue(reader, [...asks, ...walkAsks(reader)]);
+}
+
+/**
  * Starts the reader's asks afresh once the viewer or the list's epoch has
  * changed: the ids queued, asked for and found under the last are dropped,
  * and a read still out under it is cancelled rather than waited on, so an
@@ -477,6 +512,7 @@ function syncWalkAuthority(
   reader.bases.clear();
   reader.levels.clear();
   reader.walkDemand.clear();
+  reader.askedAbove.clear();
 }
 
 /**
@@ -541,8 +577,9 @@ function wantedLevel(
 
 /**
  * Whether `id` is held only because a walk read it: found above another id,
- * and archived, so the task's list does not hold it. A stream write that
- * names an archived chat does not make the list hold it.
+ * or asked for as a link above one, and archived, so the task's list does
+ * not hold it. A stream write that names an archived chat does not make the
+ * list hold it.
  */
 function foundByWalk(
   reader: ChatLookupReader,
@@ -551,6 +588,7 @@ function foundByWalk(
 ): boolean {
   const { byId } = state.chats;
   if (Object.hasOwn(byId, id) && byId[id].archivedAt === null) return false;
+  if (reader.askedAbove.has(id)) return true;
   for (const asked of reader.levels.get(id)?.keys() ?? []) {
     if (asked !== id) return true;
   }
