@@ -15,6 +15,18 @@ import type {
   DetailsStatus,
   DetailsSubject,
 } from "@/lib/settings-details-entry";
+import { QueryClient, queryOptions } from "@tanstack/react-query";
+import {
+  beginEnvironmentCloudAnswers,
+  beginEnvironmentCloudOperation,
+} from "@/hooks/environment/use-environment-cloud";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import { sandboxDetailsProvider } from "@/lib/sandboxes/sandbox-details-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 afterEach(() => {
   cleanup();
@@ -247,5 +259,77 @@ describe("the drawer's host rows", () => {
     });
 
     expect(screen.getByText(new RegExp(`^${words} ·`))).toBeTruthy();
+  });
+});
+
+describe("the drawer's History lines", () => {
+  afterEach(() => {
+    useAuthStore.setState({ contextMetadata: null });
+  });
+
+  it("draws an event that has no outcome alone, with no separator after it", async () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "u-me", username: "me" },
+    });
+    const summary = sandboxSummaryFixture({
+      id: "sbx-failed-wake",
+      state: "suspended",
+      operation: sandboxOperationFixture({
+        at: AT,
+        fromState: "suspended",
+        state: "suspended",
+        cause: "wake",
+        outcomeCause: "failure",
+      }),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    await queryClient.prefetchQuery(
+      queryOptions({
+        queryKey: sandboxQueryKeys.list({}, "u-me"),
+        queryFn: () => Promise.resolve({ sandboxes: [summary] }),
+      }),
+    );
+    // The sandbox provider with no ledger to read draws its History from the
+    // row's own operation: a wake that failed, whose line has no outcome.
+    const entry = await sandboxDetailsProvider(
+      { environmentId: "env-personal", kind: "sandbox", key: summary.id },
+      {
+        auth: null,
+        environmentCloud: beginEnvironmentCloudOperation(null, () =>
+          Promise.resolve(),
+        ),
+        environmentAnswers: beginEnvironmentCloudAnswers(null),
+        queryClient,
+      },
+    );
+    const user = userEvent.setup();
+    render(
+      <DetailsDrawer
+        entry={entry}
+        title={entry.title}
+        open
+        onOpenChange={() => undefined}
+        loading={false}
+        error={null}
+        exportPending={false}
+        recoveryPending={false}
+        onExport={() => undefined}
+        onRetry={() => undefined}
+        onRecover={() => undefined}
+        onSubjectSelect={() => undefined}
+        itemRetry={{ onRetry: () => undefined, pending: false, error: null }}
+        onBack={null}
+        controls={null}
+        initialTab="status"
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "History" }));
+
+    expect(screen.getByText(/^Suspended after a failed wake/).textContent).toBe(
+      "Suspended after a failed wake",
+    );
   });
 });

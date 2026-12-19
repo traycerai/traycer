@@ -1156,6 +1156,71 @@ describe("a stopped row's clock, by who stopped it", () => {
     );
   });
 
+  it.each([
+    {
+      name: "the provider lost it",
+      summary: {
+        operation: operation({
+          fromState: "suspended",
+          cause: "failure",
+          outcomeCause: "failure",
+          outcomeDetail: "provider-lost",
+          actor: null,
+        }),
+      },
+    },
+    {
+      name: "the reconciler found the provider had lost it",
+      summary: {
+        operation: operation({
+          fromState: "suspended",
+          cause: "reconcile",
+          outcomeCause: "reconcile",
+          outcomeDetail: "provider-lost",
+          actor: null,
+        }),
+      },
+    },
+    {
+      name: "a provider-loss failure code with no operation on the row",
+      summary: { operation: null, failureCode: "provider-lost" },
+    },
+  ])("says Stopped unexpectedly when $name", ({ summary }) => {
+    expect(leadOf(summary)).toBe("Stopped unexpectedly");
+  });
+
+  it.each([
+    { name: "the operation's detail", failureCode: null },
+    { name: "the row's failure code too", failureCode: "node-deleted" },
+  ])(
+    "says Stopped after a failed wake for a Start that failed back to stopped whose node was deleted ($name), as History does",
+    ({ failureCode }) => {
+      expect(
+        leadOf({
+          failureCode,
+          operation: operation({
+            fromState: "stopped",
+            outcomeCause: "failure",
+            outcomeDetail: "node-deleted",
+          }),
+        }),
+      ).toBe("Stopped after a failed wake");
+    },
+  );
+
+  it("guard: says Stopped for a Start cancelled while it waited", () => {
+    expect(
+      leadOf({
+        failureCode: "capacity-wait-cancelled",
+        operation: operation({
+          fromState: "stopped",
+          outcomeCause: "failure",
+          outcomeDetail: "capacity-wait-cancelled",
+        }),
+      }),
+    ).toBe("Stopped");
+  });
+
   it("leads a stopped row whose start was refused for image verification with that sentence", () => {
     const line = sandboxClockLine({
       summary: sandboxSummaryFixture({

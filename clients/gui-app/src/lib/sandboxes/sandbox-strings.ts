@@ -34,6 +34,14 @@ export const CONSEQUENCES_WORDING_VERSION = 4;
 
 export const WAITING_FOR_CAPACITY = "Waiting for capacity";
 
+/**
+ * A rest a wake fell back to because it failed: `Stopped after a failed
+ * wake`, `Suspended after a failed wake`, `Released after a failed wake`.
+ */
+export function sandboxAfterFailedWake(rest: string): string {
+  return `${rest} after a failed wake`;
+}
+
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
 
@@ -43,10 +51,30 @@ export const SANDBOX_SETUP_CHARGES =
 /** The control plane's code for a stop that the deletion of the sandbox's node caused. */
 export const SANDBOX_NODE_DELETED_CODE = "node-deleted";
 
-export const NODE_DELETED_STOPPED_LINE =
-  "Stopped unexpectedly. Start brings it back as it was last saved.";
+/** The control plane's code for a stop its provider's loss of the sandbox caused. */
+const SANDBOX_PROVIDER_LOST_CODE = "provider-lost";
 
-export const NODE_DELETED_HISTORY_VERB = "Stopped unexpectedly";
+/** The verb of a stop nobody asked for, by either code. */
+export const STOPPED_UNEXPECTEDLY_VERB = "Stopped unexpectedly";
+
+/**
+ * A stopped row its provider lost. It says only that it stopped: on some
+ * paths the disk went with it, and nothing on the row tells those apart, so
+ * it promises nothing about what Start brings back.
+ */
+export const PROVIDER_LOST_STOPPED_LINE = `${STOPPED_UNEXPECTEDLY_VERB}.`;
+
+export const NODE_DELETED_STOPPED_LINE = `${PROVIDER_LOST_STOPPED_LINE} Start brings it back as it was last saved.`;
+
+/**
+ * Whether a code names a stop nobody asked for: the sandbox's node was
+ * deleted, or its provider lost it.
+ */
+export function sandboxStoppedUnexpectedly(code: string | null): boolean {
+  return (
+    code === SANDBOX_NODE_DELETED_CODE || code === SANDBOX_PROVIDER_LOST_CODE
+  );
+}
 
 /** A configuration as copy reads it: Personal, or a team by its name. */
 export type SandboxConfigurationCopy =
