@@ -353,6 +353,7 @@ export function publishedChatSessionState(
     subscriberMayAct: false,
     history: null,
     retryingHistoryFromRevision: null,
+    codexGoal: null,
     runStatus: "idle",
     activeTurn: null,
     turnLifecycleRevision: 0,

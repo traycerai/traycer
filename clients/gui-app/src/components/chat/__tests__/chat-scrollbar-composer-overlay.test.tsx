@@ -222,6 +222,7 @@ function renderBackgroundDock(input: {
             dockOrder={DEFAULT_DOCK_ORDER}
             hotspots={ONE_BACKGROUND_ITEM_DOCK_HOTSPOTS}
             todo={null}
+            codexGoal={null}
             restore={emptyRestore()}
             queue={emptyQueue()}
             backgroundItems={[
@@ -596,6 +597,7 @@ const ONE_BACKGROUND_ITEM_DOCK_HOTSPOTS: Readonly<
   Record<ChatDockSection, DockRowHotspot>
 > = {
   todo: dockHotspot(false),
+  goal: dockHotspot(false),
   filesChanged: dockHotspot(false),
   activeAgents: dockHotspot(false),
   background: dockHotspot(true),
@@ -698,6 +700,7 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     queue,
     composer,
     todo: null,
+    codexGoal: null,
     restoreContext: emptyRestore(),
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,

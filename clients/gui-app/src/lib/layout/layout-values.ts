@@ -224,6 +224,7 @@ export interface LayoutValues {
   readonly background: SizedValues;
   readonly sandboxes: SizedValues;
   readonly todo: SizedValues;
+  readonly goal: SizedValues;
   readonly attachImage: ShownValues;
   readonly access: AccessValues;
   readonly model: ModelValues;

@@ -18,6 +18,7 @@ import {
 interface ChipProps {
   readonly icon: ReactElement;
   readonly text: string;
+  readonly caption: string | null;
   readonly working: boolean;
   readonly tone: "default" | "failure";
   readonly lineDeltas: DiffLineCounts | null;
@@ -37,6 +38,7 @@ function baseProps(): ChipProps {
   return {
     icon: <span data-testid="chip-icon" />,
     text: "3",
+    caption: null,
     working: false,
     tone: "default",
     lineDeltas: null,
@@ -148,6 +150,47 @@ describe("<ChatDockCompactChip />", () => {
     const deletions = part(chip, "data-diff-deletions");
     expect(additions.textContent).toBe("+12");
     expect(deletions.textContent).toBe("−4");
+  });
+
+  // jsdom lays nothing out, so these two pin the classes that make a caption
+  // give up width: it truncates after a short form that never shrinks, and
+  // only a captioned chip's button may shrink. The widths themselves are
+  // measured in `browser-tests/chat-dock-joined-pill.spec.ts`.
+  it("prints a caption after the short form, the one part that truncates", () => {
+    renderChip({
+      ...baseProps(),
+      text: "Active",
+      caption: "Ship the release notes",
+    });
+
+    const chip = screen.getByTestId("chip");
+    const count = part(chip, "data-chip-count");
+    const caption = part(chip, "data-chip-caption");
+    const captionTrack = caption.parentElement;
+    if (captionTrack === null) throw new Error("caption has no track wrapper");
+    expect(caption.textContent).toBe("Ship the release notes");
+    expect(count.compareDocumentPosition(caption)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(classesOf(captionTrack)).toEqual(
+      expect.arrayContaining(["inline-grid", "grid-cols-[minmax(0,1fr)]"]),
+    );
+    expect(classesOf(caption)).toEqual(
+      expect.arrayContaining(["min-w-0", "truncate"]),
+    );
+    expect(classesOf(count)).toContain("shrink-0");
+    expect(classesOf(chip)).toContain("shrink");
+    expect(classesOf(chip)).not.toContain("shrink-0");
+    expect(classesOf(chip)).not.toContain("min-w-0");
+  });
+
+  it("draws no caption, and keeps its width, for a chip with none", () => {
+    renderChip(baseProps());
+
+    const chip = screen.getByTestId("chip");
+    expect(chip.querySelector("[data-chip-caption]")).toBeNull();
+    expect(classesOf(chip)).toContain("shrink-0");
+    expect(classesOf(chip)).not.toContain("shrink");
   });
 
   it("omits a zero side, and the whole delta group for a chip with none", () => {

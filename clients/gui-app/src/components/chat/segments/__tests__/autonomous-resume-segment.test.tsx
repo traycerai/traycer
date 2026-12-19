@@ -740,6 +740,79 @@ describe("<AutonomousResumeSegment />", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  describe("a turn a Codex goal started", () => {
+    const LIVE_MONITOR: AutonomousResumeTrigger = {
+      kind: "monitor",
+      title: "Codex goal",
+      status: "completed",
+      summary: "still running - 1 new log line",
+      blockId: "goal-turn-1",
+      outputFile: null,
+      mcp: null,
+      managedCommand: null,
+      conversationMessage: null,
+      live: true,
+    };
+    const GOAL_TURN: AutonomousResumeTrigger = {
+      ...LIVE_MONITOR,
+      codexGoal: { objective: "Ship the release notes\nand tag the build" },
+    };
+
+    it.each<"card" | "row">(["card", "row"])(
+      "opens with a Goal line in place of the Monitor update (%s)",
+      (variant) => {
+        render(
+          <AutonomousResumeSegment
+            triggers={[GOAL_TURN]}
+            variant={variant}
+            ending={null}
+            folded={[]}
+          />,
+        );
+
+        expect(screen.getByText("Goal")).toBeTruthy();
+        expect(
+          screen.getByText("Ship the release notes and tag the build"),
+        ).toBeTruthy();
+        expect(screen.queryByText("Monitor update")).toBeNull();
+        expect(screen.queryByText("1 new log line")).toBeNull();
+        expect(screen.queryByRole("button")).toBeNull();
+        expect(hostQueryMock.calls).toHaveLength(0);
+      },
+    );
+
+    it("still draws a live monitor trigger without the goal as a Monitor update", () => {
+      render(
+        <AutonomousResumeSegment
+          triggers={[GOAL_TURN, { ...LIVE_MONITOR, blockId: "monitor-2" }]}
+          variant="card"
+          ending={null}
+          folded={[]}
+        />,
+      );
+
+      expect(screen.getAllByText("Goal")).toHaveLength(1);
+      expect(screen.getAllByText("Monitor update")).toHaveLength(1);
+      expect(screen.getByText("1 new log line")).toBeTruthy();
+    });
+
+    it("carries the turn's ending in the Goal line's foot", () => {
+      render(
+        <AutonomousResumeSegment
+          triggers={[GOAL_TURN]}
+          variant="card"
+          ending={{
+            value: { kind: "no-reply", elapsedMs: 6_000 },
+            details: null,
+          }}
+          folded={[]}
+        />,
+      );
+
+      expect(screen.getByText("No reply · 6s")).toBeTruthy();
+    });
+  });
+
   describe("the card's foot", () => {
     const renderFoot = (
       ending: BackgroundEventCardEnding | null,
