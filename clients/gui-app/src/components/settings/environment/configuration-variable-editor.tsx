@@ -309,8 +309,7 @@ function serviceRow(
       rowPending !== null && rowPending.accepted !== null,
       draft !== null,
     ]),
-    osLabel:
-      isAllOs(props.os) && !isAllOs(item.os) ? OS_LABELS[item.os] : null,
+    osLabel: isAllOs(props.os) && !isAllOs(item.os) ? OS_LABELS[item.os] : null,
     draft:
       draft === null
         ? null

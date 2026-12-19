@@ -15,7 +15,10 @@ import {
 } from "@/components/settings/environment/team-provider-state-word";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
-import { useCloudProviderKeyScope, useCloudProviderApiKeyQuery } from "@/hooks/providers/use-cloud-provider-api-key-query";
+import {
+  useCloudProviderKeyScope,
+  useCloudProviderApiKeyQuery,
+} from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 
 const STANDING_CACHE_IDENTITY = ["host-providers-standing"] as const;
@@ -96,7 +99,15 @@ export function useHostProviderExistingAuth(args: {
         keyRecords,
         liveSignedIn: liveSignedIn(liveReadable, liveProviders, providerId),
       }),
-    [items, itemsReady, keyRecords, liveProviders, liveReadable, plans, secrets],
+    [
+      items,
+      itemsReady,
+      keyRecords,
+      liveProviders,
+      liveReadable,
+      plans,
+      secrets,
+    ],
   );
 }
 

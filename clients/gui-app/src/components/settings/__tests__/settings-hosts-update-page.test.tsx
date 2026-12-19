@@ -993,7 +993,7 @@ function cachedDesiredVersions(
   });
   for (const [, data] of lists) {
     for (const host of data?.hosts ?? []) {
-      out.set(host.hostId, host.desiredVersion);
+      out.set(host.hostId, host.desiredVersion ?? null);
     }
   }
   return out;

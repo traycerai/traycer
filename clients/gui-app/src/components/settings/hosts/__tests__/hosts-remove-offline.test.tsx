@@ -129,7 +129,11 @@ describe("Remove N offline sandboxes", () => {
             kind: "refused",
             status: 409,
             code: SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+            reason: null,
             message: null,
+            shortfallMc: null,
+            newRateMcPerHour: null,
+            currentAwakeBurnMcPerHour: null,
           });
         }
         return Promise.resolve({

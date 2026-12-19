@@ -713,7 +713,9 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "claude-pack CLI version" }),
     );
-    const viewerMenu = await screen.findByTestId("provider-pack-version-manager");
+    const viewerMenu = await screen.findByTestId(
+      "provider-pack-version-manager",
+    );
     expect(
       screen.queryByRole("switch", { name: "Auto-download updates" }),
     ).toBeNull();

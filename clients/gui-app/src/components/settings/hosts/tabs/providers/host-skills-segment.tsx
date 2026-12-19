@@ -15,7 +15,10 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { Plus } from "lucide-react";
 import { z } from "zod";
-import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
+import type {
+  HostOverridePut,
+  HostOverrideRow,
+} from "@traycer-clients/shared/environment/host-overrides";
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
@@ -960,7 +963,7 @@ interface ReturnTypePutMutation {
     readonly hostId: string;
     readonly kind: "skill_provider_toggle" | "host_skill";
     readonly key: string;
-    readonly value: Record<string, unknown>;
+    readonly value: HostOverridePut["value"];
     readonly revision: string | null;
   }) => void;
 }

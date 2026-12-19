@@ -1284,7 +1284,7 @@ function RouteExtraContent(props: {
         <div
           role="alert"
           data-testid="one-plan-move-preview-error"
-          className="flex items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-ui-xs text-warning-foreground"
+          className="flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-ui-xs text-destructive"
         >
           <span>{props.previewError}</span>
           <Button

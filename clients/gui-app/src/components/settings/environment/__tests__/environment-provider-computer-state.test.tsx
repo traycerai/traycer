@@ -130,7 +130,9 @@ async function mountEnvironmentWith(
   providers: readonly ProviderCliState[],
   role: TeamPageRole,
   options: {
-    readonly extraHandlers?: Readonly<Record<string, (params: unknown) => unknown>>;
+    readonly extraHandlers?: Readonly<
+      Record<string, (params: unknown) => unknown>
+    >;
     readonly listVersion?: { readonly major: number; readonly minor: number };
     readonly extraItems?: readonly ConfigurationItem[];
   },
@@ -314,11 +316,7 @@ describe("an environment's Providers page follows cloud items and the viewed com
 
   describe("viewer inspection and retired host tabs on cloud Providers pages", () => {
     it("lets a team viewer inspect static CLI policy and Permissions read-only without write controls or host tabs", async () => {
-      await mountEnvironmentWith(
-        [claudeWithPack(true)],
-        "viewer",
-        {},
-      );
+      await mountEnvironmentWith([claudeWithPack(true)], "viewer", {});
 
       const cliPane = await openTab("CLI & Args");
       expect(cliPane.hasAttribute("inert")).toBe(false);

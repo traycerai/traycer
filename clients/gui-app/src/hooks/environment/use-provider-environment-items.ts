@@ -211,7 +211,10 @@ export function readSkillProviderToggle(
   items: readonly ConfigurationItem[],
   providerId: ProviderId,
   skillKeySuffix: string,
-): { readonly enabled: boolean | null; readonly item: ConfigurationItem | null } {
+): {
+  readonly enabled: boolean | null;
+  readonly item: ConfigurationItem | null;
+} {
   const key = `${harnessIdOfProvider(providerId)}:${skillKeySuffix}`;
   const item = findProviderEnvironmentItem(items, "skill_provider_toggle", key);
   if (item !== null) {
@@ -306,28 +309,25 @@ export function usePutProviderEnvironmentItemMutation(): UseMutationResult<
     Error,
     ProviderEnvironmentItemPut,
     ItemPress
-  >(
-    (): ItemPress => ({ cloud: source === null ? null : source(), mayWrite }),
-    {
-      mutationKey: environmentMutationKeys.configurationItemsPut(),
-      mutationFn: async (write, captured) =>
-        commitFencedWrite({
-          run: () =>
-            putConfigurationItem(rejectUnwritable(captured), {
-              environmentId: write.environmentId,
-              kind: write.kind,
-              key: write.key,
-              os: null,
-              value: write.value,
-              revision: write.revision,
-              from: null,
-            }),
-          failedText: ENVIRONMENT_ITEM_WRITE_FAILED,
-          refresh: () => refreshItemReads(queries, write.environmentId),
-          fence: () => fenceItemReads(queries, write.environmentId),
-        }),
-    },
-  );
+  >((): ItemPress => ({ cloud: source === null ? null : source(), mayWrite }), {
+    mutationKey: environmentMutationKeys.configurationItemsPut(),
+    mutationFn: async (write, captured) =>
+      commitFencedWrite({
+        run: () =>
+          putConfigurationItem(rejectUnwritable(captured), {
+            environmentId: write.environmentId,
+            kind: write.kind,
+            key: write.key,
+            os: null,
+            value: write.value,
+            revision: write.revision,
+            from: null,
+          }),
+        failedText: ENVIRONMENT_ITEM_WRITE_FAILED,
+        refresh: () => refreshItemReads(queries, write.environmentId),
+        fence: () => fenceItemReads(queries, write.environmentId),
+      }),
+  });
   return useOneConfigurationWrite(inner, ENVIRONMENT_ITEM_WRITE_FAILED);
 }
 
@@ -344,25 +344,22 @@ export function useDeleteProviderEnvironmentItemMutation(): UseMutationResult<
     Error,
     ProviderEnvironmentItemDelete,
     ItemPress
-  >(
-    (): ItemPress => ({ cloud: source === null ? null : source(), mayWrite }),
-    {
-      mutationKey: environmentMutationKeys.configurationItemsDelete(),
-      mutationFn: async (write, captured) =>
-        commitFencedWrite({
-          run: () =>
-            deleteConfigurationItem(rejectUnwritable(captured), {
-              environmentId: write.environmentId,
-              kind: write.kind,
-              key: write.key,
-              os: null,
-              revision: write.revision,
-            }),
-          failedText: ENVIRONMENT_ITEM_WRITE_FAILED,
-          refresh: () => refreshItemReads(queries, write.environmentId),
-          fence: () => fenceItemReads(queries, write.environmentId),
-        }),
-    },
-  );
+  >((): ItemPress => ({ cloud: source === null ? null : source(), mayWrite }), {
+    mutationKey: environmentMutationKeys.configurationItemsDelete(),
+    mutationFn: async (write, captured) =>
+      commitFencedWrite({
+        run: () =>
+          deleteConfigurationItem(rejectUnwritable(captured), {
+            environmentId: write.environmentId,
+            kind: write.kind,
+            key: write.key,
+            os: null,
+            revision: write.revision,
+          }),
+        failedText: ENVIRONMENT_ITEM_WRITE_FAILED,
+        refresh: () => refreshItemReads(queries, write.environmentId),
+        fence: () => fenceItemReads(queries, write.environmentId),
+      }),
+  });
   return useOneConfigurationWrite(inner, ENVIRONMENT_ITEM_WRITE_FAILED);
 }

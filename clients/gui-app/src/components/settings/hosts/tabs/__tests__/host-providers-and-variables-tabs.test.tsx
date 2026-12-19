@@ -2722,7 +2722,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
   it("T03 review regression: waits for cold host-overrides before focusing CLI path and lands focusKey on skill_provider_toggle and model_provider_config rows once", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     useHostsPageStore.setState({
-      selectedHostId: localHostId,
       tab: "overview",
       providerId: null,
       segment: null,

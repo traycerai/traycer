@@ -79,6 +79,16 @@ function savedHost(host: unknown): SavedHost | null {
     : { environment, hostId, name };
 }
 
+function isDestinationKind(
+  value: unknown,
+): value is "local" | "team" | "personal" {
+  return value === "local" || value === "team" || value === "personal";
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
 function savedMove(value: unknown): SavedMove | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const hostId = text(field(value, "hostId"));
@@ -94,12 +104,8 @@ function savedMove(value: unknown): SavedMove | undefined {
     typeof hostName !== "string" ||
     acceptanceId === null ||
     !direction.success ||
-    typeof commitGeneration !== "number" ||
-    !Number.isSafeInteger(commitGeneration) ||
-    commitGeneration < 1 ||
-    (destinationKind !== "local" &&
-      destinationKind !== "team" &&
-      destinationKind !== "personal") ||
+    !isPositiveSafeInteger(commitGeneration) ||
+    !isDestinationKind(destinationKind) ||
     direction.data.startsWith("local_to_") !== (sourceEnvironmentId === null) ||
     !direction.data.endsWith("_to_" + destinationKind) ||
     (destinationKind === "team" && targetEnvironmentId === null)
