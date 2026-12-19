@@ -4344,7 +4344,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [chatRows, listIndex, preferredReaderKey]);
   useLayoutEffect(() => {
     if (heldOrdinal === null || !readerSession) return;
-    return readerSession.store.getState().holdTranscriptOrdinal(heldOrdinal);
+    return readerSession.store
+      .getState()
+      .holdReaderTranscriptOrdinal(heldOrdinal);
   }, [heldOrdinal, readerSession]);
 
   /**

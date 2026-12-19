@@ -5,10 +5,12 @@ import type {
   ChatLoadRangeRequest,
   ChatTranscriptDerived,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   createChatSessionStore,
   HYDRATION_REQUEST_TIMEOUT_MS,
+  MAX_OUTSTANDING_HYDRATION_REQUESTS,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/chats/transcript-window";
@@ -47,11 +49,15 @@ interface Harness {
   readonly handle: ChatSessionStoreHandle;
   readonly rangeRequests: ChatLoadRangeRequest[];
   callbacks(): ChatStreamCallbacks;
+  setRequestObserver(
+    observer: ((request: ChatLoadRangeRequest) => void) | null,
+  ): void;
 }
 
 function createHarness(): Harness {
   const rangeRequests: ChatLoadRangeRequest[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
+  let requestObserver: ((request: ChatLoadRangeRequest) => void) | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: "host-hold",
@@ -70,6 +76,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: (request) => {
           rangeRequests.push(request);
+          requestObserver?.(request);
         },
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
@@ -84,6 +91,90 @@ function createHarness(): Harness {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
     },
+    setRequestObserver: (observer) => {
+      requestObserver = observer;
+    },
+  };
+}
+
+function buildWindowedSnapshot(input: {
+  readonly epoch: number;
+  readonly rowCount: number;
+  readonly tailFromOrdinal: number;
+  readonly tailMessages: readonly Message[];
+  readonly pendingInterviews: readonly {
+    readonly blockId: string;
+    readonly requestedAt: number;
+  }[];
+  readonly interviewAnswerability: readonly {
+    readonly blockId: string;
+    readonly ordinal: number | null;
+  }[];
+  readonly bot: boolean;
+}): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
+  const derived: ChatTranscriptDerived = {
+    latestAssistantUsage: null,
+    pinnedTodo: null,
+    pinnedTaskTodoItems: [],
+    latestForkableAssistantMessageId: null,
+    restorableSetupInterruption: null,
+    interviewAnswerability: [...input.interviewAnswerability],
+    latestAssistantAuthFailureTurnKey: null,
+    setupCardWindows: [],
+  };
+  const baseSnapshot = {
+    chat: {
+      id: CHAT_ID,
+      parentId: null,
+      userId: OWNER_ID,
+      hostId: "host-hold",
+      title: "Hold",
+      createdAt: 1,
+      updatedAt: 1,
+      isTitleEditedByUser: false,
+      settings: null,
+      archivedAt: null,
+      activeSessionChain: null,
+      claudePendingWakes: [],
+      pinnedUserProviderHandle: null,
+    },
+    access: { role: "owner" as const, ownerUserId: OWNER_ID, canAct: true },
+    queue: { status: "idle" as const, items: [] },
+    runStatus: "idle" as const,
+    activeTurn: null,
+    pendingApprovals: [],
+    pendingInterviews: [...input.pendingInterviews],
+    pendingRequests: [],
+    worktreeBinding: null,
+    missingWorktreePaths: [],
+    pendingFileEditApprovals: [],
+    accumulatedFileChangeCount: 0,
+    managedCommands: [],
+    heldUpdates: [],
+    portForwards: [],
+    transcriptEpoch: input.epoch,
+    rowCount: input.rowCount,
+    indexRevision: null,
+    tail: {
+      fromOrdinal: input.tailFromOrdinal,
+      messages: [...input.tailMessages],
+      events: [],
+    },
+    derived,
+  };
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    snapshot: input.bot
+      ? {
+          ...baseSnapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+        }
+      : baseSnapshot,
   };
 }
 
@@ -94,67 +185,112 @@ function primeWindowAtTail(
   tailFromOrdinal: number,
   tailMessage: Message,
 ): void {
-  const derived: ChatTranscriptDerived = {
-    latestAssistantUsage: null,
-    pinnedTodo: null,
-    pinnedTaskTodoItems: [],
-    latestForkableAssistantMessageId: null,
-    restorableSetupInterruption: null,
-    interviewAnswerability: [],
-    latestAssistantAuthFailureTurnKey: null,
-    setupCardWindows: [],
-  };
-  harness.callbacks().onWindowedSnapshot({
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    snapshot: {
-      chat: {
-        id: CHAT_ID,
-        parentId: null,
-        userId: OWNER_ID,
-        hostId: "host-hold",
-        title: "Hold",
-        createdAt: 1,
-        updatedAt: 1,
-        isTitleEditedByUser: false,
-        settings: null,
-        archivedAt: null,
-        activeSessionChain: null,
-        claudePendingWakes: [],
-        pinnedUserProviderHandle: null,
-      },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      activeTurn: null,
-      pendingApprovals: [],
-      pendingInterviews: [],
-      pendingRequests: [],
-      worktreeBinding: null,
-      missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
-      accumulatedFileChangeCount: 0,
-      managedCommands: [],
-      heldUpdates: [],
-      portForwards: [],
-      transcriptEpoch: 1,
+  harness.callbacks().onWindowedSnapshot(
+    buildWindowedSnapshot({
+      epoch: 1,
       rowCount,
-      indexRevision: null,
-      tail: {
-        fromOrdinal: tailFromOrdinal,
-        messages: [tailMessage],
-        events: [],
-      },
-      derived,
-    },
-  });
+      tailFromOrdinal,
+      tailMessages: [tailMessage],
+      pendingInterviews: [],
+      interviewAnswerability: [],
+      bot: false,
+    }),
+  );
   // A visible range wholly inside the hydrated tail: the viewport asks for
   // nothing, so any request after this is the find read's alone.
   harness.handle.store
     .getState()
     .reportVisibleTranscriptRange({ fromOrdinal: 30, toOrdinal: 40 });
+}
+
+function skeletonEntry(ordinal: number): RowSkeletonEntry {
+  return {
+    rowId: `row-${ordinal}`,
+    createdAt: ordinal,
+    role: "user",
+    byteLength: 128,
+    bodyDigest: `d${ordinal}`,
+  };
+}
+
+function primeIndexedBotAtTail(
+  harness: Harness,
+  rowCount: number,
+  tailFromOrdinal: number,
+  epoch: number,
+): void {
+  harness.callbacks().onWindowedSnapshot(
+    buildWindowedSnapshot({
+      epoch,
+      rowCount,
+      tailFromOrdinal,
+      tailMessages: Array.from(
+        { length: rowCount - tailFromOrdinal },
+        (_unused, index) => {
+          const ordinal = tailFromOrdinal + index;
+          return userMessage(`row-${ordinal}`, ordinal);
+        },
+      ),
+      pendingInterviews: [],
+      interviewAnswerability: [],
+      bot: true,
+    }),
+  );
+  harness.callbacks().onSkeletonChunk({
+    kind: "skeletonChunk",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    chunk: {
+      epoch,
+      fromOrdinal: 0,
+      entries: Array.from({ length: rowCount }, (_unused, ordinal) =>
+        skeletonEntry(ordinal),
+      ),
+      isFinal: true,
+    },
+  });
+}
+
+function deliverRangeResponse(
+  harness: Harness,
+  request: ChatLoadRangeRequest,
+  rowCount: number,
+): void {
+  const count = request.toOrdinal - request.fromOrdinal + 1;
+  harness.callbacks().onRange({
+    kind: "range",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    range: {
+      requestId: request.requestId,
+      epoch: request.epoch,
+      fromOrdinal: request.fromOrdinal,
+      rowIds: Array.from(
+        { length: count },
+        (_unused, index) => `row-${request.fromOrdinal + index}`,
+      ),
+      messages: Array.from({ length: count }, (_unused, index) => {
+        const ordinal = request.fromOrdinal + index;
+        return userMessage(`row-${ordinal}`, ordinal);
+      }),
+      events: [],
+      rowContext: {},
+      reachedStart: request.fromOrdinal === 0,
+      reachedEnd: request.toOrdinal + 1 === rowCount,
+    },
+  });
+}
+
+function hasOrdinalInSpans(harness: Harness, ordinal: number): boolean {
+  return harness.handle.store
+    .getState()
+    .transcriptWindow.spans.some(
+      (span) =>
+        ordinal >= span.fromOrdinal &&
+        ordinal < span.fromOrdinal + span.rowIds.length,
+    );
 }
 
 function oversizedUserMessage(messageId: string, timestamp: number): Message {
@@ -436,6 +572,452 @@ describe("chat-session-store - held transcript ordinals", () => {
 
       expect(harness.handle.store.getState().heldReadOrdinals).toEqual([5]);
       expect(heldSpan()).toBe(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  const FAST_SCROLL_TOPS = [281, 267, 253, 239, 225, 211, 197, 183, 169, 155];
+
+  interface FifoScrollRecorder {
+    readonly inFlight: Set<string>;
+    maxConcurrent(): number;
+    stop(): void;
+  }
+
+  function attachFifoHostResponder(
+    harness: Harness,
+    rowCount: number,
+    policy: (
+      request: ChatLoadRangeRequest,
+      requestNumber: number,
+    ) =>
+      | { readonly action: "fifo" }
+      | { readonly action: "delay"; readonly delayMs: number }
+      | { readonly action: "drop" },
+  ): FifoScrollRecorder {
+    let active = true;
+    const inFlight = new Set<string>();
+    let maxConcurrent = 0;
+    let fifoNextReplyAt = 0;
+    let requestCount = 0;
+    harness.setRequestObserver((request) => {
+      requestCount += 1;
+      inFlight.add(request.requestId);
+      maxConcurrent = Math.max(maxConcurrent, inFlight.size);
+      const decision = policy(request, requestCount);
+      if (decision.action === "drop") return;
+      let delayMs = 0;
+      if (decision.action === "delay") {
+        delayMs = decision.delayMs;
+      } else {
+        fifoNextReplyAt = Math.max(performance.now(), fifoNextReplyAt) + 350;
+        delayMs = Math.max(0, fifoNextReplyAt - performance.now());
+      }
+      window.setTimeout(() => {
+        if (!active) return;
+        inFlight.delete(request.requestId);
+        deliverRangeResponse(harness, request, rowCount);
+      }, delayMs);
+    });
+    return {
+      inFlight,
+      maxConcurrent: () => maxConcurrent,
+      stop: () => {
+        active = false;
+      },
+    };
+  }
+
+  function scrollUpFromTailWithMovingHold(
+    harness: Harness,
+    recorder: FifoScrollRecorder,
+    stepMs: number,
+    testHoldFirstWhenBusy: boolean,
+  ): void {
+    primeIndexedBotAtTail(harness, 300, 280, 1);
+    const store = harness.handle.store.getState();
+    store.reportVisibleTranscriptRange({ fromOrdinal: 282, toOrdinal: 300 });
+
+    let releaseHold: (() => void) | null = null;
+    let testedHoldFirst = false;
+    for (const [index, top] of FAST_SCROLL_TOPS.entries()) {
+      const visible = { fromOrdinal: top, toOrdinal: Math.min(300, top + 18) };
+      releaseHold?.();
+      if (
+        testHoldFirstWhenBusy &&
+        !testedHoldFirst &&
+        recorder.inFlight.size >= 2
+      ) {
+        testedHoldFirst = true;
+        releaseHold = store.holdReaderTranscriptOrdinal(top);
+        store.reportVisibleTranscriptRange(visible);
+      } else {
+        store.reportVisibleTranscriptRange(visible);
+        releaseHold = store.holdReaderTranscriptOrdinal(top);
+      }
+      if (index < FAST_SCROLL_TOPS.length - 1) vi.advanceTimersByTime(stepMs);
+    }
+  }
+
+  function expectRestingViewportFilledWithoutSingletons(
+    harness: Harness,
+    maxConcurrent: number,
+  ): void {
+    expect(harness.rangeRequests.length).toBeGreaterThan(0);
+    expect(
+      harness.rangeRequests.every(
+        (request) => request.toOrdinal > request.fromOrdinal,
+      ),
+    ).toBe(true);
+    expect(maxConcurrent).toBeLessThan(MAX_OUTSTANDING_HYDRATION_REQUESTS);
+    expect(harness.handle.store.getState().readerHeldOrdinals).toEqual([155]);
+    for (let ordinal = 155; ordinal < 173; ordinal += 1) {
+      expect(hasOrdinalInSpans(harness, ordinal)).toBe(true);
+    }
+  }
+
+  it.each([65, 140])(
+    "coalesces fast upward scroll with moving held anchors on %d ms steps instead of flooding singletons",
+    (stepMs) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const harness = createHarness();
+      const recorder = attachFifoHostResponder(harness, 300, () => ({
+        action: "fifo",
+      }));
+      try {
+        scrollUpFromTailWithMovingHold(harness, recorder, stepMs, true);
+        vi.advanceTimersByTime(6_000);
+
+        expectRestingViewportFilledWithoutSingletons(
+          harness,
+          recorder.maxConcurrent(),
+        );
+        const countAfterFill = harness.rangeRequests.length;
+        vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+        expect(harness.rangeRequests).toHaveLength(countAfterFill);
+      } finally {
+        recorder.stop();
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it("fills the resting viewport after delayed and dropped requests during fast scroll", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createHarness();
+    let delayedRequest: ChatLoadRangeRequest | null = null;
+    let droppedIntermediate: ChatLoadRangeRequest | null = null;
+    let droppedRestingRequest: ChatLoadRangeRequest | null = null;
+    const recorder = attachFifoHostResponder(
+      harness,
+      300,
+      (request, requestNumber) => {
+        if (requestNumber === 1) {
+          delayedRequest = request;
+          return { action: "delay", delayMs: 1_500 };
+        }
+        if (requestNumber === 2) {
+          droppedIntermediate = request;
+          return { action: "drop" };
+        }
+        if (
+          droppedRestingRequest === null &&
+          request.fromOrdinal <= 155 &&
+          request.toOrdinal >= 155
+        ) {
+          droppedRestingRequest = request;
+          return { action: "drop" };
+        }
+        return { action: "fifo" };
+      },
+    );
+    try {
+      scrollUpFromTailWithMovingHold(harness, recorder, 65, false);
+
+      // Let delayed request[0] finish and settle fire while dropped read[1] is open.
+      vi.advanceTimersByTime(2_000);
+      expect(delayedRequest).not.toBeNull();
+      expect(droppedIntermediate).not.toBeNull();
+      expect(hasOrdinalInSpans(harness, 265)).toBe(true);
+      expect(droppedRestingRequest).not.toBeNull();
+      expect(hasOrdinalInSpans(harness, 155)).toBe(false);
+
+      // Timeout retries the dropped resting request and fills the resting window.
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1_500);
+      expectRestingViewportFilledWithoutSingletons(
+        harness,
+        recorder.maxConcurrent(),
+      );
+    } finally {
+      recorder.stop();
+      harness.handle.dispose();
+    }
+  });
+
+  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+    "keeps blocking %s ahead of settled visible gaps and passive holds while viewport reads are busy",
+    (requestMethod) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const harness = createHarness();
+      try {
+        primeIndexedBotAtTail(harness, 100, 80, 1);
+        const store = harness.handle.store.getState();
+        store.reportVisibleTranscriptRange({ fromOrdinal: 60, toOrdinal: 65 });
+        store.reportVisibleTranscriptRange({ fromOrdinal: 35, toOrdinal: 40 });
+        expect(harness.rangeRequests).toHaveLength(2);
+
+        store.holdReaderTranscriptOrdinal(5);
+        store.reportVisibleTranscriptRange({ fromOrdinal: 15, toOrdinal: 20 });
+        expect(harness.rangeRequests).toHaveLength(2);
+
+        store[requestMethod](8);
+        expect(harness.rangeRequests).toHaveLength(3);
+        expect(harness.rangeRequests[2]).toMatchObject({
+          fromOrdinal: 8,
+          toOrdinal: 8,
+        });
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it("prioritizes a pending interview ahead of a cold visible gap and both ahead of a passive hold", () => {
+    const harness = createHarness();
+    try {
+      harness.callbacks().onWindowedSnapshot(
+        buildWindowedSnapshot({
+          epoch: 1,
+          rowCount: 80,
+          tailFromOrdinal: 60,
+          tailMessages: [userMessage("row-60", 60)],
+          pendingInterviews: [{ blockId: "ask-1", requestedAt: 10 }],
+          interviewAnswerability: [{ blockId: "ask-1", ordinal: 8 }],
+          bot: false,
+        }),
+      );
+      const store = harness.handle.store.getState();
+      store.holdReaderTranscriptOrdinal(5);
+      store.reportVisibleTranscriptRange({ fromOrdinal: 20, toOrdinal: 25 });
+
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 8,
+        toOrdinal: 8,
+      });
+
+      deliverRangeResponse(harness, harness.rangeRequests[0], 80);
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 20,
+        toOrdinal: 24,
+      });
+
+      deliverRangeResponse(harness, harness.rangeRequests[1], 80);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 5,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("defers a passive held ordinal covered by an in-flight read while idle for 750 ms, unlike a required read", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createHarness();
+    try {
+      primeIndexedBotAtTail(harness, 80, 60, 1);
+      const store = harness.handle.store.getState();
+      store.reportVisibleTranscriptRange({ fromOrdinal: 62, toOrdinal: 80 });
+      store.reportVisibleTranscriptRange({ fromOrdinal: 61, toOrdinal: 80 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 40,
+        toOrdinal: 59,
+      });
+
+      store.holdReaderTranscriptOrdinal(45);
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      vi.advanceTimersByTime(749);
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 45,
+        toOrdinal: 45,
+      });
+
+      // A required jump skips the 750 ms hold and fires immediately.
+      store.requestTranscriptOrdinal(46);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 46,
+        toOrdinal: 46,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("wakes a standing offscreen hold 100 ms after clearing the viewport behind two lost reads, retries at 30 s, and seats a late reply", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createHarness();
+    try {
+      primeIndexedBotAtTail(harness, 80, 60, 1);
+      const store = harness.handle.store.getState();
+      store.reportVisibleTranscriptRange({ fromOrdinal: 40, toOrdinal: 45 });
+      store.reportVisibleTranscriptRange({ fromOrdinal: 15, toOrdinal: 20 });
+      expect(harness.rangeRequests).toHaveLength(2);
+
+      store.holdReaderTranscriptOrdinal(5);
+      store.reportVisibleTranscriptRange(null);
+      expect(harness.rangeRequests).toHaveLength(2);
+
+      vi.advanceTimersByTime(99);
+      expect(harness.rangeRequests).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(3);
+      const firstHoldRequest = harness.rangeRequests[2];
+      expect(firstHoldRequest).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 5,
+      });
+
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 1);
+      expect(harness.rangeRequests).toHaveLength(3);
+      vi.advanceTimersByTime(1);
+      expect(harness.rangeRequests).toHaveLength(4);
+      expect(harness.rangeRequests[3]).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 5,
+      });
+
+      deliverRangeResponse(harness, firstHoldRequest, 80);
+      expect(hasOrdinalInSpans(harness, 5)).toBe(true);
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+      expect(harness.rangeRequests).toHaveLength(4);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("replans a remaining offscreen hold on release and restores a standing hold across a warm-tail snapshot", () => {
+    const harness = createHarness();
+    try {
+      primeIndexedBotAtTail(harness, 80, 60, 1);
+      const store = harness.handle.store.getState();
+      store.reportVisibleTranscriptRange({ fromOrdinal: 65, toOrdinal: 80 });
+
+      const releaseFirst = store.holdReaderTranscriptOrdinal(5);
+      store.holdReaderTranscriptOrdinal(6);
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 5,
+      });
+
+      releaseFirst();
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 6,
+        toOrdinal: 6,
+      });
+
+      // Reconnecting on a warm-tail snapshot keeps the standing offscreen hold alive.
+      harness.callbacks().onWindowedSnapshot(
+        buildWindowedSnapshot({
+          epoch: 2,
+          rowCount: 80,
+          tailFromOrdinal: 60,
+          tailMessages: [userMessage("row-60", 60)],
+          pendingInterviews: [],
+          interviewAnswerability: [],
+          bot: true,
+        }),
+      );
+      expect(
+        harness.rangeRequests
+          .slice(2)
+          .map((request) => [
+            request.epoch,
+            request.fromOrdinal,
+            request.toOrdinal,
+          ]),
+      ).toEqual([[2, 6, 6]]);
+      deliverRangeResponse(harness, harness.rangeRequests[2], 80);
+      expect(hasOrdinalInSpans(harness, 6)).toBe(true);
+
+      // Over-budget snapshot eviction must keep seated reader-held spans.
+      harness.callbacks().onWindowedSnapshot(
+        buildWindowedSnapshot({
+          epoch: 2,
+          rowCount: 81,
+          tailFromOrdinal: 61,
+          tailMessages: [oversizedUserMessage("huge", 61)],
+          pendingInterviews: [],
+          interviewAnswerability: [],
+          bot: true,
+        }),
+      );
+      expect(harness.handle.store.getState().readerHeldOrdinals).toEqual([6]);
+      expect(hasOrdinalInSpans(harness, 6)).toBe(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("hydrates a parked restore hold immediately while a visible gap stays dropped", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createHarness();
+    try {
+      primeIndexedBotAtTail(harness, 80, 60, 1);
+      const store = harness.handle.store.getState();
+      store.reportVisibleTranscriptRange({ fromOrdinal: 58, toOrdinal: 80 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 58,
+        toOrdinal: 59,
+      });
+
+      store.holdTranscriptOrdinal(5);
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 5,
+      });
+
+      // Row 5 keeps retry priority across 30 s if still cold; late answer seats it and unblocks [58, 59].
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 5,
+      });
+
+      deliverRangeResponse(harness, harness.rangeRequests[1], 80);
+      expect(hasOrdinalInSpans(harness, 5)).toBe(true);
+      expect(harness.rangeRequests).toHaveLength(4);
+      expect(harness.rangeRequests[3]).toMatchObject({
+        fromOrdinal: 58,
+        toOrdinal: 59,
+      });
     } finally {
       harness.handle.dispose();
     }
