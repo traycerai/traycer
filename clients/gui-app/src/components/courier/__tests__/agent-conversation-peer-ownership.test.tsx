@@ -30,6 +30,7 @@ const localRecord = {
   publicId: null,
   pendingMove: false,
   deltaSeq: null,
+  readById: null,
 };
 const foreignRecord = {
   ...localRecord,

@@ -74,6 +74,22 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import {
+  attachChatLookupTransport,
+  CHAT_READ_WAIT_MS,
+  chatLookupVerdict,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  allAbsent,
+  createLookupHost,
+  LOOKUP_VIEWER,
+  lookupFailure,
+  lookupRow,
+  openLookupSessionFor,
+  signInLookupViewer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 /**
  * The route's focus sync with the question it waits on both real: a route that
@@ -187,7 +203,10 @@ vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => "host-1",
 }));
 
-vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-reactive-host-readiness")
+  >()),
   useReactiveHostReadiness: () => ({
     hostId: "host-1",
     isReady: true,
@@ -528,6 +547,14 @@ function mountWith(
   });
   handleHostIds.set(handle, HOST_ID);
   prepare(handle);
+  return mountHandle(intent, handle);
+}
+
+/** The route mounted over the open task's `handle`; returns its next navigation. */
+function mountHandle(
+  intent: EpicRouteFocusIntent,
+  handle: OpenEpicStoreHandle,
+): (next: EpicRouteFocusIntent) => void {
   const routeAt = (at: EpicRouteFocusIntent): ReactNode => (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={handle}>
@@ -578,6 +605,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   hostMocks.request.mockReset();
   vi.mocked(installChatOpenExpectation).mockReset();
@@ -1643,4 +1671,205 @@ describe("placing a published answer the viewer may no longer use", () => {
       expect(toastError).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("an answered agent whose chat the task stops listing, while it lists only unarchived chats", () => {
+  /** The task lists only unarchived chats and lists the answered one, as the open is decided on. */
+  function listOnlyUnarchived(handle: OpenEpicStoreHandle): void {
+    listTheChat(handle);
+    handle.store.setState({ chatListCoverage: "unarchived" });
+    getOpenEpicRegistry().acquire(EPIC_ID, () => handle);
+  }
+
+  /** The chat leaves the list: the task has no row of it and no removal fact, so it may be archived. */
+  function chatLeavesList(handle: OpenEpicStoreHandle | null): void {
+    handle?.store.setState({ chats: { allIds: [], byId: {} } });
+  }
+
+  afterEach(() => {
+    getOpenEpicRegistry().release(EPIC_ID, "discard", null);
+  });
+
+  it("opens nothing, and files no expectation, when the chat leaves the list between the answer and the route's filing", async () => {
+    let session: OpenEpicStoreHandle | null = null;
+    let left = false;
+    tileLeaves.armed = {
+      when: answerStatesExpectation,
+      happens: () => {
+        left = true;
+        chatLeavesList(session);
+      },
+    };
+    answerNow(agentAnswer(EPIC_ID));
+
+    mountWith(INTENT, (handle) => {
+      session = handle;
+      listOnlyUnarchived(handle);
+    });
+
+    await waitFor(() => {
+      expect(left).toBe(true);
+    });
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(openTiles()).toEqual([]);
+    expect(expectationOfTheChat()).toBeNull();
+  });
+
+  it("places nothing, and takes back what it filed, when the chat leaves the list between the filing and the placement", async () => {
+    let session: OpenEpicStoreHandle | null = null;
+    answerNow(agentAnswer(EPIC_ID));
+    const install = vi.mocked(installChatOpenExpectation);
+    const file = install.getMockImplementation();
+    if (file === undefined) throw new Error("the install has no real body");
+    install.mockImplementationOnce((address, expected, askedText) => {
+      const filed = file(address, expected, askedText);
+      chatLeavesList(session);
+      return filed;
+    });
+
+    mountWith(INTENT, (handle) => {
+      session = handle;
+      listOnlyUnarchived(handle);
+    });
+
+    await waitFor(() => {
+      expect(installChatOpenExpectation).toHaveBeenCalled();
+    });
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(openTiles()).toEqual([]);
+    expect(expectationOfTheChat()).toBeNull();
+  });
+});
+
+describe("an optional focus of a chat id the task does not hold, while it lists only unarchived chats", () => {
+  const BARE_INTENT: EpicRouteFocusIntent = {
+    ...INTENT,
+    focusedAt: 9_000,
+    focusArtifactId: CHAT_ID,
+    focusAgentPublicId: undefined,
+  };
+
+  function chatRecord(): TestRecord {
+    return {
+      id: CHAT_ID,
+      parentId: null,
+      name: "Fix the build",
+      type: "chat",
+      hostId: HOST_ID,
+    };
+  }
+
+  /** A chat of the task the landing opens once the request is over. */
+  function bystander(): TestRecord {
+    return {
+      id: BYSTANDER_ID,
+      parentId: null,
+      name: "Bystander",
+      type: "spec",
+      hostId: HOST_ID,
+    };
+  }
+
+  /** The route over a task for the viewer, whose reads by id `answer` serves. */
+  function mountOptional(answer: () => LookupReply | Promise<LookupReply>) {
+    signInLookupViewer(LOOKUP_VIEWER);
+    markOptionalFocusRequest(
+      { epicId: EPIC_ID, artifactId: CHAT_ID, focusedAt: 9_000 },
+      null,
+    );
+    const task = openLookupSessionFor(EPIC_ID);
+    task.store.setState({ chatRecordListAuthoritative: true });
+    handleHostIds.set(task, HOST_ID);
+    const host = createLookupHost(13, LOOKUP_VIEWER);
+    host.answer = answer;
+    const detach = attachChatLookupTransport(task.store, host.transport);
+    mountHandle(BARE_INTENT, task);
+    onTestFinished(() => {
+      detach();
+      task.dispose();
+      host.queryClient.clear();
+    });
+    return { task, host };
+  }
+
+  it("waits for the read by id and for the task's projection of the chat, and opens the chat once the task holds it", async () => {
+    recordsStore.set([bystander()]);
+    const gate = Promise.withResolvers<LookupReply>();
+    const { task, host } = mountOptional(() => gate.promise);
+    // The route's records are the task's own: the chat is among them as soon
+    // as the task's projection holds it, and not before.
+    const follow = task.store.subscribe((state) => {
+      if (Object.hasOwn(state.chats.byId, CHAT_ID)) {
+        act(() => {
+          recordsStore.set([chatRecord(), bystander()]);
+        });
+      }
+    });
+    onTestFinished(follow);
+    await waitFor(() => {
+      expect(host.requests).toEqual([[CHAT_ID]]);
+    });
+    expect(openTiles()).toEqual([]);
+
+    gate.resolve({
+      kind: "rows",
+      chats: [
+        lookupRow(CHAT_ID, {
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: HOST_ID,
+          title: "Fix the build",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      absent: [],
+      notChat: [],
+    });
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+    });
+  });
+
+  it("is over once the host answers it has no chat of the id, so the landing goes on without it", async () => {
+    recordsStore.set([bystander()]);
+    const { task, host } = mountOptional(() => allAbsent([CHAT_ID]));
+
+    await waitFor(() => {
+      expect(chatLookupVerdict(task.store, CHAT_ID)).toBe("gone");
+    });
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
+  });
+
+  it("reads the chat once for the request: after the read fails, a list that answers again asks nothing more", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const { task, host } = mountOptional(() => {
+      throw lookupFailure("RPC_ERROR");
+    });
+
+    await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    const requested = host.requests.length;
+    expect(requested).toBeGreaterThan(0);
+    task.store.setState({
+      chatRecordListAnswerSequence:
+        task.store.getState().chatRecordListAnswerSequence + 1,
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(host.requests).toHaveLength(requested);
+    expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+  });
 });

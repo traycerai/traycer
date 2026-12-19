@@ -87,6 +87,7 @@ import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { toast } from "sonner";
 import {
   listedAgentMatch,
+  listedRefusesNewOpen,
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
 import {
@@ -186,6 +187,8 @@ import {
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { useChatReadOnce } from "@/hooks/chats/use-read-chats-by-id";
+import type { ChatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -529,8 +532,22 @@ export function useEpicRouteSynchronization(
     lastReturnSeq,
   });
 
-  // The bare id or the public id's answer, less an optional request the
-  // answered list does not hold. A public-id request is never optional.
+  // While the task lists only its unarchived chats, a requested id its answered
+  // list does not hold may name an archived chat: it is read by id, once per
+  // request, and an optional request waits for that read to settle.
+  const focusLookupId = useStore(handle.store, (state) =>
+    routeRequestedArtifactId === undefined ||
+    focusRequestRetired ||
+    state.chatListCoverage === "whole" ||
+    !state.chatRecordListAuthoritative ||
+    Object.hasOwn(state.chats.byId, routeRequestedArtifactId) ||
+    Object.hasOwn(state.artifacts.byId, routeRequestedArtifactId)
+      ? null
+      : routeRequestedArtifactId,
+  );
+  const focusRead = useChatReadOnce(handle.store, focusLookupId);
+  // The bare id or the public id's answer, less an optional request the task
+  // has no chat for. A public-id request is never optional.
   const requestedArtifactId = awaitedFocusArtifactId({
     epicId,
     focusArtifactId: routeRequestedArtifactId,
@@ -538,6 +555,8 @@ export function useEpicRouteSynchronization(
     requestRetired: focusRequestRetired,
     chatRecordsAnswered: chatRecordListAuthoritative,
     records,
+    lookupId: focusLookupId,
+    lookup: focusRead,
   });
   const requestedBoundHostId = boundHostOfRequest(
     epicId,
@@ -1670,8 +1689,11 @@ function gateLegacyAutoOpen(args: {
 /**
  * The artifact the route still asks for. An optional request whose record the
  * answered chat list does not hold, on the host the request names when it
- * names one, is over, and the tab lands as it would have without it. One the
- * person has retired stays a request, so it spends its key.
+ * names one, is over, and the tab lands as it would have without it; while
+ * the list holds only unarchived chats, only once its one read by id of
+ * `lookupId` (`lookup`, `null` while out) has settled without bringing the
+ * chat, and until then it waits. One the person has retired stays a request, so it
+ * spends its key.
  */
 function awaitedFocusArtifactId(args: {
   readonly epicId: string;
@@ -1683,6 +1705,8 @@ function awaitedFocusArtifactId(args: {
     readonly id: string;
     readonly hostId: string;
   }>;
+  readonly lookupId: string | null;
+  readonly lookup: ChatLookupVerdict | null;
 }): string | undefined {
   const { focusArtifactId } = args;
   if (focusArtifactId === undefined) return undefined;
@@ -1698,7 +1722,8 @@ function awaitedFocusArtifactId(args: {
       record.id === focusArtifactId &&
       (mark.boundHostId === null || record.hostId === mark.boundHostId),
   );
-  return held ? focusArtifactId : undefined;
+  const readOut = args.lookupId !== null && args.lookup === null;
+  return held || readOut ? focusArtifactId : undefined;
 }
 
 /**
@@ -2127,7 +2152,8 @@ function installAnswerExpectation(
   if (answer.expected === null) {
     return checkRouteFocusReuse(address, answer, intent, readListed);
   }
-  if (readListed(answer) === "collides") return CHAT_OPEN_EXPECTATION_REFUSED;
+  if (listedRefusesNewOpen(readListed(answer)))
+    return CHAT_OPEN_EXPECTATION_REFUSED;
   return (
     deferOccupiedChatOpenExpectation(
       address,
@@ -2268,7 +2294,7 @@ function withRoutePlacementAuthority(
         const listed = readListed(answer);
         if (answer.joinConnection)
           return placement.kind === "created" && listed === "same";
-        if (placement.kind === "created") return listed !== "collides";
+        if (placement.kind === "created") return !listedRefusesNewOpen(listed);
         const canvas = state.canvasByTabId[tabId];
         return (
           listed === "same" &&

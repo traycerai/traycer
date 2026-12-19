@@ -39,7 +39,20 @@ import {
 } from "@/stores/epics/canvas/tile-tree";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import {
+  newEmptyEpicSession,
+  newEmptyEpicSessionForUser,
+} from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import {
+  attachChatLookupTransport,
+  ensureChatsHeld,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  createLookupHost,
+  LOOKUP_VIEWER,
+  signInLookupViewer,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
@@ -1505,5 +1518,167 @@ describe("a team's review decision for a terminal agent", () => {
       expect(opensPendingMove(intent("host-B"))).toBe(false);
       expect(opensPendingMove(intent("host-A"))).toBe(true);
     });
+  });
+});
+
+describe("a terminal notification whose id may name an archived chat", () => {
+  const SEEN = (receivedAt: number) => ({
+    epicId: "epic-1",
+    artifactId: "chat-1",
+    focusedAt: receivedAt,
+  });
+
+  afterEach(() => {
+    __getOpenEpicRegistryForTests().disposeAll();
+    queryClient.clear();
+    resetNegotiatedManifests();
+  });
+
+  /** The epic's session lists only unarchived chats, and its list has answered. */
+  function partialSession(hostId: string) {
+    const { handle } = newEmptyEpicSessionForUser(
+      "epic-1",
+      hostId,
+      LOOKUP_VIEWER,
+    );
+    handle.store.setState({ chatListCoverage: "unarchived" });
+    handle.store.getState().markChatRecordListAuthoritative();
+    return handle;
+  }
+
+  function seedFiller(): void {
+    seedCanvasWithTiles([
+      makeOpenableNodeRef({
+        id: "other-chat",
+        instanceId: "inst-filler",
+        type: "chat",
+        name: "Other",
+        hostId: "host-1",
+      }),
+    ]);
+  }
+
+  function routeReviewDecision(navigate: Mock, receivedAt: number): boolean {
+    return routeNotificationForHost(
+      navigate,
+      reviewDecisionPayload("terminal"),
+      receivedAt,
+      { originHostId: null, effectiveHostId: "host-A" },
+    );
+  }
+
+  it("keeps the chat focus until a read by id says the epic has no chat of the id", () => {
+    seedFiller();
+    partialSession("host-1");
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-named-absent"),
+      ),
+    ).toBe(true);
+
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId: "view-tab-1" },
+      search: { focusArtifactId: "chat-1" },
+    });
+  });
+
+  it("lands without a chat focus once a read answered that no chat holds the id", () => {
+    seedFiller();
+    partialSession("host-1").store.setState({
+      absentIds: new Set(["chat-1"]),
+    });
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-named-absent"),
+      ),
+    ).toBe(true);
+
+    expect(focusArtifactIdOf(navigate)).toBeUndefined();
+  });
+
+  it("lands without a chat focus once a read found that the id names no chat", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    signInLookupViewer(LOOKUP_VIEWER);
+    seedFiller();
+    const session = partialSession("host-1");
+    const host = createLookupHost(13, LOOKUP_VIEWER);
+    host.answer = () => ({
+      kind: "rows",
+      chats: [],
+      absent: [],
+      notChat: ["chat-1"],
+    });
+    const detach = attachChatLookupTransport(session.store, host.transport);
+    ensureChatsHeld(session.store, ["chat-1"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.requests).toEqual([["chat-1"]]);
+    const navigate = vi.fn();
+
+    expect(
+      routeTerminalRow(
+        navigate,
+        terminalRow("view-tab-1", "pane-1", "inst-named-absent"),
+      ),
+    ).toBe(true);
+
+    expect(focusArtifactIdOf(navigate)).toBeUndefined();
+    detach();
+    host.queryClient.clear();
+  });
+
+  it("asks for the id as an optional focus for a team's review decision until a read says the epic has no chat of it", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    partialSession("host-A");
+    const navigate = vi.fn();
+
+    expect(routeReviewDecision(navigate, 5_000)).toBe(false);
+
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+      search: { focusArtifactId: "chat-1" },
+    });
+    expect(readOptionalFocusRequest(SEEN(5_000))).toEqual({
+      boundHostId: "host-B",
+    });
+  });
+
+  it("still asks for the id as an optional focus bound to the notice's host when only a retraction of the bare id has been received", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    partialSession("host-A").store.setState({
+      chatRetractions: { "chat-1": "deleted" },
+    });
+    const navigate = vi.fn();
+
+    expect(routeReviewDecision(navigate, 5_200)).toBe(false);
+
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+      search: { focusArtifactId: "chat-1" },
+    });
+    expect(readOptionalFocusRequest(SEEN(5_200))).toEqual({
+      boundHostId: "host-B",
+    });
+  });
+
+  it("lands on the Task for a team's review decision without asking for the id once a read answered that no chat holds it", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    partialSession("host-A").store.setState({
+      absentIds: new Set(["chat-1"]),
+    });
+    const navigate = vi.fn();
+
+    expect(routeReviewDecision(navigate, 5_100)).toBe(false);
+
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+    });
+    expect(focusArtifactIdOf(navigate)).toBeUndefined();
+    expect(readOptionalFocusRequest(SEEN(5_100))).toBeNull();
   });
 });

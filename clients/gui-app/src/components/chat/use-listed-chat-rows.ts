@@ -28,10 +28,24 @@ export function listedChatRows(
   chatsById: Readonly<Record<string, ChatProjection>>,
   treeRecords: ReadonlyArray<EpicTreeRecord>,
 ): ReadonlyArray<ListedChatRow> {
+  return chatRows(refs, chatsById, treeRecords, false);
+}
+
+/**
+ * {@link listedChatRows}, less, when `leaveOutReadRows`, each row a read by
+ * id wrote and the projection's chat that row holds under its owner.
+ */
+function chatRows(
+  refs: Readonly<Record<string, ChatRecordRef>>,
+  chatsById: Readonly<Record<string, ChatProjection>>,
+  treeRecords: ReadonlyArray<EpicTreeRecord>,
+  leaveOutReadRows: boolean,
+): ReadonlyArray<ListedChatRow> {
   const listedChatIds = new Set<string>();
   const rows: ListedChatRow[] = [];
   for (const ref of Object.values(refs)) {
     listedChatIds.add(ref.chatId);
+    if (leaveOutReadRows && ref.readById !== null) continue;
     rows.push({
       record: {
         id: ref.chatId,
@@ -82,12 +96,18 @@ function projectionPendingMove(
   return Object.hasOwn(chatsById, chatId) && chatsById[chatId].pendingMove;
 }
 
+/**
+ * The rows chips are drawn from: {@link listedChatRows} without a chat only a
+ * read by id brought, neither its row nor the projection's copy of it, so
+ * the read a click starts never redraws, and so cancels, the chip it was
+ * made on. The click and its checks read every row ({@link listedChatRowsIn}).
+ */
 export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
   const treeRecords = useEpicArtifactRecords();
   const chatsById = useEpicStore((state) => state.chats.byId);
   const refs = useEpicStore((state) => state.chatRecordRefs.byKey);
   return useMemo(
-    () => listedChatRows(refs, chatsById, treeRecords),
+    () => chatRows(refs, chatsById, treeRecords, true),
     [refs, chatsById, treeRecords],
   );
 }
@@ -194,20 +214,25 @@ export function listedChipStillNamedAt(input: {
   readonly chatId: string;
   readonly ownerUserId: string | null;
 }): boolean {
-  const { state } = input;
-  const records = chatTreeRecordsOf(state);
   const resolution = resolveAgentReference({
     referenceId: input.text,
-    chats: listedChatRows(
-      state.chatRecordRefs.byKey,
-      state.chats.byId,
-      records,
-    ),
+    chats: listedChatRowsIn(input.state),
   });
   return (
     resolution.kind === "listed-chat" &&
     resolution.chat.record.id === input.chatId &&
     resolution.chat.ownerUserId === input.ownerUserId
+  );
+}
+
+/** {@link listedChatRows} of the task as its store stands now. */
+export function listedChatRowsIn(
+  state: OpenEpicState,
+): ReadonlyArray<ListedChatRow> {
+  return listedChatRows(
+    state.chatRecordRefs.byKey,
+    state.chats.byId,
+    chatTreeRecordsOf(state),
   );
 }
 

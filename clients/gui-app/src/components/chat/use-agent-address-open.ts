@@ -80,7 +80,15 @@ import {
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import {
+  CHAT_READ_WAIT_MS,
+  whenChatLookupSettles,
+} from "@/lib/chats/ensure-chats-held";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isTileInstanceLive } from "@/stores/epics/canvas/canvas-state";
 import {
@@ -88,6 +96,7 @@ import {
   decideAgentOpen,
   decideOfflineAgentChipClick,
   listedAgentMatch,
+  listedRefusesNewOpen,
   type AgentChipSource,
   type AgentOpenVerdict,
   type OpenTaskView,
@@ -236,7 +245,11 @@ async function withServingDecisionRetained(
  * lookup answered (no host to ask, a method it lacks, a check it could not
  * make, a fault), a chat the pool will serve still opens on the drawn identity
  * and is compared on the pool's first answer; a chat a computer serves takes
- * {@link decideOfflineAgentChipClick}, or the lookup's own notice. `shown` is the agent the chip stands for: the host's
+ * {@link decideOfflineAgentChipClick}, or the lookup's own notice. While the
+ * open task lists only unarchived chats, a chat id it has no row of is read
+ * by id beside the re-check, and the same click decides once that read
+ * answers; one that fails, finds no chat or does not answer in time opens
+ * nothing. `shown` is the agent the chip stands for: the host's
  * draw-time answer, or the address and public id of the list row it was drawn
  * from.
  */
@@ -327,16 +340,38 @@ export function useAgentAddressOpen(args: {
       event.stopPropagation();
       if (asking.current) return;
       const modifiers = modifiersFromMouseEvent(event);
-      if (
+      // Whether the click's task handle still serves the agent's task: its
+      // access holds and no other handle has replaced it.
+      const ownTaskServed = (): boolean => {
+        if (handle === null || handle.epicId !== shown.identity.taskId)
+          return false;
+        const current = getOpenEpicRegistry().peek(handle.epicId);
+        return (
+          !handle.store.getState().accessLost &&
+          (current === null || current === handle)
+        );
+      };
+      // While the task lists only unarchived chats, a chat id it has no row
+      // of may be archived: the click reads it by id beside its re-check and
+      // decides once that read answers.
+      const readPending = (): boolean => {
+        if (handle === null || !ownTaskServed()) return false;
+        const host = getEpicSessionHandleHostId(handle) ?? canvasHostId;
+        return (
+          host !== null &&
+          listedAgentMatch(handle.store.getState(), shown, host) === "pending"
+        );
+      };
+      const pendingAtClick = askClient !== null && readPending();
+      const focusLoadingTile = (): boolean =>
         focusLoadingAgentTile({
           agent: shown,
           task: handle,
           canvasHostId,
           modifiers,
           navigate: navigateNested,
-        })
-      )
-        return;
+        });
+      if (!pendingAtClick && focusLoadingTile()) return;
       const click = new AbortController();
       // The tile instance this click placed: the serving state the open was
       // decided on is parked for it until it reads.
@@ -372,6 +407,19 @@ export function useAgentAddressOpen(args: {
         handle === null
           ? null
           : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
+      // The open task's handle and host while that handle still serves the
+      // task `epicId`: a placement never reads a replaced handle's list.
+      const servingTask = (
+        epicId: string,
+      ): {
+        readonly task: OpenEpicStoreHandle;
+        readonly host: string;
+      } | null => {
+        if (handle === null || handle.epicId !== epicId || !ownTaskServed())
+          return null;
+        const host = getEpicSessionHandleHostId(handle) ?? canvasHostId;
+        return host === null ? null : { task: handle, host };
+      };
       const unavailableOpenNotice = reachable
         ? AGENT_MATCH_UNAVAILABLE_NOTICE
         : AGENT_LOOKUP_UNAVAILABLE_NOTICE;
@@ -385,11 +433,15 @@ export function useAgentAddressOpen(args: {
           host !== null &&
           listedAgentMatch(handle.store.getState(), shown, host) === "absent"
         ) {
-          invalidateTaskChatRecords(
-            queryClient,
-            host,
-            handle.store.getState().ingestFenceIdentity,
-          );
+          // A list of unarchived chats cannot bring an archived one back.
+          const state = handle.store.getState();
+          if (state.chatListCoverage === "whole") {
+            invalidateTaskChatRecords(
+              queryClient,
+              host,
+              state.ingestFenceIdentity,
+            );
+          }
           return AGENT_NOT_LISTED_NOTICE;
         }
         if (support === false)
@@ -447,23 +499,16 @@ export function useAgentAddressOpen(args: {
           focusOnly: verdict.focusOnly === true,
           ...(joinConnection ? { joinConnection: true as const } : {}),
           checkDestination: (canvasState, tabId, placement) => {
-            const host =
-              handle === null
-                ? null
-                : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
-            if (
-              handle === null ||
-              handle.epicId !== address.epicId ||
-              host === null
-            )
-              return false;
+            const serving = servingTask(address.epicId);
+            if (serving === null) return false;
             const listed = listedAgentMatch(
-              handle.store.getState(),
+              serving.task.store.getState(),
               agent,
-              host,
+              serving.host,
             );
             if (placement.kind === "created") {
-              if (verdict.expected !== null) return listed !== "collides";
+              if (verdict.expected !== null)
+                return !listedRefusesNewOpen(listed);
               return (
                 listed === "same" &&
                 ((joinConnection && source === "host") ||
@@ -780,25 +825,63 @@ export function useAgentAddressOpen(args: {
       pendingClicks.current.add(click);
       // Once started, a re-check that cannot answer is not tried again. It
       // refuses only once the chat is known to be served by a computer.
-      const result =
+      const lookUp = (): Promise<AddressLookup> =>
         askClient === null
-          ? decideAndAct({ kind: "offline" })
+          ? Promise.resolve<AddressLookup>({ kind: "offline" })
           : reask({
               client: askClient,
               taskId: askedTaskId,
               text: askedText,
               signal: click.signal,
-            })
-              .then<AddressLookup, AddressLookup>(
-                (response) => ({ kind: "answered", response }),
-                (error: HostRpcError) =>
-                  error.code === "AGENT_REFERENCE_UNCHECKED" ||
-                  isTransientHostRpcFailure(error)
-                    ? { kind: "unchecked" }
-                    : { kind: "fault", error },
-              )
-              .then(decideAndAct);
-      void result.finally(() => {
+            }).then<AddressLookup, AddressLookup>(
+              (response) => ({ kind: "answered", response }),
+              (error: HostRpcError) =>
+                error.code === "AGENT_REFERENCE_UNCHECKED" ||
+                isTransientHostRpcFailure(error)
+                  ? { kind: "unchecked" }
+                  : { kind: "fault", error },
+            );
+      // The read by id runs beside the re-check, within the click's own
+      // cancellation, and ends with it, or once the task handle no longer
+      // serves the task: a late answer on a replaced handle decides nothing,
+      // and a failed read leaves the match `pending`, which opens nothing. A
+      // read still out after CHAT_READ_WAIT_MS ends the whole click, the
+      // re-check included, as one that opens nothing.
+      const readSettled = (): Promise<unknown> => {
+        if (handle === null) return Promise.resolve();
+        const wait = new AbortController();
+        const end = (): void => wait.abort();
+        click.signal.addEventListener("abort", end, { once: true });
+        const timer = window.setTimeout(() => {
+          toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
+          click.abort();
+        }, CHAT_READ_WAIT_MS);
+        const offRegistry = getOpenEpicRegistry().subscribe(() => {
+          if (!ownTaskServed()) end();
+        });
+        return whenChatLookupSettles(
+          handle.store,
+          shown.identity.chatId,
+          () => !readPending(),
+          wait.signal,
+        ).finally(() => {
+          offRegistry();
+          window.clearTimeout(timer);
+          click.signal.removeEventListener("abort", end);
+        });
+      };
+      const run = (): Promise<void> => {
+        if (pendingAtClick) {
+          return Promise.all([lookUp(), readSettled()]).then(([lookup]) =>
+            click.signal.aborted || focusLoadingTile()
+              ? undefined
+              : decideAndAct(lookup),
+          );
+        }
+        if (askClient === null) return decideAndAct({ kind: "offline" });
+        return lookUp().then(decideAndAct);
+      };
+      void run().finally(() => {
         pendingClicks.current.delete(click);
         asking.current = false;
       });

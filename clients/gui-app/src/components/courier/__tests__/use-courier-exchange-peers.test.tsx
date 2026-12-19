@@ -150,6 +150,7 @@ describe("useCourierExchangePeers", () => {
           publicId: null,
           pendingMove: false,
           deltaSeq: null,
+          readById: null,
         },
       },
       removedAt: {},
@@ -184,6 +185,7 @@ describe("useCourierExchangePeers", () => {
           publicId: null,
           pendingMove: false,
           deltaSeq: null,
+          readById: null,
         },
       },
     };

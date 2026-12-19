@@ -89,14 +89,17 @@ import {
   applyChatRecordStarterRows,
 } from "./chat-record-starters";
 import {
+  applyChatRecordRefPointReads,
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
   chatRecordRefsForNewViewer,
   chatRecordRefsFromSnapshot,
   EMPTY_CHAT_RECORD_REFS,
+  withoutChatRecordRefPointReads,
   type ChatRecordRefRow,
   type ChatRecordRefs,
 } from "./chat-record-refs";
+import { isChatVisibleToUser } from "./projection-helpers";
 import {
   applyChatRecordInitialPermissionModeRows,
   EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
@@ -694,7 +697,8 @@ export interface OpenEpicState {
   readonly absentIdsGeneration: number;
   /**
    * Records `ids` a read by id sent at `generation` answered `absent`, leaving
-   * out any id now held. Nothing when the generation has moved on.
+   * out any id now held, and withdraws the reference rows earlier reads wrote
+   * for them. Nothing when the generation has moved on.
    */
   readonly recordAbsentChatIds: (
     ids: readonly string[],
@@ -1097,7 +1101,10 @@ export interface OpenEpicState {
    * current visible winner, archived ones included. They do not answer the
    * list, and the worker drops them once the viewer has changed.
    * `issuedAtSeq` is where {@link OpenEpicState.peekChatIngestSeq} stood when
-   * the read left: a row written after it is not replaced.
+   * the read left: a row written after it is not replaced. Each row also
+   * joins {@link OpenEpicState.chatRecordRefs} with its owner, host and public
+   * id, as a reference reads it; the reader passes no row of an id whose
+   * references moved while the read was out.
    */
   applyLookedUpChatRows: (
     records: readonly CompatibleChatRecordSummary[],
@@ -6140,13 +6147,27 @@ export function createOpenEpicStore(
           recordAbsentChatIds: (ids, generation) => {
             const current = get();
             if (generation !== current.absentIdsGeneration) return;
-            const added = ids.filter(
-              (id) =>
-                !current.absentIds.has(id) &&
-                !Object.hasOwn(current.chats.byId, id),
+            const absent = ids.filter(
+              (id) => !Object.hasOwn(current.chats.byId, id),
             );
-            if (added.length === 0) return;
-            set({ absentIds: new Set([...current.absentIds, ...added]) });
+            const added = absent.filter((id) => !current.absentIds.has(id));
+            const chatRecordRefs = withoutChatRecordRefPointReads(
+              current.chatRecordRefs,
+              new Set(absent),
+            );
+            if (
+              added.length === 0 &&
+              chatRecordRefs === current.chatRecordRefs
+            ) {
+              return;
+            }
+            set({
+              absentIds:
+                added.length === 0
+                  ? current.absentIds
+                  : new Set([...current.absentIds, ...added]),
+              chatRecordRefs,
+            });
           },
           confirmedChatDeletions: NO_CONFIRMED_CHAT_DELETIONS,
           forgetAbsentChatIds: () => {
@@ -6606,6 +6627,26 @@ export function createOpenEpicStore(
           },
           applyLookedUpChatRows: (records, answeredForViewer, issuedAtSeq) => {
             if (records.length === 0) return;
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? null;
+            if (viewer === answeredForViewer) {
+              const held = get().chatRecordRefs;
+              const next = applyChatRecordRefPointReads(
+                held,
+                records.map((row) => ({
+                  row,
+                  readById: isChatVisibleToUser(
+                    row.origin,
+                    row.ownerUserId,
+                    viewer,
+                    answeredForViewer,
+                  )
+                    ? "projected"
+                    : "unprojected",
+                })),
+              );
+              if (next !== held) set({ chatRecordRefs: next });
+            }
             runtime.command({
               kind: "apply-looked-up-chat-rows",
               payload: { records, answeredForViewer, issuedAtSeq },

@@ -240,9 +240,12 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   useOptionalHostClient: () => hoistedMocks.client,
 }));
 
-vi.mock("@/hooks/host/use-reactive-host-readiness", async () => {
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => {
   const { useSyncExternalStore } = await import("react");
   return {
+    ...(await importOriginal<
+      typeof import("@/hooks/host/use-reactive-host-readiness")
+    >()),
     useReactiveHostReadiness: () => {
       const isReady = useSyncExternalStore(
         (listener) => {
