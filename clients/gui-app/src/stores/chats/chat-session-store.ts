@@ -8999,7 +8999,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
-      if (viewportSettleTimer === null) clearUpcomingRead();
+      if (viewportSettleTimer === null || writingTurnId() !== null)
+        clearUpcomingRead();
       const state = get();
       const transcriptWindow = state.transcriptWindow;
       if (transcriptWindow.invalidated) {
@@ -14073,6 +14074,10 @@ export function createChatSessionStoreWithNotificationDependencies(
             frame.activeTurn,
           )?.estimate,
         }));
+        if (upcomingReadTimer !== null && writingTurnId() !== null) {
+          clearUpcomingRead();
+          if (windowedLine) requestPlannedHydration();
+        }
       },
       onBlockDelta: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {

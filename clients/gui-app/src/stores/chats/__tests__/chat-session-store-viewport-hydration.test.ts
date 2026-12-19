@@ -789,6 +789,32 @@ describe("chat session viewport hydration: bot viewport read-ahead", () => {
 describe("chat session viewport hydration: older history lookback", () => {
   const UPCOMING_READ_SUPPRESS_MS = 750;
 
+  function activeTurnFrame(
+    turnId: string,
+  ): Parameters<ChatStreamCallbacks["onTurnStateChanged"]>[0] {
+    return {
+      kind: "turnStateChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      runStatus: "running",
+      activeTurn: {
+        agentMode: "regular",
+        sameTurnSteeringSupported: false,
+        turnId,
+        status: "running",
+        harnessId: "claude",
+        model: "claude-sonnet",
+        profileId: null,
+        userMessageId: "row-23",
+        startedAt: 1,
+        updatedAt: 1,
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+    };
+  }
+
   function hasHydratedRowIds(
     harness: ViewportHarness,
     fromOrdinal: number,
@@ -955,6 +981,9 @@ describe("chat session viewport hydration: older history lookback", () => {
   });
 
   it("prioritizes visible/required reads over open or truncated speculation and skips suppression when byte hints or updates disqualify the covering read", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const truncatedHarness = createViewportHarness();
     const supersededHarness = createViewportHarness();
     const oversizedHarness = createViewportHarness();
@@ -1034,6 +1063,7 @@ describe("chat session viewport hydration: older history lookback", () => {
       truncatedHarness.handle.dispose();
       supersededHarness.handle.dispose();
       oversizedHarness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -1280,32 +1310,10 @@ describe("chat session viewport hydration: older history lookback", () => {
   it("during an active turn, speculative exact-match reads do not block visible demand or lose late seating while regular exact dedup stays intact", () => {
     const speculativeHarness = createViewportHarness();
     const regularHarness = createViewportHarness();
-    const activeTurnFrame: Parameters<
-      ChatStreamCallbacks["onTurnStateChanged"]
-    >[0] = {
-      kind: "turnStateChanged",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      runStatus: "running",
-      activeTurn: {
-        agentMode: "regular",
-        sameTurnSteeringSupported: false,
-        turnId: "t-active",
-        status: "running",
-        harnessId: "claude",
-        model: "claude-sonnet",
-        profileId: null,
-        userMessageId: "row-23",
-        startedAt: 1,
-        updatedAt: 1,
-        reasoningEffort: null,
-        serviceTier: null,
-      },
-    };
+    const turnFrame = activeTurnFrame("t-active");
     try {
       hydrateIndexedBot(speculativeHarness, 24);
-      speculativeHarness.callbacks().onTurnStateChanged(activeTurnFrame);
+      speculativeHarness.callbacks().onTurnStateChanged(turnFrame);
       const reportSpeculative =
         speculativeHarness.handle.store.getState().reportVisibleTranscriptRange;
       reportSpeculative({ fromOrdinal: 7, toOrdinal: 24 });
@@ -1325,7 +1333,7 @@ describe("chat session viewport hydration: older history lookback", () => {
       expect(hasHydratedRowIds(speculativeHarness, 0, 4)).toBe(true);
 
       hydrateTail(regularHarness);
-      regularHarness.callbacks().onTurnStateChanged(activeTurnFrame);
+      regularHarness.callbacks().onTurnStateChanged(turnFrame);
       const reportRegular =
         regularHarness.handle.store.getState().reportVisibleTranscriptRange;
       reportRegular({ fromOrdinal: 10, toOrdinal: 20 });
@@ -1336,6 +1344,42 @@ describe("chat session viewport hydration: older history lookback", () => {
     } finally {
       speculativeHarness.handle.dispose();
       regularHarness.handle.dispose();
+    }
+  });
+
+  it("flushes an already-held visible gap immediately when an active turn starts with no duplicate at the former 750 ms deadline", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createViewportHarness();
+    try {
+      hydrateIndexedBot(harness, 240);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 225, toOrdinal: 240 });
+      report({ fromOrdinal: 222, toOrdinal: 237 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 170,
+        toOrdinal: 219,
+      });
+
+      vi.advanceTimersByTime(100);
+      report({ fromOrdinal: 215, toOrdinal: 230 });
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      harness.callbacks().onTurnStateChanged(activeTurnFrame("t-active"));
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 215,
+        toOrdinal: 219,
+      });
+
+      vi.advanceTimersByTime(UPCOMING_READ_SUPPRESS_MS);
+      expect(harness.rangeRequests).toHaveLength(2);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 });
