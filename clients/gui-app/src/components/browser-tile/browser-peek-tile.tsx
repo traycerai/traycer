@@ -502,6 +502,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     viewerId,
     agentHoldsInput,
     visible,
+    openingLayout: viewport.openingPending ? viewport.openingLayout : undefined,
     hasRetainedPicture: snapshot.image !== null,
     suppressSubscription: crashed || props.retryDelay !== null,
     onFreshPixels: props.onFreshPixels,
@@ -512,7 +513,11 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     onStreamStarted: props.onStreamStarted,
     onStreamStopped: props.onStreamStopped,
   });
-  const awaitingOwnSize = useOpeningLoader(viewport, session);
+  const { openingPending, endOpening } = viewport;
+  const { awaitingOwnSize } = session;
+  useEffect(() => {
+    if (openingPending && !awaitingOwnSize) endOpening();
+  }, [openingPending, awaitingOwnSize, endOpening]);
   const { image, navState, armedEpoch, dialog } = session;
   const noteLatest = snapshot.noteLatest;
   useLayoutEffect(() => {
@@ -672,7 +677,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   // would then land on a layout that is gone, and the host refuses it, so the
   // claim waits for that press.
   const claimFitOn = (event: SyntheticEvent): void => {
-    if (session.inputAccess !== "all") return;
+    if (session.pageInputAccess !== "all") return;
     if (
       viewport.nativeShape &&
       (presentedViewport.agentHoldsSize ||
@@ -801,7 +806,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               overlay={status.overlay}
               showStartPage={showStartPage}
               keyboardInput={keyboard.inline}
-              awaitingOwnSize={awaitingOwnSize}
               videoSnapshot={retainedPicture(
                 snapshot.image,
                 snapshot.paintedJpeg,
@@ -875,38 +879,6 @@ function useVideoSnapshot(key: string, generation: number) {
     );
   }, []);
   return { noteLatest, image, paintedJpeg, capture, notePresented };
-}
-
-const OPENING_STREAM_ENDS: ReadonlySet<ScreencastLifecycle> = new Set([
-  "stale",
-  "disconnected",
-  "failed",
-  "complete",
-]);
-
-/**
- * Whether a streamed opening still shows its loader: its claim is out, and
- * the picture up is not of the layout the list reports applied for it. A
- * lost stream ends the opening; the lost-stream picture rules apply from
- * there.
- */
-function useOpeningLoader(
-  viewport: BrowserViewportPresentation,
-  session: ScreencastSession,
-): boolean {
-  const { openingPending, openingLayout, endOpening } = viewport;
-  const shown = session.frameSize;
-  const landed =
-    session.presentation === "live" &&
-    openingLayout !== null &&
-    shown !== null &&
-    Math.abs(shown.width - openingLayout.width) <= 1 &&
-    Math.abs(shown.height - openingLayout.height) <= 1;
-  const over = landed || OPENING_STREAM_ENDS.has(session.lifecycle);
-  useEffect(() => {
-    if (openingPending && over) endOpening();
-  }, [openingPending, over, endOpening]);
-  return openingPending && !over;
 }
 
 function retainedPicture(
@@ -1134,7 +1106,7 @@ function screencastKeyboardInput({
     // focus to the app's next field instead of sending Enter to the page.
     enterKeyHint: "enter" as const,
     disabled: showStartPage || agentHoldsInput || unavailable,
-    "aria-disabled": session.inputAccess !== "all" || undefined,
+    "aria-disabled": session.pageInputAccess !== "all" || undefined,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,
   };
@@ -1171,8 +1143,6 @@ interface ScreencastPeekSurfaceProps {
   readonly overlay: string | null;
   readonly showStartPage: boolean;
   readonly keyboardInput: ReactNode;
-  /** The opening's claim is out and its picture is not up yet. */
-  readonly awaitingOwnSize: boolean;
   readonly videoSnapshot: string | null;
 }
 
@@ -1198,11 +1168,11 @@ function openingSurface(
   props: ScreencastPeekSurfaceProps,
   presentation: ScreencastSession["presentation"] | null,
 ): { readonly loader: boolean; readonly videoSnapshot: string | null } {
-  const loader =
-    presentation !== null &&
-    (props.awaitingOwnSize ||
-      (presentation === "opening" && props.videoSnapshot === null));
-  return { loader, videoSnapshot: loader ? null : props.videoSnapshot };
+  const fitting = props.session.awaitingOwnSize && presentation !== "opening";
+  return {
+    loader: presentation !== null && (fitting || presentation === "opening"),
+    videoSnapshot: fitting ? null : props.videoSnapshot,
+  };
 }
 
 function fieldEditStatus(session: ScreencastSession): string | null {
@@ -1228,7 +1198,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   const frameSize = session.frameSize;
   // During a recoverable hold the same IME must keep the keyboard and focus.
   const controlsDisabled = props.agentHoldsInput || props.unavailable;
-  const pageDisabled = session.inputAccess !== "all";
+  const pageDisabled = session.pageInputAccess !== "all";
   // The touch UI draws, and claims Back, only on a tile that is on screen and
   // takes this viewer's input.
   const touchUiInteractive =
