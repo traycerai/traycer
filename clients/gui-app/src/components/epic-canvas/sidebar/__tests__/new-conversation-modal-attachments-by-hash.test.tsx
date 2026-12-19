@@ -24,6 +24,7 @@ import {
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import {
+  applyNewChatHostDelete,
   readNewConversationAnnotations,
   setNewConversationAnnotations,
   useNewConversationModalStore,
@@ -898,6 +899,8 @@ function releaseOldestPutBlob(ok: boolean): void {
 }
 
 const DRAFT_CHANGED_NOTICE = "The draft changed. Review it and send again.";
+const ACCOUNT_CHANGED_NOTICE =
+  "Your account changed while images were being prepared. Review it, then press Send again. The draft is kept.";
 
 beforeEach(() => {
   QUERY_CLIENT = createAppQueryClient();
@@ -1138,6 +1141,37 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     ).not.toEqual(typed);
   });
 
+  it("leaves a replacement draft unsent when the host deletes the pressed draft during preparation", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    renderModal(byHashImageDoc("original"));
+    const store = useNewConversationModalStore;
+    const pressedId = store.getState().draftPatchesByEpicId[EPIC_ID]?.draftId;
+    if (pressedId === null || pressedId === undefined)
+      throw new Error("Expected a draft identity");
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.putBlobCalls).toHaveLength(1));
+
+    const replacement = byHashImageDoc("replacement");
+    act(() => {
+      applyNewChatHostDelete(pressedId);
+      store.getState().setContent(EPIC_ID, replacement);
+      testState.installEditor?.(replacement);
+      releaseOldestPutBlob(true);
+    });
+
+    expect(await screen.findByText(DRAFT_CHANGED_NOTICE)).not.toBeNull();
+    expect(testState.createRequests).toHaveLength(0);
+    const kept = store.getState().draftPatchesByEpicId[EPIC_ID];
+    expect(kept?.draftId).not.toBe(pressedId);
+    expect(kept?.content).toEqual(replacement);
+  });
+
   it("a model change during the by-hash upload rides along: one create with the new model", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
@@ -1168,6 +1202,33 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     expect(
       sentInitialMessage(testState.createRequests[0]).settings?.model,
     ).toBe("opus");
+  });
+
+  it("keeps the draft and shows a notice when the named account changes without an edit", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    testState.setNamedSelection?.("profile-work");
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    const draft = byHashImageDoc("keep this on account change");
+    useNewConversationModalStore.getState().setContent(EPIC_ID, draft);
+    renderModal(draft);
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.putBlobCalls).toHaveLength(1));
+    act(() => {
+      testState.setNamedSelection?.("profile-home");
+      releaseOldestPutBlob(true);
+    });
+
+    expect(await screen.findByText(ACCOUNT_CHANGED_NOTICE)).not.toBeNull();
+    expect(testState.createRequests).toHaveLength(0);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content,
+    ).toEqual(draft);
   });
 
   it("keeps the edited draft when its named account changes during staged by-hash preparation", async () => {
@@ -1213,6 +1274,7 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
       await preparationSettled;
     });
 
+    expect(screen.getByText(ACCOUNT_CHANGED_NOTICE)).not.toBeNull();
     expect(testState.createRequests).toHaveLength(0);
     expect(testState.putBlobCalls).toHaveLength(1);
     expect(testState.onSubmitted).not.toHaveBeenCalled();

@@ -59,18 +59,9 @@ export function CourierThreadChip(props: {
       const bot = Object.hasOwn(s.chats.byId, scope.botChatId)
         ? s.chats.byId[scope.botChatId]
         : null;
-      if (
-        bot === null ||
-        (bot.hostId !== null && bot.hostId !== scope.hostId)
-      ) {
-        return [];
-      }
+      if (bot === null) return [];
       return Object.values(s.chats.byId).filter((chat) =>
-        isViewersThreadAt(
-          chat,
-          { id: scope.botChatId, hostId: scope.hostId, userId: bot.userId },
-          anchorId,
-        ),
+        isViewersThreadAt(chat, bot, anchorId),
       );
     }),
   );

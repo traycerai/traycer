@@ -5687,7 +5687,18 @@ function useChatTileSessionViewModel(
         refusal:
           onOriginSignIn === null
             ? NO_LIVE_SEND_REFUSAL
-            : () => (onOriginSignIn() ? null : EVICTED_SEND_FAILED_MESSAGE),
+            : () => {
+                if (!onOriginSignIn()) return EVICTED_SEND_FAILED_MESSAGE;
+                const live = handle.store.getState();
+                const disposition = evictedSendAccessDisposition(
+                  effectiveChatAccessVerdict(live),
+                  connectionChatAccessVerdict(live),
+                );
+                if (disposition === "allow") return null;
+                if (disposition === "refuse")
+                  return EVICTED_SEND_FAILED_MESSAGE;
+                return "Wait for the chat to confirm access, then try sending again.";
+              },
         folders: STAGED_SEND_FOLDERS,
       }).accepted;
     },
@@ -5695,6 +5706,7 @@ function useChatTileSessionViewModel(
       canAct,
       dispatchUserSend,
       submitThroughRebindGate,
+      handle.store,
       currentEpicId,
       activeHostId,
     ],

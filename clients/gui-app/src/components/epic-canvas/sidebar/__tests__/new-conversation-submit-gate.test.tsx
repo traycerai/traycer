@@ -1045,6 +1045,9 @@ describe("NewConversationModalBody submit generation guard", () => {
       await first.promise;
     });
     expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(2);
+    const notice =
+      "Your text changed while images were being prepared. Review it, then press Send again. The draft is kept.";
+    expect(screen.queryByText(notice)).toBeNull();
 
     const latest = hashOnlyDoc("third");
     edit(latest);
@@ -1053,6 +1056,7 @@ describe("NewConversationModalBody submit generation guard", () => {
       await retry.promise;
     });
 
+    expect(screen.getByText(notice)).not.toBeNull();
     expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(2);
     expect(testState.createChat).not.toHaveBeenCalled();
     expect(

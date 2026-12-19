@@ -288,7 +288,10 @@ export function isViewersThreadAt(
   anchorMessageId: string,
 ): boolean {
   return (
-    threadListedUnderBot(chat, bot) &&
+    threadListedUnderBot(
+      { threadOf: chat.threadOf, hostId: chat.hostId, userId: chat.userId },
+      bot,
+    ) &&
     chat.anchorMessageId === anchorMessageId &&
     chat.ownedByViewer &&
     chat.archivedAt === null &&

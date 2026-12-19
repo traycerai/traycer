@@ -1250,6 +1250,12 @@ function useNewConversationSandboxPlacement(
   };
 }
 
+interface SubmitReentry {
+  readonly account: ComposerSubmitAccount;
+  readonly draftId: string | null;
+  readonly press: WritePress;
+}
+
 interface NewConversationModalBodyProps {
   readonly epicId: string;
   readonly tabId: string;
@@ -1389,11 +1395,8 @@ function ComputerNewConversationModalBody(
   // host and draft before another press of Send can interleave.
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
-  const submitReentryAccount = useRef<{
-    account: ComposerSubmitAccount;
-    press: WritePress;
-  } | null>(null);
-  const startingReentry = useRef<ComposerSubmitAccount | null>(null);
+  const queuedSubmitReentry = useRef<SubmitReentry | null>(null);
+  const startingReentry = useRef<SubmitReentry | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
   // back to a local store when rendered outside the dialog.
@@ -2712,9 +2715,23 @@ function ComputerNewConversationModalBody(
       // the next early return is added beside rather than into. ("The modal
       // unmounts between uses" would also bound it, but that is a fact about a
       // Dialog someone can make persistent without ever reading this file.)
-      const reentryAccount = startingReentry.current;
+      const reentry = startingReentry.current;
       startingReentry.current = null;
-      if (reentryAccount === null) submitReentryAttempt.current = 0;
+      if (reentry === null) submitReentryAttempt.current = 0;
+      const readDraftId = (): string | null =>
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+          ?.draftId ?? null;
+      const pressedDraftId = readDraftId();
+      const refuseImagePrep = (message: string): void => {
+        raiseHostNotice({ kind: "refused", message, action: null });
+      };
+      const draftChangedNotice = "The draft changed. Review it and send again.";
+      const accountChangedNotice =
+        "Your account changed while images were being prepared. Review it, then press Send again. The draft is kept.";
+      if (reentry !== null && reentry.draftId !== pressedDraftId) {
+        refuseImagePrep(draftChangedNotice);
+        return;
+      }
       // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
       // live at the end, which is the check that matters for a condition that
       // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
@@ -2729,9 +2746,10 @@ function ComputerNewConversationModalBody(
         hostId: resolvedHostId,
       };
       if (
-        reentryAccount !== null &&
-        submitAccountChangedOnHost(reentryAccount, submittedAccount)
+        reentry !== null &&
+        submitAccountChangedOnHost(reentry.account, submittedAccount)
       ) {
+        refuseImagePrep(accountChangedNotice);
         return;
       }
       if (sandboxAgentRefusal !== null) {
@@ -2792,6 +2810,7 @@ function ComputerNewConversationModalBody(
           : NO_CONFIRMED_HASHES;
       const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
       const readRequiredHashes = (): ReadonlyArray<string> => {
+        if (readDraftId() !== pressedDraftId) return [];
         const live = editorRef.current;
         if (live === null) return [];
         return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
@@ -2886,32 +2905,24 @@ function ComputerNewConversationModalBody(
             // arrive between that check and this send.
             commit: (base64ByHash) => {
               if (writePressEnded(press)) return;
+              if (readDraftId() !== pressedDraftId) {
+                refuseImagePrep(draftChangedNotice);
+                return;
+              }
               const live = editorRef.current;
               if (live === null) return;
-              // THE DRAFT MOVED UNDER THIS FLIGHT, by either of its two carriers.
-              //
-              // A different editor incarnation is a different document, and so is
-              // a bumped draft revision; both mean the same thing for this
-              // decision, so they are asked together rather than as two guards
-              // that could disagree. Sending the captured document would send
-              // something the user can no longer see, and `cleanupAfterSubmit`
-              // would then clear a surface that never asked.
-              //
-              // The answer is to RE-ENTER, not to abort. Re-reading the live
-              // editor below keeps the user's newer text, but it does not re-plan
-              // - which digests are eligible, whether the cap is blown, and which
-              // host they were confirmed against were all decided from the
-              // pre-await capture. Aborting instead would leave a user who
-              // pressed Enter with nothing sent and no notice; re-entry derives
-              // the whole plan from the document actually on screen.
+              // Within the same draft, re-plan from the current editor once
+              // so the attachment checks and the text sent agree.
               if (
                 live.getEditorIncarnation() !== incarnation ||
                 !generation.stillCurrent()
               ) {
-                // Bounded to ONE: typing through both passes sends nothing and
-                // clears nothing, leaving the draft intact to send again.
                 if (submitReentryAttempt.current === 0) {
                   submitReentryRequested.current = true;
+                } else {
+                  refuseImagePrep(
+                    "Your text changed while images were being prepared. Review it, then press Send again. The draft is kept.",
+                  );
                 }
                 return;
               }
@@ -2943,8 +2954,10 @@ function ComputerNewConversationModalBody(
                   ...toolbarStore.getState().selection,
                   hostId: submitTargetRef.current.resolvedHostId,
                 })
-              )
+              ) {
+                refuseImagePrep(accountChangedNotice);
                 return;
+              }
               void submitPreparedDraftRef.current(
                 inlined,
                 wireHashes.length > 0,
@@ -2972,7 +2985,7 @@ function ComputerNewConversationModalBody(
             // holds by ARGUMENT about today's control flow, not by construction,
             // and the argument dies the day someone adds an await to the fast
             // path.
-            if (submitReentryAccount.current === null)
+            if (queuedSubmitReentry.current === null)
               submitReentryAttempt.current = 0;
             return;
           }
@@ -2980,7 +2993,11 @@ function ComputerNewConversationModalBody(
           submitReentryAttempt.current += 1;
           // The scheduled render can yield to another explicit Send. Only the
           // layout effect consumes this automatic retry's account.
-          submitReentryAccount.current = { account: submittedAccount, press };
+          queuedSubmitReentry.current = {
+            account: submittedAccount,
+            draftId: pressedDraftId,
+            press,
+          };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -3045,15 +3062,15 @@ function ComputerNewConversationModalBody(
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
-    const account = submitReentryAccount.current;
-    submitReentryAccount.current = null;
-    if (account === null) return;
-    if (writePressEnded(account.press)) return;
-    startingReentry.current = account.account;
-    handleSubmit(account.press);
+    const reentry = queuedSubmitReentry.current;
+    queuedSubmitReentry.current = null;
+    if (reentry === null) return;
+    if (writePressEnded(reentry.press)) return;
+    startingReentry.current = reentry;
+    handleSubmit(reentry.press);
   }, [submitReentryTick, handleSubmit]);
   const submitFromComposer = useCallback(() => {
-    submitReentryAccount.current = null;
+    queuedSubmitReentry.current = null;
     handleSubmit(takeWritePress());
   }, [handleSubmit, takeWritePress]);
   usePrimaryActionShortcut(true, submitFromComposer);

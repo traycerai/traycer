@@ -1,6 +1,6 @@
 import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import type { SentChatMessage } from "@/components/share-on-x/sent-messages";
@@ -56,7 +56,7 @@ beforeEach(resetEvictedSendFixture);
 afterEach(teardownEvictedSendFixture);
 
 describe("a message sent to a chat the pool serves because its host dropped the records", () => {
-  it("serializes consent for two parked sends and dispatches them in order", async () => {
+  it("holds consent across a reconnect and dispatches parked sends in order once access is confirmed", async () => {
     const reported: SentChatMessage[] = [];
     observeSentMessages(reported);
     stageRebind();
@@ -87,6 +87,21 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     expect(sendFramesOf(streams[1])).toEqual([]);
     expect(reported).toEqual([]);
 
+    act(() => {
+      streams[1].callbacks.onConnectionStatus("reconnecting", null, null, null);
+      streams[1].callbacks.onConnectionStatus("open", null, null, null);
+    });
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+    expect(sendFramesOf(streams[1])).toEqual([]);
+    expect(screen.getByTestId("teardown-commit-dialog")).not.toBeNull();
+    expect(pendingRows()).toHaveLength(2);
+
+    openStream(
+      streams[1],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      [runningShell()],
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
     fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
     await waitFor(() => expect(sendFramesOf(streams[1])).toHaveLength(2));
     await waitFor(() => expect(reported).toHaveLength(2));

@@ -14,6 +14,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { CourierBubbleActions } from "@/components/courier/courier-bubble-actions";
+import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
 import {
   chatProjection,
@@ -42,6 +43,7 @@ vi.mock("sonner", () => ({
 
 const EPIC_ID = "epic-bubble-open-thread";
 const HOST = "host-bubble";
+const SESSION_HOST = "session-host";
 const BOT = "bot-1";
 const ANCHOR = "m-1";
 const VIEWER = "owner-1";
@@ -71,19 +73,27 @@ afterEach(() => {
 
 function BubbleOfBot(): React.ReactNode {
   const messageInput = useChatPowers(BOT, HOST) === "full";
-  const scope = useCourierChatScopeValue(EPIC_ID, BOT, HOST, messageInput);
+  const scope = useCourierChatScopeValue(
+    EPIC_ID,
+    BOT,
+    SESSION_HOST,
+    messageInput,
+  );
   if (scope === null) return null;
   return (
-    <CourierBubbleActions
-      scope={scope}
-      author="Bot"
-      anchor={{ messageId: ANCHOR, at: null, text: "hello" }}
-      quoted={{ kind: "message", messageId: ANCHOR }}
-      details={null}
-      more={[]}
-      react={null}
-      edit={null}
-    />
+    <>
+      <CourierBubbleActions
+        scope={scope}
+        author="Bot"
+        anchor={{ messageId: ANCHOR, at: null, text: "hello" }}
+        quoted={{ kind: "message", messageId: ANCHOR }}
+        details={null}
+        more={[]}
+        react={null}
+        edit={null}
+      />
+      <CourierThreadChip scope={scope} anchorId={ANCHOR} align="start" />
+    </>
   );
 }
 
@@ -116,7 +126,7 @@ function renderBubble(threads: ReadonlyArray<ChatProjection>): string {
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  handleHostIds.set(handle, HOST);
+  handleHostIds.set(handle, SESSION_HOST);
   const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -151,6 +161,16 @@ describe("a bot's bubble with the person's thread already at its message", () =>
     expect(openedTiles(tabId)).toEqual([{ type: "chat", id: "thread-1" }]);
   });
 
+  it("shows and opens the thread on the bot's host from another session host", () => {
+    const tabId = renderBubble([threadOfBot("thread-on-bot-host", {})]);
+    expect(screen.getByRole("button", { name: "Open thread" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "thread-on-bot-host" }));
+
+    expect(openedTiles(tabId)).toEqual([
+      { type: "chat", id: "thread-on-bot-host" },
+    ]);
+  });
+
   it("opens the earliest created of two threads at the message", () => {
     const tabId = renderBubble([
       threadOfBot("thread-later", { createdAt: 20 }),
@@ -177,9 +197,7 @@ describe("a bot's bubble with the person's thread already at its message", () =>
     expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open thread" }));
 
-    expect(openedTiles(tabId)).toEqual([
-      { type: "chat", id: "thread-viewer" },
-    ]);
+    expect(openedTiles(tabId)).toEqual([{ type: "chat", id: "thread-viewer" }]);
   });
 });
 
