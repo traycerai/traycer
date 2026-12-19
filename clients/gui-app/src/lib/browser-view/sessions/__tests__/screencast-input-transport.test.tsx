@@ -948,6 +948,155 @@ describe("screencast input transport", () => {
     },
   );
 
+  it.each([
+    {
+      path: "explicit move",
+      surface: "unscaled",
+      rect: [0, 0, 800, 600],
+      x: 200,
+      downY: 1,
+      outsideY: -39,
+    },
+    {
+      path: "lift-only motion",
+      surface: "unscaled",
+      rect: [0, 0, 800, 600],
+      x: 200,
+      downY: 1,
+      outsideY: -39,
+    },
+    {
+      path: "explicit move",
+      surface: "letterboxed at 2x scale",
+      rect: [0, 0, 1600, 1400],
+      x: 400,
+      downY: 102,
+      outsideY: 22,
+    },
+    {
+      path: "lift-only motion",
+      surface: "letterboxed at 2x scale",
+      rect: [0, 0, 1600, 1400],
+      x: 400,
+      downY: 102,
+      outsideY: 22,
+    },
+  ] as const)(
+    "cancels a native $path clamped to one frame pixel at the $surface top edge",
+    ({ path, rect, x, downY, outsideY }) => {
+      const mounted = mountController({
+        readHostIsMac: () => null,
+        readNativeTouch: () => true,
+      });
+      const channels = channelRecorder();
+      let boundsReads = 0;
+      mounted.video.getBoundingClientRect = () => {
+        boundsReads += 1;
+        return new DOMRect(...rect);
+      };
+      paintVideo(mounted, 4);
+      mounted.controller.setInputTransport(channels.transport);
+      armViaGesture(mounted, 1);
+
+      touchAt(mounted.overlay, "pointerDown", {
+        clientX: x,
+        clientY: downY,
+        buttons: 1,
+      });
+      const readsBeforeTravel = boundsReads;
+      if (path === "explicit move") {
+        touchAt(mounted.overlay, "pointerMove", {
+          clientX: x,
+          clientY: outsideY,
+          buttons: 1,
+        });
+        expect(boundsReads - readsBeforeTravel).toBe(1);
+        touchAt(mounted.overlay, "pointerUp", {
+          clientX: x,
+          clientY: outsideY,
+          buttons: 0,
+        });
+      } else {
+        touchAt(mounted.overlay, "pointerUp", {
+          clientX: x,
+          clientY: outsideY,
+          buttons: 0,
+        });
+        expect(boundsReads - readsBeforeTravel).toBe(1);
+      }
+
+      expect(
+        kinds(mounted.sent.filter((frame) => frame.kind === "pointer")),
+      ).toEqual([
+        "pointer:touchStart",
+        ...(path === "explicit move" ? ["pointer:touchMove"] : []),
+        "pointer:touchCancel",
+      ]);
+      expect(channels.sends).toEqual([]);
+    },
+  );
+
+  it("sends meaningful motion inward from the top edge as a move and end", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    paintVideo(mounted, 4);
+    armViaGesture(mounted, 1);
+
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 1,
+      buttons: 1,
+    });
+    touchAt(mounted.overlay, "pointerMove", {
+      clientX: 200,
+      clientY: 21,
+      buttons: 1,
+    });
+    touchAt(mounted.overlay, "pointerUp", {
+      clientX: 200,
+      clientY: 21,
+      buttons: 0,
+    });
+
+    expect(
+      kinds(mounted.sent.filter((frame) => frame.kind === "pointer")),
+    ).toEqual(["pointer:touchStart", "pointer:touchMove", "pointer:touchEnd"]);
+  });
+
+  it("keeps a stationary native touch at the top edge as a valid tap", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    paintVideo(mounted, 4);
+    armViaGesture(mounted, 1);
+
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 1,
+      buttons: 1,
+    });
+    touchAt(mounted.overlay, "pointerUp", {
+      clientX: 200,
+      clientY: 1,
+      buttons: 0,
+    });
+
+    const pointerFrames = mounted.sent.filter(
+      (frame) => frame.kind === "pointer",
+    );
+    expect(kinds(pointerFrames)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchEnd",
+    ]);
+    expect(pointerFrames.at(-1)).toMatchObject({
+      type: "touchEnd",
+      viewportEpoch: 4,
+    });
+  });
+
   it("sends a release-only sub-8px native displacement as a move before the end, though the viewport shifts", () => {
     const mounted = mountController({
       readHostIsMac: () => null,

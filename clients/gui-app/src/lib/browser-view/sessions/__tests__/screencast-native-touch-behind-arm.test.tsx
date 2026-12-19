@@ -38,10 +38,19 @@ function finger(
   type: "pointerDown" | "pointerMove" | "pointerUp",
   clientY: number,
 ): void {
+  fingerWithId(overlay, type, clientY, 9);
+}
+
+function fingerWithId(
+  overlay: HTMLElement,
+  type: "pointerDown" | "pointerMove" | "pointerUp",
+  clientY: number,
+  pointerId: number,
+): void {
   fireEvent[type](overlay, {
-    pointerId: 9,
+    pointerId,
     pointerType: "touch",
-    isPrimary: true,
+    isPrimary: pointerId === 9,
     clientX: 200,
     clientY,
     button: 0,
@@ -182,6 +191,93 @@ describe("a native touch made before the arm is granted", () => {
       "insertText held",
       "touchStart 1/1",
       "touchEnd 1/2",
+    ]);
+  });
+
+  it.each([
+    ["none", false, true, 260],
+    ["navigation", false, true, 260],
+    ["none", true, true, 260],
+    ["navigation", true, false, 260],
+    ["none", false, false, 260],
+    ["navigation", false, false, 300],
+  ] as const)(
+    "releases queued input lifted under %s (prior move %s, withheld move %s, lift %i)",
+    (access, prior, withheld, lift) => {
+      const mounted = phone(true, false);
+      const { controller, overlay, sent } = mounted;
+      typeText(mounted, "held");
+      finger(overlay, "pointerDown", 300);
+      if (prior) finger(overlay, "pointerMove", 280);
+      controller.setInputAccess(access);
+      if (withheld) finger(overlay, "pointerMove", 260);
+      finger(overlay, "pointerUp", lift);
+      controller.setInputAccess("all");
+      expect(wire(sent)).toEqual(["arm 1"]);
+      controller.noteArmed(1);
+      expect(wire(sent)).toEqual([
+        "arm 1",
+        "touchStart 1/0",
+        ...(prior ? ["touchMove 1/1"] : []),
+        lift === 300 ? "touchEnd 1/1" : `touchCancel 1/${prior ? 2 : 1}`,
+      ]);
+    },
+  );
+
+  it("replays a queued native flick's real movement and lift in order", () => {
+    const mounted = phone(true, false);
+    const { controller, overlay, sent } = mounted;
+    typeText(mounted, "held");
+
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 260);
+    controller.noteArmed(1);
+
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "insertText held",
+      "touchStart 1/1",
+      "touchMove 1/2",
+      "touchEnd 1/3",
+    ]);
+  });
+
+  it("releases each finger independently when access narrows during a pinch", () => {
+    const { controller, overlay, sent } = phone(true, false);
+    finger(overlay, "pointerDown", 300);
+    controller.noteArmed(1);
+    fingerWithId(overlay, "pointerDown", 280, 10);
+    controller.setInputAccess("navigation");
+    finger(overlay, "pointerMove", 340);
+    finger(overlay, "pointerUp", 340);
+    fingerWithId(overlay, "pointerUp", 280, 10);
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "touchStart 1/0",
+      "touchStart 1/1",
+      "touchEnd 1/2",
+      "touchEnd 1/3",
+    ]);
+  });
+
+  it("keeps queued two-finger lifts independent", () => {
+    const mounted = phone(true, false);
+    const { controller, overlay, sent } = mounted;
+    typeText(mounted, "held");
+
+    fingerWithId(overlay, "pointerDown", 300, 9);
+    fingerWithId(overlay, "pointerDown", 280, 10);
+    fingerWithId(overlay, "pointerUp", 300, 9);
+    fingerWithId(overlay, "pointerUp", 280, 10);
+    controller.noteArmed(1);
+
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "insertText held",
+      "touchStart 1/1",
+      "touchStart 1/2",
+      "touchEnd 1/3",
+      "touchEnd 1/4",
     ]);
   });
 

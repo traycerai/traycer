@@ -40,6 +40,7 @@ import {
   type PointerClickCount,
   type PointerLike,
   type ScreencastCompositionInput,
+  type MappedPointerFrame,
   type ScreencastFrameSize,
   type ScreencastInputFrame,
   type ScreencastKeyboardInput,
@@ -1494,6 +1495,7 @@ export function createScreencastController(options: {
       readonly imeFocus: PressImeFocus;
       lastX: number;
       lastY: number;
+      readonly startFrame: ScreencastPointerInput;
       lastFrame: ScreencastPointerInput;
     }
   >();
@@ -1687,20 +1689,6 @@ export function createScreencastController(options: {
           namesNoSurface(input))));
 
   /**
-   * A native contact that travelled ends as cancelled while access is
-   * limited: its moves since access narrowed were withheld, and an end
-   * carries no point, so the page would take it as a tap where the contact
-   * last was.
-   */
-  const endWithheldContact = (input: ControllerInput): ControllerInput =>
-    inputAccess !== "all" &&
-    input.kind === "touch" &&
-    input.frame.type === "touchEnd" &&
-    input.contact.travelled
-      ? { ...input, frame: { ...input.frame, type: "touchCancel" } }
-      : input;
-
-  /**
    * A copy's frame leaving waits for its answer under the identity it
    * carries; one that cannot leave (`null`) has no answer coming, and
    * failed.
@@ -1731,7 +1719,7 @@ export function createScreencastController(options: {
       noteCopyLeaving(input, null);
       return;
     }
-    sendAllowedWireInput(endWithheldContact(input), channel);
+    sendAllowedWireInput(input, channel);
     if (endsFocusInput(input) && focusWindow?.kind === "open") {
       focusWindow = { kind: "owed" };
       probeFocus();
@@ -2135,7 +2123,7 @@ export function createScreencastController(options: {
       surface: paintSurface(),
       frameSize,
       clampToEdge: true,
-    });
+    })?.aim ?? null;
 
   /** Aimed as a pointer frame is: at the frame or epoch painted now. */
   const selectionHandleFrame = (
@@ -5484,13 +5472,16 @@ export function createScreencastController(options: {
     settlePressWaiters();
   };
 
-  const buildPointerFrame = (request: {
+  type PointerRequest = {
     readonly event: PointerLike;
     readonly type: ScreencastPointerInput["type"];
     readonly clampToEdge: boolean;
     readonly deltaX: number;
     readonly deltaY: number;
-  }): ScreencastPointerInput | null => {
+  };
+  const mapPointerFrame = (
+    request: PointerRequest,
+  ): MappedPointerFrame | null => {
     return buildScreencastPointerFrame({
       event: request.event,
       type: request.type,
@@ -5504,6 +5495,10 @@ export function createScreencastController(options: {
       frameSize,
     });
   };
+
+  const buildPointerFrame = (
+    request: PointerRequest,
+  ): ScreencastPointerInput | null => mapPointerFrame(request)?.frame ?? null;
 
   const buildWheelFrame = (
     travel: WheelTravel,
@@ -6418,18 +6413,32 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
     type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
     touchId: number,
-  ): ScreencastPointerInput | null => {
-    const frame = buildPointerFrame({
+  ): MappedPointerFrame | null => {
+    const mapped = mapPointerFrame({
       event,
       type,
       clampToEdge: true,
       deltaX: 0,
       deltaY: 0,
     });
-    return frame === null
+    return mapped === null
       ? null
-      : { ...frame, touchId, clientTimeMs: event.timeStamp };
+      : {
+          painted: mapped.painted,
+          frame: { ...mapped.frame, touchId, clientTimeMs: event.timeStamp },
+        };
   };
+
+  // Compare the actual clamped aims in viewer pixels. Allow for rounding
+  // when two normalized coordinates differ by exactly the slop threshold.
+  const movedBeyondSlop = (
+    start: ScreencastPointerInput,
+    { frame, painted }: MappedPointerFrame,
+  ): boolean =>
+    Math.abs(frame.normalizedX - start.normalizedX) >
+      TOUCH_SCROLL_SLOP_PX / painted.width + Number.EPSILON ||
+    Math.abs(frame.normalizedY - start.normalizedY) >
+      TOUCH_SCROLL_SLOP_PX / painted.height + Number.EPSILON;
 
   /**
    * While a phone keyboard covers part of the tile, a single-finger native
@@ -6484,7 +6493,7 @@ export function createScreencastController(options: {
     )
       return;
     const touchId = allocateNativeTouchId();
-    const frame = nativeTouchFrame(event, "touchStart", touchId);
+    const frame = nativeTouchFrame(event, "touchStart", touchId)?.frame ?? null;
     if (frame === null) {
       // A first finger off the painted frame is a gesture the page never
       // gets, lost if it lifts as a tap.
@@ -6509,6 +6518,7 @@ export function createScreencastController(options: {
         version: localFocusVersion,
       },
       imeFocus: composing ? commitCompositionForPress() : null,
+      startFrame: frame,
       lastFrame: frame,
     });
     armForGesture();
@@ -6529,15 +6539,35 @@ export function createScreencastController(options: {
     touch.lastX = event.clientX;
     touch.lastY = event.clientY;
     if (motion.absorbed) return;
-    const frame = nativeTouchFrame(event, "touchMove", touch.touchId);
-    if (frame === null) {
+    const mapped = nativeTouchFrame(event, "touchMove", touch.touchId);
+    if (mapped === null) {
       cancelNativeTouch(event.timeStamp);
       settlePressWaiters();
       return;
     }
-    touch.lastFrame = frame;
-    touch.contact.movedOnPage ||= motion.beyondSlop;
-    sendNativeTouch(touch.contact, frame);
+    touch.lastFrame = mapped.frame;
+    touch.contact.movedOnPage ||=
+      motion.beyondSlop && movedBeyondSlop(touch.startFrame, mapped);
+    sendNativeTouch(touch.contact, mapped.frame);
+  };
+
+  const needsLiftMove = (
+    touch: {
+      readonly lastFrame: ScreencastPointerInput;
+      readonly lastX: number;
+      readonly lastY: number;
+    },
+    event: PointerLike,
+    absorbed: boolean,
+  ): boolean => {
+    // The host ignores lift coordinates. Only a finger with no move yet
+    // supplies a final sample, so a flick never steps back over its last move.
+    return (
+      inputAccess === "all" &&
+      !absorbed &&
+      touch.lastFrame.type === "touchStart" &&
+      (event.clientX !== touch.lastX || event.clientY !== touch.lastY)
+    );
   };
 
   const onNativeTouchEnd = (
@@ -6555,29 +6585,33 @@ export function createScreencastController(options: {
       event.clientX,
       event.clientY,
     );
+    // Decide at lift, before a queued gesture can outlive the restriction.
+    // A cancel ends both fingers, so keep independent lifts for a pinch.
+    const singleDrag = touch.contact.travelled && !touch.contact.secondFinger;
+    if (singleDrag && inputAccess !== "all") {
+      cancelNativeTouch(event.timeStamp);
+      return;
+    }
     const motion = panNativeKeyboardBand(touch, event);
-    // The host ignores lift coordinates. Only a finger with no move yet
-    // supplies a final sample, so a flick never steps back over its last move.
-    const sendLiftMove =
-      !motion.absorbed &&
-      touch.lastFrame.type === "touchStart" &&
-      (event.clientX !== touch.lastX || event.clientY !== touch.lastY);
-    // A drag withheld or absorbed by the keyboard band would otherwise
-    // click. Cancelling would also end a second finger.
+    const mapped = nativeTouchFrame(event, "touchEnd", touch.touchId);
+    if (mapped === null) {
+      cancelNativeTouch(event.timeStamp);
+      return;
+    }
+    const sendLiftMove = needsLiftMove(touch, event, motion.absorbed);
     if (
-      touch.contact.travelled &&
-      !touch.contact.secondFinger &&
+      singleDrag &&
       !touch.contact.movedOnPage &&
-      !(sendLiftMove && motion.beyondSlop)
+      !(
+        sendLiftMove &&
+        motion.beyondSlop &&
+        movedBeyondSlop(touch.startFrame, mapped)
+      )
     ) {
       cancelNativeTouch(event.timeStamp);
       return;
     }
-    const frame = nativeTouchFrame(event, "touchEnd", touch.touchId);
-    if (frame === null) {
-      cancelNativeTouch(event.timeStamp);
-      return;
-    }
+    const { frame } = mapped;
     if (sendLiftMove) {
       sendNativeTouch(touch.contact, {
         ...frame,

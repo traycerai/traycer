@@ -204,9 +204,15 @@ interface ScreencastPointerFrameRequest {
   readonly frameSize: ScreencastFrameSize | null;
 }
 
+export interface MappedPointerFrame {
+  readonly frame: ScreencastPointerInput;
+  /** Contain-fit dimensions in viewer CSS pixels, from the same layout read. */
+  readonly painted: ScreencastFrameSize;
+}
+
 export function buildScreencastPointerFrame(
   request: ScreencastPointerFrameRequest,
-): ScreencastPointerInput | null {
+): MappedPointerFrame | null {
   const token = request.correlationToken;
   if (token === null) return null;
   const normalized = normalizedPointerPosition({
@@ -218,11 +224,14 @@ export function buildScreencastPointerFrame(
   });
   if (normalized === null) return null;
   const onVideo = request.captureMode === "video";
-  return pointerFrame(request, {
-    castSequence: onVideo ? null : token,
-    viewportEpoch: onVideo ? token : null,
-    ...normalized,
-  });
+  return {
+    painted: normalized.painted,
+    frame: pointerFrame(request, {
+      castSequence: onVideo ? null : token,
+      viewportEpoch: onVideo ? token : null,
+      ...normalized.aim,
+    }),
+  };
 }
 
 const NO_AIM = {
@@ -440,7 +449,10 @@ export function normalizedPointerPosition(request: {
   readonly surface: HTMLElement | null;
   readonly frameSize: ScreencastFrameSize | null;
   readonly clampToEdge: boolean;
-}): { readonly normalizedX: number; readonly normalizedY: number } | null {
+}): {
+  readonly aim: { readonly normalizedX: number; readonly normalizedY: number };
+  readonly painted: ScreencastFrameSize;
+} | null {
   if (request.surface === null || request.frameSize === null) return null;
   const rect = request.surface.getBoundingClientRect();
   const painted = containFit(rect, request.frameSize);
@@ -453,5 +465,5 @@ export function normalizedPointerPosition(request: {
   if (!request.clampToEdge && (x < 0 || x > width || y < 0 || y > height)) {
     return null;
   }
-  return { normalizedX: x / width, normalizedY: y / height };
+  return { painted, aim: { normalizedX: x / width, normalizedY: y / height } };
 }
