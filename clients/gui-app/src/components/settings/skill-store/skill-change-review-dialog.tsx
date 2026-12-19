@@ -363,6 +363,13 @@ function StepButton(props: {
  * against the shared version, and footer `Decline both`, `Merge with an agent`,
  * and `Accept <tab>`.
  */
+function reviewedWaitingOf(
+  waiting: readonly WaitingChange[],
+  fallback: readonly [WaitingChange, ...WaitingChange[]],
+): readonly [WaitingChange, ...WaitingChange[]] {
+  return waiting.length === 0 ? fallback : [waiting[0], ...waiting.slice(1)];
+}
+
 function CompetingReview(props: {
   readonly environmentId: string;
   readonly environmentName: string;
@@ -374,15 +381,15 @@ function CompetingReview(props: {
 }): ReactNode {
   const [selectedVersion, setSelectedVersion] = useState(props.initialVersion);
   const [trackedInitial, setTrackedInitial] = useState(props.initialVersion);
-  // Pin the waiting set the reviewer opened (or last tabbed across) so a
-  // background replacement of an inactive proposal is never silently settled.
+  // Pin the waiting set the reviewer opened (or last tabbed across), keeping
+  // `skill.waiting` order, so an inactive replacement is never silently settled.
   const [reviewedChanges, setReviewedChanges] = useState<
     readonly [WaitingChange, ...WaitingChange[]]
-  >(() => props.changes);
+  >(() => reviewedWaitingOf(props.skill.waiting, props.changes));
   if (trackedInitial !== props.initialVersion) {
     setTrackedInitial(props.initialVersion);
     setSelectedVersion(props.initialVersion);
-    setReviewedChanges(props.changes);
+    setReviewedChanges(reviewedWaitingOf(props.skill.waiting, props.changes));
   }
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const activeChange =
@@ -396,7 +403,9 @@ function CompetingReview(props: {
       onValueChange={(next) => {
         if (!writing) {
           setSelectedVersion(next);
-          setReviewedChanges(props.changes);
+          setReviewedChanges(
+            reviewedWaitingOf(props.skill.waiting, props.changes),
+          );
         }
       }}
       className="flex min-h-0 flex-1 flex-col gap-0"
