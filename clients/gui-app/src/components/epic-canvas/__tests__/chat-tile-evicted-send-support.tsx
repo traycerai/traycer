@@ -20,6 +20,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -495,6 +496,7 @@ export function acceptMessage(stream: ChatStream, frame: SendFrame): void {
 interface Hydrate {
   readonly params: unknown;
   readonly resolve: (response: HydrateChatResponse) => void;
+  readonly reject: (error: HostRpcError) => void;
 }
 
 export const hydrates: Hydrate[] = [];
@@ -514,8 +516,8 @@ function buildHydrateClient(
     requestId: () => `req-hydrate-${String(hydrates.length + 1)}`,
     handlers: {
       "epic.hydrateChat": (params) =>
-        new Promise<HydrateChatResponse>((resolve) => {
-          hydrates.push({ params, resolve });
+        new Promise<HydrateChatResponse>((resolve, reject) => {
+          hydrates.push({ params, resolve, reject });
         }),
     },
   });
@@ -735,6 +737,33 @@ export async function answerHydrate(index: number): Promise<void> {
   act(() => {
     hydrates[index]?.resolve({ outcome: "hydrated" });
   });
+}
+
+export async function failHydrate(index: number): Promise<void> {
+  await waitFor(() => {
+    expect(hydrates.length).toBeGreaterThan(index);
+  });
+  act(() => {
+    hydrates[index]?.reject(
+      new HostRpcError({
+        code: "CHAT_EVICTED_UNREACHABLE",
+        message: "The host could not reach the chat's cloud copy.",
+        requestId: `req-hydrate-${String(index + 1)}`,
+        method: "epic.hydrateChat",
+        fatalDetails: null,
+      }),
+    );
+  });
+}
+
+/** Retained-draft notices on screen: a message the composer could not take back. */
+export function retainedToasts() {
+  return toast
+    .getToasts()
+    .filter(
+      (entry) =>
+        "duration" in entry && entry.duration === Number.POSITIVE_INFINITY,
+    );
 }
 
 /**

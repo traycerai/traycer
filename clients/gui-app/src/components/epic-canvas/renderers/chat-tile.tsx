@@ -5722,6 +5722,7 @@ function useChatTileSessionViewModel(
     ],
   );
   const evictedSend = props.evictedSend ?? null;
+  const handBackParked = evictedSend?.handBackParked ?? null;
   const handBackEvictedSends = useCallback((): void => {
     const armed = pendingSubmitRef.current;
     if (armed?.ownerId === node.id && armed.input.send.fromEviction) {
@@ -5729,8 +5730,8 @@ function useChatTileSessionViewModel(
       armed.input.settle(false);
       setTeardownDialog(null);
     }
-    evictedSend?.handBackParked();
-  }, [evictedSend, node.id]);
+    handBackParked?.();
+  }, [handBackParked, node.id]);
   const isAtRest =
     props.restingSandbox !== undefined || evictedSend?.served === true;
   const cloudChatClient = useOptionalHostClient();
@@ -5914,24 +5915,29 @@ function useChatTileSessionViewModel(
       openingChat,
     ],
   );
-  // Settle an armed send on the stream event even if another grant arrives
-  // before React renders the refusal.
-  useEffect(() => {
-    if (evictedSend === null) return;
+  // A terminal refusal retires parked sends even during hydration or when a
+  // grant arrives before React renders the refusal.
+  useLayoutEffect(() => {
+    if (handBackParked === null || servedByPool) return;
     return handle.store.subscribe((live) => {
       if (
-        pendingSubmitRef.current?.input.send.fromEviction === true &&
+        handle.userId === useAuthStore.getState().profile?.userId &&
         evictedSendAccessDisposition(live) === "refuse"
       )
         handBackEvictedSends();
     });
-  }, [evictedSend, handBackEvictedSends, handle.store]);
+  }, [
+    handBackParked,
+    handBackEvictedSends,
+    handle.store,
+    handle.userId,
+    servedByPool,
+  ]);
   // A host snapshot, not the at-rest hint, decides whether locally captured messages go.
   useEffect(() => {
     if (
       evictedSend === null ||
-      !evictedSend.ready ||
-      evictedSend.served ||
+      servedByPool ||
       handle.userId !== profile?.userId
     )
       return;
@@ -5941,7 +5947,13 @@ function useChatTileSessionViewModel(
         evictedSend.handBackParked();
         return;
       }
-      if (disposition === "wait" || !canAct) return;
+      if (
+        disposition === "wait" ||
+        !evictedSend.ready ||
+        evictedSend.served ||
+        !canAct
+      )
+        return;
       const send = evictedSend.take().at(0);
       if (send === undefined) break;
       const accepted = submitLiveMessage(
@@ -5964,6 +5976,7 @@ function useChatTileSessionViewModel(
     connectionAccessVerdict,
     canAct,
     submitLiveMessage,
+    servedByPool,
     handle.store,
     handle.userId,
     profile?.userId,

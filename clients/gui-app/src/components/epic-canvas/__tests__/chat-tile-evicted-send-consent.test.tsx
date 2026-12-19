@@ -1,7 +1,6 @@
 import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { toast } from "sonner";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import type { SentChatMessage } from "@/components/share-on-x/sent-messages";
@@ -30,6 +29,7 @@ import {
   pendingRows,
   putInComposer,
   resetEvictedSendFixture,
+  retainedToasts,
   rowsWithText,
   runningShell,
   sendFramesOf,
@@ -50,15 +50,6 @@ import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
  * serving witness's stream and the `epic.hydrateChat` RPC. Everything between
  * the composer and the transcript is the real code.
  */
-
-function retainedToasts() {
-  return toast
-    .getToasts()
-    .filter(
-      (entry) =>
-        "duration" in entry && entry.duration === Number.POSITIVE_INFINITY,
-    );
-}
 
 async function armConsentForTwoParkedSends(): Promise<void> {
   stageRebind();

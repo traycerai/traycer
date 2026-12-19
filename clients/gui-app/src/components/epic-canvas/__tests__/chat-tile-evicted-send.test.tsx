@@ -29,6 +29,7 @@ import {
   armReconnectBetweenGrantingRenderAndEffects,
   clickSend,
   draftOf,
+  failHydrate,
   hydrates,
   mountOnThePool,
   mountOnThePoolBoundTo,
@@ -39,6 +40,7 @@ import {
   putInComposer,
   reconnectBetweenRenderAndEffectsHappened,
   resetEvictedSendFixture,
+  retainedToasts,
   rowsWithText,
   sendFramesOf,
   settleEvictedSendHostTier,
@@ -46,6 +48,7 @@ import {
   teardownEvictedSendFixture,
   textInContent,
 } from "./chat-tile-evicted-send-support";
+import type { Mounted } from "./chat-tile-evicted-send-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 
@@ -312,7 +315,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
   });
 
-  async function parkOnReconnectedLiveHost(): Promise<void> {
+  async function parkQueuedSendBeforeHydration(): Promise<void> {
     await mountOnThePoolBoundTo(
       HOST_ID,
       { ownerHostId: HOST_ID, state: "live", catchingUp: null },
@@ -352,6 +355,10 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
       streams[0].callbacks.onConnectionStatus("open", null, null, null);
     });
+  }
+
+  async function parkOnReconnectedLiveHost(): Promise<void> {
+    await parkQueuedSendBeforeHydration();
     await answerHydrate(0);
     await settleLegendList();
 
@@ -404,6 +411,141 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     acceptMessage(streams[0], dispatched);
     await waitFor(() => {
       expect(pendingRows()).toHaveLength(0);
+    });
+  });
+  it("restores a send queued before hydration once, and never replays it, when a reconnect's refusal and allowed snapshot land in one commit", async () => {
+    await parkQueuedSendBeforeHydration();
+
+    act(() => {
+      streams[0].callbacks.onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(draftOf(SECOND_TEXT));
+      openStream(
+        streams[0],
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+    });
+    await answerHydrate(0);
+    await settleLegendList();
+
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(0);
+    });
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(draftOf(SECOND_TEXT));
+    expect(retainedToasts()).toHaveLength(0);
+  });
+
+  describe("a hydration that finishes after its batch was handed back", () => {
+    let mounted: Mounted;
+
+    async function parkNewerBatchBehindStaleHydration(): Promise<void> {
+      mounted = await mountOnThePool(
+        POOL_VIEWER_ACCESS,
+        TEAM_CREATOR_CHAT_SOURCE,
+      );
+      putInComposer(FIRST_TEXT);
+      clickSend();
+      await waitFor(() => {
+        expect(hydrates).toHaveLength(1);
+      });
+      // The page going away hands the first batch back to the draft.
+      act(() => {
+        window.dispatchEvent(new Event("pagehide"));
+      });
+      await waitFor(() => {
+        expect(pendingRows()).toHaveLength(0);
+      });
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(draftOf(FIRST_TEXT));
+      putInComposer(SECOND_TEXT);
+      clickSend();
+      // The host client sends the newer request once the older one is done, so
+      // its mutation, not its RPC, is what is pending now.
+      await waitFor(() => {
+        expect(mutationsWithStatus("pending")).toBe(2);
+      });
+      expect(pendingRows()).toHaveLength(1);
+    }
+
+    function mutationsWithStatus(
+      status: "pending" | "success" | "error",
+    ): number {
+      return mounted.queryClient
+        .getMutationCache()
+        .getAll()
+        .filter((mutation) => mutation.state.status === status).length;
+    }
+
+    async function newerHydrationCompletes(): Promise<void> {
+      await answerHydrate(1);
+      await waitFor(() => {
+        expect(streams).toHaveLength(2);
+      });
+      openStream(
+        streams[1],
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+      await waitFor(() => {
+        expect(sendFramesOf(streams[1])).toHaveLength(1);
+      });
+      expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(
+        SECOND_TEXT,
+      );
+      expect(sendFramesOf(streams[0])).toEqual([]);
+    }
+
+    it("does not release the newer batch when the old hydration succeeds, and the newer one still must complete", async () => {
+      await parkNewerBatchBehindStaleHydration();
+
+      await answerHydrate(0);
+      await waitFor(() => {
+        expect(mutationsWithStatus("success")).toBe(1);
+      });
+      await settleLegendList();
+
+      expect(streams).toHaveLength(1);
+      expect(pendingRows()).toHaveLength(1);
+      expect(sendFramesOf(streams[0])).toEqual([]);
+
+      await newerHydrationCompletes();
+    });
+
+    it("neither hands back the newer batch nor adds a warning when the old hydration fails, and the newer one still must complete", async () => {
+      await parkNewerBatchBehindStaleHydration();
+      const toastsBefore = toast.getToasts().length;
+
+      await failHydrate(0);
+      await waitFor(() => {
+        expect(mutationsWithStatus("error")).toBe(1);
+      });
+      await settleLegendList();
+
+      expect(pendingRows()).toHaveLength(1);
+      expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
+      expect(toast.getToasts()).toHaveLength(toastsBefore);
+      expect(streams).toHaveLength(1);
+
+      await newerHydrationCompletes();
     });
   });
 });
