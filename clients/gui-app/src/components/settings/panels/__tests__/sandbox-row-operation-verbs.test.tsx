@@ -87,7 +87,9 @@ describe("sandbox row operations", () => {
       response: { sandboxes: [firstWait, other] },
     });
     await client.refetchQueries({ queryKey, exact: true });
-    const firstRow = await within(row).findByText("Waiting for capacity");
+    const firstRow = await within(row).findByText(
+      "Waiting for room in this region",
+    );
     expect(firstRow).toBeTruthy();
 
     const newerWait = sandboxSummaryFixture({
@@ -133,7 +135,9 @@ describe("sandbox row operations", () => {
         ?.sandboxes.find((sandbox) => sandbox.id === main.id)?.capacityWait
         ?.operationId,
     ).toBe(newOperationId);
-    expect(await within(row).findByText("Waiting for capacity")).toBeTruthy();
+    expect(
+      await within(row).findByText("Waiting for room in this region"),
+    ).toBeTruthy();
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
       main.id,
@@ -157,7 +161,9 @@ describe("sandbox row operations", () => {
     binding.auth.supportsCapacityWait.mockReturnValue(true);
     binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
     const row = await screen.findByRole("region", { name: "build-box" });
-    expect(await within(row).findByText("Waiting for capacity")).toBeTruthy();
+    expect(
+      await within(row).findByText("Waiting for room in this region"),
+    ).toBeTruthy();
     const { capacityWait: _capacityWait, ...activeWake } = main;
     binding.auth.listSandboxes.mockClear();
     binding.auth.listSandboxes.mockResolvedValue({
@@ -179,7 +185,9 @@ describe("sandbox row operations", () => {
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
     );
     await waitFor(() =>
-      expect(within(row).queryByText("Waiting for capacity")).toBeNull(),
+      expect(
+        within(row).queryByText("Waiting for room in this region"),
+      ).toBeNull(),
     );
     expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
       main.id,

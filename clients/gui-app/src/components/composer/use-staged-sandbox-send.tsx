@@ -1,3 +1,4 @@
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
@@ -83,6 +84,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
+  isTaskTerminalSurface,
   isWindowComposerSurfaceKey,
   stagedSandboxPinSurfaceKey,
   useSurfaceHostSelectionStore,
@@ -518,7 +520,10 @@ export function useStagedSandboxSend(input: {
     [ownerId, run, surfaceKey],
   );
 
-  const facts = useSetupLineFacts(stage);
+  const facts = useSetupLineFacts(
+    stage,
+    surfaceKey !== null && stagedTerminalOnly(surfaceKey, stage),
+  );
   // A sandbox that rested on its own ends the wait with the draft kept, as
   // Cancel and keep the draft does: the next send wakes it.
   const rested =
@@ -541,6 +546,21 @@ export function useStagedSandboxSend(input: {
     else verb.mutate("stop", { onSuccess: clearCurrentStage });
   }, [stage, surfaceKey, verb]);
 
+  // A cancelled wait clears its start only while this surface still holds
+  // that start and it still carries no message: a late answer must not clear
+  // a newer start, one it gave up, or one a message has taken since.
+  const mounted = useLiveFlag(true);
+  const onWaitCancelled = useCallback(
+    (clientRequestId: string | null): void => {
+      if (surfaceKey === null || !mounted()) return;
+      const current = readStagedSandbox(surfaceKey);
+      if (current?.clientRequestId !== clientRequestId) return;
+      if (!stagedTerminalOnly(surfaceKey, current)) return;
+      useStagedSandboxStore.getState().cancel(surfaceKey);
+    },
+    [mounted, surfaceKey],
+  );
+
   const line =
     surfaceKey === null || stage === null || facts === null ? null : (
       <>
@@ -551,6 +571,7 @@ export function useStagedSandboxSend(input: {
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
+            onWaitCancelled,
             onChooseAnotherHost: () => {
               void useStagedSandboxStore
                 .getState()
@@ -630,12 +651,26 @@ function stagedCapacityWaitSummary(
 }
 
 /**
+ * A start on a composer surface that carries no message: the task's New
+ * terminal picker's, or one a terminal ask started that no send took since.
+ */
+function stagedTerminalOnly(
+  surfaceKey: string,
+  stage: StagedSandbox | null,
+): boolean {
+  if (stage === null) return false;
+  if (isTaskTerminalSurface(surfaceKey)) return true;
+  return stage.openTerminal && !stage.sendTaken;
+}
+
+/**
  * The facts the setup line reads beyond its stage: the cost line, and for the
  * shape refusal the region, the shape and whether a smaller one is affordable.
- * `null` while there is no stage.
+ * `terminalOnly` is the surface's to say. `null` while there is no stage.
  */
 export function useSetupLineFacts(
   stage: StagedSandbox | null,
+  terminalOnly: boolean,
 ): (SandboxSetupLineFacts & { readonly canPrepare: boolean }) | null {
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
@@ -705,6 +740,7 @@ export function useSetupLineFacts(
         sandboxResting,
         sandboxWakeRefusalMessage,
         capacityWaitSummary,
+        terminalOnly,
       };
     }
     const { shape, configuration } = stage.target;
@@ -749,6 +785,7 @@ export function useSetupLineFacts(
       sandboxResting,
       sandboxWakeRefusalMessage,
       capacityWaitSummary,
+      terminalOnly,
     };
   }, [
     catalogue,
@@ -761,6 +798,7 @@ export function useSetupLineFacts(
     capacityWaitSummary,
     stage,
     teamBalanceMc,
+    terminalOnly,
     user,
   ]);
 }

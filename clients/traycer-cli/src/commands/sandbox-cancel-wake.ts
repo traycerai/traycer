@@ -69,11 +69,11 @@ export const listSandboxWaitsCommand: CommandFn = async () => {
     data: { waits },
     human:
       waits.length === 0
-        ? "No sandbox is waiting for capacity."
+        ? "No sandbox is waiting for room."
         : waits
             .map(
               ({ sandboxId, operationId }) =>
-                `${sandboxId} · Waiting for capacity\n  ${cancelWakeInstruction(sandboxId, operationId)}`,
+                `${sandboxId} · Waiting for room in this region\n  ${cancelWakeInstruction(sandboxId, operationId)}`,
             )
             .join("\n"),
     exitCode: 0,
@@ -117,7 +117,7 @@ export function cancelSandboxWakeCommand(
     if (result.kind === "ok") {
       return {
         data: { sandboxId, operationId, outcome: "cancelled" },
-        human: `Cancelled the capacity wait for ${sandboxId}.`,
+        human: `${sandboxId} is no longer waiting for room.`,
         exitCode: 0,
       };
     }
@@ -133,13 +133,13 @@ export function cancelSandboxWakeCommand(
       ) {
         const rows = await readTaskSandboxes(cloud, null);
         const current = rows?.find((row) => row.id === sandboxId);
-        const detail =
-          current === undefined
-            ? "Check `traycer sandbox waits`."
-            : current.wakeOperationId !== operationId &&
-                sandboxCapacityWait(current) !== null
-              ? "A different wake is waiting for capacity."
-              : `The sandbox is ${current.state}.`;
+        const replaced =
+          current !== undefined &&
+          current.wakeOperationId !== operationId &&
+          sandboxCapacityWait(current) !== null;
+        const detail = replaced
+          ? "A different start or resume is waiting for room."
+          : "Check `traycer sandbox waits`.";
         throw failure(
           CLI_ERROR_CODES.HOST_BUSY,
           `That wake is no longer waiting. ${detail}`,

@@ -1437,7 +1437,7 @@ describe("a send whose sandbox left awake on its own after the create timed out"
     mount();
     await screen.findByTestId("sandbox-setup-line");
     await settleAsyncWork();
-    expect(document.body.textContent).toContain("compute is charged");
+    expect(document.body.textContent).toContain("you pay while it is awake");
   }
 
   it("ends the create line, gives the message back on that sandbox and says it is suspended", async () => {
@@ -1449,7 +1449,9 @@ describe("a send whose sandbox left awake on its own after the create timed out"
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     });
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
-    expect(document.body.textContent).not.toContain("compute is charged");
+    expect(document.body.textContent).not.toContain(
+      "you pay while it is awake",
+    );
     expect(document.body.textContent).not.toContain("taking longer");
     expect(mocks.wake).not.toHaveBeenCalled();
     expect(createChatCalls()).toEqual([]);
@@ -1661,7 +1663,9 @@ describe("a rested send this window cannot give back", () => {
       const held = await screen.findByTestId("sandbox-rested-held-line");
       expect(held.textContent).toContain("Your message is still pending.");
       expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
-      expect(document.body.textContent).not.toContain("compute is charged");
+      expect(document.body.textContent).not.toContain(
+        "you pay while it is awake",
+      );
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toBeDefined();
@@ -1724,6 +1728,36 @@ describe("a rested send this window cannot give back", () => {
       expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
     },
   );
+
+  it("offers a pending terminal send's Retry alone, with no pending message to name", async () => {
+    expect(navigator.locks).toBeUndefined();
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      send: { request: { kind: "terminal" }, text: "" },
+      phase: "creating",
+      created: true,
+    });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      step: "booting",
+      stepAt: Date.now(),
+      failure: { kind: "rested" },
+    });
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [rowIn("suspended")];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+    mocks.wake.mockResolvedValue({ kind: "awake" });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    const held = await screen.findByTestId("sandbox-rested-held-line");
+    expect(held.textContent).not.toContain("Your message is still pending.");
+    expect(
+      within(held)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Retry"]);
+  });
 
   it("replaces a handed-off send's not-sent failure with the rested stage, so one Retry wakes the sandbox", async () => {
     expect(navigator.locks).toBeUndefined();
@@ -2122,7 +2156,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     });
     const line = screen.getByTestId("sandbox-setup-line");
     expect(line.textContent).not.toMatch(/is awake/);
-    expect(line.textContent).not.toMatch(/Compute is charged/);
+    expect(line.textContent).not.toMatch(/You pay while it is awake/);
     expect(line.textContent).toMatch(/'s settings didn't apply on /);
     expect(mocks.repairFinishers).toHaveLength(0);
     expect(mocks.wake).not.toHaveBeenCalled();
@@ -2217,7 +2251,7 @@ describe("a send whose sandbox has no id yet", () => {
   });
 
   it.each(["chat", "fork", "terminal"] as const)(
-    "offers no Stop to a %s send before its sandbox exists, sends no stop, and keeps Cancel and Choose another host",
+    "offers no Stop to a %s send before its sandbox exists, sends no stop, keeps Choose another host, and keeps Cancel unless it only opens a terminal",
     async (kind) => {
       seed({
         ...SEEDED,
@@ -2235,10 +2269,18 @@ describe("a send whose sandbox has no id yet", () => {
         });
       });
 
-      expect(await screen.findByTestId("sandbox-setup-cancel")).toBeDefined();
       expect(
-        screen.getByTestId("sandbox-setup-choose-another-host"),
+        await screen.findByTestId("sandbox-setup-choose-another-host"),
       ).toBeDefined();
+      // A terminal send holds no message to cancel.
+      if (kind === "terminal") {
+        expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+        expect(
+          screen.getByTestId("sandbox-setup-line").textContent,
+        ).not.toContain("Your message waits until they apply.");
+      } else {
+        expect(screen.getByTestId("sandbox-setup-cancel")).toBeDefined();
+      }
       expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
       expect(mocks.stopSandbox).not.toHaveBeenCalled();
       expect(

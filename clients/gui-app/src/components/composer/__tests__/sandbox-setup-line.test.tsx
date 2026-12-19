@@ -58,6 +58,7 @@ const onStop = vi.fn();
 const ACTIONS: SandboxSetupLineActions = {
   onKeepWaiting: vi.fn(),
   onCancel: vi.fn(),
+  onWaitCancelled: null,
   onChooseAnotherHost: vi.fn(),
   chooseAnotherHostLabel: "Use This computer",
   onRetryCreation: vi.fn(),
@@ -80,6 +81,7 @@ function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
     sandboxStoppable: true,
     sandboxResting: false,
     sandboxWakeRefusalMessage: null,
+    terminalOnly: false,
   };
 }
 
@@ -961,7 +963,7 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     const lines = within(detail)
       .getAllByText(/./, { selector: "p" })
       .map((line) => line.textContent);
-    expect(lines).not.toContain("Compute is charged while it is awake.");
+    expect(lines).not.toContain("You pay while it is awake.");
     expect(lines).toContain(sandboxSettingsStepsLine(STEPS));
     expect(detail.textContent).not.toMatch(
       /permission_denied|ANTHROPIC_API_KEY|envelope-delivery/,

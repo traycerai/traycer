@@ -178,7 +178,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
     expect(option?.sandbox?.summary).toBe(stale);
   });
 
-  it("says Waiting for capacity from the list row only while that row is the lifecycle's source", () => {
+  it("says Waiting for room in this region from the list row only while that row is the lifecycle's source", () => {
     const waiting = sandboxSummaryFixture({
       id: "sbx_1",
       hostId: "sbx-host",
@@ -203,7 +203,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
       listFailed: true,
     }).get("sbx-host");
     expect(current?.sandbox ? sandboxStateWord(current.sandbox) : null).toBe(
-      "Waiting for capacity",
+      "Waiting for room in this region",
     );
     expect(stale?.sandbox ? sandboxStateWord(stale.sandbox) : null).toBe(
       "Suspended",

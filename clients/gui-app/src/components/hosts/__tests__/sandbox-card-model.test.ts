@@ -194,6 +194,12 @@ describe("sandboxStateLine", () => {
     expect(new Set(lines).size).toBe(HOST_SANDBOX_STATES.length);
   });
 
+  it("says a creating sandbox boots in about 10 seconds once there is room", () => {
+    expect(sandboxStateLine("creating", null)).toBe(
+      "Provisioning and booting. This takes about 10 seconds once there is room.",
+    );
+  });
+
   it("the suspending line claims no saved state", () => {
     expect(sandboxStateLine("suspending", null)).not.toContain("Saving");
     expect(sandboxStateLine("suspending", null)).toBe(
@@ -354,7 +360,7 @@ describe("sandboxStateLine", () => {
 
 describe("sandboxOperationalLine", () => {
   const OPERATIONAL_LINE: Record<HostSandboxState, string | null> = {
-    creating: "This takes about 10 seconds once capacity is found.",
+    creating: "This takes about 10 seconds once there is room.",
     awake: null,
     suspending: null,
     suspended: "Resumes on your next action.",
