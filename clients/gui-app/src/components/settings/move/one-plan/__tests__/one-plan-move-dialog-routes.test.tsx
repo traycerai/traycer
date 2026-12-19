@@ -175,9 +175,14 @@ vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: vi.fn(),
 }));
 
+interface VerdictRequest {
+  readonly pathname: string;
+  readonly params: Record<string, string>;
+}
+
 interface MountedRoutesHarness {
   readonly acceptances: ReadonlyArray<Record<string, unknown>>;
-  readonly verdictReads: () => number;
+  readonly verdictRequests: readonly VerdictRequest[];
   readonly environmentListReads: () => number;
   readonly messengerCalls: () => ReadonlyArray<{
     readonly method: string;
@@ -315,7 +320,21 @@ function mountRoutesDialog(input: {
 }): MountedRoutesHarness {
   const acceptances: Array<Record<string, unknown>> = [];
   let planIndex = 0;
-  let verdictReads = 0;
+  const verdictRequests: VerdictRequest[] = [];
+  function verdictAnswer(url: URL) {
+    verdictRequests.push({
+      pathname: url.pathname,
+      params: Object.fromEntries(url.searchParams),
+    });
+    const custom =
+      url.pathname ===
+      `/api/v3/hosts/${TEST_HOST_ID}/move-acceptances/${TEST_ACCEPTANCE_ID}`
+        ? (input.verdictResponder?.() ?? null)
+        : null;
+    return custom !== null
+      ? { status: custom.status, text: JSON.stringify(custom.body) }
+      : { status: 404, text: "{}" };
+  }
   let environmentListReads = 0;
 
   const handlers: MockHandlerMap<HostRpcRegistry> = input.handshook
@@ -430,11 +449,7 @@ function mountRoutesDialog(input: {
           request.method === "GET" &&
           pathname.includes("/move-acceptances/")
         ) {
-          verdictReads += 1;
-          const custom = input.verdictResponder?.() ?? null;
-          return custom !== null
-            ? { status: custom.status, text: JSON.stringify(custom.body) }
-            : { status: 404, text: "{}" };
+          return verdictAnswer(url);
         }
         if (pathname.endsWith("/move-acceptances")) {
           const body = request.body as Record<string, unknown>;
@@ -471,7 +486,7 @@ function mountRoutesDialog(input: {
 
   return {
     acceptances,
-    verdictReads: () => verdictReads,
+    verdictRequests,
     environmentListReads: () => environmentListReads,
     messengerCalls: () => messenger.calls,
   };
@@ -1109,7 +1124,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       await user.keyboard(key);
       expectOpen();
       await user.keyboard("{Escape}");
-      await advance(0);
+      await advance(200);
       expect(closed()).toBe(true);
       expect(document.activeElement).toBe(mark);
     }
@@ -1137,6 +1152,17 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     await advance(1);
     expect(closed()).toBe(true);
     expect(document.activeElement).toBe(confirm);
+
+    await user.hover(mark);
+    expectOpen();
+    await user.click(mark);
+    await user.unhover(mark);
+    await advance(200);
+    expectOpen();
+    await user.keyboard("{Escape}");
+    await advance(200);
+    expect(closed()).toBe(true);
+    expect(document.activeElement).toBe(mark);
   });
 
   it.each([
@@ -1380,7 +1406,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       }),
     );
     expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
-    expect(mounted.verdictReads()).toBe(0);
+    expect(mounted.verdictRequests).toEqual([]);
   });
 
   it.each([
@@ -1498,7 +1524,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         );
         expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
         expect(mounted.acceptances).toHaveLength(1);
-        expect(mounted.verdictReads()).toBe(0);
+        expect(mounted.verdictRequests).toEqual([]);
         expect(mounted.messengerCalls()).toEqual([]);
         expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
         return;
@@ -1557,7 +1583,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         ).toBe(false);
       }
       expect(mounted.acceptances).toHaveLength(2);
-      expect(mounted.verdictReads()).toBe(0);
+      expect(mounted.verdictRequests).toEqual([]);
       expect(mounted.messengerCalls()).toEqual([]);
     },
   );
@@ -1579,6 +1605,14 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       hostOverrides: [],
     };
 
+    const expectedVerdict = {
+      pathname: `/api/v3/hosts/${TEST_HOST_ID}/move-acceptances/${TEST_ACCEPTANCE_ID}`,
+      params: {
+        direction: "team_to_local",
+        expectedSharingGeneration: "2",
+        sourceEnvironmentId: TEST_TEAM_A_ENV_ID,
+      },
+    };
     // 1) commit: null with valid acceptanceId + committed verdict completes cleanly.
     const committedMount = mountRoutesDialog({
       snapshot: null,
@@ -1625,7 +1659,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     await waitFor(() =>
       expect(useOnePlanMoveStore.getState().request).toBeNull(),
     );
-    expect(committedMount.verdictReads()).toBe(1);
+    expect(committedMount.verdictRequests).toEqual([expectedVerdict]);
     expect(
       useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
     ).toBe(true);
@@ -1703,7 +1737,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
     const err = await screen.findByTestId("one-plan-move-error");
     expect(err.textContent).toBe("The settings request was refused.");
-    expect(stillTeamMount.verdictReads()).toBe(1);
+    expect(stillTeamMount.verdictRequests).toEqual([expectedVerdict]);
     expect(stillTeamMount.environmentListReads()).toBeGreaterThan(readsBefore);
     expect(
       useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
@@ -1748,7 +1782,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
     const err = await screen.findByTestId("one-plan-move-error");
     expect(err.textContent).toBeTruthy();
-    expect(mounted.verdictReads()).toBe(0);
+    expect(mounted.verdictRequests).toEqual([]);
     expect(mounted.environmentListReads()).toBe(readsBefore);
     expect(
       mounted
@@ -1823,97 +1857,72 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(snapshotReads()).toBe(0);
   });
 
-  it("pins banded dialog within 1280x720 viewport with non-shrinking header/footer, scrollable body, and wrappable selectable CLI paths", async () => {
-    const previousInnerWidth = window.innerWidth;
-    const previousInnerHeight = window.innerHeight;
-    Object.defineProperty(window, "innerWidth", {
-      configurable: true,
-      writable: true,
-      value: 1280,
-    });
-    Object.defineProperty(window, "innerHeight", {
-      configurable: true,
-      writable: true,
-      value: 720,
-    });
-    try {
-      const longCliPath =
-        "/opt/company/custom-toolchains/nested/directory/bin/claude-code-enterprise-edition";
-      const snapshot = makeEffectiveSnapshot({
-        hostId: TEST_HOST_ID,
-        hostOs: "macos",
-        bindingKind: "local",
-        environmentId: null,
-        teamId: null,
-        detectedPathVersions: { [longCliPath]: "1.4.2-custom" },
-        declarative: {
-          cliSelections: {
-            claude: {
-              selection: "custom",
-              path: longCliPath,
-              pinnedVersion: null,
-            },
+  it("uses a banded dialog with a scrollable body and wrappable selectable CLI paths", async () => {
+    const longCliPath =
+      "/opt/company/custom-toolchains/nested/directory/bin/claude-code-enterprise-edition";
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: { [longCliPath]: "1.4.2-custom" },
+      declarative: {
+        cliSelections: {
+          claude: {
+            selection: "custom",
+            path: longCliPath,
+            pinnedVersion: null,
           },
         },
-      });
+      },
+    });
 
-      mountRoutesDialog({
-        snapshot,
-        destSnapshot: makeCloudSnapshot({ hostCount: 1 }),
-        storedSourceTeamSnapshot: null,
-        environments: [personalDescriptor(1)],
-        registeredOwner: undefined,
-        online: true,
-        handshook: true,
-        activeTurns: 0,
-      });
+    mountRoutesDialog({
+      snapshot,
+      destSnapshot: makeCloudSnapshot({ hostCount: 1 }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1)],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
 
-      openFor({
-        hostId: TEST_HOST_ID,
-        from: "local",
-        to: { kind: "personal" },
-      });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
 
-      const dialog = await screen.findByTestId("one-plan-move-dialog");
-      const body = await screen.findByTestId("one-plan-move-review-body");
-      const header = dialog.querySelector('[data-slot="dialog-header"]');
-      const footer = dialog.querySelector('[data-slot="dialog-footer"]');
+    const dialog = await screen.findByTestId("one-plan-move-dialog");
+    const body = await screen.findByTestId("one-plan-move-review-body");
+    const header = dialog.querySelector('[data-slot="dialog-header"]');
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]');
 
-      expect(dialog.getAttribute("data-layout")).toBe("banded");
-      expect(dialog.className).toContain("max-h-[min(85dvh,44rem)]");
-      expect(dialog.className).toContain(
-        "w-[min(92vw,42rem,var(--safe-area-width))]",
-      );
-      expect(dialog.className).toContain(
-        "sm:max-w-[min(92vw,42rem,var(--safe-area-width))]",
-      );
-      expect(dialog.className).toContain("overflow-hidden");
-      expect(dialog.className).toContain("flex-col");
-      expect(header?.className).toContain("shrink-0");
-      expect(footer?.className).toContain("shrink-0");
-      expect(body.className).toContain("min-h-0");
-      expect(body.className).toContain("flex-1");
-      expect(body.className).toContain("overflow-y-auto");
-      const table = within(body).getByTestId("one-plan-move-section-replaced");
-      expect(table.className).toContain("shrink-0");
+    expect(dialog.getAttribute("data-layout")).toBe("banded");
+    expect(dialog.className).toContain("max-h-[min(85dvh,44rem)]");
+    expect(dialog.className).toContain(
+      "w-[min(92vw,42rem,var(--safe-area-width))]",
+    );
+    expect(dialog.className).toContain(
+      "sm:max-w-[min(92vw,42rem,var(--safe-area-width))]",
+    );
+    expect(dialog.className).toContain("overflow-hidden");
+    expect(dialog.className).toContain("flex-col");
+    expect(header?.className).toContain("shrink-0");
+    expect(footer?.className).toContain("shrink-0");
+    expect(body.className).toContain("min-h-0");
+    expect(body.className).toContain("flex-1");
+    expect(body.className).toContain("overflow-y-auto");
+    const table = within(body).getByTestId("one-plan-move-section-replaced");
+    expect(table.className).toContain("shrink-0");
 
-      const cliNode = within(body).getByText(longCliPath);
-      const versionNode = within(body).getByText("1.4.2-custom");
-      expect(cliNode.className).toContain("break-all");
-      expect(cliNode.className).toContain("select-text");
-      expect(versionNode.className).toContain("select-text");
-    } finally {
-      Object.defineProperty(window, "innerWidth", {
-        configurable: true,
-        writable: true,
-        value: previousInnerWidth,
-      });
-      Object.defineProperty(window, "innerHeight", {
-        configurable: true,
-        writable: true,
-        value: previousInnerHeight,
-      });
-    }
+    const cliNode = within(body).getByText(longCliPath);
+    const versionNode = within(body).getByText("1.4.2-custom");
+    expect(cliNode.className).toContain("break-all");
+    expect(cliNode.className).toContain("select-text");
+    expect(versionNode.className).toContain("select-text");
   });
 });
 

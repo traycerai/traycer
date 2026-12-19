@@ -1,6 +1,7 @@
 import "../../../../../../__tests__/test-browser-apis";
 import { notifyManager } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -31,7 +32,10 @@ import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variable
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import { hostOverrideSummaryOf } from "@/hooks/environment/use-host-overrides-summary-query";
-import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
+import {
+  hostOverrideMutationKeys,
+  hostOverrideQueryKeys,
+} from "@/lib/query-keys/host-override-keys";
 import type { SkillList } from "@/lib/skill-store/skill-store-answers";
 import {
   useHostsPageStore,
@@ -1415,7 +1419,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     );
   });
 
-  it("preserves transferred focus across a deferred setTimeout(0) macrotask on HostProvidersTab and SetForOneHostButton onCloseAutoFocus", async () => {
+  it("preserves transferred focus through deferred menu close on HostProvidersTab and SetForOneHostButton onCloseAutoFocus", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => []),
@@ -1431,6 +1435,17 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     seedOverridesEndpoint(harness, () => []);
 
     const user = userEvent.setup();
+    const selectAndClose = async (item: HTMLElement): Promise<void> => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        fireEvent.click(item);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    };
     render(
       <HostProvidersTab
         environmentId="env-a"
@@ -1446,12 +1461,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
 
     const menuTrigger = await screen.findByTestId("host-provider-menu-trigger");
     await user.click(menuTrigger);
-    await user.click(
+    await selectAndClose(
       await within(document.body).findByRole("menuitem", { name: /^Codex/ }),
     );
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
     expect(document.activeElement).toBe(
       screen.getByTestId("host-provider-segment-cli"),
     );
@@ -1494,17 +1506,37 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
 
     const hostTrigger = await screen.findByTestId("set-for-one-host-button");
     await user.click(hostTrigger);
-    await user.click(
+    await selectAndClose(
       await within(document.body).findByRole("menuitem", { name: /Studio/ }),
     );
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
     expect(document.activeElement).toBe(externalFocus);
     expect(document.activeElement).not.toBe(hostTrigger);
     externalFocus.remove();
   });
 });
+
+// Queue behind TanStack's observer callbacks and commit their React updates.
+async function flushQueryUpdates(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+  });
+}
+
+async function waitForSavedAddition(
+  harness: TeamPageHarness,
+  kind: "host_mcp_server" | "host_skill",
+): Promise<void> {
+  await waitFor(() => {
+    const writes = harness.queryClient.getMutationCache().findAll({
+      mutationKey: hostOverrideMutationKeys.put(),
+    });
+    expect(writes.at(-1)?.state.data).toMatchObject({
+      outcome: "saved",
+      row: { kind },
+    });
+  });
+  await flushQueryUpdates();
+}
 
 function createDeferredAnswer<T>(): {
   readonly promise: Promise<T>;
@@ -1723,9 +1755,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
         revision: "3",
       }),
     );
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
+    await waitForSavedAddition(harness, "host_mcp_server");
     expect(screen.getByLabelText("Connector name")).toHaveProperty(
       "value",
       "claude-draft",
@@ -1767,9 +1797,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
         revision: "4",
       }),
     );
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
+    await waitForSavedAddition(harness, "host_skill");
     expect(screen.getByLabelText("Skill name")).toHaveProperty(
       "value",
       "claude-skill",
@@ -1812,7 +1840,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
         kind: "env_override",
         key: "claude:OTHER",
         os: "any",
-        value: { value: "keep" },
+        value: { value: `keep-${extraRev}` },
         revision: extraRev,
       }),
     ];
@@ -1969,7 +1997,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     }
 
     const user = userEvent.setup();
-    const view = render(<OverviewAndProvidersHarness />, {
+    render(<OverviewAndProvidersHarness />, {
       wrapper: harness.Wrapper,
     });
 
@@ -2000,10 +2028,8 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     extraRev = 11;
     items = buildItems();
     await harness.queryClient.invalidateQueries();
-    view.rerender(<OverviewAndProvidersHarness />);
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
+    await flushQueryUpdates();
+    expect(otherInput).toHaveProperty("value", "keep-11");
     expect(document.activeElement).toBe(
       screen.getByLabelText("Value for OTHER on Mock Mac"),
     );
@@ -3346,9 +3372,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const customPathInput = screen.getByLabelText("Custom path");
     expect(document.activeElement).toBe(customPathInput);
     await harness.queryClient.invalidateQueries();
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
+    await flushQueryUpdates();
     expect(document.activeElement).toBe(screen.getByLabelText("Custom path"));
 
     // 2. Click offscreen skill_provider_toggle difference -> scrolls & focuses deploy-checks switch once.
@@ -3368,9 +3392,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     addSkillBtn.focus();
     expect(document.activeElement).toBe(addSkillBtn);
     await harness.queryClient.invalidateQueries();
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
+    await flushQueryUpdates();
     expect(document.activeElement).toBe(addSkillBtn);
 
     // 3. Click offscreen model_provider_config difference -> scrolls & focuses Show DeepSeek in Traycer switch once.
@@ -3390,9 +3412,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     await user.click(searchInput);
     expect(document.activeElement).toBe(searchInput);
     await harness.queryClient.invalidateQueries();
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
+    await flushQueryUpdates();
     expect(document.activeElement).toBe(searchInput);
 
     // 4. Warm invalidated [] on return from Overview: seed [] in cache, unmount Providers tab, invalidate inactive host query, then click CLI path with refetch deferred.
@@ -3440,9 +3460,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     await harness.queryClient.invalidateQueries({
       queryKey: hostOverrideQueryKeys.environment("env-a"),
     });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
+    await flushQueryUpdates();
     expect(document.activeElement).toBe(screen.getByLabelText("Custom path"));
   });
 

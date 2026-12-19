@@ -545,7 +545,8 @@ describe("Save and next queue", () => {
 
   it("stays on the host when the save returns false or throws", async () => {
     const selectHost = vi.fn();
-    const save = vi.fn(() => Promise.resolve(false));
+    const pending = Promise.withResolvers<boolean>();
+    const save = vi.fn(() => pending.promise);
     const readNextHostId = vi.fn(() => "host-b");
     renderWithQuery(
       <QueueHarness
@@ -556,10 +557,22 @@ describe("Save and next queue", () => {
         registerAdvance={() => () => undefined}
       />,
     );
-    await act(() => {
-      fireEvent.click(screen.getByTestId("hosts-save-and-next"));
-      return Promise.resolve();
+    const user = userEvent.setup();
+    const button = screen.getByTestId("hosts-save-and-next");
+    button.focus();
+    await user.keyboard("{Enter}");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button).toHaveProperty("disabled", false);
+    expect(document.activeElement).toBe(button);
+    await user.keyboard("{Enter}");
+    await act(async () => {
+      pending.resolve(false);
+      await pending.promise;
     });
+    await waitFor(() =>
+      expect(button.hasAttribute("aria-disabled")).toBe(false),
+    );
+    expect(document.activeElement).toBe(button);
     expect(save).toHaveBeenCalledTimes(1);
     expect(selectHost).not.toHaveBeenCalled();
     cleanup();
@@ -651,7 +664,7 @@ describe("Save and next queue", () => {
 
   it("asks the list virtualizer to scroll the next host into view", () => {
     const scrollTops: number[] = [];
-    const restore = installVirtualLayout(scrollTops);
+    restoreVirtual = installVirtualLayout(scrollTops);
     const rows = presentation(80);
     const pane = (
       reveal: { readonly hostId: string; readonly at: number } | null,
@@ -681,7 +694,6 @@ describe("Save and next queue", () => {
     expect(scrollTops.some((top) => top >= 36 * 40)).toBe(true);
     expect(screen.getByTestId("hosts-list-row-h079")).toBeTruthy();
     expect(screen.queryByTestId("hosts-list-row-h000")).toBeNull();
-    restore();
   });
 
   it("advances through filtered hosts focusing and selecting the arrived value, and shows Saved on H on the final row without wrapping", async () => {
@@ -694,6 +706,11 @@ describe("Save and next queue", () => {
         {
           hostId: "0101-runner",
           label: "bot-connectors-runner-74",
+          platform: "linux",
+        },
+        {
+          hostId: "0150-runner",
+          label: "bot-connectors-runner-75",
           platform: "linux",
         },
         {

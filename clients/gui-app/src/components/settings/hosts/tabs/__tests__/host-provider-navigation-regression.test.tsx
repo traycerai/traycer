@@ -1,5 +1,12 @@
 import "../../../../../../__tests__/test-browser-apis";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +23,7 @@ import {
   configurationItem,
   mountSignedInTeamPage,
   poolSource,
+  registerBorrowableRemoteSession,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   TEAM_TEST_VIEWER,
@@ -25,6 +33,9 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { handlers as providerHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
+import { useHostLiveReadiness } from "@/components/settings/hosts/tabs/providers/use-host-live-readiness";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
+import { jsonEnvironmentAnswer } from "../../../../../../__tests__/create-fake-runner-host";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -228,6 +239,58 @@ describe("HostProvidersTab navigation regressions", () => {
       screen.getByTestId("host-provider-menu-trigger").textContent,
     ).toContain("Claude Code");
   });
+});
+
+it("blocks a suspended sandbox with a borrowable session before its configuration record arrives", async () => {
+  const { hostId } = reachableHost;
+  let sandboxState: string | null = "suspended";
+  const harness = mountSignedInTeamPage(
+    poolSource("editor"),
+    providerHandlers(() => []),
+  );
+  await teamPageSignedIn();
+  admitCurrentUserToTeamWindow();
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-a/hosts",
+    (request) =>
+      jsonEnvironmentAnswer({
+        hosts:
+          new URL(request.url).searchParams.get("include") === "inventory"
+            ? [{ hostId, purgePending: false, sandboxState }]
+            : [],
+      }),
+  );
+  registerBorrowableRemoteSession(hostId);
+
+  const { result } = renderHook(
+    () => useHostLiveReadiness({ environmentId: "env-a", hostId }),
+    { wrapper: harness.Wrapper },
+  );
+  await waitFor(() => {
+    expect(result.current).toMatchObject({
+      liveReadable: false,
+      client: null,
+      isSandbox: true,
+      sandboxState: "suspended",
+    });
+  });
+
+  for (const state of ["awake", null]) {
+    sandboxState = state;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: hostOverrideQueryKeys.inventory("env-a", TEAM_TEST_VIEWER),
+      });
+    });
+    await waitFor(() => {
+      expect(result.current).toMatchObject({
+        liveReadable: true,
+        isSandbox: state !== null,
+        sandboxState: state,
+      });
+      expect(result.current.client).not.toBeNull();
+    });
+  }
 });
 
 function ControlledHostProvidersTab() {

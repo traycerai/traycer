@@ -65,7 +65,10 @@ import {
   plannedMoveCount,
   type MoveReviewDestination,
 } from "@/components/settings/move/one-plan/move-review-model";
-import { OnePlanMoveReviewView } from "@/components/settings/move/one-plan/one-plan-move-review";
+import {
+  OnePlanMoveDialogFrame,
+  OnePlanMoveReviewView,
+} from "@/components/settings/move/one-plan/one-plan-move-review";
 import { PersonalLeaveAccounts } from "@/components/settings/move/personal-leave-accounts";
 import {
   PERSONAL_LEAVE_GUIDANCE,
@@ -91,8 +94,6 @@ import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-tr
 import { GIVE_RESTARTS_ONCE } from "@/components/settings/panels/team-give-copy";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -267,44 +268,33 @@ function OpenOnePlanMoveDialog(props: {
   }
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent
-        layout="banded"
-        className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))]"
-        data-testid="one-plan-move-dialog"
-      >
-        {destination === null || direction === null ? (
-          <MoveDestinationPicker
-            hostName={hostName}
-            from={request.from}
-            currentTeamId={currentTeamId}
-            onSelect={(next) => pick(next)}
-            onClose={onClose}
-          />
-        ) : (
-          <OnePlanMoveRouteBody
-            key={`${direction}:${destination.kind === "team" ? destination.teamId : destination.kind}`}
-            request={request}
-            hostName={hostName}
-            hostVersion={hostVersion}
-            currentTeamId={currentTeamId}
-            client={client}
-            scope={scope}
-            destination={destination}
-            direction={direction}
-            mode={mode}
-            onBack={request.to === null ? () => pick(null) : null}
-            onClose={onClose}
-            onPending={onPending}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
+    <OnePlanMoveDialogFrame onClose={onClose}>
+      {destination === null || direction === null ? (
+        <MoveDestinationPicker
+          hostName={hostName}
+          from={request.from}
+          currentTeamId={currentTeamId}
+          onSelect={(next) => pick(next)}
+          onClose={onClose}
+        />
+      ) : (
+        <OnePlanMoveRouteBody
+          key={`${direction}:${destination.kind === "team" ? destination.teamId : destination.kind}`}
+          request={request}
+          hostName={hostName}
+          hostVersion={hostVersion}
+          currentTeamId={currentTeamId}
+          client={client}
+          scope={scope}
+          destination={destination}
+          direction={direction}
+          mode={mode}
+          onBack={request.to === null ? () => pick(null) : null}
+          onClose={onClose}
+          onPending={onPending}
+        />
+      )}
+    </OnePlanMoveDialogFrame>
   );
 }
 
@@ -1685,7 +1675,7 @@ function PlanErrorView(props: {
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
         <p
           role="alert"
-          className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-ui-sm text-warning-foreground"
+          className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-sm text-destructive"
           data-testid="one-plan-move-plan-error"
         >
           {props.message}

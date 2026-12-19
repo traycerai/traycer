@@ -6,6 +6,7 @@ import {
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -33,6 +34,8 @@ import { OnHostOnlyServersLine } from "@/components/settings/environment/on-host
 import { TeamViewingHostBinding } from "@/components/settings/environment/team-viewing-host-binding";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { environmentMutationKeys } from "@/lib/query-keys";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import type { SkillList } from "@/lib/skill-store/skill-store-answers";
 import type { openHostPage as openHostPageFn } from "@/stores/settings/hosts-page-store";
@@ -58,6 +61,7 @@ import {
   mountSignedInTeamPage,
   poolSource,
   resetTeamPageHarness,
+  TEAM_TEST_VIEWER,
   teamPageSignedIn,
   windowHostBoundary,
   type TeamPageHarness,
@@ -869,10 +873,24 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
         }),
     );
 
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     render(<EnvironmentMcpServersPage />, {
       wrapper: delayedConnectors.Wrapper,
     });
     await screen.findByText("GitHub");
+    const summaryKey = hostOverrideQueryKeys.summary("env-a", TEAM_TEST_VIEWER);
+    await waitFor(() => {
+      expect(
+        delayedConnectors.queryClient.getQueryData(summaryKey),
+      ).toMatchObject([
+        { hostId: "host-stale-codex" },
+        { hostId: "host-offline-linux" },
+      ]);
+    });
+    // Deliver the summary observer's scheduled update with membership still held.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
     expect(screen.queryByTestId("differs-on-link")).toBeNull();
 
     act(() => {
@@ -939,7 +957,7 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     );
 
     const user = userEvent.setup();
-    render(<SkillsSettingsPage />, { wrapper: harness.Wrapper });
+    const view = render(<SkillsSettingsPage />, { wrapper: harness.Wrapper });
 
     await screen.findByTestId("set-for-one-host-button");
     expect(await screen.findByTestId("differs-on-link")).toBeTruthy();
@@ -965,6 +983,14 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
       expect(screen.queryByTestId("differs-on-link")).toBeNull();
     });
 
+    const returnToTeam = async () => {
+      act(() => {
+        useSkillsPickStore.setState({ pick: null });
+      });
+      await screen.findByTestId("set-for-one-host-button");
+      await screen.findByTestId("differs-on-link");
+    };
+    await returnToTeam();
     // Switching to Bot pick also omits Set for one host and Differs on … ›.
     act(() => {
       useSkillsPickStore.getState().setPick({
@@ -980,16 +1006,20 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     expect(screen.queryByTestId("set-for-one-host-button")).toBeNull();
     expect(screen.queryByTestId("differs-on-link")).toBeNull();
 
-    // Switching sidebar to Local pick renders local skills without Set for one host or Differs on.
+    await returnToTeam();
     act(() => {
       useSettingsEnvironmentPickStore.setState({
         pick: { kind: "local", hostId: "host-a", hostName: "Mac" },
       });
+      view.rerender(
+        <ConfigurationSourceContext.Provider value={{ kind: "host" }}>
+          <SkillsSettingsPage />
+        </ConfigurationSourceContext.Provider>,
+      );
     });
-    await waitFor(() => {
-      expect(screen.queryByTestId("set-for-one-host-button")).toBeNull();
-      expect(screen.queryByTestId("differs-on-link")).toBeNull();
-    });
+    await screen.findByText("The skills each coding agent can use.");
+    expect(screen.queryByTestId("set-for-one-host-button")).toBeNull();
+    expect(screen.queryByTestId("differs-on-link")).toBeNull();
   });
 
   it("enforces Viewer read-only across Providers & Connectors and blocks writes on mid-session demotion", async () => {
@@ -1145,10 +1175,36 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     );
     expect(subagentsSwitch).toHaveProperty("disabled", false);
 
-    // Demote live before attempting write: useCanEditConfigurationNow guards mutationFn & blocks write.
-    await user.click(screen.getByTestId("demote-to-viewer"));
     await user.click(subagentsSwitch);
-    expect(demotePuts).toHaveLength(0);
+    const writes = () =>
+      editorHarness.queryClient.getMutationCache().findAll({
+        mutationKey: environmentMutationKeys.configurationItemsPut(),
+        exact: true,
+      });
+    await waitFor(() => {
+      expect(writes().map((write) => write.state.status)).toEqual(["success"]);
+      expect(subagentsSwitch).toHaveProperty("disabled", false);
+    });
+    expect(demotePuts).toMatchObject([
+      {
+        kind: "provider_options",
+        key: "claude",
+        value: { nativeSubagents: false },
+      },
+    ]);
+
+    // Keep the control enabled to exercise the live role check at dispatch.
+    await user.click(screen.getByTestId("demote-to-viewer"));
+    vi.useFakeTimers();
+    fireEvent.click(subagentsSwitch);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(writes().map((write) => write.state.status)).toEqual([
+      "success",
+      "error",
+    ]);
+    expect(demotePuts).toHaveLength(1);
   });
 
   it("defines light & dark semantic oklch override tokens without #1e1e2e and keeps 2px focus rings in host-overrides.css", () => {
@@ -1176,10 +1232,10 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
     }
 
     expect(css).toMatch(
-      /:focus-visible[\s\S]*2px\s+solid\s+var\(--override-focus-ring\)/u,
+      /:focus-visible\s*\{[^{}]*\boutline\s*:\s*2px\s+solid\s+var\(--override-focus-ring\)/u,
     );
     expect(css).toMatch(
-      /:focus-within[\s\S]*2px\s+solid\s+var\(--override-focus-ring\)/u,
+      /:focus-within\s*\{[^{}]*\boutline\s*:\s*2px\s+solid\s+var\(--override-focus-ring\)/u,
     );
   });
 });

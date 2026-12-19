@@ -1,3 +1,4 @@
+import type { HistoryState } from "@tanstack/react-router";
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
@@ -595,16 +596,25 @@ export const RETIRED_SECTION_REPLACEMENTS: Readonly<
   diagnostics: "host",
 };
 
+type RetiredHostTab = "worktrees" | "diagnostics";
+
 /**
  * The Hosts tab a retired host section's page became: a remembered section or
  * a link that names one opens Hosts on it.
  */
 export const RETIRED_SECTION_HOST_TABS: Readonly<
-  Partial<Record<SettingsSectionId, "worktrees" | "diagnostics">>
+  Partial<Record<SettingsSectionId, RetiredHostTab>>
 > = {
   worktrees: "worktrees",
   diagnostics: "diagnostics",
 };
+
+/** A redirect starts a fresh entry without the previous tab navigation envelope. */
+export function retiredHostTabState(
+  retiredHostTab: RetiredHostTab,
+): HistoryState & { readonly retiredHostTab: RetiredHostTab } {
+  return { retiredHostTab };
+}
 
 /**
  * The offered lists, resolved once at module load.

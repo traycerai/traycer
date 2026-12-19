@@ -1109,6 +1109,25 @@ function cachedDesiredVersions(
   return out;
 }
 
+async function waitForBatchStarts(
+  signals: readonly Promise<void>[],
+): Promise<void> {
+  const deadlineMs = 100;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const started = Promise.race([
+      Promise.all(signals).then(() => true),
+      new Promise<boolean>((resolve) => {
+        setTimeout(() => resolve(false), deadlineMs);
+      }),
+    ]);
+    await vi.advanceTimersByTimeAsync(deadlineMs);
+    expect(await started, "All held requests should have started").toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe("Update N hosts when sign-in switches mid-batch", () => {
   it("stops queued targets after 6 held workers switch accounts, preserves order, and skips stale cache writes", async () => {
     const boxes: InventoryHost[] = Array.from({ length: 8 }, (_, index) => ({
@@ -1124,11 +1143,6 @@ describe("Update N hosts when sign-in switches mid-batch", () => {
     const { harness } = venue;
     const signIn = controlTeamSignIn(harness);
 
-    const gates = new Map<string, HeldRead>();
-    for (const box of boxes) {
-      gates.set(box.hostId, venue.holdWriteGate(box.hostId));
-    }
-
     await renderSection("host");
     const dialog = openBatchDialog();
     const expectedOrder = boxes.map((box) => box.hostId);
@@ -1138,23 +1152,17 @@ describe("Update N hosts when sign-in switches mid-batch", () => {
       harness.queryClient,
       "updateHostVersionPolicyBatch",
     );
-    act(() => {
-      fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
-    });
     const started = expectedOrder.slice(0, BATCH_UPDATE_CONCURRENCY);
-    await Promise.all(
-      started.map((hostId) => {
-        const gate = gates.get(hostId);
-        if (gate === undefined) throw new Error(`missing gate for ${hostId}`);
-        return gate.sent;
-      }),
-    );
-    expect(venue.policyWrites).toHaveLength(BATCH_UPDATE_CONCURRENCY);
-
-    // Switch A -> B while all 6 workers are held, then release them.
-    signIn.switchTo("user-other");
-    for (const hostId of started) {
-      gates.get(hostId)?.release();
+    const gates = expectedOrder.map(venue.holdWriteGate);
+    try {
+      fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+      await waitForBatchStarts(
+        gates.slice(0, started.length).map((gate) => gate.sent),
+      );
+      expect(venue.policyWrites).toHaveLength(BATCH_UPDATE_CONCURRENCY);
+      signIn.switchTo("user-other");
+    } finally {
+      for (const gate of gates) gate.release();
     }
     const receipt = unwrapBatchReceipt(await act(() => settled));
 
@@ -1191,12 +1199,13 @@ describe("Update N hosts when sign-in switches mid-batch", () => {
       const signIn = controlTeamSignIn(harness);
 
       const installSent = Promise.withResolvers<void>();
-      const installGate = Promise.withResolvers<InstallAnswer>();
-      answerUpdateInstall(() => {
+      const installGate = Promise.withResolvers<void>();
+      answerUpdateInstall(async () => {
         installSent.resolve();
-        return installGate.promise;
+        await installGate.promise;
+        if (outcome === "thrown") throw new Error("the host hung up");
+        return { outcome: "accepted", attemptId: null };
       });
-      const releaseAwake = venue.holdWrite(AWAKE);
 
       await renderSection("host");
       const dialog = openBatchDialog();
@@ -1204,19 +1213,16 @@ describe("Update N hosts when sign-in switches mid-batch", () => {
         harness.queryClient,
         "updateHostVersionPolicyBatch",
       );
-      act(() => {
+      const awake = venue.holdWriteGate(AWAKE);
+      try {
         fireEvent.click(
           within(dialog).getByTestId("hosts-batch-update-confirm"),
         );
-      });
-      await installSent.promise;
-
-      signIn.switchTo("user-other");
-      releaseAwake();
-      if (outcome === "accepted") {
-        installGate.resolve({ outcome: "accepted", attemptId: null });
-      } else {
-        installGate.reject(new Error("the host hung up"));
+        await waitForBatchStarts([installSent.promise, awake.sent]);
+        signIn.switchTo("user-other");
+      } finally {
+        awake.release();
+        installGate.resolve();
       }
       const receipt = unwrapBatchReceipt(await act(() => settled));
 

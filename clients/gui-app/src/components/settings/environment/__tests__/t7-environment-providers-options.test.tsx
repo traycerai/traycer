@@ -110,6 +110,7 @@ vi.mock("@/lib/links/open-link", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   openHostCalls.calls.length = 0;
   resetTeamPageHarness();
   useSettingsEnvironmentPickStore.setState({ pick: null });
@@ -285,6 +286,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       },
     );
 
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
@@ -317,6 +319,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(reports).toHaveLength(2);
       expect(reports.every((query) => !query.isActive())).toBe(true);
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    vi.useRealTimers();
     expect(providerListCalls).toBe(0);
     expect(hostIdsOf(harness, "providers.list")).toEqual([]);
 

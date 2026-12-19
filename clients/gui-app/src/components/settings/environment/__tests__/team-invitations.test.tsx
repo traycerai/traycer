@@ -1,6 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -323,15 +323,23 @@ describe("invitation HTTP auth lifecycle", () => {
       hasLocalHost: undefined,
       traycerCli: undefined,
     });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <HostRuntimeContext.Provider value={null}>
-            <InvitationFlow onAccepted={vi.fn()} />
-          </HostRuntimeContext.Provider>
-        </RunnerHostProvider>
-      </QueryClientProvider>,
-    );
+    vi.useFakeTimers();
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <HostRuntimeContext.Provider value={null}>
+              <InvitationFlow onAccepted={vi.fn()} />
+            </HostRuntimeContext.Provider>
+          </RunnerHostProvider>
+        </QueryClientProvider>,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(screen.queryByTestId("invitations-error")).toBeNull();
     expect(screen.queryByTestId("environment-invitation-env-beta")).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  notifyManager,
   QueryClient,
   QueryClientProvider,
   useQueryClient,
@@ -1190,11 +1191,12 @@ describe("<MoveDestinationPicker />", () => {
       legacyRoleNoticeSeenAt: null,
       legacyMembers: [],
     };
-    act(() => {
+    await act(async () => {
       harness.queryClient.setQueryData(
         membersCacheKey(TEST_TEAM_A_ENV_ID, null, TEST_USER_ID),
         pageOne,
       );
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
     });
     expect(teamRow.textContent).not.toContain("member");
 
@@ -1801,7 +1803,10 @@ describe("<LocalUpgradeCard /> and useLocalUpgradeCardShown", () => {
       connectivity: "connectable",
     });
 
-    mountPickerAndCardHarness({
+    const personalHosts = [
+      makePersonalHostRecord(TEST_OTHER_HOST_ID, "Studio"),
+    ];
+    const harness = mountPickerAndCardHarness({
       localHostId: TEST_HOST_ID,
       probeHostId: TEST_HOST_ID,
       registeredHosts: [localRegistered, secondRegistered, thirdRegistered],
@@ -1817,18 +1822,24 @@ describe("<LocalUpgradeCard /> and useLocalUpgradeCardShown", () => {
         declarative: {},
       }),
       environments: [personalDescriptor(2)],
-      personalHosts: [
-        makePersonalHostRecord(TEST_OTHER_HOST_ID, "Studio"),
-        makePersonalHostRecord(
-          "12345678-1234-4123-8123-123456789abc",
-          "Linux VM",
-        ),
-      ],
+      personalHosts,
       seedMembers: null,
       isLocalStatus: true,
     });
 
     const cardWithHosts = await screen.findByTestId("local-upgrade-card");
+    await within(cardWithHosts).findByText(
+      `Studio already shares Personal. ${TEST_HOST_NAME} keeps its own settings until you move it.`,
+    );
+
+    personalHosts.push(
+      makePersonalHostRecord(thirdRegistered.hostId, "Linux VM"),
+    );
+    await act(async () => {
+      await harness.queryClient.refetchQueries({
+        predicate: (query) => query.queryKey.includes("environment.host.list"),
+      });
+    });
     await waitFor(() =>
       expect(cardWithHosts.textContent).toContain(
         `Studio, Linux VM already share Personal. ${TEST_HOST_NAME} keeps its own settings until you move it.`,
