@@ -4,7 +4,10 @@ import { afterEach, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
-import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftKey,
+  scopedComposerDraftKey,
+} from "@/lib/drafts/chat-draft-address";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
@@ -30,6 +33,10 @@ export const identity = {
 export const address = { epicId: identity.epicId, chatId: identity.chatId };
 export const base = { hasBinaryPayload: false as const, ...address };
 export const target = { hostId: identity.hostId, accountId: identity.userId };
+export const durableChatKey = scopedComposerDraftKey(
+  target.accountId,
+  chatDraftKey(address),
+);
 
 export function composerDoc(text: string) {
   return {
@@ -391,7 +398,5 @@ export async function savedComposerState(main: {
 export async function savedLease(
   main: Parameters<typeof savedComposerState>[0],
 ) {
-  return (await savedComposerState(main)).draftSlotsByAddress[
-    chatDraftKey(address)
-  ];
+  return (await savedComposerState(main)).draftSlotsByAddress[durableChatKey];
 }

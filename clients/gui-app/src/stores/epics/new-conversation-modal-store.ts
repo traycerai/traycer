@@ -672,6 +672,7 @@ export function recordNewChatAuthoredEdit(epicId: string): void {
     {
       ...persistedPatch(patch),
     },
+    undefined,
   );
   if (draftEditId !== null)
     useNewConversationModalStore.setState((state) => ({

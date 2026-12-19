@@ -161,6 +161,7 @@ export function authoredDesktopDraft(
   address: DraftTakeAddress,
   draftId: string | null,
   row: Readonly<Record<string, unknown>>,
+  legacyComposerRow: string | undefined,
 ): string | null {
   if (draftId === null || !desktopLandingSends()) return null;
   const accountId = useAuthStore.getState().profile?.userId;
@@ -174,6 +175,7 @@ export function authoredDesktopDraft(
     sequence: nextEdit,
     clearRevision: preferenceStorage.editClearRevision(),
     row: JSON.stringify(row),
+    ...(legacyComposerRow === undefined ? {} : { legacyComposerRow }),
   };
   const admittedId = authorDesktopDraft(edit, accountId);
   lastEdits.set(JSON.stringify(address), {

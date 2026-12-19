@@ -16,6 +16,7 @@ import {
   base,
   composerDoc,
   dispatchCaptured,
+  durableChatKey,
   holdComposerProjections,
   identity,
   publishDraftProjection,
@@ -157,7 +158,7 @@ function caretAfter(text: string) {
 
 /** Main's saved row for the test's chat, as its record keeps it. */
 async function savedRow(main: DesktopStateTestMain) {
-  const saved = (await savedComposerState(main)).drafts[KEY];
+  const saved = (await savedComposerState(main)).drafts[durableChatKey];
   if (saved === undefined) throw new Error("main saved no row");
   return JSON.parse(saved) as {
     readonly content: JsonContent;

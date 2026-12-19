@@ -17,7 +17,7 @@ import { createJSONStorage } from "zustand/middleware";
 import {
   persistRouted,
   projectRoutedStore,
-  routedRecordStorage,
+  routedComposerDraftStorage,
 } from "@/lib/persist/routed-persist";
 import {
   desktopLandingDraftAdmission,
@@ -608,6 +608,16 @@ interface ReadRow {
  */
 let readRows = new Map<string, ReadRow>();
 
+function observedLegacyComposerRow(scopedKey: string): string | undefined {
+  const { accountId, key } = splitComposerDraftStorageKey(scopedKey);
+  if (accountId === null || readRows.has(scopedKey)) return undefined;
+  const inherited = readRows.get(key);
+  return inherited?.draft.accountId === undefined &&
+    typeof inherited?.raw === "string"
+    ? inherited.raw
+    : undefined;
+}
+
 /** Keeps `readRows` to the rows of the record just read. */
 function rememberReadRows(
   persistedState: unknown,
@@ -1122,7 +1132,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // stored draft.
       storage:
         draftHome.kind === "desktop"
-          ? routedRecordStorage<PersistedComposerDrafts>()
+          ? routedComposerDraftStorage<PersistedComposerDrafts>(
+              observedLegacyComposerRow,
+            )
           : createJSONStorage<PersistedComposerDrafts>(() =>
               composerDraftStorage(window.localStorage),
             ),
@@ -1315,10 +1327,12 @@ export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
   const key = chatDraftKey(address);
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  const storageKey = composerStorageKey(key);
   const draftEditId = authoredDesktopDraft(
-    { kind: "chat-composer", key: composerStorageKey(key) },
+    { kind: "chat-composer", key: storageKey },
     draft.draftId,
     row,
+    observedLegacyComposerRow(storageKey),
   );
   if (draftEditId !== null)
     useComposerDraftStore.setState((state) => ({

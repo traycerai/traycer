@@ -17,12 +17,14 @@ import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms"
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
 import {
+  composerAccountIdOf,
   currentComposerAccountId,
   dropEmptyOpeningSeed,
   noteComposerDraftRouteHost,
   readComposerDraftSnapshot,
   seedOpeningComposerDraft,
   useComposerDraftStore,
+  waitForComposerDraftRecord,
   type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -99,12 +101,15 @@ export const useChatDrafts = create<ReadonlyMap<string, ChatDraft>>(
   () => new Map(),
 );
 const activeSweeps = new Set<Set<string>>();
+let custodyAccountLifetime = 0;
 
 function publish(
   userId: string,
   id: string,
   draft: ChatDraft | undefined,
+  lifetime: number,
 ): void {
+  if (lifetime !== custodyAccountLifetime) return;
   const active = currentComposerAccountId();
   if (active !== null && active !== userId) return;
   useChatDrafts.setState((state) => {
@@ -120,11 +125,9 @@ function publish(
 }
 
 useAuthStore.subscribe((state, previous) => {
-  const nextUserId =
-    state.contextMetadata?.userId ?? state.profile?.userId ?? null;
-  const prevUserId =
-    previous.contextMetadata?.userId ?? previous.profile?.userId ?? null;
-  if (nextUserId === prevUserId) return;
+  const nextUserId = composerAccountIdOf(state);
+  if (nextUserId === composerAccountIdOf(previous)) return;
+  custodyAccountLifetime += 1;
   useChatDrafts.setState((entries) => {
     if (entries.size === 0) return entries;
     if (nextUserId === null) return new Map();
@@ -195,6 +198,7 @@ const EMPTY_CHAT_DRAFT_CONTENT: JsonContent = {
 };
 
 export async function createChatDraft(target: DraftTarget): Promise<ChatDraft> {
+  const lifetime = custodyAccountLifetime;
   const draft = newChatDraft(target, {
     chatId: uuid(),
     messageId: uuid(),
@@ -202,7 +206,7 @@ export async function createChatDraft(target: DraftTarget): Promise<ChatDraft> {
   });
   for (const sweep of activeSweeps) sweep.add(draft.id);
   await set([draft.userId, draft.id], draft, storage());
-  publish(draft.userId, draft.id, draft);
+  publish(draft.userId, draft.id, draft, lifetime);
   return draft;
 }
 
@@ -215,6 +219,7 @@ export async function openChatDraftForOpening(
   chatId: string,
   opening: DraftOpening,
 ): Promise<ChatDraft> {
+  const lifetime = custodyAccountLifetime;
   const draft = newChatDraft(
     { ...target, thread: opening.thread, fork: opening.fork },
     {
@@ -234,7 +239,7 @@ export async function openChatDraftForOpening(
     await promisifyRequest(store.transaction);
     return draft;
   });
-  publish(target.userId, stored.id, stored);
+  publish(target.userId, stored.id, stored, lifetime);
   return stored;
 }
 
@@ -281,8 +286,10 @@ export async function readChatDraft(
   userId: string,
   id: string,
 ): Promise<ChatDraft | undefined> {
+  const lifetime = custodyAccountLifetime;
   const draft = await get<ChatDraft>([userId, id], storage());
-  publish(userId, id, draft);
+  if (lifetime !== custodyAccountLifetime) return undefined;
+  publish(userId, id, draft, lifetime);
   return draft;
 }
 
@@ -302,6 +309,7 @@ export async function changeChatDraft(
   address: Pick<ChatDraft, "userId" | "id">,
   change: (current: ChatDraft) => ChatDraft | null,
 ): Promise<ChatDraft | undefined> {
+  const lifetime = custodyAccountLifetime;
   const key = [address.userId, address.id];
   const result = await storage()("readwrite", async (store) => {
     const current = await promisifyRequest<ChatDraft | undefined>(
@@ -315,7 +323,7 @@ export async function changeChatDraft(
     await promisifyRequest(store.transaction);
     return next ?? undefined;
   });
-  publish(address.userId, address.id, result);
+  publish(address.userId, address.id, result, lifetime);
   return result;
 }
 
@@ -344,15 +352,22 @@ export async function closeChatDraft(
   userId: string,
   id: string,
 ): Promise<void> {
+  const lifetime = custodyAccountLifetime;
+  await waitForComposerDraftRecord();
   const closed: { address: ChatDraftAddress | null } = { address: null };
   const remaining = await changeChatDraft({ userId, id }, (current) => {
-    if (keepClosedDraft(current)) return current;
+    if (lifetime !== custodyAccountLifetime || keepClosedDraftCustody(current))
+      return current;
     closed.address = { epicId: current.epicId, chatId: current.chatId };
     return null;
   });
   if (remaining === undefined) {
     for (const sweep of activeSweeps) sweep.delete(id);
-    if (closed.address !== null && currentComposerAccountId() === userId) {
+    if (
+      lifetime === custodyAccountLifetime &&
+      closed.address !== null &&
+      currentComposerAccountId() === userId
+    ) {
       dropEmptyOpeningSeed(closed.address);
     }
   }
@@ -366,12 +381,34 @@ export function keepClosedDraft(draft: ChatDraft): boolean {
   return draft.submission !== null && draft.issue?.retryable !== false;
 }
 
+/** A closed tab's local picks are still needed when Drafts reopens its row. */
+function keepClosedDraftCustody(draft: ChatDraft): boolean {
+  if (keepClosedDraft(draft)) return true;
+  if (draft.destination !== null || draft.submission !== null) return false;
+  if (
+    draft.settings === null &&
+    !CHAT_SETTINGS_OVERRIDE_MASK_KEYS.some((key) => draft.overrideMask[key])
+  )
+    return false;
+  if (currentComposerAccountId() !== draft.userId) return true;
+  const row = readComposerDraftSnapshot({
+    epicId: draft.epicId,
+    chatId: draft.chatId,
+  });
+  return (
+    row.draftId !== null &&
+    row.opening?.messageId === draft.messageId &&
+    row.opening.clientActionId === draft.clientActionId
+  );
+}
+
 /** Reconcile only the account and window whose layout just finished loading.
  * A task transferred to a sibling window can still carry this window's id. */
 export async function sweepClosedChatDrafts(
   userId: string,
   openIds: ReadonlySet<string> | (() => ReadonlySet<string>),
 ): Promise<void> {
+  const lifetime = custodyAccountLifetime;
   const desktop = getDesktopEpicOwnershipBridge();
   const windowId = desktop?.windowId ?? browserTabId();
   const openedDuringSweep = new Set<string>();
@@ -382,6 +419,8 @@ export async function sweepClosedChatDrafts(
         .filter((entry) => entry.windowId !== windowId)
         .map((entry) => entry.epicId),
     );
+    await waitForComposerDraftRecord();
+    if (lifetime !== custodyAccountLifetime) return;
     const removed: string[] = [];
     const droppedSeeds: ChatDraftAddress[] = [];
     await storage()("readwrite", (store) => {
@@ -390,7 +429,7 @@ export async function sweepClosedChatDrafts(
       );
       cursor.onsuccess = () => {
         const entry = cursor.result;
-        if (!entry) return;
+        if (!entry || lifetime !== custodyAccountLifetime) return;
         const draft = entry.value as ChatDraft;
         const liveOpenIds = typeof openIds === "function" ? openIds() : openIds;
         if (liveOpenIds.has(draft.id) || openedDuringSweep.has(draft.id)) {
@@ -398,7 +437,7 @@ export async function sweepClosedChatDrafts(
         } else if (
           draft.windowId === windowId &&
           !elsewhere.has(draft.epicId) &&
-          !keepClosedDraft(draft)
+          !keepClosedDraftCustody(draft)
         ) {
           entry.delete();
           removed.push(draft.id);
@@ -408,8 +447,11 @@ export async function sweepClosedChatDrafts(
       };
       return promisifyRequest(store.transaction);
     });
-    for (const id of removed) publish(userId, id, undefined);
-    if (currentComposerAccountId() === userId) {
+    for (const id of removed) publish(userId, id, undefined, lifetime);
+    if (
+      lifetime === custodyAccountLifetime &&
+      currentComposerAccountId() === userId
+    ) {
       for (const address of droppedSeeds) dropEmptyOpeningSeed(address);
     }
   } finally {

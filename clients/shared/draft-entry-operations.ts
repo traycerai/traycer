@@ -4,6 +4,7 @@ import {
   scopedComposerDraftKey,
   splitComposerDraftStorageKey,
 } from "./chat-draft-address";
+import { persistedComposerDraftId } from "./legacy-composer-draft-id";
 import {
   isFieldRecord,
   type PreferenceFieldRecord,
@@ -132,7 +133,9 @@ export function applyDraftEntryOperation(
   return { ...record, state };
 }
 
-function storedComposerOwner(value: PreferenceFieldValue): string | null {
+function storedComposerRow(
+  value: PreferenceFieldValue | undefined,
+): PreferenceFieldRecord | null {
   let row: unknown = value;
   if (typeof row === "string") {
     try {
@@ -141,10 +144,73 @@ function storedComposerOwner(value: PreferenceFieldValue): string | null {
       return null;
     }
   }
-  if (!isFieldRecord(row)) return null;
-  return typeof row.accountId === "string" && row.accountId.length > 0
-    ? row.accountId
-    : null;
+  return isFieldRecord(row) ? row : null;
+}
+
+function storedComposerOwner(value: PreferenceFieldValue): string | null {
+  const owner = storedComposerRow(value)?.accountId;
+  return typeof owner === "string" && owner.length > 0 ? owner : null;
+}
+
+/** The exact legacy row offered to the window before a scoped draft exists. */
+function unownedLegacyComposerRow(
+  record: PreferenceFieldRecord | null,
+  scopedKey: string,
+): string | undefined {
+  const state = record?.state;
+  if (!isFieldRecord(state) || !isFieldRecord(state.drafts)) return undefined;
+  const { accountId, key } = splitComposerDraftStorageKey(scopedKey);
+  if (accountId === null || Object.hasOwn(state.drafts, scopedKey))
+    return undefined;
+  const raw = state.drafts[key];
+  if (typeof raw !== "string") return undefined;
+  const row = storedComposerRow(raw);
+  return row !== null && (row.accountId === undefined || row.accountId === null)
+    ? raw
+    : undefined;
+}
+
+/** Move the observed row and its sidecars, or verify this account already claimed it. */
+export function claimLegacyComposerRow(
+  record: PreferenceFieldRecord | null,
+  scopedKey: string,
+  expected: string,
+): PreferenceFieldRecord | null {
+  const state = record?.state;
+  if (record === null || !isFieldRecord(state) || !isFieldRecord(state.drafts))
+    return null;
+  const { accountId, key } = splitComposerDraftStorageKey(scopedKey);
+  const address = chatDraftAddressFromKey(key);
+  if (
+    accountId === null ||
+    address === null ||
+    scopedComposerDraftKey(accountId, key) !== scopedKey
+  )
+    return null;
+  const legacy = storedComposerRow(expected);
+  if (
+    legacy === null ||
+    (legacy.accountId !== undefined && legacy.accountId !== null)
+  )
+    return null;
+  const scoped = storedComposerRow(state.drafts[scopedKey]);
+  if (scoped !== null) {
+    const id = persistedComposerDraftId(legacy, address.chatId);
+    return id !== null &&
+      !Object.hasOwn(state.drafts, key) &&
+      persistedComposerDraftId(scoped, address.chatId) === id
+      ? record
+      : null;
+  }
+  if (unownedLegacyComposerRow(record, scopedKey) !== expected) return null;
+  return {
+    ...record,
+    state: moveComposerDraftRows(
+      state,
+      state.drafts,
+      new Map([[key, scopedKey]]),
+    ),
+  };
 }
 
 export function composerDraftScopeMoves(
@@ -174,10 +240,19 @@ function scopeComposerDraftRows(
 ): PreferenceFieldRecord {
   if (!isFieldRecord(state.drafts)) return state;
   const moves = composerDraftScopeMoves(state.drafts);
-  if (moves.size === 0) return state;
+  return moves.size === 0
+    ? state
+    : moveComposerDraftRows(state, state.drafts, moves);
+}
+
+function moveComposerDraftRows(
+  state: PreferenceFieldRecord,
+  drafts: PreferenceFieldRecord,
+  moves: ReadonlyMap<string, string>,
+): PreferenceFieldRecord {
   const next: Record<string, PreferenceFieldValue> = {
     ...state,
-    drafts: moveComposerEntries(state.drafts, moves),
+    drafts: moveComposerEntries(drafts, moves),
   };
   if (isFieldRecord(state.draftSlotsByAddress)) {
     next.draftSlotsByAddress = moveComposerEntries(

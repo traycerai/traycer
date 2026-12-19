@@ -22,6 +22,7 @@ export const authoredDraftEditSchema = z.strictObject({
   ...sourceFields,
   editorId: id,
   sequence: z.number().int().positive(),
+  legacyComposerRow: z.string().optional(),
 });
 
 export type AuthoredDraftEdit = z.infer<typeof authoredDraftEditSchema>;

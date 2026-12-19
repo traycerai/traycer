@@ -19,7 +19,10 @@ import {
   preferenceFieldPolicy,
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
-import { DRAFT_RECORD_KEYS } from "@traycer-clients/shared/draft-entry-operations";
+import {
+  COMPOSER_DRAFTS_KEY,
+  DRAFT_RECORD_KEYS,
+} from "@traycer-clients/shared/draft-entry-operations";
 import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
@@ -55,6 +58,23 @@ let routeBaseline: {
 } | null = null;
 let currentOperation: PreferenceOperation | undefined;
 let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
+let observedLegacyComposerRow: ((key: string) => string | undefined) | null =
+  null;
+
+/** Bind a routed composer write to the legacy rows its editor actually saw. */
+export function withComposerDraftRead(
+  readLegacy: (key: string) => string | undefined,
+  write: () => void,
+): void {
+  const previous = observedLegacyComposerRow;
+  observedLegacyComposerRow = readLegacy;
+  try {
+    write();
+  } finally {
+    observedLegacyComposerRow = previous;
+  }
+}
+
 /**
  * Run `write`, a store `set` whose persisted change is exactly `operation`:
  * the store's write sends the named operation, which the main process
@@ -1878,6 +1898,23 @@ class DesktopPreferences implements PreferenceBackend {
   private writeRecord(key: string, parsed: PreferenceRecordValue): void {
     const listener = currentOutcome;
     let edit = projectedEdit(key, parsed);
+    if (key === COMPOSER_DRAFTS_KEY && edit !== undefined) {
+      edit = {
+        ...edit,
+        fields: edit.fields.map((field) => {
+          if (
+            field.kind !== "set" ||
+            field.path.length !== 2 ||
+            field.path[0] !== "drafts"
+          )
+            return field;
+          const legacyComposerRow = observedLegacyComposerRow?.(field.path[1]);
+          return legacyComposerRow === undefined
+            ? field
+            : { ...field, legacyComposerRow };
+        }),
+      };
+    }
     if (edit?.fields.length === 0 && edit.operation === undefined) {
       if (
         this.heldLedger ||

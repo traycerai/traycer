@@ -309,11 +309,20 @@ export function subscribeDraftsCloudScope(listener: () => void): () => void {
   };
 }
 
-/** Keyed by account (`userId` or `null`) -> `chatDraftKey` -> bound `hostId`. */
-const composerHostByAccount = new Map<string | null, Map<string, string>>();
-const EMPTY_COMPOSER_HOST_MAP: ReadonlyMap<string, string> = new Map();
+interface ComposerHostBinding {
+  accountId: string | null;
+  readonly hostId: string;
+}
 
-function composerHostMapFor(accountId: string | null): Map<string, string> {
+/** Bindings move by identity when an initially signed-out composer is adopted. */
+const composerHostByAccount = new Map<
+  string | null,
+  Map<string, ComposerHostBinding>
+>();
+
+function composerHostMapFor(
+  accountId: string | null,
+): Map<string, ComposerHostBinding> {
   let map = composerHostByAccount.get(accountId);
   if (map === undefined) {
     map = new Map();
@@ -326,8 +335,10 @@ function adoptEarlyComposerBindings(accountId: string): void {
   const early = composerHostByAccount.get(null);
   if (early === undefined) return;
   const target = composerHostMapFor(accountId);
-  for (const [key, hostId] of early) {
-    if (!target.has(key)) target.set(key, hostId);
+  for (const [key, binding] of early) {
+    if (target.has(key)) continue;
+    binding.accountId = accountId;
+    target.set(key, binding);
   }
   composerHostByAccount.delete(null);
 }
@@ -653,15 +664,12 @@ export function bindComposerDraftHost(
   hostId: string,
 ): () => void {
   const key = chatDraftKey(address);
-  const boundAccount = currentComposerAccountId();
-  const map = composerHostMapFor(boundAccount);
-  map.set(key, hostId);
+  const binding = { accountId: currentComposerAccountId(), hostId };
+  composerHostMapFor(binding.accountId).set(key, binding);
   noteComposerDraftRouteHost(address, hostId);
   return () => {
-    const targetMap = composerHostByAccount.get(boundAccount);
-    if (targetMap?.get(key) === hostId) {
-      targetMap.delete(key);
-    }
+    const targetMap = composerHostByAccount.get(binding.accountId);
+    if (targetMap?.get(key) === binding) targetMap.delete(key);
   };
 }
 
@@ -673,7 +681,7 @@ export function composerBoundHostId(address: ChatDraftAddress): string | null {
   return (
     composerHostByAccount
       .get(currentComposerAccountId())
-      ?.get(chatDraftKey(address)) ?? null
+      ?.get(chatDraftKey(address))?.hostId ?? null
   );
 }
 
@@ -683,7 +691,7 @@ export function unbindComposerDraftHost(
 ): void {
   const key = chatDraftKey(address);
   const map = composerHostByAccount.get(currentComposerAccountId());
-  if (map?.get(key) === hostId) {
+  if (map?.get(key)?.hostId === hostId) {
     map.delete(key);
   }
 }
@@ -931,11 +939,13 @@ const sink: DraftMirrorSink = {
   },
   dropAbsentFromList(hostId, listedIds) {
     dropLandingAbsentFromList(hostId, listedIds);
+    const bindings = composerHostByAccount.get(currentComposerAccountId());
     dropComposerAbsentFromList(
       hostId,
       listedIds,
-      composerHostByAccount.get(currentComposerAccountId()) ??
-        EMPTY_COMPOSER_HOST_MAP,
+      new Map(
+        Array.from(bindings ?? [], ([key, binding]) => [key, binding.hostId]),
+      ),
     );
     dropInterviewAbsentFromList(hostId, listedIds, interviewHostByKey);
     dropNewChatAbsentFromList(hostId, listedIds, newChatHostByEpicId);
