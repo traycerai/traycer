@@ -16,7 +16,18 @@ function hasShortJsonEscape(code: number): boolean {
   );
 }
 
+// Printable ASCII other than `"` and `\` is one JSON byte per character, so
+// a string made only of it (ids, field names, most titles) needs no per-code
+// walk. The result is the walk's.
+const PLAIN_JSON_ASCII = /^[\x20\x21\x23-\x5b\x5d-\x7e]*$/;
+
 function stringSize(value: string): RetainedValueSize {
+  if (PLAIN_JSON_ASCII.test(value)) {
+    return {
+      rawBytes: value.length + 2,
+      estimatedHeapBytes: estimatedStringBytesFromWidth(value.length, 1),
+    };
+  }
   let rawBytes = 2;
   let width: 1 | 2 = 1;
   for (let index = 0; index < value.length; index += 1) {
@@ -146,10 +157,12 @@ export function createMainProjectionAccount(): {
         }
       }
     } else {
-      const entries = Object.entries(value as Record<string, unknown>);
-      ownEstimatedHeapBytes = 40 + entries.length * 16;
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record);
+      ownEstimatedHeapBytes = 40 + keys.length * 16;
       let included = 0;
-      for (const [key, entry] of entries) {
+      for (const key of keys) {
+        const entry = record[key];
         if (entry === undefined) continue;
         if (included > 0) ownRawBytes += 1;
         included += 1;

@@ -29,7 +29,7 @@ import {
   SideStripTasksLabel,
 } from "./side-strip-nav-rows";
 import type { SideTabRowVariant } from "./side-tab-row";
-import { useLiveAgentsInStrip, useSectionedStrip } from "./strip-agents-mode";
+import { useSectionedStrip } from "./strip-agents-mode";
 import {
   SIDE_STRIP_INSET_CLASS,
   SIDE_STRIP_RAIL_DIVIDER_CLASS,
@@ -189,10 +189,10 @@ function OpenTabsControls(
 ): ReactNode {
   const collapsed = props.variant === "collapsed";
   // The Activity view's section headers say what the "Tasks" label does.
-  const sectioned = useLiveAgentsInStrip();
+  const sectioned = useSectionedStrip();
   // The Activity rail opens each run of tiles with a hairline, which parts
   // them from New Task where Home does not.
-  const sectionedRail = useSectionedStrip() && collapsed;
+  const sectionedRail = sectioned && collapsed;
   const newTask = (
     <SideStripNewTask variant={props.variant} onNewTab={props.onNewTab} />
   );

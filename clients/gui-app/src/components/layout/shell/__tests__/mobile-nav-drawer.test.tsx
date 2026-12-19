@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { useRef } from "react";
+import { useRef, useSyncExternalStore } from "react";
 
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import type { HistorySearchState } from "@/lib/history-search";
@@ -8,6 +8,14 @@ import type { SurfaceNotificationIndicators } from "@/stores/notifications/notif
 import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { cloudRow } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -31,6 +39,8 @@ const testState: {
    * epic id; anything unlisted has no indicator state.
    */
   indicators: SurfaceNotificationIndicators["epics"];
+  /** Per-chat host answers supplied to open task readers in this suite. */
+  chatIndicators: SurfaceNotificationIndicators["chats"];
   /** The epic-id sets the drawer asked the notifications source about. */
   indicatorEpicIdCalls: ReadonlyArray<string>[];
   /** Epics an agent is working on right now, per the agent-activity store. */
@@ -43,6 +53,14 @@ const testState: {
   historyQuerySearches: HistorySearchState[];
   /** What the header's bell shows, which the Notifications row mirrors. */
   bellState: NotificationBellState;
+  /** Whether the host has answered the open task's chat-indicator request. */
+  chatAnswerFresh: boolean;
+  /** Chats the host reports as failed for the drawer's open-task test. */
+  failedChatIds: ReadonlySet<string>;
+  fleetVersion: number;
+  fleetListeners: Set<() => void>;
+  needsReadingCalls: Record<string, number>;
+  needsCountMapCalls: number;
 } = {
   items: [],
   signOut: () => Promise.resolve(true),
@@ -54,12 +72,19 @@ const testState: {
   hasNextPage: false,
   activity: {},
   indicators: {},
+  chatIndicators: {},
   indicatorEpicIdCalls: [],
   workingEpicIds: new Set<string>(),
   backfillTasks: new Map<string, ListTaskLight>(),
   backfillIdCalls: [],
   historyQuerySearches: [],
   bellState: { kind: "clear" },
+  chatAnswerFresh: false,
+  failedChatIds: new Set<string>(),
+  fleetVersion: 0,
+  fleetListeners: new Set<() => void>(),
+  needsReadingCalls: {},
+  needsCountMapCalls: 0,
 };
 
 const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
@@ -77,6 +102,49 @@ const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
 // rows through the drawer's own provider - the real context path, so a drawer
 // mounted without that provider would fail these tests rather than pass them
 // on a mocked hook.
+
+vi.mock(
+  "@/components/layout/tabs/side-strip/task-needs-you-reading",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/layout/tabs/side-strip/task-needs-you-reading")
+      >();
+    return {
+      ...actual,
+      useTaskNeedsYouReading: (
+        epicId: string | null,
+        indicator: Parameters<typeof actual.useTaskNeedsYouReading>[1],
+      ) => {
+        if (epicId !== null) {
+          testState.needsReadingCalls[epicId] =
+            (testState.needsReadingCalls[epicId] ?? 0) + 1;
+        }
+        return actual.useTaskNeedsYouReading(epicId, indicator);
+      },
+    };
+  },
+);
+
+vi.mock(
+  "@/components/layout/tabs/side-strip/task-needs-you-counts",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/layout/tabs/side-strip/task-needs-you-counts")
+      >();
+    return {
+      ...actual,
+      useTaskNeedsYouCounts: (
+        ancestries: Parameters<typeof actual.useTaskNeedsYouCounts>[0],
+      ) => {
+        testState.needsCountMapCalls += 1;
+        return actual.useTaskNeedsYouCounts(ancestries);
+      },
+    };
+  },
+);
+
 vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
   useEpicActivityStatus: (epicId: string | null): EpicActivityStatus =>
     epicId === null ? "idle" : (testState.activity[epicId] ?? "idle"),
@@ -86,10 +154,80 @@ vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
   useNotificationIndicators: (args: {
     readonly epicIds: ReadonlyArray<string>;
   }): SurfaceNotificationIndicators => {
+    useSyncExternalStore(
+      (listener) =>
+        useCloudNotificationsStore.subscribe((state, previous) => {
+          if (
+            state.version !== previous.version ||
+            state.connectionState !== previous.connectionState
+          ) {
+            listener();
+          }
+        }),
+      () => useCloudNotificationsStore.getState().version,
+      () => useCloudNotificationsStore.getState().version,
+    );
     testState.indicatorEpicIdCalls.push(args.epicIds);
-    return { epics: testState.indicators, chats: {} };
+    return {
+      epics: testState.indicators,
+      chats: testState.chatIndicators,
+    };
   },
 }));
+
+vi.mock(
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) => {
+    const { useSyncExternalStore } = await import("react");
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/notifications/use-fleet-notification-indicators")
+      >();
+    return {
+      ...actual,
+      useFleetNotificationIndicators: (
+        input: Parameters<typeof actual.useFleetNotificationIndicators>[0],
+      ) => {
+        useSyncExternalStore(
+          (listener) => {
+            testState.fleetListeners.add(listener);
+            return () => testState.fleetListeners.delete(listener);
+          },
+          () => testState.fleetVersion,
+        );
+        return input.scopes.map((scope) => ({
+          hostId: scope.hostId,
+          chatIds: scope.chatIds,
+          asked: true,
+          dead: false,
+          reachable: true,
+          data: {
+            epics: {},
+            chats: Object.fromEntries(
+              scope.chatIds
+                .filter((chatId) => testState.failedChatIds.has(chatId))
+                .map((chatId) => [
+                  chatId,
+                  {
+                    unreadFailure: true,
+                    pendingApproval: false,
+                    pendingInterview: false,
+                    pendingFork: false,
+                    unreadDone: false,
+                    unreadCount: 1,
+                  },
+                ]),
+            ),
+            complete: true,
+          },
+          hasAnswer: testState.chatAnswerFresh,
+          isPending: !testState.chatAnswerFresh,
+          error: null,
+        }));
+      },
+    };
+  },
+);
 
 const openLink = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
@@ -162,7 +300,8 @@ vi.mock("@/lib/analytics", () => ({
   Analytics: { getInstance: () => ({ track: trackMock }) },
 }));
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({ prepareSignOut: () => testState.signOut }),
 }));
 
@@ -171,6 +310,9 @@ vi.mock("@/lib/host", () => ({
 vi.mock(
   "@/stores/notifications/merged-notifications",
   async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/stores/notifications/merged-notifications")
+    >()),
     notificationBellAccessibleLabel: (
       await importOriginal<
         typeof import("@/stores/notifications/merged-notifications")
@@ -277,6 +419,8 @@ import {
 import { useTabsStore } from "@/stores/tabs/store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -287,6 +431,7 @@ function historyItem(overrides: {
   readonly title: string;
   readonly updatedAtMs: number;
   readonly recentAtMs?: number;
+  readonly isPinned?: boolean;
 }): HistoryItem {
   return {
     listedByPeerId: "host-1",
@@ -308,7 +453,7 @@ function historyItem(overrides: {
     pullRequestNumbers: [],
     ownership: "mine",
     permissionRole: null,
-    isPinned: false,
+    isPinned: overrides.isPinned ?? false,
   };
 }
 
@@ -362,20 +507,30 @@ const queryClient = new QueryClient({
  * it is a lazily-featured motion element, and without the feature bundle in
  * context it renders with no drag and no transform.
  */
-function renderDrawer(): HTMLElement {
+function renderDrawerWithFeedMode(feedMode: "local" | "cloud"): HTMLElement {
   const { container } = render(
     <QueryClientProvider client={queryClient}>
-      <MobileDrawerHistoryGateProvider>
-        <LazyMotion features={domMax}>
-          <TestRouterProvider>
-            <MobileNavDrawer />
-            <SignOutConfirmDialog />
-          </TestRouterProvider>
-        </LazyMotion>
-      </MobileDrawerHistoryGateProvider>
+      <NotificationFeedModeContext.Provider value={feedMode}>
+        <MobileDrawerHistoryGateProvider>
+          <LazyMotion features={domMax}>
+            <TestRouterProvider>
+              <MobileNavDrawer />
+              <SignOutConfirmDialog />
+            </TestRouterProvider>
+          </LazyMotion>
+        </MobileDrawerHistoryGateProvider>
+      </NotificationFeedModeContext.Provider>
     </QueryClientProvider>,
   );
   return container;
+}
+
+function renderDrawer(): HTMLElement {
+  return renderDrawerWithFeedMode("local");
+}
+
+function renderCloudDrawer(): HTMLElement {
+  return renderDrawerWithFeedMode("cloud");
 }
 
 function drawerWithVisibleTileReporter(props: {
@@ -415,15 +570,23 @@ describe("MobileNavDrawer", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(NOW_MS);
     testState.items = [];
+    useCloudNotificationsStore.getState().reset();
     testState.activity = {};
     useFirstTaskGuideStore.getState().prepare();
     testState.indicators = {};
+    testState.chatIndicators = {};
     testState.indicatorEpicIdCalls = [];
     testState.workingEpicIds = new Set<string>();
     testState.backfillTasks = new Map<string, ListTaskLight>();
     testState.backfillIdCalls = [];
     testState.historyQuerySearches = [];
     testState.bellState = { kind: "clear" };
+    testState.chatAnswerFresh = false;
+    testState.failedChatIds = new Set<string>();
+    testState.needsReadingCalls = {};
+    testState.needsCountMapCalls = 0;
+    testState.fleetVersion = 0;
+    testState.fleetListeners.clear();
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
     testState.signOut = () => Promise.resolve(true);
     testState.openSettings = () => undefined;
@@ -560,7 +723,7 @@ describe("MobileNavDrawer", () => {
       expect(row.querySelectorAll("[aria-hidden]:not(svg)")).toHaveLength(0);
     });
 
-    describe("over skill decisions and changed-without-approval notices", () => {
+    describe("over waiting skill rows and changed-without-approval lines", () => {
       beforeEach(() => {
         useAuthStore.setState({
           contextMetadata: { userId: "u1", username: "devansh" },
@@ -573,40 +736,40 @@ describe("MobileNavDrawer", () => {
 
       it.each([
         {
-          mix: "decisions only",
+          mix: "waiting rows only",
           decisions: 1,
           notices: 0,
           failures: 0,
-          label: "Notifications, 1 notification needs attention",
-          amber: null,
-          red: "1",
+          label: "Notifications, unread activity",
+          red: null,
+          quietDot: true,
         },
         {
-          mix: "decisions and failures",
+          mix: "waiting rows and failures",
           decisions: 1,
           notices: 0,
           failures: 2,
-          label: "Notifications, 3 notifications need attention",
-          amber: null,
-          red: "3",
+          label: "Notifications, 2 notifications need attention",
+          red: "2",
+          quietDot: false,
         },
         {
-          mix: "notices only",
+          mix: "lines only",
           decisions: 0,
           notices: 2,
           failures: 0,
-          label: "Notifications, 2 changed without approval",
-          amber: "2",
+          label: "Notifications, unread activity",
           red: null,
+          quietDot: true,
         },
         {
-          mix: "decisions, notices and a failure",
+          mix: "waiting rows, lines and a failure",
           decisions: 1,
           notices: 2,
           failures: 1,
-          label: "Notifications, 2 changed without approval",
-          amber: "2",
-          red: null,
+          label: "Notifications, 1 notification needs attention",
+          red: "1",
+          quietDot: false,
         },
         {
           mix: "none",
@@ -614,12 +777,12 @@ describe("MobileNavDrawer", () => {
           notices: 0,
           failures: 0,
           label: "Notifications",
-          amber: null,
           red: null,
+          quietDot: false,
         },
       ])(
-        "$mix: says $label, amber $amber and red $red",
-        async ({ decisions, notices, failures, label, amber, red }) => {
+        "$mix: says $label, no amber, red $red and a quiet dot $quietDot",
+        async ({ decisions, notices, failures, label, red, quietDot }) => {
           seedSkillBell("u1", { decisions, notices });
           testState.bellState =
             failures === 0
@@ -628,14 +791,20 @@ describe("MobileNavDrawer", () => {
           renderDrawer();
 
           const row = await screen.findByRole("button", { name: label });
-          const amberCount = within(row).queryByTestId(
-            "mobile-nav-notifications-needs-you-count",
-          );
+          // The phone counts no tasks, and no line makes a number.
+          expect(
+            within(row).queryByTestId(
+              "mobile-nav-notifications-needs-you-count",
+            ),
+          ).toBeNull();
           const redCount = within(row).queryByTestId(
             "mobile-nav-notifications-attention-count",
           );
-          expect(amberCount?.textContent ?? null).toBe(amber);
           expect(redCount?.textContent ?? null).toBe(red);
+          expect(
+            within(row).queryByTestId("mobile-nav-notifications-quiet-dot") !==
+              null,
+          ).toBe(quietDot);
         },
       );
     });
@@ -1575,6 +1744,653 @@ describe("MobileNavDrawer", () => {
   });
 
   describe("task rows", () => {
+    it("draws needs-you counts and failure flags in the real history rows", async () => {
+      testState.items = [
+        historyItem({
+          id: "task-0",
+          title: "Pinned task",
+          updatedAtMs: NOW_MS,
+          isPinned: true,
+        }),
+        historyItem({
+          id: "task-3",
+          title: "Three approvals",
+          updatedAtMs: NOW_MS - 1,
+        }),
+        historyItem({
+          id: "task-4",
+          title: "Working task",
+          updatedAtMs: NOW_MS - 2,
+        }),
+        historyItem({
+          id: "task-5",
+          title: "Failed task",
+          updatedAtMs: NOW_MS - 3,
+        }),
+        historyItem({
+          id: "task-6",
+          title: "Both states",
+          updatedAtMs: NOW_MS - 4,
+        }),
+        historyItem({
+          id: "task-7",
+          title: "Unread done task",
+          updatedAtMs: NOW_MS - 5,
+        }),
+      ];
+      testState.activity = { "task-4": "turn" };
+      testState.indicators = {
+        "task-7": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: true,
+          unreadCount: 1,
+        },
+        "task-5": {
+          unreadFailure: true,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+        "task-6": {
+          unreadFailure: true,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "approval-0",
+            at: 1000,
+            epicId: "task-0",
+            entry: { kind: "approval.requested", agentTitle: "Agent 0" },
+          }),
+          ...Array.from({ length: 3 }, (_, index) =>
+            cloudRow({
+              entryId: `approval-3-${String(index)}`,
+              at: 999 - index,
+              epicId: "task-3",
+              entry: {
+                kind: "approval.requested",
+                agentTitle: `Agent ${String(index)}`,
+              },
+            }),
+          ),
+          ...Array.from({ length: 2 }, (_, index) =>
+            cloudRow({
+              entryId: `approval-6-${String(index)}`,
+              at: 990 - index,
+              epicId: "task-6",
+              entry: {
+                kind: "approval.requested",
+                agentTitle: `Agent ${String(index)}`,
+              },
+            }),
+          ),
+        ],
+        summary: { totalCount: 6, unreadCount: 6, attentionCount: 6 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+
+      renderCloudDrawer();
+      const rows = await screen.findAllByTestId("mobile-nav-task-row");
+      const row = (title: string): HTMLElement => {
+        const found = rows.find((candidate) =>
+          candidate.textContent.includes(title),
+        );
+        if (found === undefined) throw new Error(`missing task row ${title}`);
+        return found;
+      };
+      const expectPing = (
+        taskId: string,
+        kind: "needs-you" | "failed",
+        digit: string,
+        words: string,
+      ): void => {
+        const ping = within(row(taskId)).getByTestId(
+          `mobile-nav-task-${kind}-ping`,
+        );
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe(digit);
+        expect(ping.querySelector(".sr-only")?.textContent).toBe(words);
+      };
+
+      expectPing("Pinned task", "needs-you", "1", "1 needs you");
+      expect(
+        within(row("Pinned task")).getByTestId("mobile-nav-task-pin"),
+      ).toBeTruthy();
+      expectPing("Three approvals", "needs-you", "3", "3 need you");
+      expect(
+        within(row("Working task")).getByTestId(
+          "mobile-nav-task-activity-task-4",
+        ),
+      ).toBeTruthy();
+      expectPing("Failed task", "failed", "1", "Failed");
+      expectPing("Both states", "needs-you", "2", "2 need you");
+      expectPing("Both states", "failed", "1", "Failed");
+      expect(
+        within(row("Unread done task")).getByTestId(
+          "mobile-nav-task-done-task-7",
+        ),
+      ).toBeTruthy();
+      for (const id of ["Pinned task", "Three approvals", "Failed task"]) {
+        expect(within(row(id)).queryByRole("status")).toBeNull();
+      }
+    });
+
+    it("does not count or flag a known archived bot worker on the phone menu", async () => {
+      testState.items = [
+        historyItem({
+          id: "task-hidden",
+          title: "Archived task",
+          updatedAtMs: NOW_MS,
+        }),
+      ];
+      testState.indicators = {
+        "task-hidden": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 0,
+        },
+      };
+      warmEpic("task-hidden", [
+        chatProjection("archived-bot", {
+          chatKind: "bot",
+          archivedAt: 1,
+        }),
+        chatProjection("chat-archived-worker", {
+          chatKind: "agent",
+          parentId: "archived-bot",
+        }),
+      ]);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "archived-worker",
+            at: 1000,
+            epicId: "task-hidden",
+            entry: {
+              kind: "approval.requested",
+              agentTitle: "Archived worker",
+            },
+          }),
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+
+      try {
+        renderCloudDrawer();
+        const row = await screen.findByTestId("mobile-nav-task-row");
+        expect(row.textContent).toContain("Archived task");
+        expect(
+          within(row).queryByTestId("mobile-nav-task-needs-you-ping"),
+        ).toBeNull();
+      } finally {
+        coolAllEpics();
+      }
+    });
+
+    it("shows an unreadable request as a one-count flag on the phone menu", async () => {
+      testState.items = [
+        historyItem({
+          id: "task-unreadable",
+          title: "Unreadable task",
+          updatedAtMs: NOW_MS,
+        }),
+      ];
+      testState.indicators = {
+        "task-unreadable": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 0,
+        },
+      };
+
+      renderCloudDrawer();
+
+      const row = await screen.findByTestId("mobile-nav-task-row");
+      const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
+      expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+      expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
+    });
+
+    it("updates only the phone menu row whose needs-you count changed", async () => {
+      testState.items = [
+        historyItem({ id: "task-a", title: "Task A", updatedAtMs: NOW_MS }),
+        historyItem({ id: "task-b", title: "Task B", updatedAtMs: NOW_MS - 1 }),
+      ];
+      const rows = [
+        cloudRow({
+          entryId: "ask-a",
+          at: 1000,
+          epicId: "task-a",
+          entry: { kind: "approval.requested", agentTitle: "A" },
+        }),
+        cloudRow({
+          entryId: "ask-b",
+          at: 999,
+          epicId: "task-b",
+          entry: { kind: "approval.requested", agentTitle: "B" },
+        }),
+      ];
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows,
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+      renderCloudDrawer();
+      await screen.findAllByTestId("mobile-nav-task-row");
+      const row = (title: string): HTMLElement => {
+        const found = screen
+          .getAllByTestId("mobile-nav-task-row")
+          .find((candidate) => candidate.textContent.includes(title));
+        if (found === undefined) throw new Error(`missing task row ${title}`);
+        return found;
+      };
+      const rowA = row("Task A");
+      const rowB = row("Task B");
+      await within(rowA).findByTestId("mobile-nav-task-needs-you-ping");
+      await within(rowB).findByTestId("mobile-nav-task-needs-you-ping");
+      const rendersA = testState.needsReadingCalls["task-a"] ?? 0;
+      const rendersB = testState.needsReadingCalls["task-b"] ?? 0;
+      const mapCalls = testState.needsCountMapCalls;
+
+      act(() => {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [
+            ...rows,
+            cloudRow({
+              entryId: "ask-a-second",
+              at: 1001,
+              epicId: "task-a",
+              entry: { kind: "approval.requested", agentTitle: "A again" },
+            }),
+          ],
+          summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+          version: 2,
+        });
+      });
+      await waitFor(() => {
+        expect(
+          within(rowA)
+            .getByTestId("mobile-nav-task-needs-you-ping")
+            .querySelector("[aria-hidden]")?.textContent,
+        ).toBe("2");
+      });
+
+      expect(testState.needsReadingCalls["task-a"]).toBeGreaterThan(rendersA);
+      expect(testState.needsReadingCalls["task-b"] ?? 0).toBe(rendersB);
+      expect(testState.needsCountMapCalls - mapCalls).toBe(1);
+      expect(rowA.isConnected).toBe(true);
+      expect(rowB.isConnected).toBe(true);
+
+      const alphaRendersAfterAdd = testState.needsReadingCalls["task-a"] ?? 0;
+      const betaRendersAfterAdd = testState.needsReadingCalls["task-b"] ?? 0;
+      const mapCallsAfterAdd = testState.needsCountMapCalls;
+      act(() => {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: rows.slice(1),
+          summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+          version: 3,
+        });
+      });
+      await waitFor(() => {
+        expect(
+          within(rowA).queryByTestId("mobile-nav-task-needs-you-ping"),
+        ).toBeNull();
+      });
+      expect(testState.needsReadingCalls["task-a"]).toBeGreaterThan(
+        alphaRendersAfterAdd,
+      );
+      expect(testState.needsReadingCalls["task-b"] ?? 0).toBe(
+        betaRendersAfterAdd,
+      );
+      expect(testState.needsCountMapCalls - mapCallsAfterAdd).toBe(1);
+    });
+
+    it("updates the mounted row from a failure flag to two host failures and clears it", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "Open task", updatedAtMs: NOW_MS }),
+      ];
+      testState.indicators = {
+        a: {
+          unreadFailure: true,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      testState.chatIndicators = {};
+      warmEpic("a", [
+        chatProjection("bot-a", { chatKind: "bot" }),
+        chatProjection("bot-b", { chatKind: "bot" }),
+      ]);
+      const handle = __getOpenEpicRegistryForTests().peek("a");
+      if (handle === null) throw new Error("the task session did not open");
+      handle.store.setState({ chatRecordListAuthoritative: true });
+
+      try {
+        renderDrawer();
+        const row = await screen.findByTestId("mobile-nav-task-row");
+        let failed = within(row).getByTestId("mobile-nav-task-failed-ping");
+        expect(failed.dataset["pingCount"]).toBe("1");
+        expect(failed.querySelector("[aria-hidden]")?.textContent).toBe("1");
+        expect(failed.querySelector(".sr-only")?.textContent).toBe("Failed");
+        expect(row.isConnected).toBe(true);
+
+        act(() => {
+          testState.chatAnswerFresh = true;
+          testState.failedChatIds = new Set(["bot-a", "bot-b"]);
+          testState.fleetVersion += 1;
+          for (const listener of testState.fleetListeners) listener();
+          handle.store.setState((state) => ({ chats: { ...state.chats } }));
+        });
+        await waitFor(() => {
+          failed = within(row).getByTestId("mobile-nav-task-failed-ping");
+          expect(failed.dataset["pingCount"]).toBe("2");
+          expect(failed.querySelector("[aria-hidden]")?.textContent).toBe("2");
+          expect(failed.querySelector(".sr-only")?.textContent).toBe(
+            "2 failed",
+          );
+          expect(row.isConnected).toBe(true);
+        });
+
+        act(() => {
+          testState.failedChatIds = new Set<string>();
+          testState.fleetVersion += 1;
+          for (const listener of testState.fleetListeners) listener();
+          handle.store.setState((state) => ({ chats: { ...state.chats } }));
+        });
+        await waitFor(() => {
+          expect(
+            within(row).queryByTestId("mobile-nav-task-failed-ping"),
+          ).toBeNull();
+          expect(row.isConnected).toBe(true);
+        });
+      } finally {
+        cleanup();
+        coolAllEpics();
+      }
+    });
+
+    it("shows an amber flag for an unreadable approval", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "Open task", updatedAtMs: NOW_MS }),
+      ];
+      testState.indicators = {
+        a: {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      testState.chatIndicators = {};
+      renderDrawer();
+      const row = await screen.findByTestId("mobile-nav-task-row");
+      const needs = within(row).getByTestId("mobile-nav-task-needs-you-ping");
+      expect(needs.querySelector("[aria-hidden]")?.textContent).toBe("1");
+      expect(needs.querySelector(".sr-only")?.textContent).toBe("Needs you");
+    });
+
+    it("does not show the stale approval flag after its live chat answers it", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "Open task", updatedAtMs: NOW_MS }),
+      ];
+      testState.indicators = {
+        a: {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      testState.chatIndicators = {};
+      warmEpic("a", [chatProjection("chat-live-a", { chatKind: "bot" })]);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "live-a",
+            at: 1000,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot A" },
+          }),
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+      holdChatSession({
+        epicId: "a",
+        chatId: "chat-live-a",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+      try {
+        renderCloudDrawer();
+        const answered = await screen.findByTestId("mobile-nav-task-row");
+        expect(
+          within(answered).queryByTestId("mobile-nav-task-needs-you-ping"),
+        ).toBeNull();
+      } finally {
+        cleanup();
+        coolAllEpics();
+      }
+    });
+
+    it("counts a sibling bot when another bot answers live", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
+      ];
+      testState.indicators = {
+        a: {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      warmEpic("a", [
+        chatProjection("chat-live-a", { chatKind: "bot" }),
+        chatProjection("chat-waiting-b", { chatKind: "bot" }),
+      ]);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "live-a",
+            at: 1000,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot A" },
+          }),
+          cloudRow({
+            entryId: "waiting-b",
+            at: 999,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot B" },
+          }),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+      holdChatSession({
+        epicId: "a",
+        chatId: "chat-live-a",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+
+      try {
+        renderCloudDrawer();
+        const row = await screen.findByTestId("mobile-nav-task-row");
+        const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
+        expect(ping.getAttribute("data-ping-count")).toBe("1");
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+        expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
+      } finally {
+        cleanup();
+        coolAllEpics();
+      }
+    });
+
+    it("keeps an unreadable sibling request flagged while another bot is live", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
+      ];
+      testState.indicators = {
+        a: {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      warmEpic("a", [
+        chatProjection("chat-live-a", { chatKind: "bot" }),
+        chatProjection("chat-other-b", { chatKind: "bot" }),
+      ]);
+      holdChatSession({
+        epicId: "a",
+        chatId: "chat-live-a",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+
+      try {
+        renderCloudDrawer();
+        const row = await screen.findByTestId("mobile-nav-task-row");
+        const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
+        expect(ping.getAttribute("data-ping-count")).toBe("1");
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+        expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
+      } finally {
+        cleanup();
+        coolAllEpics();
+      }
+    });
+
+    it("counts the waiting sibling when a live bot answered its own request", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
+      ];
+      testState.indicators = {
+        a: {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      warmEpic("a", [
+        chatProjection("chat-live-a", { chatKind: "bot" }),
+        chatProjection("chat-waiting-b", { chatKind: "bot" }),
+      ]);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "live-a",
+            at: 1000,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot A" },
+          }),
+          cloudRow({
+            entryId: "waiting-b",
+            at: 999,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot B" },
+          }),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+      holdChatSession({
+        epicId: "a",
+        chatId: "chat-live-a",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+
+      try {
+        renderCloudDrawer();
+        const row = await screen.findByTestId("mobile-nav-task-row");
+        const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
+        expect(ping.getAttribute("data-ping-count")).toBe("1");
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+        expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
+      } finally {
+        cleanup();
+        coolAllEpics();
+      }
+    });
+
+    it("keeps the unreadable request flag when a sibling bot is live", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
+      ];
+      testState.indicators = {
+        a: {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      warmEpic("a", [
+        chatProjection("chat-live-a", { chatKind: "bot" }),
+        chatProjection("chat-other-b", { chatKind: "bot" }),
+      ]);
+      holdChatSession({
+        epicId: "a",
+        chatId: "chat-live-a",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+
+      try {
+        renderCloudDrawer();
+        const row = await screen.findByTestId("mobile-nav-task-row");
+        const ping = within(row).getByTestId("mobile-nav-task-needs-you-ping");
+        expect(ping.getAttribute("data-ping-count")).toBe("1");
+        expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
+        expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
+      } finally {
+        cleanup();
+        coolAllEpics();
+      }
+    });
+
     it("labels rows with the compact bucketed timestamp, not the verbose one", async () => {
       testState.items = [
         historyItem({

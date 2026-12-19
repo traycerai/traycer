@@ -434,6 +434,9 @@ function emitOwnerChatSnapshot(
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,

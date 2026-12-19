@@ -10,7 +10,6 @@ import type {
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   indicatorHasUnread,
-  mergeHostPendingForkIntoCloudIndicators,
   mergeLocalPartitionIntoCloudIndicators,
   selectCloudNotificationIndicatorProjection,
   selectCloudNotificationIndicators,
@@ -60,7 +59,7 @@ describe("notification indicator state", () => {
         chats: {
           "chat-1": {
             unreadFailure: false,
-            pendingFork: true,
+            pendingFork: false,
             pendingApproval: true,
             pendingInterview: false,
             unreadDone: true,
@@ -74,7 +73,6 @@ describe("notification indicator state", () => {
       unreadFailure: true,
       unreadNonTerminalFailure: false,
       unreadTerminalFailure: true,
-      pendingFork: true,
       pendingApproval: true,
       pendingInterview: false,
       unreadDone: true,
@@ -953,7 +951,6 @@ describe("cloud notification indicator derivation", () => {
       selectNotificationIndicatorState(local, entity, "host-c", indicators),
     ).toEqual({
       pendingApproval: false,
-      pendingFork: false,
       pendingInterview: false,
       unreadDone: false,
       unreadFailure: false,
@@ -1177,7 +1174,6 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadNonTerminalFailure: false,
       unreadTerminalFailure: false,
-      pendingFork: false,
       pendingApproval: false,
       pendingInterview: false,
       unreadDone: false,
@@ -1298,7 +1294,7 @@ describe("an entity's unread count", () => {
         {
           epics: {
             "epic-1": counted(5),
-            "epic-2": { ...counted(4), pendingFork: true },
+            "epic-2": { ...counted(4), pendingApproval: true },
           },
           chats: {},
         },
@@ -1311,7 +1307,7 @@ describe("an entity's unread count", () => {
     // `epic-2` has no cloud record, so the host's own count stands for it.
     expect(merged.epics).toEqual({
       "epic-1": counted(2),
-      "epic-2": { ...counted(4), pendingFork: true },
+      "epic-2": { ...counted(4), pendingApproval: true },
     });
     expect(merged.byOriginHostId?.["host-a"].epics["epic-1"]).toEqual(
       counted(2),
@@ -1489,7 +1485,7 @@ describe("an entity's unread count", () => {
         },
         answer(
           {
-            epics: { "epic-1": { ...counted(1), pendingFork: true } },
+            epics: { "epic-1": { ...counted(1), pendingApproval: true } },
             chats: {},
           },
           complete,
@@ -1499,7 +1495,7 @@ describe("an entity's unread count", () => {
       );
 
       expect(merged.epics["epic-1"]).toMatchObject({
-        pendingFork: true,
+        pendingApproval: true,
         unreadFailure: true,
         unreadCount: 1,
       });
@@ -1537,26 +1533,10 @@ describe("cloud notification indicator authority", () => {
       "chat-1": {
         ...counted(3),
         unreadDone: true,
-        pendingFork: true,
       },
     },
     complete: true,
   };
-
-  it("takes only pendingFork from a whole-origin host answer when folding the fork bit alone", () => {
-    const merged = mergeHostPendingForkIntoCloudIndicators(
-      { ...cloudRead, byOriginHostId: { "host-b": cloudRead } },
-      hostStale,
-      "host-b",
-    );
-
-    const expected = { ...counted(0), pendingFork: true };
-    expect(merged.chats).toEqual({ "chat-1": expected });
-    expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
-      "chat-1": expected,
-    });
-    expect(indicatorHasUnread(merged.chats["chat-1"])).toBe(false);
-  });
 
   it("folds the host's unread flag and count when folding its whole partition", () => {
     const merged = mergeLocalPartitionIntoCloudIndicators(
@@ -1566,7 +1546,7 @@ describe("cloud notification indicator authority", () => {
       CHAT,
     );
 
-    const expected = { ...counted(3), unreadDone: true, pendingFork: true };
+    const expected = { ...counted(3), unreadDone: true };
     expect(merged.chats).toEqual({ "chat-1": expected });
     expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
       "chat-1": expected,

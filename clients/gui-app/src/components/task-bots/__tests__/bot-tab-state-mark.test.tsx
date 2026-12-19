@@ -87,6 +87,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
       readonly hostId: string;
       readonly chatIds: ReadonlyArray<string>;
     }>;
+    readonly unaskedHostIds: ReadonlySet<string>;
   }) =>
     input.scopes.map((scope) => {
       const chats = failureAnswers.byHost.get(scope.hostId)?.chats ?? {};
@@ -95,6 +96,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
         chatIds: scope.chatIds,
         dead: false,
         reachable: true,
+        asked: !input.unaskedHostIds.has(scope.hostId),
         data: {
           epics: {},
           chats: Object.fromEntries(
@@ -644,7 +646,7 @@ describe("bot tab state marks", () => {
     expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
   });
 
-  it("a settled viewer verdict hides a working bot mark, pending verdict ignores stale state.access, and allowed restores it", () => {
+  it("keeps the working mark hidden across reconnect after not-owner until the host allows access", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["chat"], turn: ["chat"] } },
       "local",
@@ -687,16 +689,12 @@ describe("bot tab state marks", () => {
     );
     expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
 
-    // Advancing connectionEpoch resets effectiveChatAccessVerdict to pending;
-    // stale `state.access` still must not hide the mark.
     act(() =>
       session.store.setState({
         connectionEpoch: epoch + 1,
       }),
     );
-    expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
 
     act(() =>
       session.store.setState({

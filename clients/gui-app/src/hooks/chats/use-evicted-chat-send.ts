@@ -7,6 +7,7 @@ import { useChatHydrateMutation } from "@/hooks/chats/use-chat-hydrate-mutation"
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import {
   EVICTED_SEND_FAILED_MESSAGE,
@@ -62,6 +63,8 @@ export interface EvictedChatSend {
   readonly take: () => readonly ParkedEvictedSend[];
   /** How a taken message went: one that was not accepted comes back. */
   readonly settle: (send: ParkedEvictedSend, accepted: boolean) => void;
+  /** Returns all unsent messages, including one taken for folder consent. */
+  readonly handBackParked: () => void;
   /** The host refused a message on its ack instead of the request. */
   readonly refuse: () => void;
 }
@@ -261,14 +264,14 @@ export function useEvictedChatSend(input: {
       holdComposerContentImageRoots(imageRootsHolder(send), message.content);
       const waiting = parkedRef.current;
       replaceParked([...waiting, send]);
-      // The first message's request answers for every message behind it.
+      // The request belongs to this batch's first send. A refusal can hand
+      // the batch back while the request is still outstanding.
       if (waiting.length > 0) return true;
       hydrate(
         { epicId, chatId },
         {
           onSuccess: () => {
-            if (parkedRef.current.length === 0 || !send.onOriginSignIn())
-              return;
+            if (parkedRef.current[0] !== send || !send.onOriginSignIn()) return;
             if (releaseHoldRef.current === null) {
               releaseHoldRef.current = holdChatOnItsHost({
                 hostId,
@@ -280,11 +283,14 @@ export function useEvictedChatSend(input: {
             setReady(true);
           },
           onError: (error) => {
-            retireEndedOrigins();
-            if (!send.onOriginSignIn()) return;
             const sends = parkedRef.current;
+            if (sends[0] !== send) return;
+            if (!send.onOriginSignIn()) {
+              retireEndedOrigins();
+              return;
+            }
             replaceParked([]);
-            // The mutation's own toast says the send failed.
+            toastFromHostError(error, EVICTED_SEND_FAILED_MESSAGE);
             for (const failed of sends) handBack({ epicId, chatId }, failed);
             if (isEvictedChatRefusal(error.code)) refuse();
           },
@@ -328,6 +334,14 @@ export function useEvictedChatSend(input: {
     [chatId, epicId, replaceParked, retireEndedOrigins],
   );
 
+  const handBackParked = useCallback((): void => {
+    const sends = parkedRef.current;
+    if (sends.length === 0) return;
+    takenRef.current.clear();
+    replaceParked([]);
+    for (const failed of sends) failSend({ epicId, chatId }, failed);
+  }, [chatId, epicId, replaceParked]);
+
   // The hold ends once the witness alone no longer reads the chat at rest.
   // Re-checked when a hold starts too, since the witness may have caught up
   // before the host answered.
@@ -341,12 +355,6 @@ export function useEvictedChatSend(input: {
   // going away: the message goes back to the draft, which outlives both. Its
   // hold ends with the tile.
   useEffect(() => {
-    const handBackParked = (): void => {
-      const sends = parkedRef.current;
-      takenRef.current.clear();
-      replaceParked([]);
-      for (const failed of sends) failSend({ epicId, chatId }, failed);
-    };
     window.addEventListener("pagehide", handBackParked);
     return () => {
       window.removeEventListener("pagehide", handBackParked);
@@ -354,11 +362,21 @@ export function useEvictedChatSend(input: {
       releaseHoldRef.current?.();
       releaseHoldRef.current = null;
     };
-  }, [chatId, epicId, replaceParked]);
+  }, [handBackParked]);
 
   const parks = served || askFirst || parked.length > 0;
   return useMemo(
-    () => ({ parks, served, parked, ready, park, take, settle, refuse }),
-    [parks, served, parked, ready, park, take, settle, refuse],
+    () => ({
+      parks,
+      served,
+      parked,
+      ready,
+      park,
+      take,
+      settle,
+      handBackParked,
+      refuse,
+    }),
+    [parks, served, parked, ready, park, take, settle, handBackParked, refuse],
   );
 }

@@ -66,11 +66,14 @@ import {
 } from "@/stores/notifications/skill-change-lines-store";
 import {
   skillReviewRowAt,
+  skillReviewRowEnvironmentId,
   skillReviewRowFeedId,
-  skillReviewRows,
-  useSkillReviewRequests,
+  useBellSkillReviewRows,
   type SkillReviewEnvironmentRow,
   type SkillReviewRequest,
+  WAITING_ROWS_IN_RECENT,
+  type BellSkillReviewRows,
+  type SkillReviewRow,
 } from "@/stores/notifications/skill-review-requests-store";
 import {
   useNeedsYouItems,
@@ -411,19 +414,14 @@ export function NotificationsPopover(
   const allNeedsYouItems = useNeedsYouItems("all");
   const needsYouItems = inbox ? allNeedsYouItems : NO_NEEDS_YOU_ITEMS;
   // No notification row stands for a skill request: its rows are placed by
-  // time among Attention's, as one of them would be.
-  const skillRequests = useSkillReviewRequests();
-  const skillRows = useMemo(
-    () => skillReviewRows(skillRequests),
-    [skillRequests],
-  );
+  // time among a section's notifications, as one of them would be.
+  const skillRows = useBellSkillReviewRows();
+  // Unread waiting rows arrive in Recent activity, unless the switch keeps
+  // them among Needs attention's rows (`WAITING_ROWS_IN_RECENT`).
   const skillRowTimes = useMemo(
     () =>
-      skillRows.map((row) => ({
-        feedId: skillReviewRowFeedId(row),
-        at: skillReviewRowAt(row),
-      })),
-    [skillRows],
+      WAITING_ROWS_IN_RECENT ? [] : skillRows.unread.map(skillReviewRowTime),
+    [skillRows.unread],
   );
   const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
@@ -512,11 +510,16 @@ export function NotificationsPopover(
   const { openSettings } = useSystemTabModalActions();
   const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
   const categories = useNotificationsPopoverStore((state) => state.categories);
-  const changeLines = useChangeLinesInFeed(skillChangeLines, categories);
+  const skillNews = useSkillNewsInFeed(
+    skillChangeLines,
+    skillRows,
+    categories,
+    unreadOnly,
+  );
   const relocatedIds = useRelocatedNotificationIds(attentionIds, recentIds);
   const recentItems = useRecentFeedItems(
     recentIds,
-    changeLines.times,
+    skillNews.times,
     relocatedIds,
   );
   const setUnreadOnly = useNotificationsPopoverStore(
@@ -706,10 +709,10 @@ export function NotificationsPopover(
       });
       actions.markAllAsRead();
     }
-    changeLines.markAllRead();
+    skillNews.markAllRead();
   }, [
     actions,
-    changeLines,
+    skillNews,
     hostState.isPartial,
     notificationsMarkAllDisabled,
     unreadCount,
@@ -736,7 +739,7 @@ export function NotificationsPopover(
   const handleConfirmClearAll = (): void => {
     if (clearAllConfirmOpen) {
       if (!notificationsClearAllDisabled) actions.clearAll();
-      changeLines.clearAll();
+      skillNews.clearAll();
     }
     setClearAllConfirmation(null);
   };
@@ -788,20 +791,45 @@ export function NotificationsPopover(
 
   const drawSkillRow = useCallback(
     (feedId: string): ReactNode => {
-      const row = skillRows.find(
-        (candidate) => skillReviewRowFeedId(candidate) === feedId,
-      );
+      const byFeedId = (candidate: SkillReviewRow): boolean =>
+        skillReviewRowFeedId(candidate) === feedId;
+      const unread = skillRows.unread.find(byFeedId);
+      const row = unread ?? skillRows.read.find(byFeedId);
       if (row === undefined) return null;
+      const read = unread === undefined;
+      // Opening a row reads it, as opening a notification does.
+      const readOnOpen = (): void => {
+        if (!read) skillNews.markRowRead(row);
+      };
+      const isMarkingRead = skillNews.isReading(
+        skillReviewRowEnvironmentId(row),
+        skillReviewRowAt(row),
+      );
       return row.kind === "request" ? (
-        <SkillReviewItem request={row.request} onReview={handleReview} />
+        <SkillReviewItem
+          request={row.request}
+          onReview={(request) => {
+            readOnOpen();
+            handleReview(request);
+          }}
+          onMarkRead={() => skillNews.markRowRead(row)}
+          isMarkingRead={isMarkingRead}
+          read={read}
+        />
       ) : (
         <SkillReviewEnvironmentItem
           row={row}
-          onReview={handleReviewEnvironment}
+          onReview={(environmentRow) => {
+            readOnOpen();
+            handleReviewEnvironment(environmentRow);
+          }}
+          onMarkRead={skillNews.markRowRead}
+          isMarkingRead={isMarkingRead}
+          read={read}
         />
       );
     },
-    [skillRows, handleReview, handleReviewEnvironment],
+    [skillRows, skillNews, handleReview, handleReviewEnvironment],
   );
 
   const handleOpenSkillChanges = useCallback(
@@ -814,7 +842,7 @@ export function NotificationsPopover(
 
   const drawChangeLine = useCallback(
     (feedId: string): ReactNode => {
-      const line = changeLines.shown.find(
+      const line = skillNews.shown.find(
         (candidate) => skillChangeFeedId(candidate) === feedId,
       );
       if (line === undefined) return null;
@@ -822,12 +850,20 @@ export function NotificationsPopover(
         <SkillChangeLineItem
           line={line}
           onOpen={handleOpenSkillChanges}
-          onMarkRead={changeLines.markRead}
-          isMarkingRead={changeLines.isMarkingRead(line)}
+          onMarkRead={skillNews.markLineRead}
+          isMarkingRead={skillNews.isReading(line.environmentId, line.at)}
         />
       );
     },
-    [changeLines, handleOpenSkillChanges],
+    [skillNews, handleOpenSkillChanges],
+  );
+
+  // Recent activity's rows that are not notifications: the lines and the
+  // waiting rows it lists.
+  const drawRecentOther = useCallback(
+    (feedId: string): ReactNode =>
+      drawChangeLine(feedId) ?? drawSkillRow(feedId),
+    [drawChangeLine, drawSkillRow],
   );
 
   // Alerts, not the host's Notifications page: what a person reaches for from
@@ -846,7 +882,8 @@ export function NotificationsPopover(
   const isFiltered =
     unreadOnly || categories.size < ALL_NOTIFICATION_CATEGORIES.size;
   const isEmpty = fullOccurrenceOrder.length === 0;
-  const skillItemCount = skillRequests.length + skillChangeLines.length;
+  const skillItemCount =
+    skillRows.unread.length + skillRows.read.length + skillChangeLines.length;
   const nothingToShow = isEmpty && skillItemCount === 0;
   const isRecentFilteredEmpty =
     !nothingToShow && recentItems.length === 0 && isFiltered;
@@ -901,15 +938,15 @@ export function NotificationsPopover(
           onMarkAllRead={handleMarkAllRead}
           isMarkAllReadDisabled={headerActionDisabled(
             notificationsMarkAllDisabled,
-            changeLines.notBeingRead,
+            skillNews.anyLeftToRead,
           )}
-          isMarkingAllRead={changeLines.isMarkingAllRead}
+          isMarkingAllRead={skillNews.isMarkingAllRead}
           showClearAll={feedMode === "cloud" || feedMode === "local"}
           isClearAllDisabled={headerActionDisabled(
             notificationsClearAllDisabled,
-            changeLines.notBeingRead,
+            skillNews.anyLeftToRead,
           )}
-          isClearingAll={changeLines.isClearing}
+          isClearingAll={skillNews.isClearing}
           onClearAll={handleClearAll}
           onOpenSettings={handleOpenSettings}
           subtitle={notificationsSubtitle(feedMode, {
@@ -956,7 +993,7 @@ export function NotificationsPopover(
               attentionItems={attentionItems}
               drawSkillRow={drawSkillRow}
               recentItems={recentItems}
-              drawChangeLine={drawChangeLine}
+              drawRecentOther={drawRecentOther}
               canLoadMoreAttention={actions.canLoadMoreAttention}
               isLoadingMoreAttention={actions.isLoadingMoreAttention}
               hasAttentionLoadError={actions.hasAttentionLoadError}
@@ -1008,12 +1045,12 @@ interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
   readonly attentionLabel: string;
-  /** Attention's rows as drawn: its notifications, and the skill rows placed among them. */
+  /** Attention's rows as drawn: its notifications, and any skill rows placed among them. */
   readonly attentionItems: readonly NotificationFeedItem[];
   readonly drawSkillRow: (feedId: string) => ReactNode;
-  /** Recent's rows as drawn: its notifications, and the changed-without-approval lines placed among them. */
+  /** Recent's rows as drawn: its notifications, and the changed-without-approval lines and waiting rows placed among them. */
   readonly recentItems: readonly NotificationFeedItem[];
-  readonly drawChangeLine: (feedId: string) => ReactNode;
+  readonly drawRecentOther: (feedId: string) => ReactNode;
   readonly canLoadMoreAttention: boolean;
   readonly isLoadingMoreAttention: boolean;
   readonly hasAttentionLoadError: boolean;
@@ -1074,7 +1111,7 @@ function NotificationsFeedSections(
         <SectionLabel>Recent activity</SectionLabel>
         <RecentSectionBody
           items={props.recentItems}
-          drawChangeLine={props.drawChangeLine}
+          drawRecentOther={props.drawRecentOther}
           isFilteredEmpty={props.isRecentFilteredEmpty}
           onActivate={props.onActivate}
           onAcknowledge={props.onAcknowledge}
@@ -1429,7 +1466,7 @@ function OriginUnavailableBanner(): ReactNode {
 
 interface RecentSectionBodyProps {
   readonly items: readonly NotificationFeedItem[];
-  readonly drawChangeLine: (feedId: string) => ReactNode;
+  readonly drawRecentOther: (feedId: string) => ReactNode;
   readonly isFilteredEmpty: boolean;
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
@@ -1444,7 +1481,7 @@ function RecentSectionBody(props: RecentSectionBodyProps): ReactNode {
         items={props.items}
         bindings={props.feedWindow}
         preserveRowExit={false}
-        drawOther={props.drawChangeLine}
+        drawOther={props.drawRecentOther}
         onActivate={props.onActivate}
         onAcknowledge={props.onAcknowledge}
       />
@@ -1490,54 +1527,108 @@ const NO_NEEDS_YOU_ITEMS: ReadonlyArray<NeedsYouItemData> = [];
 
 const NO_CHANGE_LINES: readonly SkillChangeLine[] = [];
 
-interface ChangeLinesInFeed {
-  /** The lines Recent activity shows under the current filter. */
+interface SkillNewsInFeed {
+  /** The changed-without-approval lines Recent activity shows under the current filter. */
   readonly shown: readonly SkillChangeLine[];
-  /** Where each shown line sorts among Recent activity's rows. */
+  /** Where each shown line, and each waiting row shown in Recent, sorts among Recent activity's rows. */
   readonly times: readonly TimedFeedRow[];
-  /** Whether a read of the line's environment is on its way, from any control. */
-  readonly isMarkingRead: (line: SkillChangeLine) => boolean;
-  /** The lines with no read on its way, which Mark all read and Clear would read. */
-  readonly notBeingRead: readonly SkillChangeLine[];
+  /** Whether a read of the environment's seen moment up to `at` or later is on its way, from any control. */
+  readonly isReading: (environmentId: string, at: number) => boolean;
+  /** Whether a line or unread waiting row is left with no read on its way, which Mark all read and Clear would read. */
+  readonly anyLeftToRead: boolean;
   readonly isMarkingAllRead: boolean;
   readonly isClearing: boolean;
-  readonly markRead: (line: SkillChangeLine) => void;
-  /** Mark all read and Clear read every line, as they act on every notification whatever the filter. */
+  readonly markLineRead: (line: SkillChangeLine) => void;
+  /** A waiting row's tick, and pressing it, read it. */
+  readonly markRowRead: (row: SkillReviewRow) => void;
+  /**
+   * Mark all read and Clear read every line and unread waiting row, as they
+   * act on every notification whatever the filter. Clear cannot take a
+   * waiting row away while its change still waits, so it reads it.
+   */
   readonly markAllRead: () => void;
   readonly clearAll: () => void;
 }
 
-/** The environment a move of the seen moment reads. */
-function seenMoveEnvironmentId(mutation: Mutation): string | null {
+/** Where a move of the seen moment reads, and up to when. */
+function seenMoveOf(mutation: Mutation): SkillSeenMove | null {
   const move = mutation.state.variables;
   return typeof move === "object" &&
     move !== null &&
     "environmentId" in move &&
-    typeof move.environmentId === "string"
-    ? move.environmentId
+    typeof move.environmentId === "string" &&
+    "upTo" in move &&
+    typeof move.upTo === "number"
+    ? { environmentId: move.environmentId, upTo: move.upTo }
     : null;
 }
 
+/** The furthest each environment's moves on their way read up to. */
+function readingUpTo(
+  moves: ReadonlyArray<SkillSeenMove | null>,
+): ReadonlyMap<string, number> {
+  const upTo = new Map<string, number>();
+  for (const move of moves)
+    if (move !== null)
+      upTo.set(
+        move.environmentId,
+        Math.max(upTo.get(move.environmentId) ?? move.upTo, move.upTo),
+      );
+  return upTo;
+}
+
+/** Where a skill row sorts among a section's rows. */
+function skillReviewRowTime(row: SkillReviewRow): TimedFeedRow {
+  return { feedId: skillReviewRowFeedId(row), at: skillReviewRowAt(row) };
+}
+
+const NO_SKILL_ROWS: readonly SkillReviewRow[] = [];
+
 /**
- * The changed-without-approval lines as the feed shows and reads them.
- * Reading a line moves the person's seen moment there up to the newest change
- * it counts, not to now: a change that arrives meanwhile was never shown, so
- * it stays unread. A line stays until the store has the move and the seen
- * moment is read back, so each read shows as on its way until then. That is
- * read from the mutation cache, so it still shows after the center closes and
- * opens again.
+ * One move for each environment with a line or unread waiting row that no
+ * read is on its way for: up to the newest change or request there that the
+ * bell shows.
  */
-function useChangeLinesInFeed(
+function seenMovesLeft(
   lines: readonly SkillChangeLine[],
+  rows: readonly SkillReviewRow[],
+  isReading: (environmentId: string, at: number) => boolean,
+): SkillSeenMove[] {
+  const upTo = new Map<string, number>();
+  const take = (environmentId: string, at: number): void => {
+    if (isReading(environmentId, at)) return;
+    upTo.set(environmentId, Math.max(upTo.get(environmentId) ?? at, at));
+  };
+  for (const line of lines) take(line.environmentId, line.at);
+  for (const row of rows)
+    take(skillReviewRowEnvironmentId(row), skillReviewRowAt(row));
+  return [...upTo].map(([environmentId, at]) => ({ environmentId, upTo: at }));
+}
+
+/**
+ * The skill news the bell reads from the person's seen moment in each
+ * environment, and how the feed reads it: the changed-without-approval lines,
+ * and the waiting rows, unread when asked for after that moment. Reading
+ * either moves the moment there up to the newest change or request it shows,
+ * not to now: one that arrives meanwhile was never shown, so it stays unread.
+ * Until the store has the move and the moment is read back, each read shows
+ * as on its way. That is read from the mutation cache, so it still shows after
+ * the center closes and opens again.
+ */
+function useSkillNewsInFeed(
+  lines: readonly SkillChangeLine[],
+  rows: BellSkillReviewRows,
   categories: ReadonlySet<NotificationCategory>,
-): ChangeLinesInFeed {
+  unreadOnly: boolean,
+): SkillNewsInFeed {
   const { userId } = useSkillStoreViewer();
-  const { mutate: markLineRead } = useSkillSeenMutation("bell-line");
-  const { mutate: markEveryLineRead } = useSkillSeenMutation("bell-mark-all");
-  const { mutate: clearEveryLine } = useSkillSeenMutation("bell-clear");
-  const readingEnvironmentIds = useMutationStateOf(
+  const { mutate: markLineSeen } = useSkillSeenMutation("bell-line");
+  const { mutate: markWaitingSeen } = useSkillSeenMutation("bell-waiting");
+  const { mutate: markEverySeen } = useSkillSeenMutation("bell-mark-all");
+  const { mutate: clearEverySeen } = useSkillSeenMutation("bell-clear");
+  const movesOnTheirWay = useMutationStateOf(
     { mutationKey: skillStoreMutationKeys.seenBy(userId), status: "pending" },
-    seenMoveEnvironmentId,
+    seenMoveOf,
   );
   const isMarkingAllRead =
     useIsMutatingOf({
@@ -1547,53 +1638,72 @@ function useChangeLinesInFeed(
     useIsMutatingOf({
       mutationKey: skillStoreMutationKeys.seen(userId, "bell-clear"),
     }) > 0;
-  // Skills changed by other people's bots are collaboration news. A line is
-  // always unread, so of the filters only the category can hide it.
-  const shown = categories.has("collaboration") ? lines : NO_CHANGE_LINES;
+  // Skills changed by other people's bots, and changes waiting on skills,
+  // are collaboration news. A line is always unread, so of the filters only
+  // the category can hide it; Unread only also hides a read waiting row.
+  const collaboration = categories.has("collaboration");
+  const shown = collaboration ? lines : NO_CHANGE_LINES;
+  const unreadRowsShown =
+    WAITING_ROWS_IN_RECENT && collaboration ? rows.unread : NO_SKILL_ROWS;
+  const readRowsShown =
+    collaboration && !unreadOnly ? rows.read : NO_SKILL_ROWS;
   return useMemo(() => {
-    const isMarkingRead = (line: SkillChangeLine): boolean =>
-      readingEnvironmentIds.includes(line.environmentId);
-    const notBeingRead = lines.filter((line) => !isMarkingRead(line));
-    const moveOf = (line: SkillChangeLine): SkillSeenMove => ({
-      environmentId: line.environmentId,
-      upTo: line.at,
-    });
+    // A move covers what it reads up to, not the whole environment: under the
+    // one seen moment it reads every older line or row there, never a newer one.
+    const reading = readingUpTo(movesOnTheirWay);
+    const isReading = (environmentId: string, at: number): boolean =>
+      (reading.get(environmentId) ?? Number.NEGATIVE_INFINITY) >= at;
+    const movesLeft = seenMovesLeft(lines, rows.unread, isReading);
     return {
       shown,
-      times: shown.map((line) => ({
-        feedId: skillChangeFeedId(line),
-        at: line.at,
-      })),
-      isMarkingRead,
-      notBeingRead,
+      times: [
+        ...shown.map((line) => ({
+          feedId: skillChangeFeedId(line),
+          at: line.at,
+        })),
+        ...unreadRowsShown.map(skillReviewRowTime),
+        ...readRowsShown.map(skillReviewRowTime),
+      ],
+      isReading,
+      anyLeftToRead: movesLeft.length > 0,
       isMarkingAllRead,
       isClearing,
-      markRead: (line) => markLineRead(moveOf(line)),
+      markLineRead: (line) =>
+        markLineSeen({ environmentId: line.environmentId, upTo: line.at }),
+      markRowRead: (row) =>
+        markWaitingSeen({
+          environmentId: skillReviewRowEnvironmentId(row),
+          upTo: skillReviewRowAt(row),
+        }),
       markAllRead: () => {
-        for (const line of notBeingRead) markEveryLineRead(moveOf(line));
+        for (const move of movesLeft) markEverySeen(move);
       },
       clearAll: () => {
-        for (const line of notBeingRead) clearEveryLine(moveOf(line));
+        for (const move of movesLeft) clearEverySeen(move);
       },
     };
   }, [
-    clearEveryLine,
+    clearEverySeen,
     isClearing,
     isMarkingAllRead,
     lines,
-    markEveryLineRead,
-    markLineRead,
-    readingEnvironmentIds,
+    markEverySeen,
+    markLineSeen,
+    markWaitingSeen,
+    movesOnTheirWay,
+    readRowsShown,
+    rows.unread,
     shown,
+    unreadRowsShown,
   ]);
 }
 
-/** Mark all read and Clear also read the changed-without-approval lines, so each stays live while a line waits with no read on its way. */
+/** Mark all read and Clear also read the skill news, so each stays live while some is left with no read on its way. */
 function headerActionDisabled(
   notificationsDisabled: boolean,
-  changeLinesNotBeingRead: readonly SkillChangeLine[],
+  skillNewsLeftToRead: boolean,
 ): boolean {
-  return notificationsDisabled && changeLinesNotBeingRead.length === 0;
+  return notificationsDisabled && !skillNewsLeftToRead;
 }
 
 /** A section's ids without the rows the Needs you group already shows. */

@@ -28,8 +28,8 @@ export interface TaskBotMentionEntries {
   readonly threads: ReadonlyArray<EpicChatMentionEntry>;
   /**
    * Every other chat the box may mention: the task's workers, and any bot or
-   * thread the two lists above leave out (an archived one, for example).
-   * Root search finds these by name, so no chat is offered twice
+   * thread the two lists above leave out (an archived one, a thread not yet
+   * written in). Root search finds these by name, so no chat is offered twice
    * and none stops being mentionable for want of a list.
    */
   readonly unlisted: ReadonlyArray<EpicChatMentionEntry>;

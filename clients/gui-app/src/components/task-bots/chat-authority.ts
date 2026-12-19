@@ -116,3 +116,17 @@ export function tileChatIdentity(tab: EpicCanvasTileRef): ChatIdentity | null {
       return null;
   }
 }
+
+/**
+ * Whether a thread is listed as one someone has written in: its host states a
+ * message was sent in it, or it branched from a message, which names it before
+ * anyone sends. A row whose host does not say reads as written.
+ */
+export function threadWritten(chat: {
+  readonly firstMessageAt?: number | null | undefined;
+  readonly anchorMessageId?: string | undefined;
+}): boolean {
+  return (
+    chat.firstMessageAt !== null || (chat.anchorMessageId ?? "").length > 0
+  );
+}

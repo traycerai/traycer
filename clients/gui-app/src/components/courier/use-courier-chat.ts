@@ -3,7 +3,10 @@ import {
   subscribeHostNotificationPresence,
 } from "@/lib/notifications/notification-presence";
 import { use, useEffect, useState, useSyncExternalStore } from "react";
-import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatHistoryFact,
+  ChatOldHistory,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   OpeningBotContext,
   PublishedCloudChatHistoryContext,
@@ -22,7 +25,10 @@ import {
 } from "@/lib/bots-in-tasks/new-task-bot";
 import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  useCourierDetailedView,
+  useCourierViewChoice,
+} from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
   type TranscriptWindow,
@@ -123,9 +129,8 @@ export function useCourierChatSkin(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
-  if (history?.state === "pending" || history?.state === "unavailable") {
-    return false;
-  }
+  const chosen = useCourierViewChoice(chatId) !== null;
+  if (!viewSelectable(history, chosen)) return false;
   return courierChat && !detailed;
 }
 
@@ -161,10 +166,21 @@ export function useCourierViewSwitchOffered(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
-  if (history?.state === "pending" || history?.state === "unavailable") {
-    return false;
-  }
+  const chosen = useCourierViewChoice(chatId) !== null;
+  if (!viewSelectable(history, chosen)) return false;
   return courierChat && (detailed || history?.state !== "unfolded");
+}
+
+/**
+ * Whether a view can be selected for this chat: never under an `unavailable`
+ * history, and under a `pending` one only when the person chose a view.
+ */
+function viewSelectable(
+  history: ChatHistoryFact | null,
+  chosen: boolean,
+): boolean {
+  if (history?.state === "unavailable") return false;
+  return history?.state !== "pending" || chosen;
 }
 
 /**

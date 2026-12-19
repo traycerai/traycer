@@ -123,6 +123,8 @@ interface TaskCardTask {
   readonly environmentName: string | null;
   /** The row's close, which the card draws where the row does not; `null` when the row cannot be closed here. */
   readonly close: SideTabRowClose | null;
+  /** The row's pings in words (`TaskCountWords`), under the task's name; `null` with none. */
+  readonly counts: ReactNode;
 }
 
 /**
@@ -242,6 +244,8 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         userId: chat.ownerUserId,
         starterUserId: chat.starterUserId ?? null,
         pendingMove: chat.pendingMove,
+        firstMessageAt: chat.firstMessageAt,
+        anchorMessageId: chat.anchorMessageId,
       });
     }
     return list;
@@ -470,6 +474,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         taskId={task.id}
         environmentName={task.environmentName}
       />
+      {task.counts}
       {bots.length === 0 ? (
         <CardNoBots loading={props.loading} unavailable={props.unavailable} />
       ) : null}

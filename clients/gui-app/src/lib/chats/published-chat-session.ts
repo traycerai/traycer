@@ -350,6 +350,7 @@ export function publishedChatSessionState(
     accessVerdict: { kind: "inapplicable" },
     publication: { kind: "published" },
     accessVerdictEpoch: 0,
+    subscriberMayAct: false,
     history: null,
     retryingHistoryFromRevision: null,
     runStatus: "idle",
@@ -357,6 +358,7 @@ export function publishedChatSessionState(
     turnLifecycleRevision: 0,
     steerProtocolSupported: false,
     queuedSteerRestartConfirmationSupported: () => false,
+    steerWithOtherSettingsEndsTurn: () => false,
     // A published transcript has no live session at all, so it cannot say -
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
@@ -396,6 +398,8 @@ export function publishedChatSessionState(
     requestFindReadOrdinal: () => undefined,
     heldReadOrdinals: [],
     holdTranscriptOrdinal: () => () => undefined,
+    readerHeldOrdinals: [],
+    holdReaderTranscriptOrdinal: () => () => undefined,
     accumulatedFileChangeSummaries: [],
     // A published transcript is not on the windowed line and streams no
     // chunks, so there is no generation to be waiting on.

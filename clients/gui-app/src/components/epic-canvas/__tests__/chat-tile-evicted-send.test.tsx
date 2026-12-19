@@ -1,6 +1,6 @@
 import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { toast } from "sonner";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
@@ -26,16 +26,21 @@ import {
   TEAM_ENVIRONMENT_LIST_RESPONSE,
   acceptMessage,
   answerHydrate,
+  armReconnectBetweenGrantingRenderAndEffects,
   clickSend,
   draftOf,
+  failHydrate,
   hydrates,
   mountOnThePool,
+  mountOnThePoolBoundTo,
   observeSentMessages,
   openStream,
   openStreamInTurn,
   pendingRows,
   putInComposer,
+  reconnectBetweenRenderAndEffectsHappened,
   resetEvictedSendFixture,
+  retainedToasts,
   rowsWithText,
   sendFramesOf,
   settleEvictedSendHostTier,
@@ -43,6 +48,7 @@ import {
   teardownEvictedSendFixture,
   textInContent,
 } from "./chat-tile-evicted-send-support";
+import type { Mounted } from "./chat-tile-evicted-send-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 
@@ -237,6 +243,53 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     expect(toast.getToasts()).toHaveLength(0);
   });
 
+  it("sends nothing when a reconnect lands between the render that saw access and its effect, and sends both once the new snapshot grants it", async () => {
+    await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+    putInComposer(FIRST_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(hydrates).toHaveLength(1);
+    });
+    putInComposer(SECOND_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(2);
+    });
+    await answerHydrate(0);
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+
+    armReconnectBetweenGrantingRenderAndEffects();
+    openStream(
+      streams[1],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await settleLegendList();
+
+    expect(reconnectBetweenRenderAndEffectsHappened()).toBe(true);
+    expect(sendFramesOf(streams[1])).toEqual([]);
+    expect(pendingRows()).toHaveLength(2);
+
+    openStream(
+      streams[1],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => {
+      expect(sendFramesOf(streams[1])).toHaveLength(2);
+    });
+    await settleLegendList();
+    expect(
+      sendFramesOf(streams[1]).map((frame) => textInContent(frame.content)),
+    ).toEqual([FIRST_TEXT, SECOND_TEXT]);
+    expect(sendFramesOf(streams[0])).toEqual([]);
+    expect(toast.getToasts()).toHaveLength(0);
+  });
+
   it("hands the parked message to the host's session while the tile is hidden and its turn streams", async () => {
     await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
     putInComposer(FIRST_TEXT);
@@ -260,5 +313,239 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       expect(sendFramesOf(streams[1])).toHaveLength(1);
     });
     expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
+  });
+
+  async function parkQueuedSendBeforeHydration(): Promise<void> {
+    await mountOnThePoolBoundTo(
+      HOST_ID,
+      { ownerHostId: HOST_ID, state: "live", catchingUp: null },
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    putInComposer(FIRST_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(sendFramesOf(streams[0])).toHaveLength(1);
+    });
+    const failedFrame = sendFramesOf(streams[0])[0];
+    act(() => {
+      streams[0].callbacks.onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        clientActionId: failedFrame.clientActionId,
+        action: "send",
+        status: "rejected",
+        reason: "Chat was evicted",
+        code: "CHAT_EVICTED_UNREACHABLE",
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+
+    putInComposer(SECOND_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(1);
+      expect(hydrates).toHaveLength(1);
+    });
+
+    act(() => {
+      streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
+      streams[0].callbacks.onConnectionStatus("open", null, null, null);
+    });
+  }
+
+  async function parkOnReconnectedLiveHost(): Promise<void> {
+    await parkQueuedSendBeforeHydration();
+    await answerHydrate(0);
+    await settleLegendList();
+
+    expect(pendingRows()).toHaveLength(1);
+    expect(rowsWithText(SECOND_TEXT)).toHaveLength(1);
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+  }
+
+  it("holds a parked send across a reconnect until a snapshot confirms access, and hands it back immediately on a pre-snapshot refusal", async () => {
+    await parkOnReconnectedLiveHost();
+
+    act(() => {
+      streams[0].callbacks.onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+    });
+
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(0);
+    });
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(draftOf(SECOND_TEXT));
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+  });
+
+  it("dispatches a parked send held across a reconnect once the new connection's allowed snapshot arrives", async () => {
+    await parkOnReconnectedLiveHost();
+
+    openStream(
+      streams[0],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+
+    await waitFor(() => {
+      expect(sendFramesOf(streams[0])).toHaveLength(2);
+    });
+    const dispatched = sendFramesOf(streams[0])[1];
+    expect(textInContent(dispatched.content)).toBe(SECOND_TEXT);
+
+    acceptMessage(streams[0], dispatched);
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(0);
+    });
+  });
+  it("restores a send queued before hydration once, and never replays it, when a reconnect's refusal and allowed snapshot land in one commit", async () => {
+    await parkQueuedSendBeforeHydration();
+
+    act(() => {
+      streams[0].callbacks.onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(draftOf(SECOND_TEXT));
+      openStream(
+        streams[0],
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+    });
+    await answerHydrate(0);
+    await settleLegendList();
+
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(0);
+    });
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(draftOf(SECOND_TEXT));
+    expect(retainedToasts()).toHaveLength(0);
+  });
+
+  describe("a hydration that finishes after its batch was handed back", () => {
+    let mounted: Mounted;
+
+    async function parkNewerBatchBehindStaleHydration(): Promise<void> {
+      mounted = await mountOnThePool(
+        POOL_VIEWER_ACCESS,
+        TEAM_CREATOR_CHAT_SOURCE,
+      );
+      putInComposer(FIRST_TEXT);
+      clickSend();
+      await waitFor(() => {
+        expect(hydrates).toHaveLength(1);
+      });
+      // The page going away hands the first batch back to the draft.
+      act(() => {
+        window.dispatchEvent(new Event("pagehide"));
+      });
+      await waitFor(() => {
+        expect(pendingRows()).toHaveLength(0);
+      });
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(draftOf(FIRST_TEXT));
+      putInComposer(SECOND_TEXT);
+      clickSend();
+      // The host client sends the newer request once the older one is done, so
+      // its mutation, not its RPC, is what is pending now.
+      await waitFor(() => {
+        expect(mutationsWithStatus("pending")).toBe(2);
+      });
+      expect(pendingRows()).toHaveLength(1);
+    }
+
+    function mutationsWithStatus(
+      status: "pending" | "success" | "error",
+    ): number {
+      return mounted.queryClient
+        .getMutationCache()
+        .getAll()
+        .filter((mutation) => mutation.state.status === status).length;
+    }
+
+    async function newerHydrationCompletes(): Promise<void> {
+      await answerHydrate(1);
+      await waitFor(() => {
+        expect(streams).toHaveLength(2);
+      });
+      openStream(
+        streams[1],
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+      await waitFor(() => {
+        expect(sendFramesOf(streams[1])).toHaveLength(1);
+      });
+      expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(
+        SECOND_TEXT,
+      );
+      expect(sendFramesOf(streams[0])).toEqual([]);
+    }
+
+    it("does not release the newer batch when the old hydration succeeds, and the newer one still must complete", async () => {
+      await parkNewerBatchBehindStaleHydration();
+
+      await answerHydrate(0);
+      await waitFor(() => {
+        expect(mutationsWithStatus("success")).toBe(1);
+      });
+      await settleLegendList();
+
+      expect(streams).toHaveLength(1);
+      expect(pendingRows()).toHaveLength(1);
+      expect(sendFramesOf(streams[0])).toEqual([]);
+
+      await newerHydrationCompletes();
+    });
+
+    it("neither hands back the newer batch nor adds a warning when the old hydration fails, and the newer one still must complete", async () => {
+      await parkNewerBatchBehindStaleHydration();
+      const toastsBefore = toast.getToasts().length;
+
+      await failHydrate(0);
+      await waitFor(() => {
+        expect(mutationsWithStatus("error")).toBe(1);
+      });
+      await settleLegendList();
+
+      expect(pendingRows()).toHaveLength(1);
+      expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
+      expect(toast.getToasts()).toHaveLength(toastsBefore);
+      expect(streams).toHaveLength(1);
+
+      await newerHydrationCompletes();
+    });
   });
 });
