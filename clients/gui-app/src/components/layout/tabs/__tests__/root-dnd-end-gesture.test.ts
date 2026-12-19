@@ -109,7 +109,7 @@ describe("gesture teardown is centralised", () => {
     const source = providerSource();
     const dragEndStart = source.indexOf("const handleDragEnd = useCallback(");
     expect(dragEndStart).toBeGreaterThan(-1);
-    // Both callbacks together: drag-end's four exits plus cancel's one. Ending
+    // Both callbacks together: drag-end's five exits plus cancel's one. Ending
     // the slice at handleDragCancel's dependency array rather than at a literal
     // `"}, [endGesture]);"` keeps this independent of that dependency list.
     const cancelBody = callbackBody(
@@ -121,9 +121,9 @@ describe("gesture teardown is centralised", () => {
       dragEndStart,
       cancelStart + cancelBody.length,
     );
-    // detach, reparent, composer attachment, main fall-through, cancel.
+    // detach, reparent, composer attachment, Bots list drop, main fall-through, cancel.
     const calls = lifecycle.split("endGesture();").length - 1;
-    expect(calls).toBe(5);
+    expect(calls).toBe(6);
 
     // COUNT, not adjacency. This asserts how many bare `return;` statements
     // drag-end contains, which is not the same as proving each one is preceded
@@ -139,6 +139,6 @@ describe("gesture teardown is centralised", () => {
     const returns = dragEndBody
       .split("\n")
       .filter((line) => line.trim() === "return;");
-    expect(returns.length).toBe(3);
+    expect(returns.length).toBe(4);
   });
 });

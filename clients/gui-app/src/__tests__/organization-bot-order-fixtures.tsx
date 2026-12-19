@@ -27,6 +27,8 @@ const client = new HostClient<HostRpcRegistry>({
  */
 export function OrganizationBotOrderFixture(props: {
   readonly botOrders: OrganizationView["botOrders"];
+  readonly pending?: OrganizationView["pending"];
+  readonly authenticationRequired?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const view: OrganizationView = {
@@ -35,8 +37,8 @@ export function OrganizationBotOrderFixture(props: {
     appearances: [],
     taskLabels: {},
     ready: true,
-    authenticationRequired: false,
-    pending: [],
+    authenticationRequired: props.authenticationRequired ?? false,
+    pending: props.pending ?? [],
     failures: [],
     ...(props.botOrders === undefined ? {} : { botOrders: props.botOrders }),
   };

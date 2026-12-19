@@ -23,14 +23,17 @@ import {
   PANEL_NODE_FAMILY,
   SIDEBAR_NODE_DND_TYPE,
   SIMULATOR_TILE_DND_TYPE,
+  TASK_BOT_ORDER_DROP_TARGET_TYPE,
   TERMINAL_TILE_DND_TYPE,
   WORKSPACE_FILE_DND_TYPE,
   getArtifactTabDropIndexFromPoint,
   getEpicCanvasDropPreview,
   getLeftPanelSectionDropPreview,
+  isBotOrderOnlySource,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropPreview,
   type EpicCanvasDropTargetData,
+  type EpicCanvasSidebarNodeDragData,
   type PointLike,
   type RectLike,
 } from "@/components/epic-canvas/dnd/dnd";
@@ -71,6 +74,7 @@ import { appLogger } from "@/lib/logger";
 import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   draggedTaskChatTileRef,
   droppedTaskChatTileRef,
@@ -141,6 +145,8 @@ export function canDropOnHeaderStrip(
 export function sourceToTileRef(
   source: EpicCanvasDragSourceData,
 ): EpicCanvasTileRef | null {
+  // A teammate's bot row only reorders its list: it opens nothing.
+  if (isBotOrderOnlySource(source)) return null;
   if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
     // A task panel bot or thread row stands for the tile a click on it opens:
     // its tab already open in the drag's view (as a fresh instance, which a
@@ -220,7 +226,28 @@ export function resolveOverlayTileForSource(
     }
     return canvas.tilesByInstanceId[source.tabId] ?? null;
   }
+  if (source.kind === SIDEBAR_NODE_DND_TYPE && isBotOrderOnlySource(source))
+    return teammateBotChipTileRef(source);
   return sourceToTileRef(source);
+}
+
+/**
+ * The chip a teammate's bot row drags as: its read-only copy's, a lock and
+ * its name, as the copy's tab shows it. This window holds no chat for the row,
+ * and the tile is only drawn: the row is dropped nowhere it would open.
+ */
+function teammateBotChipTileRef(
+  source: EpicCanvasSidebarNodeDragData,
+): EpicCanvasTileRef | null {
+  if (source.ownerUserId === null) return null;
+  return makePublishedChatTileRef({
+    taskId: source.epicId,
+    chatId: source.nodeId,
+    ownerUserId: source.ownerUserId,
+    ownerHostId: source.hostId,
+    name: source.title ?? "",
+    hostId: source.hostId,
+  });
 }
 
 // ── Preview resolution ──────────────────────────────────────────────────────
@@ -488,10 +515,12 @@ function placeResolvedCanvasTile(
   navigateNested: NavigateNestedFocus,
 ): boolean {
   const { epicId, tile, target, preview } = resolved;
+  // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
     preview.kind === "left-panel-rail" ||
     preview.kind === "left-panel-rail-list" ||
-    preview.kind === "left-panel-section"
+    preview.kind === "left-panel-section" ||
+    preview.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE
   ) {
     return false;
   }

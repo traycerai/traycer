@@ -1,4 +1,4 @@
-import { useDraggable } from "@dnd-kit/core";
+import { useDraggable, type DraggableSyntheticListeners } from "@dnd-kit/core";
 import {
   useId,
   useMemo,
@@ -26,7 +26,8 @@ export interface TaskPanelChatDrag {
 }
 
 /**
- * A task panel bot or thread row as a sidebar row drag (`chatRow`). On a
+ * A task panel bot or thread row as a sidebar row drag (`chatRow`), which
+ * says which of the two it is (`rowKind`). On a
  * message box it becomes the chip the box's @-menu gives for the chat, and is
  * refused where that menu does not offer it. On the canvas it lands as an
  * artifact row does, opening the tile a click on the row opens: split beside
@@ -64,6 +65,8 @@ export function useTaskPanelChatDrag(input: {
       ownerUserId: chat.userId,
       chatRow: true,
       mentionOnly: !opens,
+      rowKind,
+      title: null,
     }),
     [
       chat.hostId,
@@ -71,6 +74,7 @@ export function useTaskPanelChatDrag(input: {
       chat.userId,
       epicId,
       opens,
+      rowKind,
       sessionHostId,
       viewTabId,
     ],
@@ -81,6 +85,63 @@ export function useTaskPanelChatDrag(input: {
     data,
   });
   useVirtualRowPin(`${rowKind}:${chat.id}`, isDragging);
+  return rowDrag(listeners, setNodeRef, isDragging, dragDisabled);
+}
+
+/**
+ * A teammate's bot row as a drag that only reorders the person's Bots list
+ * (`teammate-bot`): it is never mentioned, opened or put in a tab, so the
+ * row has no drag at all while the list takes no reorder (`reorders`), as
+ * before reordering. Pointer only, and none on a coarse pointer, as a bot
+ * row's own.
+ */
+export function useTeammateBotOrderDrag(input: {
+  readonly epicId: string;
+  readonly viewTabId: string;
+  /** The row's key in the list, which keeps it mounted while dragged. */
+  readonly rowKey: string;
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly ownerHostId: string;
+  readonly title: string;
+  readonly reorders: boolean;
+}): TaskPanelChatDrag | null {
+  const { epicId, viewTabId, chatId, ownerUserId, ownerHostId, title } = input;
+  const occurrenceId = useId();
+  const dragDisabled = useDragSourceDisabled();
+  const data = useMemo<EpicCanvasSidebarNodeDragData>(
+    () => ({
+      kind: SIDEBAR_NODE_DND_TYPE,
+      epicId,
+      viewTabId,
+      hostId: ownerHostId,
+      nodeId: chatId,
+      ownerUserId,
+      chatRow: false,
+      mentionOnly: false,
+      rowKind: "teammate-bot",
+      title,
+    }),
+    [chatId, epicId, ownerHostId, ownerUserId, title, viewTabId],
+  );
+  const disabled = dragDisabled || !input.reorders;
+  const { listeners, setNodeRef, isDragging } = useDraggable({
+    id: getPaneScopedDndId(viewTabId, getTaskPanelChatDragId(occurrenceId)),
+    disabled,
+    data,
+  });
+  useVirtualRowPin(input.rowKey, isDragging);
+  return disabled && !isDragging
+    ? null
+    : rowDrag(listeners, setNodeRef, isDragging, dragDisabled);
+}
+
+function rowDrag(
+  listeners: DraggableSyntheticListeners,
+  setNodeRef: (element: HTMLElement | null) => void,
+  isDragging: boolean,
+  dragDisabled: boolean,
+): TaskPanelChatDrag {
   const pointerDown: unknown = listeners?.onPointerDown;
   const onPointerDown =
     typeof pointerDown === "function"

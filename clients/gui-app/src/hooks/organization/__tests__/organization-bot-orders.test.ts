@@ -5,6 +5,7 @@ import {
   isBotOrderScope,
   mergeBotOrders,
   nextBotOrderRequests,
+  upgradedBotOrders,
 } from "@/hooks/organization/organization-bot-orders";
 
 const held: NonNullable<OrganizationView["botOrders"]> = [
@@ -39,6 +40,30 @@ describe("mergeBotOrders", () => {
         ["requested"],
       ),
     ).toEqual([]);
+  });
+});
+
+describe("upgradedBotOrders", () => {
+  it("takes only newer versions for held tasks and adds or removes nothing", () => {
+    const held: NonNullable<OrganizationView["botOrders"]> = [
+      { taskId: "newer", version: "3", entries: ["me:held"] },
+      { taskId: "equal", version: "3", entries: ["me:equal-held"] },
+      { taskId: "older", version: "4", entries: ["me:older-held"] },
+      { taskId: "omitted", version: "2", entries: ["me:omitted-held"] },
+    ];
+    const answered: NonNullable<OrganizationView["botOrders"]> = [
+      { taskId: "newer", version: "4", entries: ["me:newer-answer"] },
+      { taskId: "equal", version: "3", entries: ["me:equal-answer"] },
+      { taskId: "older", version: "3", entries: ["me:older-answer"] },
+      { taskId: "unheld", version: "9", entries: ["me:unheld-answer"] },
+    ];
+
+    expect(upgradedBotOrders(held, answered)).toEqual([
+      { taskId: "newer", version: "4", entries: ["me:newer-answer"] },
+      { taskId: "equal", version: "3", entries: ["me:equal-held"] },
+      { taskId: "older", version: "4", entries: ["me:older-held"] },
+      { taskId: "omitted", version: "2", entries: ["me:omitted-held"] },
+    ]);
   });
 });
 
