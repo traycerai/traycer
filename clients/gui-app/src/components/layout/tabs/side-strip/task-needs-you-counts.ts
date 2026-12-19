@@ -9,7 +9,6 @@ import {
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
-import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   ChatProjection,
@@ -95,44 +94,31 @@ interface TaskAncestry {
   readonly census: TaskChatCensus;
 }
 
-interface CachedTaskAncestry {
-  readonly artifactIds: ReadonlyArray<string>;
-  readonly deletedArtifactIds: ReadonlyArray<string>;
-  readonly migrationResult: ChatMigrationResult | null;
-  readonly ancestry: TaskAncestry;
-}
-
 export type TaskAncestries = ReadonlyMap<string, TaskAncestry>;
 
 const EMPTY_TASK_ANCESTRIES: TaskAncestries = new Map();
 // Open tasks can share the same empty chat list. Keep each session's
 // snapshot stable even when another task has different ancestry.
-const ancestryByHandle = new WeakMap<OpenEpicStoreHandle, CachedTaskAncestry>();
+const ancestryByHandle = new WeakMap<OpenEpicStoreHandle, TaskAncestry>();
 
 function readTaskAncestry(handle: OpenEpicStoreHandle): TaskAncestry {
   const state = handle.store.getState();
+  const census = taskChatCensus(state);
   const cached = ancestryByHandle.get(handle);
   if (
     cached !== undefined &&
-    cached.ancestry.chats === state.chats &&
-    cached.ancestry.chatsListed === state.chatRecordListAuthoritative &&
-    cached.artifactIds === state.artifacts.allIds &&
-    cached.deletedArtifactIds === state.deletedArtifacts.allIds &&
-    cached.migrationResult === state.chatMigration.result
+    cached.chats === state.chats &&
+    cached.chatsListed === state.chatRecordListAuthoritative &&
+    cached.census === census
   ) {
-    return cached.ancestry;
+    return cached;
   }
   const ancestry: TaskAncestry = {
     chats: state.chats,
     chatsListed: state.chatRecordListAuthoritative,
-    census: taskChatCensus(state),
+    census,
   };
-  ancestryByHandle.set(handle, {
-    artifactIds: state.artifacts.allIds,
-    deletedArtifactIds: state.deletedArtifacts.allIds,
-    migrationResult: state.chatMigration.result,
-    ancestry,
-  });
+  ancestryByHandle.set(handle, ancestry);
   return ancestry;
 }
 

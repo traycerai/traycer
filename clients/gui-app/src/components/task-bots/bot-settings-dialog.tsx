@@ -1451,21 +1451,13 @@ function MascotField(props: {
 /** The task's active bots, as {@link botsForPane} reads them. */
 function useTaskBots(): ReadonlyArray<ChatProjection> {
   const chats = useEpicStore((state) => state.chats);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const chatMigration = useEpicStore((state) => state.chatMigration);
+  const census = useEpicStore(taskChatCensus);
   return useMemo(() => {
-    const census = taskChatCensus({
-      chats,
-      artifacts,
-      deletedArtifacts,
-      chatMigration,
-    });
     const records = chats.allIds
       .filter((id) => Object.hasOwn(chats.byId, id))
       .map((id) => classifiableChat(chats.byId[id]));
     return botsForPane(records, census).map((bot) => chats.byId[bot.id]);
-  }, [artifacts, chatMigration, chats, deletedArtifacts]);
+  }, [census, chats]);
 }
 
 /**

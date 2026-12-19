@@ -16,6 +16,8 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
+import { ChatCodexGoalPanel } from "@/components/chat/chat-codex-goal-panel";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
 import { ActiveAgentsPanel } from "@/components/chat/chat-active-agents-panel";
 import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
@@ -137,6 +139,8 @@ export interface ChatLowerDockProps {
   readonly selfAgent: AgentRow | null;
   readonly activeAgents: ReadonlyArray<AgentRow>;
   readonly todo: PinnedTodoSnapshot | null;
+  /** A Codex chat's goal (`chat.subscribe@1.67`), or `null` when it has none. */
+  readonly codexGoal: CodexGoal | null;
   readonly restore: ChatRestoreContextValue;
   /**
    * The queue as this dock should render it. The caller may have removed the
@@ -877,16 +881,8 @@ function dockPanelContent(
       />
     );
   }
-  if (section === "todo") {
-    if (!dock.snapshotLoaded || dock.todo === null) return null;
-    return (
-      <PinnedTodoPanel
-        todo={dock.todo}
-        turnRunning={dock.activeTurnStatus !== null}
-        scrollRegionMaxHeightClass={dock.scrollRegionMaxHeightClass}
-        separated={separated}
-      />
-    );
+  if (section === "todo" || section === "goal") {
+    return pinnedPanel(section, separated, dock);
   }
   if (section === "sandboxes") {
     if (dock.sandboxes.length === 0) return null;
@@ -920,6 +916,41 @@ function dockPanelContent(
       onStopItem={dock.onBackgroundItemStop}
       onStopAll={dock.onBackgroundItemsStopAll}
       onStopSession={dock.onBackgroundSessionStop}
+    />
+  );
+}
+
+/**
+ * Todo's or the Goal's panel: drawn from the chat's snapshot, so nothing
+ * before it has landed.
+ */
+function pinnedPanel(
+  section: "todo" | "goal",
+  separated: boolean,
+  dock: ChatLowerDockProps,
+): ReactNode {
+  if (!dock.snapshotLoaded) return null;
+  if (section === "goal") {
+    if (dock.codexGoal === null) return null;
+    const viewerOnly = !dock.canAct || dock.readOnly;
+    return (
+      <ChatCodexGoalPanel
+        epicId={dock.epicId}
+        chatId={dock.chatId}
+        goal={dock.codexGoal}
+        canAct={!viewerOnly}
+        scrollRegionMaxHeightClass={dock.scrollRegionMaxHeightClass}
+        separated={separated}
+      />
+    );
+  }
+  if (dock.todo === null) return null;
+  return (
+    <PinnedTodoPanel
+      todo={dock.todo}
+      turnRunning={dock.activeTurnStatus !== null}
+      scrollRegionMaxHeightClass={dock.scrollRegionMaxHeightClass}
+      separated={separated}
     />
   );
 }

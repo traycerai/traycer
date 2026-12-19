@@ -247,6 +247,7 @@ function renderDock(withChip: boolean): void {
             selfAgent={null}
             activeAgents={[]}
             todo={null}
+            codexGoal={null}
             restore={RESTORE}
             queue={EMPTY_QUEUE}
             folded={new Set(DOCK_SECTIONS)}
@@ -257,6 +258,7 @@ function renderDock(withChip: boolean): void {
               background: NO_HOTSPOT,
               sandboxes: NO_HOTSPOT,
               todo: NO_HOTSPOT,
+              goal: NO_HOTSPOT,
             }}
             backgroundItems={[]}
             sandboxes={[]}

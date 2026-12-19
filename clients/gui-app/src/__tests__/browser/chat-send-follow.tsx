@@ -1364,6 +1364,7 @@ export function Fixture(): ReactElement {
     sandboxes: [],
     queue,
     todo: null,
+    codexGoal: null,
   });
   const waitingSend = useMemo((): WaitingSend | null => {
     if (!WAITING) return null;
@@ -1500,6 +1501,7 @@ export function Fixture(): ReactElement {
                     selfAgent={null}
                     activeAgents={[]}
                     todo={null}
+                    codexGoal={null}
                     restore={RESTORE}
                     queue={queue}
                     folded={chrome.folded}

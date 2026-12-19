@@ -294,6 +294,10 @@ function LiveDockChips(): ReactNode {
     regionId: "todo",
     instanceId: SAMPLE_TILE_ID,
   });
+  const goal = useLayoutRegion({
+    regionId: "goal",
+    instanceId: SAMPLE_TILE_ID,
+  });
   const refs: Readonly<
     Record<ChatDockSection, (node: HTMLElement | null) => void>
   > = {
@@ -302,6 +306,7 @@ function LiveDockChips(): ReactNode {
     background: background.ref,
     sandboxes: sandboxes.ref,
     todo: todo.ref,
+    goal: goal.ref,
   };
   const chips = SAMPLE_DOCK.map((chip) => ({
     ...chip,

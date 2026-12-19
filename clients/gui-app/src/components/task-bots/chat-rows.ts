@@ -10,18 +10,16 @@ import {
 } from "@/components/task-bots/chat-authority";
 import {
   botsForPane,
-  censusOf,
   classifiableChat,
   isSettledBot,
   settledTaskChatRole,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   taskChatCensus,
-  uncheckedTaskChatIds,
+  type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
 
 export function chatRow(
@@ -44,31 +42,12 @@ export function threadParentId(chat: ChatProjection | null): string | null {
  * holds no such chat.
  */
 export function taskChatRole(
-  s: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  s: TaskChatCensusState,
   chatId: string,
 ): TaskChatRole | null {
   if (!Object.hasOwn(s.chats.byId, chatId)) return null;
   const chat = s.chats.byId[chatId];
-  const parentId = chat.parentId;
-  // Classification reads the census only for this chat's parent, so a
-  // census of that one id answers as the whole task's would.
-  const census = censusOf({
-    chatIds:
-      parentId !== null && Object.hasOwn(s.chats.byId, parentId)
-        ? [parentId]
-        : [],
-    artifactIds:
-      parentId !== null &&
-      (Object.hasOwn(s.artifacts.byId, parentId) ||
-        Object.hasOwn(s.deletedArtifacts.byId, parentId))
-        ? [parentId]
-        : [],
-    uncheckedChatIds: uncheckedTaskChatIds(s).includes(chatId) ? [chatId] : [],
-  });
-  return settledTaskChatRole(classifiableChat(chat), census);
+  return settledTaskChatRole(classifiableChat(chat), taskChatCensus(s));
 }
 
 /**
@@ -79,10 +58,7 @@ export function taskChatRole(
 export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
 
 export function taskPanelChatList(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: TaskChatCensusState,
   chatId: string,
 ): TaskPanelChatList {
   const chat = chatRow(state.chats.byId, chatId);
@@ -124,10 +100,7 @@ export function taskPanelChatList(
  * only in the chips above a composer.
  */
 export function isTaskBotOrThread(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: TaskChatCensusState,
   chatId: string,
 ): boolean {
   const list = taskPanelChatList(state, chatId);
@@ -148,10 +121,7 @@ export interface PanelBotOrThread {
  * panel lists them ({@link compareNewestStarted}).
  */
 export function taskPanelBotsAndThreads(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: TaskChatCensusState,
 ): ReadonlyArray<PanelBotOrThread> {
   const chats = state.chats.allIds.flatMap((id) => {
     const chat = chatRow(state.chats.byId, id);
@@ -230,10 +200,7 @@ export interface PanelRowRef extends ChatIdentity {
  * the person's own, has no row here.
  */
 export function revealableTaskChat(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: TaskChatCensusState,
   row: ChatIdentity,
   sessionHostId: string | null,
   threadSetAside: (chat: {

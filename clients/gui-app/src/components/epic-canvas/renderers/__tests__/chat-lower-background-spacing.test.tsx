@@ -274,6 +274,7 @@ function surfacesProps(): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: RESTORE_CONTEXT,
     providerFallback: NO_PROVIDER_FALLBACK,
     // The harness session reports nothing of its own - the whole point of the
