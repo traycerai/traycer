@@ -1165,9 +1165,9 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
 
     expect(testState.createRequests).toHaveLength(1);
     expect(screen.queryByText(DRAFT_CHANGED_NOTICE)).toBeNull();
-    expect(sentInitialMessage(testState.createRequests[0]).settings?.model).toBe(
-      "opus",
-    );
+    expect(
+      sentInitialMessage(testState.createRequests[0]).settings?.model,
+    ).toBe("opus");
   });
 
   it("keeps the edited draft when its named account changes during staged by-hash preparation", async () => {

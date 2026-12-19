@@ -157,7 +157,9 @@ describe("a bot's bubble with the person's thread already at its message", () =>
 
     fireEvent.click(screen.getByRole("button", { name: "Open thread" }));
 
-    expect(openedTiles(tabId)).toEqual([{ type: "chat", id: "thread-earlier" }]);
+    expect(openedTiles(tabId)).toEqual([
+      { type: "chat", id: "thread-earlier" },
+    ]);
   });
 });
 
@@ -185,7 +187,9 @@ describe("a bot's bubble with no thread of the person's at its message", () => {
       threadOfBot("thread-elsewhere", { anchorMessageId: "m-2" }),
     ]);
 
-    expect(screen.getByRole("button", { name: "Create thread" })).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Create thread" }),
+    ).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
   });
 });

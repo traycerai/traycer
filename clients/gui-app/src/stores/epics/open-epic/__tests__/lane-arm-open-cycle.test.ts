@@ -672,6 +672,48 @@ describe("a lane reconnect holds the task's writes until its own lead frame land
 
     rig.handle.dispose();
   });
+
+  it.each([
+    "EPIC_ACCESS_DENIED",
+    "EPIC_NOT_FOUND",
+    "FORBIDDEN",
+    "NOT_FOUND",
+  ] as const)(
+    "discards a held rename when the status lane closes with %s",
+    async (code) => {
+      const rig = openLaneRig({
+        unaries: absentLaneUnaries(),
+        migration: null,
+      });
+      onTestFinished(() => rig.handle.dispose());
+      rig.openLanes();
+      await settle(rig.handle);
+      rig.reconnectControlLane();
+      await settle(rig.handle);
+      expect(await enqueueTitle(rig, "before refusal")).not.toBeNull();
+      await settle(rig.handle);
+      expect(rig.received).toEqual([]);
+
+      rig.emitStatusFatal({
+        code,
+        reason: "The task is no longer available to this viewer",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: false,
+      });
+      await settle(rig.handle);
+      expect(rig.handle.store.getState()).toMatchObject({
+        accessLost: true,
+        confirmedPermissionRole: null,
+      });
+
+      rig.openLanes();
+      await settle(rig.handle);
+      const fresh = await enqueueTitle(rig, "after regrant");
+      await settle(rig.handle);
+      expect(rig.received.map(({ commandId }) => commandId)).toEqual([fresh]);
+    },
+  );
 });
 
 /**

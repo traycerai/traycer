@@ -46,9 +46,11 @@ function mountSubmit(args: {
   readonly taskId: string;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly onSubmitMessage:
-    ((input: ChatComposerSubmitInput) => boolean) | null;
+    | ((input: ChatComposerSubmitInput) => boolean)
+    | null;
   readonly onSideChat:
-    ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>) | null;
+    | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
+    | null;
 }) {
   const pickerStore = createComposerPickerStore();
   const toolbarStore = createComposerToolbarStore({

@@ -56,13 +56,12 @@ export function CourierThreadChip(props: {
   const { scope, anchorId } = props;
   const threads = useEpicStore(
     useShallow((s) =>
-      Object.values(s.chats.byId).filter(
-        (chat) =>
-          isViewersThreadAt(
-            chat,
-            { id: scope.botChatId, hostId: scope.hostId },
-            anchorId,
-          ),
+      Object.values(s.chats.byId).filter((chat) =>
+        isViewersThreadAt(
+          chat,
+          { id: scope.botChatId, hostId: scope.hostId },
+          anchorId,
+        ),
       ),
     ),
   );

@@ -9,6 +9,7 @@ import {
 import {
   BOT_ID,
   TASK_ID,
+  THREAD_ID,
   chatRow,
   boot,
   installStartThreadLifecycle,
@@ -558,6 +559,31 @@ describe("a thread asked for under a bot that cannot take it", () => {
 
     await app.draftTabsOpen(1);
     expect(await errorToasts()).toEqual([]);
+  });
+
+  it("refuses to start a thread from someone else's thread of your bot", async () => {
+    const app = await boot();
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          {
+            chatKind: "thread",
+            threadOf: BOT_ID,
+            ownerUserId: "another-user",
+            parentChatId: BOT_ID,
+            origin: "foreign",
+            visibility: "task",
+          },
+          hostId,
+        ),
+    ]);
+
+    expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
+      kind: "refused",
+      message: "You can only start a thread on your own bot.",
+    });
   });
 
   it("on the bot's own host, not the task's, opens the draft on the bot's host", async () => {

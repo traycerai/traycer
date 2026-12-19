@@ -368,11 +368,6 @@ export type SideConversation =
 
 const FORK: SideConversation = { kind: "fork" };
 
-const BOT_ON_ANOTHER_COMPUTER: SideConversation = {
-  kind: "refused",
-  message: "Start the thread from your bot on its own computer.",
-};
-
 /**
  * Where `/btw`, `/side` and Cross Question send a fork of `chatId`: the same
  * place as an explicit Fork ({@link forkDestinationOf}), except that the
@@ -384,7 +379,7 @@ export function sideConversationOf(
   chatId: string,
   hostId: string,
 ): SideConversation {
-  return threadOrForkOf(taskId, chatId, hostId, BOT_ON_ANOTHER_COMPUTER);
+  return threadOrForkOf(taskId, chatId, hostId, "side");
 }
 
 /**
@@ -398,22 +393,14 @@ export function forkDestinationOf(
   chatId: string,
   hostId: string,
 ): SideConversation {
-  return threadOrForkOf(taskId, chatId, hostId, FORK);
+  return threadOrForkOf(taskId, chatId, hostId, "fork");
 }
 
-/**
- * A fork of the person's own live bot, or of one of its threads, becomes a
- * thread of that bot. Every other chat is forked as before: a worker, a chat
- * whose kind or bot is not settled, a teammate's bot, an archived bot, a chat
- * on a computer that cannot make threads, and any chat of a task with no live
- * session. `onMismatch` is what the person's own bot gets when it is asked
- * from another computer or from someone else's chat.
- */
 function threadOrForkOf(
   taskId: string,
   chatId: string,
   hostId: string,
-  onMismatch: SideConversation,
+  action: "side" | "fork",
 ): SideConversation {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (!handle) return FORK;
@@ -427,13 +414,9 @@ function threadOrForkOf(
   if (bot.chatKind !== "bot" || !bot.ownedByViewer || bot.archivedAt !== null) {
     return FORK;
   }
-  if (
-    bot.userId !== source.userId ||
-    bot.hostId !== hostId ||
-    source.hostId !== hostId
-  ) {
-    return onMismatch;
-  }
+  const mismatch = threadMismatch(bot, source, hostId);
+  if (mismatch !== null)
+    return action === "fork" ? FORK : { kind: "refused", message: mismatch };
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
     return FORK;
   const powers = readChatPowers(handle, bot.id, hostId);
@@ -443,6 +426,18 @@ function threadOrForkOf(
   return older === null
     ? { kind: "thread", botChatId: bot.id }
     : { kind: "refused", message: older };
+}
+
+function threadMismatch(
+  bot: ChatProjection,
+  source: ChatProjection,
+  hostId: string,
+): string | null {
+  if (bot.userId !== source.userId)
+    return "You can only start a thread on your own bot.";
+  if (bot.hostId !== hostId || source.hostId !== hostId)
+    return "Start the thread from your bot on its own computer.";
+  return null;
 }
 
 /**

@@ -1,9 +1,10 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import {
   chatApprovalStateSchema,
   type ChatAccessVerdict,
+  type ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -15,6 +16,8 @@ import {
   unconfirmedAccessNotice,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { CHAT_ADDRESS } from "./chat-tile-queue-edit-row-test-support";
 import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
@@ -36,12 +39,14 @@ import {
   emitChatSnapshot,
   EPIC_ID,
   hostState,
+  QUEUED_CONTENT,
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 
 interface Stream {
   readonly openedCount: () => number;
+  readonly sent: ChatSubscribeClientFrame[];
   /**
    * A snapshot on an open connection. Unless `withApproval` is false it
    * carries one pending tool approval, which takes the message box's place.
@@ -59,11 +64,12 @@ interface Stream {
 function installStream(): Stream {
   let opened = 0;
   let latest: ChatStreamCallbacks | null = null;
+  const sent: ChatSubscribeClientFrame[] = [];
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     opened += 1;
     latest = callbacks;
     const client: ChatStreamClientHandle = {
-      sendAction: () => undefined,
+      sendAction: (frame) => sent.push(frame),
       sameTurnSteeringProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
@@ -81,6 +87,7 @@ function installStream(): Stream {
   };
   return {
     openedCount: () => opened,
+    sent,
     snapshot: (verdict, access, withApproval) => {
       const live = callbacks();
       act(() => {
@@ -213,24 +220,22 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
   it("keeps Send usable through a reconnect and sends on it", async () => {
     // A running turn puts Stop where Send sits, so Send is read on an idle chat.
     hostState.turnRunning = false;
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(CHAT_ADDRESS, QUEUED_CONTENT, null);
     const stream = await openOwnerChat();
     stream.snapshot({ kind: "allowed" }, "owner", false);
-    await waitFor(() => {
-      expect(
-        screen
-          .getByRole("button", { name: "Send" })
-          .getAttribute("aria-disabled"),
-      ).toBeNull();
-    });
+    await screen.findByRole("button", { name: "Send" });
 
     stream.reconnect();
 
     expect(screen.queryByTestId("chat-access-pending")).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: "Send" })
-        .getAttribute("aria-disabled"),
-    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(stream.sent).toMatchObject([
+        { kind: "send", content: QUEUED_CONTENT },
+      ]);
+    });
   });
 
   it("takes Stop and approvals away at once when the reconnected stream's snapshot revokes the role", async () => {

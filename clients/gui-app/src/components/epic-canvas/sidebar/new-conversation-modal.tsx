@@ -1381,41 +1381,12 @@ function ComputerNewConversationModalBody(
   // a second Enter from starting a second create for the same draft.
   const draftImagePrepFlight = useRef(false);
   const captureImagePrepFlight = useRef(false);
-  /**
-   * The re-entry half of the submit generation guard.
-   *
-   * `requested` is set by the commit below when the draft moved under an
-   * in-flight preparation; `attempt` bounds the re-entry to ONE, so a user
-   * typing through both passes sends nothing and clears nothing rather than
-   * looping. Both are read and reset by the latch owner, which is the single
-   * exit for every async arm here - the same shape the pre-merge modal had, on
-   * upstream's structure.
-   */
+  // Retry preparation once if the draft changed. Further edits keep the
+  // draft intact until the person presses Send again.
   const submitReentryRequested = useRef(false);
   const submitReentryAttempt = useRef(0);
-  /**
-   * The re-entry's trigger, as STATE rather than a ref holding `handleSubmit`.
-   *
-   * The latch owner cannot call `handleSubmit` directly - it lives inside it -
-   * and the obvious way round, a ref refreshed to the latest `handleSubmit`, is
-   * refused by `react-hooks/immutability`: `handleSubmit` captures that ref, so
-   * the write can never precede the capture, and hoisting the write above the
-   * `useCallback` only trades the error for a forward reference the compiler
-   * also refuses. Both were tried.
-   *
-   * So the latch owner raises this flag and the layout effect below performs
-   * the call. That keeps exactly what the ref was for - the re-entry runs the
-   * CURRENT `handleSubmit`, with the host the chip is showing now, not the one
-   * that started the flight - which is the same staleness rule
-   * `submitPreparedDraftRef` exists for. LAYOUT-timed, so the re-entry still
-   * lands before paint and no press of Send can interleave with it.
-   *
-   * A COUNTER consumed by a ref rather than a boolean cleared in the effect:
-   * clearing it there would be a `setState` inside an effect body, which is its
-   * own rule. The ref records the tick already acted on, so the effect writes
-   * no state and a `handleSubmit` identity change on a later render re-runs it
-   * to a no-op.
-   */
+  // Consume each tick once in a layout effect so the retry uses the current
+  // host and draft before another press of Send can interleave.
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
   const submitReentryAccount = useRef<{
@@ -2952,30 +2923,8 @@ function ComputerNewConversationModalBody(
                 live.getJSON(),
                 base64ByHash,
               );
-              // NO refusal for a node this window could not resolve, and that is
-              // a deliberate difference from the landing composer rather than an
-              // omission.
-              //
-              // The pre-merge upstream arm refused here, on the premise that "a
-              // leg that missed leaves its node hash-only with nothing able to
-              // resolve it". That premise does not hold on THIS surface: the epic
-              // already exists, and a chat document routinely carries hashes whose
-              // bytes were never in this window's store at all - an image copied
-              // out of a rendered message, a quote seed - which address the epic's
-              // own attachment store and are resolved there first, before the host
-              // looks at the staging tier. Refusing them breaks creates that work
-              // today, and the client cannot tell that population apart from a
-              // genuinely lost byte. `epic.create` (landing) is the surface where
-              // refusing IS right, because no epic exists yet to resolve against.
-              //
-              // It is also the rule `draft-image-inlining.ts` states for every
-              // caller: a node whose bytes resolve nowhere is left hash-only and
-              // the host's dangling-hash guard decides. The client never refuses a
-              // send because its own replica came up empty.
-              //
-              // What the request will actually carry as bare hashes - host-held,
-              // epic-store and unresolved alike, because the host's cap counts
-              // them all the same way.
+              // A copied image may live only in the task's attachment store.
+              // Keep its hash for the host to resolve and count toward the cap.
               const wireHashes = hashOnlyImageHashes(inlined);
               // The cap is the HOST's, counted over the whole request, so it is
               // decided here rather than on the eligible set: a single uploaded
