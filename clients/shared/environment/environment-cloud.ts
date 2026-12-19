@@ -329,15 +329,6 @@ export async function readSettings(
   return sent.answer;
 }
 
-/** Without `capabilities`, authn answers only the released value shapes. */
-export function readSettingsWithCapabilities(
-  cloud: EnvironmentCloud,
-  path: string,
-  capabilities: readonly string[],
-): Promise<EnvironmentAnswer> {
-  return readSettings(cloud, path, capabilities, null);
-}
-
 /** A settings answer authn refused, as the caller's error. */
 export function settingsRefusal(
   answer: EnvironmentAnswer,

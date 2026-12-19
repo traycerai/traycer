@@ -143,15 +143,11 @@ function readOnOperation<T>(
   method: keyof HostRpcRegistry & string,
   read: (cloud: EnvironmentCloud) => Promise<T>,
 ): Promise<T> {
-  return withHostQueryErrorBoundary(method, async () => {
-    cloudVerdictPreflight(method)();
-    if (cloud === null) throw hostClientUnavailableError(method);
-    try {
-      return await read(cloud);
-    } catch (error) {
-      throw environmentCloudHostError(method, error);
-    }
-  });
+  return beginEnvironmentCloudRead(
+    cloud === null ? null : () => cloud,
+    method,
+    read,
+  );
 }
 
 /**
@@ -163,7 +159,15 @@ export function beginEnvironmentCloudRead<T>(
   method: keyof HostRpcRegistry & string,
   read: (cloud: EnvironmentCloud) => Promise<T>,
 ): Promise<T> {
-  return readOnOperation(source === null ? null : source(), method, read);
+  return withHostQueryErrorBoundary(method, async () => {
+    cloudVerdictPreflight(method)();
+    if (source === null) throw hostClientUnavailableError(method);
+    try {
+      return await read(source());
+    } catch (error) {
+      throw environmentCloudHostError(method, error);
+    }
+  });
 }
 
 /**

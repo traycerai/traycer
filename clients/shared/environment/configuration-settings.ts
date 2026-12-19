@@ -57,7 +57,6 @@ import {
   isSuccess,
   parseSettings,
   readSettings,
-  readSettingsWithCapabilities,
   sendSettings,
   SETTINGS_REFUSED_MESSAGE,
   settingsRefusal,
@@ -125,7 +124,7 @@ export async function readConfigurationItemsSettled(
   return readConfigurationItemsWithSettlement(cloud, environmentId, true, []);
 }
 
-export type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
+type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
 
 /**
  * Reads one `kind`'s items in `environmentId`. `capabilities` is what this
@@ -1114,10 +1113,11 @@ export async function readManagedProfileBinding(
   profileId: string,
 ): Promise<ManagedProfileBinding | null> {
   const { items } = parseSettings(
-    await readSettingsWithCapabilities(
+    await readSettings(
       cloud,
       `${environmentPath(environmentId)}/items?kind=managed_profile`,
       [MANAGED_PROFILE_IDENTITY_CAPABILITY],
+      null,
     ),
     authnItemsResponseSchema,
   );

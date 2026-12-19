@@ -19,6 +19,8 @@ import {
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
 } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SandboxConfigurationDefaults } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import {
@@ -30,7 +32,9 @@ import { useConfigurationRevision } from "@/hooks/environment/use-configuration-
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
+  beginEnvironmentCloudRead,
   invalidateEnvironmentReads,
+  useEnvironmentCloudOwnRead,
   useEnvironmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -42,6 +46,7 @@ import {
   type SandboxDefaultsRead,
 } from "@/hooks/sandboxes/use-sandbox-defaults";
 import type { HostRpcRegistry } from "@/lib/host";
+import { HostControlFlowCancelledError } from "@/lib/query/host-query-error-boundary";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -378,11 +383,10 @@ describe("the nine-environment defaults lookup", () => {
     await settled(queryClient);
     expect(view.result.current("team-3")).toBeNull();
     const reads = itemReads(0);
-    expect(reads).toHaveLength(9);
-    expect(new Set(reads.map((read) => read.environmentId)).size).toBe(9);
-    expect(kindsOf(reads)).toEqual(
-      Array.from({ length: 9 }, () => SANDBOX_DEFAULTS_KIND),
+    expect(reads.map((read) => read.environmentId).sort()).toEqual(
+      DIRECTORY.map((entry) => entry.environmentId).sort(),
     );
+    expect(kindsOf(reads)).toEqual(DIRECTORY.map(() => SANDBOX_DEFAULTS_KIND));
   });
 
   it("keeps a full configuration read on every item kind", async () => {
@@ -397,7 +401,11 @@ describe("the nine-environment defaults lookup", () => {
 
     expect(kindsOf(withCapability)).toEqual(SANDBOX_DEFAULTS_FULL_KINDS);
     expect(kindsOf(settledReads)).toEqual(SANDBOX_DEFAULTS_FULL_KINDS);
-    expect(withCapability).toHaveLength(ITEM_ROUTE_KINDS.length);
+    expect(
+      new Set(
+        [...withCapability, ...settledReads].map((read) => read.environmentId),
+      ),
+    ).toEqual(new Set(["env-team-1"]));
   });
 });
 
@@ -938,5 +946,92 @@ describe("a configuration's defaults after a save", () => {
     );
     await settled(queryClient);
     expectOnlyDefaultsReread(mark);
+  });
+});
+
+describe("own-read preflight and source error boundary", () => {
+  const POLICY_METHOD = "environment.configuration.a2aScreeningPolicy.get";
+
+  it("refuses a refetch without a cloud verdict before taking a cloud client from source", async () => {
+    const view = renderHook(
+      () =>
+        useEnvironmentCloudOwnRead({
+          method: POLICY_METHOD,
+          params: { environmentId: "env-team-1" },
+          read: () => Promise.resolve("allowed"),
+          enabled: true,
+        }),
+      { wrapper: mountClient().wrapper },
+    );
+    await waitFor(() => expect(view.result.current.data).toBe("allowed"));
+
+    const failingSource = vi.fn<() => EnvironmentCloud>(() => {
+      throw new Error("source called without cloud verdict");
+    });
+    act(() => {
+      host.binding = bindingWith({
+        listEnvironments: () => listEnvironments(),
+        environmentCloud: failingSource,
+      });
+      useAuthStore.setState({ status: "signed-out" });
+    });
+
+    let refetchedError: HostRpcError | null = null;
+    await act(async () => {
+      const outcome = await view.result.current.refetch();
+      refetchedError = outcome.error;
+    });
+
+    expect(failingSource).not.toHaveBeenCalled();
+    expect(refetchedError).toBeInstanceOf(HostRpcError);
+    expect(refetchedError).toMatchObject({
+      code: "RPC_ERROR",
+      requestId: "client-pre-flight",
+      method: POLICY_METHOD,
+    });
+  });
+
+  it("normalizes EnvironmentCloudError and control-flow cancellation thrown while taking source()", async () => {
+    host.binding = bindingWith({
+      listEnvironments: () => listEnvironments(),
+      environmentCloud: () => {
+        throw new EnvironmentCloudError("forbidden", "Needs permission.");
+      },
+    });
+    const view = renderHook(
+      () =>
+        useEnvironmentCloudOwnRead({
+          method: POLICY_METHOD,
+          params: { environmentId: "env-team-1" },
+          read: () => Promise.resolve("unreachable"),
+          enabled: true,
+        }),
+      { wrapper: mountClient().wrapper },
+    );
+    await waitFor(() => expect(view.result.current.isError).toBe(true));
+
+    expect(view.result.current.error).toBeInstanceOf(HostRpcError);
+    expect(view.result.current.error).toMatchObject({
+      code: "E_ROLE_FORBIDDEN",
+      message: "Needs permission.",
+      method: POLICY_METHOD,
+    });
+
+    const pending = beginEnvironmentCloudRead(
+      () => {
+        throw new HostRequestControlFlowError("authority-superseded");
+      },
+      POLICY_METHOD,
+      () => Promise.resolve("unreachable"),
+    );
+    let rejected: unknown = null;
+    try {
+      await pending;
+    } catch (error) {
+      rejected = error;
+    }
+
+    expect(rejected).toBeInstanceOf(HostControlFlowCancelledError);
+    expect(rejected).toMatchObject({ reason: "authority-superseded" });
   });
 });
