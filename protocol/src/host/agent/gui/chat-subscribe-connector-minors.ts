@@ -37,3 +37,9 @@ export const CHAT_SUBSCRIBE_HISTORY_FACT_MINOR = 64;
  * what an older client told the person it would do.
  */
 export const CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR = 65;
+
+/**
+ * The agent's forwards may be on any port from 1. Below it the host leaves
+ * out a forward with a port under 1024.
+ */
+export const CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR = 66;

@@ -65,6 +65,7 @@ import {
   chatSubscribeV163,
   chatSubscribeV164,
   chatSubscribeV165,
+  chatSubscribeV166,
   createImageResolutionUpdatedFrame,
   chatApprovalStateSchema,
   chatApprovalStateSchemaPreAuto,
@@ -2430,7 +2431,7 @@ describe("chat.subscribe registry membership", () => {
     // next steps, stripped for every `<=1.58` peer, `60` held records,
     // stripped for every `<=1.59` peer, and `61` a host-written card's skill
     // change, stripped for every `<=1.60` peer.
-    expect(entry[1].latestMinor).toBe(65);
+    expect(entry[1].latestMinor).toBe(66);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
@@ -2484,6 +2485,7 @@ describe("chat.subscribe registry membership", () => {
     expect(entry[1].versions[63].contract).toBe(chatSubscribeV163);
     expect(entry[1].versions[64].contract).toBe(chatSubscribeV164);
     expect(entry[1].versions[65].contract).toBe(chatSubscribeV165);
+    expect(entry[1].versions[66].contract).toBe(chatSubscribeV166);
     expect(chatSubscribeV17.schemaVersion).toEqual({ major: 1, minor: 7 });
     expect(chatSubscribeV18.schemaVersion).toEqual({ major: 1, minor: 8 });
     expect(chatSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });
