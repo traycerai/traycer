@@ -47,7 +47,10 @@ import type {
   EpicIndexLocalObjectRef,
   EpicIndexPinnedRow,
 } from "@traycer/protocol/host/epic/index-subscribe";
-import { htmlArtifactVersionIdentity } from "@traycer/protocol/host/epic/html-artifact-versions";
+import {
+  htmlArtifactVersionIdentity,
+  type HtmlArtifactVersionSelection,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -62,7 +65,6 @@ import {
 } from "@/lib/artifacts/artifact-object-paths";
 import {
   indexArtifactOwnSegment,
-  indexArtifactSourcePaths,
   indexArtifactTreePath,
 } from "@/lib/artifacts/index-artifact-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
@@ -71,14 +73,15 @@ import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address"
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import {
   NO_PROJECTED_ARTIFACTS,
+  mountedPage,
   outsideLookupFor,
   rowOf,
-  sandboxCanMount,
   shownHeadOf,
   showsAnswer,
   useLatestThroughGap,
   useServedHead,
   useServedManifest,
+  useStableMount,
   type ServedHead,
 } from "@/hooks/epic/use-index-served-head";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -325,6 +328,29 @@ function HtmlTileBody(props: {
 }
 
 /**
+ * A chosen captured version, mounted by `row` ({@link mountedPage}) and read
+ * through the tile's host; `null` with none chosen, or where it cannot mount.
+ */
+function useCapturedVersion(
+  selected: HtmlArtifactVersionSelection | null,
+  row: EpicIndexPinnedRow | null,
+  readSpan: ArtifactReadSpan,
+): (ServedHead & { readonly placedAt: string }) | null {
+  const mount = useStableMount(
+    selected === null || row === null
+      ? null
+      : mountedPage(row, selected.manifest.files, selected.entryPath),
+  );
+  return useMemo(
+    () =>
+      selected === null || mount === null
+        ? null
+        : { manifest: selected.manifest, ...mount, readSpan },
+    [selected, mount, readSpan],
+  );
+}
+
+/**
  * An html artifact on a task read through the index lane: its head, mount
  * folder and entry page from one content pin answer, read through the task
  * session's requester. A captured version keeps its own manifest and entry
@@ -373,23 +399,11 @@ function IndexedHtmlTile(props: {
     epicId,
     outsideLookupFor(selected === null, answered),
   );
-  const tabReadSpan = useTabHostReadSpan(epicId);
   const row = rowOf(content);
-  const capturedTreePath =
-    row === null ? null : (indexArtifactSourcePaths(row)?.treePath ?? null);
-  const captured = useMemo(
-    (): ServedHead | null =>
-      selected === null ||
-      capturedTreePath === null ||
-      !sandboxCanMount(capturedTreePath, selected.entryPath)
-        ? null
-        : {
-            manifest: selected.manifest,
-            treePath: capturedTreePath,
-            entryPath: selected.entryPath,
-            readSpan: tabReadSpan,
-          },
-    [selected, capturedTreePath, tabReadSpan],
+  const captured = useCapturedVersion(
+    selected,
+    row,
+    useTabHostReadSpan(epicId),
   );
   const chosen = selected === null ? served : captured;
   const source = useMemo(
@@ -404,7 +418,14 @@ function IndexedHtmlTile(props: {
           },
     [chosen, node.id, resolveOutsideReference],
   );
-  const pagePlacement = useIndexPagePlacement(node.id, source);
+  // A version keyed under an outer folder mounts there; its links check the
+  // artifact's own folder.
+  const pagePlacement = useIndexPagePlacement(
+    node.id,
+    chosen === null
+      ? null
+      : { treePath: captured?.placedAt ?? chosen.treePath },
+  );
   if (content?.state === "closed") return <ArtifactUnavailable />;
   if (source === null || row === null)
     return <IndexedContentAbsent row={row} />;

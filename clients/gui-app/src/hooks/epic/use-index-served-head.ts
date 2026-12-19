@@ -5,7 +5,11 @@ import type {
 } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactHead } from "@traycer/protocol/persistence/epic/artifacts";
 import type { IndexArtifactContent } from "@/hooks/epic/use-index-artifact-content";
-import { indexArtifactSourcePaths } from "@/lib/artifacts/index-artifact-paths";
+import {
+  indexArtifactMountFor,
+  indexArtifactSourcePaths,
+  type IndexPageMount,
+} from "@/lib/artifacts/index-artifact-paths";
 import type { OutsideLookup } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import type {
   ArtifactManifest,
@@ -148,18 +152,20 @@ interface LatestShown {
 
 /**
  * Whether a tile keeps showing Latest while its pin waits for its next
- * answer: only the content it showed as Latest on the pin's live answer,
- * under the same reader and the same chosen version, so nothing is mounted
- * or read again. A previous answer alone never makes Latest: a new mount, a
- * new choice, a new reader, or a tile that showed a capture takes it as kept
- * content. `settle` is told, once the version is chosen, whether this render
- * shows Latest.
+ * answer (`continuing`), or while it keeps that content through an answer
+ * without content (`holding`, which includes `continuing`): only the content
+ * it showed as Latest on the pin's live answer, under the same reader and
+ * the same chosen version, so nothing is mounted or read again. A previous
+ * answer alone never makes Latest: a new mount, a new choice, a new reader,
+ * or a tile that showed a capture takes it as kept content. `settle` is
+ * told, once the version is chosen, whether this render shows Latest.
  */
 export function useLatestThroughGap(
   content: IndexArtifactContent | null,
   selection: string | null,
 ): {
   readonly continuing: boolean;
+  readonly holding: boolean;
   readonly settle: (latest: boolean) => void;
 } {
   const [kept, setKept] = useState<LatestShown | null>(null);
@@ -171,10 +177,12 @@ export function useLatestThroughGap(
     kept.content === shown.content &&
     kept.selection === selection;
   const continuing = same && shown.awaiting;
+  const holding = same && !shown.answered;
   return {
     continuing,
+    holding,
     settle: (latest) => {
-      let next: LatestShown | null = continuing ? kept : null;
+      let next: LatestShown | null = holding ? kept : null;
       if (shown?.answered === true)
         next = same
           ? kept
@@ -196,4 +204,35 @@ export function outsideLookupFor(
 ): OutsideLookup {
   if (!latest) return "none";
   return answered ? "live" : "paused";
+}
+
+/**
+ * Where a saved page with `files` mounts on `row`
+ * ({@link indexArtifactMountFor}), where the sandbox can mount it.
+ */
+export function mountedPage(
+  row: EpicIndexPinnedRow,
+  files: Readonly<Record<string, unknown>>,
+  entryPath: string | null,
+): IndexPageMount | null {
+  const mount = indexArtifactMountFor(row, files, entryPath);
+  return mount === null || !sandboxCanMount(mount.treePath, mount.entryPath)
+    ? null
+    : mount;
+}
+
+/** The mount last seen at the same place, so an equal one keeps the page. */
+export function useStableMount(
+  mount: IndexPageMount | null,
+): IndexPageMount | null {
+  const [kept, setKept] = useState(mount);
+  const same =
+    kept === mount ||
+    (kept !== null &&
+      mount !== null &&
+      kept.treePath === mount.treePath &&
+      kept.entryPath === mount.entryPath &&
+      kept.placedAt === mount.placedAt);
+  if (!same) setKept(mount);
+  return same ? kept : mount;
 }

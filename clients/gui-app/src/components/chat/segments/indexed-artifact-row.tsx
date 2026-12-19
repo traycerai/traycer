@@ -17,16 +17,14 @@ import {
   NO_PROJECTED_ARTIFACTS,
   outsideLookupFor,
   rowOf,
-  sandboxCanMount,
+  mountedPage,
   shownHeadOf,
   showsAnswer,
   useLatestThroughGap,
   useServedManifest,
+  useStableMount,
 } from "@/hooks/epic/use-index-served-head";
-import {
-  indexArtifactMountFor,
-  indexArtifactSourcePaths,
-} from "@/lib/artifacts/index-artifact-paths";
+import type { IndexPageMount } from "@/lib/artifacts/index-artifact-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import type {
   ArtifactManifest,
@@ -46,21 +44,9 @@ import {
 } from "./artifact-row-card";
 
 /** A page a card can show: its files, where they mount, and what reads them. */
-interface CardPage extends PageMount {
+interface CardPage extends IndexPageMount {
   readonly manifest: ArtifactManifest;
   readonly readSpan: ArtifactReadSpan;
-}
-
-/** Where a page mounts, and the folder the index holds its artifact at. */
-interface PageMount {
-  readonly treePath: string;
-  readonly entryPath: string;
-  /**
-   * The artifact's own mount folder on the row the page was placed by, which
-   * its links check it is still at: a page keyed under an outer folder
-   * mounts there, but its artifact stays where the index holds it.
-   */
-  readonly placedAt: string;
 }
 
 /** The artifact's current version, from one content pin answer. */
@@ -75,38 +61,8 @@ interface ShownPage {
   readonly latest: boolean;
   /** The version on show as the picker reads it: `null` is the current one. */
   readonly selected: HtmlArtifactVersionSelection | null;
-}
-
-/**
- * Where `files` mount on `row`, checked against them; `null` where they name
- * no entry there, or the sandbox cannot mount it.
- */
-function mountOn(
-  row: EpicIndexPinnedRow,
-  files: Readonly<Record<string, unknown>>,
-  entryPath: string | null,
-): PageMount | null {
-  const mount = indexArtifactMountFor(row, files, entryPath);
-  const placedAt = indexArtifactSourcePaths(row)?.treePath ?? null;
-  return mount === null ||
-    placedAt === null ||
-    !sandboxCanMount(mount.treePath, mount.entryPath)
-    ? null
-    : { ...mount, placedAt };
-}
-
-/** The mount last seen at the same place, so an equal one keeps the page. */
-function useStableMount(mount: PageMount | null): PageMount | null {
-  const [kept, setKept] = useState(mount);
-  const same =
-    kept === mount ||
-    (kept !== null &&
-      mount !== null &&
-      kept.treePath === mount.treePath &&
-      kept.entryPath === mount.entryPath &&
-      kept.placedAt === mount.placedAt);
-  if (!same) setKept(mount);
-  return same ? kept : mount;
+  /** Latest stands in for a capture whose files are gone or cannot mount. */
+  readonly standIn: boolean;
 }
 
 /**
@@ -123,7 +79,7 @@ function useLatestPage(
   const mount = useStableMount(
     shown === null || manifest === null || shown.row.artifact.kind !== "html"
       ? null
-      : mountOn(shown.row, manifest.files, null),
+      : mountedPage(shown.row, manifest.files, null),
   );
   const readSpan = shown?.reader.readSpan ?? null;
   const capturedAt = head?.capturedAt ?? null;
@@ -158,10 +114,11 @@ function pickKey(pick: CardPick): string {
 /**
  * The page a card shows for `pick`. The turn's capture keeps its own files,
  * read through the card's host; Latest stands in for it only once one of
- * its files was found gone. A chosen older version keeps its own files and
- * entry, read the same way. Both mount where the current row places the
- * artifact. Latest is the pin's answer, read through its reader; a pick of
- * it with none on show keeps the capture.
+ * its files was found gone, or where it cannot mount, so the card keeps its
+ * picker. A chosen older version keeps its own files and entry, read the
+ * same way. Both mount by the current row ({@link mountedPage}). Latest is
+ * the pin's answer, read through its reader; a pick of it with none on show
+ * keeps the capture.
  */
 function shownPage(input: {
   readonly row: EpicIndexPinnedRow;
@@ -174,14 +131,17 @@ function shownPage(input: {
 }): ShownPage | null {
   const { latest, capture, pick } = input;
   const live = latest?.selection ?? null;
-  const showLatest = (): ShownPage | null =>
-    latest === null ? null : { page: latest, latest: true, selected: null };
+  const showLatest = (standIn: boolean): ShownPage | null =>
+    latest === null
+      ? null
+      : { page: latest, latest: true, selected: null, standIn };
   const showCapture = (): ShownPage | null =>
     capture === null
       ? null
       : {
           page: capture,
           latest: false,
+          standIn: false,
           selected: selectedHtmlVersion(
             {
               manifest: {
@@ -194,11 +154,18 @@ function shownPage(input: {
           ),
         };
   if (pick.kind === "capture")
-    return (input.captureMissing ? showLatest() : null) ?? showCapture();
-  if (pick.version === null) return showLatest() ?? showCapture();
+    return (
+      (input.captureMissing || capture === null ? showLatest(true) : null) ??
+      showCapture()
+    );
+  if (pick.version === null) return showLatest(false) ?? showCapture();
   const selected = selectedHtmlVersion(pick.version, live);
-  if (selected === null) return showLatest();
-  const mount = mountOn(input.row, selected.manifest.files, selected.entryPath);
+  if (selected === null) return showLatest(false);
+  const mount = mountedPage(
+    input.row,
+    selected.manifest.files,
+    selected.entryPath,
+  );
   return mount === null
     ? null
     : {
@@ -209,6 +176,7 @@ function shownPage(input: {
         },
         latest: false,
         selected,
+        standIn: false,
       };
 }
 
@@ -229,7 +197,7 @@ function useCapturePage(
   const mount = useStableMount(
     row === null || manifest === null
       ? null
-      : mountOn(row, manifest.files, null),
+      : mountedPage(row, manifest.files, null),
   );
   return useMemo(
     () =>
@@ -243,8 +211,8 @@ function useCapturePage(
 /**
  * The page a card shows for `pick`, and the current version it would show
  * as Latest. Only an answered head is the current version, or one this card
- * showed answered while the pin waits for its next answer, under the same
- * reader, content and pick.
+ * showed answered while the pin keeps it, waiting for its next answer or
+ * answering without content, under the same reader, content and pick.
  */
 function useShownPage(input: {
   readonly content: IndexArtifactContent | null;
@@ -257,7 +225,7 @@ function useShownPage(input: {
   const { content } = input;
   const gap = useLatestThroughGap(content, pickKey(input.pick));
   const latestPage = useLatestPage(content);
-  const latest = showsAnswer(content) || gap.continuing ? latestPage : null;
+  const latest = showsAnswer(content) || gap.holding ? latestPage : null;
   const row = htmlRowOf(content);
   const capture = useCapturePage(row, input.stampedManifest, input.readSpan);
   const shown =
@@ -330,7 +298,6 @@ function cardView(input: {
   readonly shown: ShownPage | null;
   readonly source: ArtifactFrameSource | null;
   readonly latest: LatestPage | null;
-  readonly captureMissing: boolean;
   readonly pagePlacement: PagePlacement | null;
 }): ArtifactRowView {
   const { content, shown, source } = input;
@@ -343,7 +310,7 @@ function cardView(input: {
     kind: "page",
     source,
     selected: shown.selected,
-    captureMissing: input.captureMissing && shown.latest,
+    captureMissing: shown.standIn,
     html: true,
     live: input.latest?.selection ?? null,
     pagePlacement: input.pagePlacement,
@@ -415,7 +382,6 @@ export function IndexedArtifactRow(props: {
         shown,
         source,
         latest,
-        captureMissing,
         pagePlacement,
       })}
       pick={pick}

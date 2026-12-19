@@ -19,6 +19,21 @@ import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { JoiningReadArtifactObject } from "@/lib/host/test-support/joining-read-artifact-object";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { ArtifactDocumentOptions } from "@/lib/sandbox/artifact-serving/artifact-document";
+
+/** The page document a served artifact is wrapped in. */
+export const DOCUMENT_OPTIONS: ArtifactDocumentOptions = {
+  policySource: "traycer-sandbox:",
+  csp: null,
+  nonce: "n-1",
+  shortcuts: [],
+  theme: {
+    appliesToRoot: true,
+    colorScheme: "dark",
+    background: null,
+    variables: {},
+  },
+};
 
 export const PAGE_MARKER = "traycer-own-page";
 export const PAGE_BYTES = new TextEncoder().encode(

@@ -14,7 +14,10 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { markerOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { EpicIndexContentRefs } from "@traycer/protocol/host/epic/index-subscribe";
-import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type {
+  EpicListHtmlArtifactVersionsResponse,
+  HtmlArtifactVersion,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ArtifactCardSegment } from "@/components/chat/segments/artifact-card-segment";
@@ -22,7 +25,9 @@ import { ArtifactRow } from "@/components/chat/segments/artifact-row";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
+  DOCUMENT_OPTIONS,
   PAGE_BYTES,
+  PAGE_MARKER,
   bytesOf,
   confirmedHead,
   holdReadsOf,
@@ -43,7 +48,10 @@ import {
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import type { ArtifactReadSpanResult } from "@/lib/sandbox/artifact-serving/artifact-server";
+import {
+  ArtifactServer,
+  type ArtifactReadSpanResult,
+} from "@/lib/sandbox/artifact-serving/artifact-server";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ChatFindForceTileInstanceIdContext } from "@/stores/chats/chat-find-force-store-context";
 import {
@@ -428,6 +436,30 @@ function historyWithHead(): EpicListHtmlArtifactVersionsResponse {
     currentVersionNumber: 3,
   };
 }
+
+/** `base` with its one file keyed `key`, which is also its entry. */
+function versionKeyed(
+  base: HtmlArtifactVersion,
+  key: string,
+): HtmlArtifactVersion {
+  return {
+    ...base,
+    entryPath: key,
+    manifest: {
+      ...base.manifest,
+      files: { [key]: base.manifest.files["index.html"] },
+    },
+  };
+}
+
+/** The stamp with its manifest naming `files` instead. */
+function stampWith(
+  files: ToolCallArtifactStamp["manifest"]["files"],
+): ToolCallArtifactStamp {
+  return { ...PAGE_STAMP, manifest: { ...PAGE_STAMP.manifest, files } };
+}
+
+const STAMPED_FILE = PAGE_STAMP.manifest.files["index.html"];
 
 async function pickFromVersionMenu(row: RegExp): Promise<void> {
   const user = userEvent.setup();
@@ -916,6 +948,227 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
 
       expect(await screen.findByText("Artifact unavailable.")).toBeTruthy();
       expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+    });
+  });
+
+  describe("a renamed capture", () => {
+    const RENAMED: Partial<PlacedFields> = {
+      ...GUIDE_FILE,
+      relativePath: "docs/guide-2.html",
+    };
+    const RENAMED_HEAD = confirmedHead({ "guide-2.html": HEAD_SHA }, 2_000);
+
+    function renamedHistory(): EpicListHtmlArtifactVersionsResponse {
+      return {
+        versions: [
+          versionKeyed(
+            savedVersion(2, HEAD_SHA, bytesOf(HEAD_SHA).length, 2_000),
+            "guide-2.html",
+          ),
+          versionKeyed(
+            savedVersion(1, STAMP_SHA, 100, 1_000),
+            "docs/guide.html",
+          ),
+        ],
+        nextCursor: null,
+        currentVersionNumber: 2,
+      };
+    }
+
+    beforeEach(() => {
+      mocks.history = renamedHistory();
+      rig.lane.upsert([
+        placed(PLANS_PARENT, null),
+        placed({ ...GUIDE_FILE, ...RENAMED }, RENAMED_HEAD),
+      ]);
+    });
+
+    it("mounts at the outer folder its key names, reads through the chat client, and keeps the picker", async () => {
+      const source = await mountToFrame(
+        stampWith({ "docs/guide.html": STAMPED_FILE }),
+        true,
+      );
+
+      expect([source.treePath, source.entryPath]).toEqual([
+        "plans",
+        "docs/guide.html",
+      ]);
+      expect(deliveredBytes(await readOf(source, STAMP_SHA))).toEqual(
+        FIRST_PAGE_BYTES,
+      );
+      expect(chat.reads).toEqual([STAMP_SHA]);
+      expect(sessionReads).toEqual([]);
+      expect(
+        screen.getByRole("button", { name: /HTML version history/ }),
+      ).toBeTruthy();
+    });
+
+    it("mounts the same way when the reader picks the original version", async () => {
+      await mountToFrame(stampWith({ "docs/guide.html": STAMPED_FILE }), true);
+      await pickFromVersionMenu(/Latest/);
+      expect(shaOf(latestSource(), "guide-2.html")).toBe(HEAD_SHA);
+
+      await pickFromVersionMenu(/Version 1/);
+
+      const original = latestSource();
+      expect([original.treePath, original.entryPath]).toEqual([
+        "plans",
+        "docs/guide.html",
+      ]);
+      expect(shaOf(original, "docs/guide.html")).toBe(STAMP_SHA);
+    });
+  });
+
+  describe("a capture that cannot mount", () => {
+    beforeEach(() => {
+      mocks.history = historyWithHead();
+    });
+
+    it("shows Latest as the stand-in, with the picker, for a folder-layout stamp with no index.html", async () => {
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+
+      const source = await mountToFrame(
+        stampWith({ "other.html": STAMPED_FILE }),
+        true,
+      );
+
+      expect(shaOf(source, "index.html")).toBe(HEAD_SHA);
+      expect(screen.getByText("Showing latest")).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: /HTML version history/ }),
+      ).toBeTruthy();
+    });
+
+    it("shows Latest as the stand-in for a file-layout stamp of two keys, neither of which is the file", async () => {
+      rig.lane.upsert([
+        placed(PLANS_PARENT, null),
+        placed(GUIDE_FILE, confirmedHead({ "guide.html": HEAD_SHA }, 2_000)),
+      ]);
+
+      const source = await mountToFrame(
+        stampWith({ "a.html": STAMPED_FILE, "b.html": STAMPED_FILE }),
+        true,
+      );
+
+      expect([source.treePath, source.entryPath]).toEqual([
+        "plans/docs",
+        "guide.html",
+      ]);
+      expect(screen.getByText("Showing latest")).toBeTruthy();
+    });
+
+    it("shows the unavailable notice when no head has answered", async () => {
+      rig.lane.upsert([pageEntry(null, {})]);
+
+      mountRow(stampWith({ "other.html": STAMPED_FILE }), true);
+
+      expect(await screen.findByText("Artifact unavailable.")).toBeTruthy();
+      expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+    });
+  });
+
+  describe("an answer without content that keeps what the pin held", () => {
+    it("keeps Latest, on the paired row's place and reader, with outside lookup paused, until the next answer with content", async () => {
+      mocks.history = historyWithHead();
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      await mountToFrame(PAGE_STAMP, true);
+      await pickFromVersionMenu(/Latest/);
+      const latest = latestSource();
+      expect(shaOf(latest, "index.html")).toBe(HEAD_SHA);
+
+      act(() => {
+        rig.lane.upsert([pageEntry(null, { folderName: "moved" })]);
+      });
+
+      expect(latestSource()).toBe(latest);
+      expect(latest.treePath).toBe("report");
+      expect(await resolveOutside(latest)).toBe("unavailable");
+      expect(rig.questions.requests("resolvePaths")).toEqual([]);
+      expect(chat.reads).toEqual([]);
+      act(() => {
+        rig.lane.upsert([pageEntry(HEAD, { folderName: "moved" })]);
+      });
+      await waitFor(() => {
+        expect(latestSource().treePath).toBe("moved");
+      });
+      const controller = new AbortController();
+      void Promise.resolve(
+        latestSource().resolveOutsideReference(OUTSIDE_PATH, controller.signal),
+      ).catch(() => undefined);
+      await waitFor(() => {
+        expect(rig.questions.requests("resolvePaths")).toEqual([
+          { epicId: EPIC_ID, paths: [OUTSIDE_PATH] },
+        ]);
+      });
+      controller.abort();
+    });
+
+    it("keeps Latest standing in for a missing capture, and reads the stamp no more", async () => {
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      const capture = await mountToFrame(PAGE_STAMP, false);
+      await loseCapture(capture, STAMP_SHA);
+      await screen.findByText("Showing latest");
+      const latest = latestSource();
+
+      act(() => {
+        rig.lane.upsert([pageEntry(null, { folderName: "moved" })]);
+      });
+
+      expect(latestSource()).toBe(latest);
+      expect(screen.getByText("Showing latest")).toBeTruthy();
+      expect(chat.reads).toEqual([STAMP_SHA]);
+    });
+  });
+
+  describe("late data through a real mount across a version switch", () => {
+    it("serves the capture's own bytes from the chat client to the new mount, and never the old mount's held response", async () => {
+      const capturePage = new TextEncoder().encode(
+        "<html><body>capture-marker</body></html>".padEnd(100, " "),
+      );
+      payloads.set(STAMP_SHA, capturePage);
+      mocks.history = historyWithHead();
+      rig.lane.upsert([pageEntry(HEAD, {})]);
+      await mountToFrame(PAGE_STAMP, true);
+      await pickFromVersionMenu(/Latest/);
+      const oldSource = latestSource();
+      const serverOf = (source: ArtifactSource) =>
+        new ArtifactServer({
+          treePath: source.treePath,
+          manifest: source.manifest,
+          readSpan: source.readSpan,
+          document: DOCUMENT_OPTIONS,
+          resolveOutsideReference: source.resolveOutsideReference,
+        });
+      const entryOf = (source: ArtifactSource) => ({
+        path: `${source.treePath}/${source.entryPath}`,
+        offset: 0,
+        length: 1024 * 1024,
+        signal: new AbortController().signal,
+      });
+      const oldServer = serverOf(oldSource);
+      const held = holdReadsOf(HEAD_SHA);
+      const oldServe = oldServer.serve(entryOf(oldSource));
+      await held.received;
+
+      await pickFromVersionMenu(/Version 1/);
+      const captureSource = latestSource();
+      expect(captureSource).not.toBe(oldSource);
+      const newServer = serverOf(captureSource);
+      oldServer.dispose();
+      held.open();
+      const [oldOutcome] = await Promise.allSettled([oldServe]);
+
+      expect(
+        oldOutcome.status === "fulfilled" && oldOutcome.value.kind === "bytes",
+      ).toBe(false);
+      const served = await newServer.serve(entryOf(captureSource));
+      const text =
+        served.kind === "bytes" ? new TextDecoder().decode(served.bytes) : "";
+      expect(text).toContain("capture-marker");
+      expect(text).not.toContain(PAGE_MARKER);
+      expect(chat.reads.every((sha) => sha === STAMP_SHA)).toBe(true);
+      expect(chat.reads.length).toBeGreaterThan(0);
+      expect(sessionReads.map((read) => read.sha256)).toEqual([HEAD_SHA]);
     });
   });
 

@@ -22,6 +22,7 @@ import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testin
 import type { EpicIndexContentRefs } from "@traycer/protocol/host/epic/index-subscribe";
 import { createJoiningReadArtifactObject } from "@/lib/host/test-support/joining-read-artifact-object";
 import {
+  DOCUMENT_OPTIONS,
   PAGE_BYTES,
   PAGE_MARKER,
   bytesOf,
@@ -58,7 +59,6 @@ import {
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import type { ArtifactDocumentOptions } from "@/lib/sandbox/artifact-serving/artifact-document";
 import {
   ArtifactServer,
   type ArtifactReadSpanResult,
@@ -80,19 +80,6 @@ const FILE_SHA = "f".repeat(64);
 const FILE_BYTES = new TextEncoder().encode("hello file");
 const OUTSIDE_PATH = "outside.bin";
 const CONTENT = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
-
-const DOCUMENT_OPTIONS: ArtifactDocumentOptions = {
-  policySource: "traycer-sandbox:",
-  csp: null,
-  nonce: "n-1",
-  shortcuts: [],
-  theme: {
-    appliesToRoot: true,
-    colorScheme: "dark",
-    background: null,
-    variables: {},
-  },
-};
 
 const EMPTY_VERSION_PAGE: EpicListHtmlArtifactVersionsResponse = {
   versions: [],
@@ -1124,6 +1111,83 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(mocks.tabHostReads).toHaveLength(1);
     expect(sessionReads).toEqual([]);
     expect(rig.questions.requests("resolvePaths")).toEqual([]);
+  });
+
+  describe("a chosen captured version of a file-layout page under a plain folder", () => {
+    const PLANS_PARENT: PlacedFields = {
+      id: "plans",
+      kind: "spec",
+      folderName: "plans",
+      layout: "folder",
+      relativePath: null,
+      parentId: null,
+    };
+    const GUIDE: Partial<PlacedFields> = {
+      layout: "file",
+      folderName: "guide",
+      relativePath: "docs/guide.html",
+      parentId: "plans",
+    };
+
+    async function mountGuideVersion(): Promise<void> {
+      rig.lane.upsert([
+        placed(PLANS_PARENT, null),
+        pageEntry(confirmedHead({ "guide.html": PAGE_SHA }, 1), GUIDE),
+      ]);
+      mountTileInViewTab({
+        ...NODE,
+        htmlVersion: {
+          manifest: {
+            files: {
+              "docs/guide.html": {
+                sha256: SHA_C,
+                byteLength: PAGE_BYTES.length,
+                mediaType: "text/html",
+              },
+            },
+            capturedAt: 5,
+          },
+          entryPath: "docs/guide.html",
+        },
+      });
+      await screen.findByTestId("sandbox-frame");
+    }
+
+    it("mounts a version keyed under the outer folder at that folder, with its keyed entry, as the chat card does", async () => {
+      await mountGuideVersion();
+
+      const source = latestSource();
+      expect([source.treePath, source.entryPath]).toEqual([
+        "plans",
+        "docs/guide.html",
+      ]);
+      expect(source.manifest.files["docs/guide.html"]?.sha256).toBe(SHA_C);
+    });
+
+    it("opens a link of that page, which stays where the artifact is placed", async () => {
+      await mountGuideVersion();
+      rig.questions.answer("resolvePaths", (request) => ({
+        kind: "answer",
+        paths: request.paths.map((path) => ({
+          path,
+          resolved: { result: "notFound" },
+        })),
+      }));
+      if (mocks.openPageLink === null) throw new Error("no link opener");
+
+      mocks.openPageLink(
+        {
+          href: "other.html",
+          pagePath: "plans/docs/guide.html",
+          pageUrl: "traycer-artifact://artifact-page--m1/plans/docs/guide.html",
+        },
+        new AbortController().signal,
+      );
+
+      await waitFor(() => {
+        expect(rig.questions.requests("resolvePaths")).toHaveLength(1);
+      });
+    });
   });
 
   it("reads a confirmed file through the session's requester and shows it", async () => {
