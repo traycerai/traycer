@@ -512,34 +512,12 @@ describe("one Retry per failed pod across surfaces", () => {
     await pressBoth(binding, release, "First chat", "Second chat");
   });
 
-  /** The pod's chat slot beside its Settings row, as the app passes it. */
-  function renderSlotAndSettingsRow(): void {
-    render(
-      <QueryClientProvider client={client}>
-        <section aria-label="Chat">
-          <FailedChatLine summary={FAILED_POD} />
-        </section>
-        <section aria-label="Settings row">
-          <SandboxRowActions
-            summary={FAILED_POD}
-            pod={{ name: "Auto (Pod 2)", lifecycle: true }}
-            configuration={TEAM}
-            credits={TEAM}
-            unreachable={false}
-            frozenOffersAddCredits={false}
-            settingsFailed={false}
-          />
-        </section>
-      </QueryClientProvider>,
-    );
-  }
-
   it("sends one open for a chat slot and the pod's Settings row", async () => {
     const binding = mocks.binding;
     if (binding === null) throw new Error("expected the signed-in binding");
     answerPodList(binding);
     const release = holdOpen(binding);
-    renderSlotAndSettingsRow();
+    render(slotAndSettingsTree({ chat: true, settings: FAILED_POD }));
     await pressBoth(binding, release, "Chat", "Settings row");
   });
 
@@ -558,7 +536,7 @@ describe("one Retry per failed pod across surfaces", () => {
       kind: "network-error",
       detail: "offline",
     });
-    renderSlotAndSettingsRow();
+    render(slotAndSettingsTree({ chat: true, settings: FAILED_POD }));
     fireEvent.click(retryIn("Settings row"));
     await waitFor(() =>
       expect(alertIn("Settings row")?.textContent).toBe(
@@ -592,7 +570,7 @@ describe("one Retry per failed pod across surfaces", () => {
       kind: "network-error",
       detail: "offline",
     });
-    renderSlotAndSettingsRow();
+    render(slotAndSettingsTree({ chat: true, settings: FAILED_POD }));
     fireEvent.click(retryIn("Chat"));
     await waitFor(() =>
       expect(alertIn("Chat")?.textContent).toBe(
@@ -650,7 +628,7 @@ describe("one Retry per failed pod across surfaces", () => {
 
   function slotAndSettingsTree(shown: {
     readonly chat: boolean;
-    readonly settings: boolean;
+    readonly settings: SandboxSummary | null;
   }) {
     return (
       <QueryClientProvider client={client}>
@@ -659,10 +637,10 @@ describe("one Retry per failed pod across surfaces", () => {
             <FailedChatLine summary={FAILED_POD} />
           </section>
         ) : null}
-        {shown.settings ? (
+        {shown.settings !== null ? (
           <section aria-label="Settings row">
             <SandboxRowActions
-              summary={FAILED_POD}
+              summary={shown.settings}
               pod={{ name: "Auto (Pod 2)", lifecycle: true }}
               configuration={TEAM}
               credits={TEAM}
@@ -676,6 +654,40 @@ describe("one Retry per failed pod across surfaces", () => {
     );
   }
 
+  it("releases the mutation cache subscription when the last retry surface closes", () => {
+    const cache = client.getMutationCache();
+    const view = mount(FAILED_POD);
+    expect(screen.getByTestId("sandbox-row-retry")).toBeTruthy();
+    view.unmount();
+    expect(cache.hasListeners()).toBe(false);
+  });
+
+  it("drops the Settings retry error when the same pod refreshes to awake", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    const view = render(
+      slotAndSettingsTree({ chat: false, settings: FAILED_POD }),
+    );
+    fireEvent.click(retryIn("Settings row"));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't start Automations. Try again.",
+    );
+
+    view.rerender(
+      slotAndSettingsTree({
+        chat: false,
+        settings: { ...FAILED_POD, state: "awake" },
+      }),
+    );
+    expect(screen.getByTestId("sandbox-row-open-terminal")).toBeTruthy();
+    expect(alertIn("Settings row")).toBeNull();
+  });
+
   it("keeps the Settings row's ended Try again hidden after the chat that started the pod unmounts and its attempt is collected", async () => {
     vi.useFakeTimers();
     const binding = mocks.binding;
@@ -688,7 +700,9 @@ describe("one Retry per failed pod across surfaces", () => {
         sandbox: { ...FAILED_POD, state: "awake" },
         settled: true,
       });
-    const view = render(slotAndSettingsTree({ chat: true, settings: true }));
+    const view = render(
+      slotAndSettingsTree({ chat: true, settings: FAILED_POD }),
+    );
 
     fireEvent.click(retryIn("Settings row"));
     await settleFakeTimerRetry();
@@ -701,7 +715,7 @@ describe("one Retry per failed pod across surfaces", () => {
     expect(alertIn("Settings row")).toBeNull();
     expect(cachedRetryCount()).toBe(2);
 
-    view.rerender(slotAndSettingsTree({ chat: false, settings: true }));
+    view.rerender(slotAndSettingsTree({ chat: false, settings: FAILED_POD }));
     await advanceFakeTimersAndNotify(300_000);
     expect(cachedRetryCount()).toBe(1);
     expect(alertIn("Settings row")).toBeNull();
@@ -762,13 +776,15 @@ describe("one Retry per failed pod across surfaces", () => {
       kind: "network-error",
       detail: "offline",
     });
-    const view = render(slotAndSettingsTree({ chat: true, settings: true }));
+    const view = render(
+      slotAndSettingsTree({ chat: true, settings: FAILED_POD }),
+    );
 
     fireEvent.click(retryIn("Chat"));
     await settleFakeTimerRetry();
     fireEvent.click(retryIn("Settings row"));
     await settleFakeTimerRetry();
-    view.rerender(slotAndSettingsTree({ chat: true, settings: false }));
+    view.rerender(slotAndSettingsTree({ chat: true, settings: null }));
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);

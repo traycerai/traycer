@@ -309,7 +309,10 @@ function SandboxLifecycleRowActions(
 
   return (
     <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-      <AutomationRetryFailure terminal={openAutomationTerminal} />
+      <AutomationRetryFailure
+        terminal={openAutomationTerminal}
+        offered={offered("retry")}
+      />
       <SettingsApplyFailure operation={applyingOperation} name={name} />
       {giveAnother === null ? null : (
         <Button
@@ -619,9 +622,10 @@ function useChooseAnotherHost(): () => void {
 
 function AutomationRetryFailure(props: {
   readonly terminal: AutomationTerminalControls | null;
+  readonly offered: boolean;
 }): ReactNode {
   const failure = props.terminal?.failure ?? null;
-  if (failure === null) return null;
+  if (!props.offered || failure === null) return null;
   return (
     <p role="alert" className="text-ui-xs text-destructive">
       {failure}
