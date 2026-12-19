@@ -25,19 +25,6 @@ export function HostsBatchUpdateStatusSummary(props: {
   readonly receipt: HostBatchUpdateReceipt | null;
   readonly envHosts: readonly HostListRowItem[];
 }): ReactNode {
-  const hostIds = useMemo(
-    () =>
-      props.receipt === null
-        ? []
-        : props.receipt.results
-            .filter((r) => {
-              const row = props.envHosts.find((h) => h.hostId === r.hostId);
-              return row?.kind !== "sandbox";
-            })
-            .map((r) => r.hostId),
-    [props.envHosts, props.receipt],
-  );
-  const updateViewForHost = useFleetUpdateViews(hostIds);
   const rowsById = useMemo(() => {
     const map = new Map<string, HostListRowItem>();
     for (const row of props.envHosts) {
@@ -45,6 +32,16 @@ export function HostsBatchUpdateStatusSummary(props: {
     }
     return map;
   }, [props.envHosts]);
+  const hostIds = useMemo(
+    () =>
+      props.receipt === null
+        ? []
+        : props.receipt.results
+            .filter((r) => rowsById.get(r.hostId)?.kind !== "sandbox")
+            .map((r) => r.hostId),
+    [rowsById, props.receipt],
+  );
+  const updateViewForHost = useFleetUpdateViews(hostIds);
 
   if (props.receipt === null) return null;
   const summary = formatBatchUpdateHeaderSummary({

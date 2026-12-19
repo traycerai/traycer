@@ -226,16 +226,13 @@ describe("a host's version line on the Hosts page", () => {
   });
 
   it("an offline computer whose update was asked keeps the pending tag", () => {
-    renderRow("host-1", {
-      ...ONLINE_BEHIND,
-      reachable: false,
-      desiredVersion: LATEST,
-    });
+    const offline = { ...ONLINE_BEHIND, reachable: false };
+    renderRowBeside("host-1", { ...offline, desiredVersion: LATEST }, offline);
     expect(screen.queryByTestId("host-update-line-host-1")).toBeNull();
     expect(screen.getByTestId("host-update-pill-host-1")).toBeTruthy();
   });
 
-  it("reads Auto-update and the asked version from the host list, not the registry row beside it", () => {
+  it("reads Auto-update from the host list when the registry has it off", () => {
     renderRowBeside(
       "host-1",
       { ...ONLINE_BEHIND, updatePolicy: "auto" },
@@ -248,6 +245,17 @@ describe("a host's version line on the Hosts page", () => {
     ).toBe("true");
     expect(screen.getByTestId("host-update-line-host-1").textContent).toBe(
       "2.0.1 installs on its own",
+    );
+  });
+
+  it("shows the version requested by the host list while the registry still says available", () => {
+    renderRowBeside(
+      "host-1",
+      { ...ONLINE_BEHIND, desiredVersion: LATEST },
+      ONLINE_BEHIND,
+    );
+    expect(screen.getByTestId("host-update-line-host-1").textContent).toBe(
+      "Updating to 2.0.1",
     );
   });
 

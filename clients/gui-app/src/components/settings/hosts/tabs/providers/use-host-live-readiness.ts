@@ -104,8 +104,9 @@ export function useHostLiveReadiness(args: {
 
   const record = hostList.data?.hosts.find((row) => row.hostId === args.hostId);
   const inv = inventory.data?.find((row) => row.hostId === args.hostId);
-  const isSandbox = record?.kind === "sandbox";
   const sandboxState = inv?.sandboxState ?? null;
+  const isSandbox =
+    record === undefined ? sandboxState !== null : record.kind === "sandbox";
 
   if (isSandbox && sandboxState !== "awake") {
     const offlineNote =

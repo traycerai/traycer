@@ -25,11 +25,35 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+
+export function OnePlanMoveDialogFrame(props: {
+  readonly children: ReactNode;
+  readonly onClose: () => void;
+}): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogContent
+        layout="banded"
+        className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))]"
+        data-testid="one-plan-move-dialog"
+      >
+        {props.children}
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function OnePlanMoveReviewView(props: {
   readonly review: MoveReview;

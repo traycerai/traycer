@@ -744,9 +744,13 @@ async function runStaleMirror(): Promise<void> {
   await act(() =>
     harness.client.fetchQuery({
       queryKey: ENV_HOST_KEY,
+      staleTime: 0,
       queryFn: () => Promise.resolve({ hosts: [sandboxRecord("stopped")] }),
     }),
   );
+  expect(harness.client.getQueryData<EnvHostList>(ENV_HOST_KEY)).toMatchObject({
+    hosts: [{ hostId: HOST, sandboxState: "stopped" }],
+  });
   expect(registryState(harness)).toBe("stopped");
   assertRowGone();
 }

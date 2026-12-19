@@ -8,7 +8,6 @@ import {
   screen,
 } from "@testing-library/react";
 import {
-  HOST_OVERVIEW_TABS,
   hostOverviewTabForIntent,
   type HostOverviewTab,
 } from "@/components/settings/panels/host-overview.definitions";
@@ -90,9 +89,16 @@ describe("Host overview tabs and header", () => {
         bodies={bodies([])}
       />,
     );
-    expect(triggerTestIds()).toEqual(
-      HOST_OVERVIEW_TABS.map((tab) => `host-overview-tab-${tab}`),
-    );
+    expect(triggerTestIds()).toEqual([
+      "host-overview-tab-overview",
+      "host-overview-tab-providers",
+      "host-overview-tab-variables",
+      "host-overview-tab-worktrees",
+      "host-overview-tab-ports",
+      "host-overview-tab-simulators",
+      "host-overview-tab-data",
+      "host-overview-tab-diagnostics",
+    ]);
     expect(hostOverviewTabForIntent("secrets")).toBe("overview");
     expect(hostOverviewTabForIntent("costs")).toBe("overview");
     expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();

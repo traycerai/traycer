@@ -14,6 +14,7 @@ import {
   NO_HOST_OVERVIEW_TAB_BADGES,
   type HostOverviewTabBodies,
 } from "@/components/settings/panels/host-overview-tab-state";
+import { cn } from "@/lib/utils";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -60,10 +61,13 @@ function bodies(): HostOverviewTabBodies {
 
 export function Fixture(): ReactNode {
   return (
-    <div className="flex h-dvh w-full min-w-0 bg-background text-foreground">
+    <div className="flex h-safe-dvh w-full min-w-0 bg-background text-foreground">
       <div
         data-testid="fixture-side-strip"
-        className={`relative flex h-full min-h-0 shrink-0 flex-col ${SIDE_STRIP_MAX_WIDTH_CLASS}`}
+        className={cn(
+          "relative flex h-full min-h-0 shrink-0 flex-col",
+          SIDE_STRIP_MAX_WIDTH_CLASS,
+        )}
         style={{ width: SIDE_STRIP_DEFAULT_WIDTH_PX }}
       />
       <div

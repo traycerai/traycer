@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
-  waitFor,
   within,
 } from "@testing-library/react";
 import {
@@ -60,6 +60,8 @@ interface FakeAppUpdatesHarness {
   >;
   readonly downloadUpdate: Mock<() => Promise<DesktopAppUpdateSnapshot>>;
   readonly installUpdate: Mock<() => Promise<DesktopAppUpdateSnapshot>>;
+  readonly downloadCalled: Promise<void>;
+  readonly installCalled: Promise<void>;
   readonly emit: (next: DesktopAppUpdateSnapshot) => void;
 }
 
@@ -73,12 +75,16 @@ function makeFakeAppUpdatesBridge(
     (_intent: DesktopAppUpdateCheckIntent): Promise<DesktopAppUpdateSnapshot> =>
       Promise.resolve(current),
   );
-  const downloadUpdate = vi.fn((): Promise<DesktopAppUpdateSnapshot> =>
-    Promise.resolve(current),
-  );
-  const installUpdate = vi.fn((): Promise<DesktopAppUpdateSnapshot> =>
-    Promise.resolve(current),
-  );
+  const downloadCalled = Promise.withResolvers<void>();
+  const installCalled = Promise.withResolvers<void>();
+  const downloadUpdate = vi.fn((): Promise<DesktopAppUpdateSnapshot> => {
+    downloadCalled.resolve();
+    return Promise.resolve(current);
+  });
+  const installUpdate = vi.fn((): Promise<DesktopAppUpdateSnapshot> => {
+    installCalled.resolve();
+    return Promise.resolve(current);
+  });
   const setAllowPrerelease = vi.fn((): Promise<DesktopAppUpdateChannelChange> =>
     Promise.resolve({ outcome: "changed", snapshot: current }),
   );
@@ -114,11 +120,15 @@ function makeFakeAppUpdatesBridge(
     checkForUpdates,
     downloadUpdate,
     installUpdate,
+    downloadCalled: downloadCalled.promise,
+    installCalled: installCalled.promise,
     emit: (next) => {
-      current = next;
-      for (const listener of [...listeners]) {
-        listener(next);
-      }
+      act(() => {
+        current = next;
+        for (const listener of [...listeners]) {
+          listener(next);
+        }
+      });
     },
   };
 }
@@ -271,9 +281,8 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
     ).toBeNull();
 
     fireEvent.click(screen.getByTestId("host-overview-desktop-app-action"));
-    await waitFor(() => {
-      expect(harness.downloadUpdate).toHaveBeenCalledTimes(1);
-    });
+    await harness.downloadCalled;
+    expect(harness.downloadUpdate).toHaveBeenCalledTimes(1);
 
     harness.emit(
       makeUpdateSnapshot({
@@ -284,12 +293,10 @@ describe("GeneralSettingsPanel desktop app updates row", () => {
       }),
     );
     expect(
-      (await screen.findByTestId("host-overview-desktop-app-state"))
-        .textContent,
+      screen.getByTestId("host-overview-desktop-app-state").textContent,
     ).toContain("v1.10.0 ready");
-    fireEvent.click(screen.getByTestId("host-overview-desktop-app-action"));
-    await waitFor(() => {
-      expect(harness.installUpdate).toHaveBeenCalledTimes(1);
-    });
+    fireEvent.click(within(activeRow).getByRole("button", { name: "Restart" }));
+    await harness.installCalled;
+    expect(harness.installUpdate).toHaveBeenCalledTimes(1);
   });
 });

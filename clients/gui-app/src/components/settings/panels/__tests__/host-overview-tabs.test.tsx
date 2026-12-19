@@ -1713,20 +1713,40 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         });
       });
       await entered;
-      lost.reject(
-        new RetryableTransportError({
-          replaySafetyFromKey: false,
-          code: "RPC_ERROR",
-          message: "The computer restarted.",
-          requestId: "req-restart",
-          method: "environment.host.read",
-          fatalDetails: null,
-        }),
-      );
-      // Let the failed read settle into the cache and the page render it.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+      const cache = view.queryClient.getQueryCache();
+      const binding = cache.find({
+        queryKey: hostEnvironmentBindingQueryKey("host-a", cloudReads.viewerId),
       });
+      const failed = Promise.withResolvers<void>();
+      const unsubscribe = cache.subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.query === binding &&
+          event.action.type === "error"
+        ) {
+          failed.resolve();
+        }
+      });
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          lost.reject(
+            new RetryableTransportError({
+              replaySafetyFromKey: false,
+              code: "RPC_ERROR",
+              message: "The computer restarted.",
+              requestId: "req-restart",
+              method: "environment.host.read",
+              fatalDetails: null,
+            }),
+          );
+          await failed.promise;
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      } finally {
+        unsubscribe();
+        vi.useRealTimers();
+      }
       expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
       expectOldNamesWithheld(body, seen);
       expect(

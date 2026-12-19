@@ -63,8 +63,12 @@ import {
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  type PendingMove,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 
+const OTHER_HOST_ID = "9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const HOST_ID = "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60";
 const ENVIRONMENT_ID = "env-personal";
 const ATTEMPT_ID = "a7b8c9d0-e1f2-4a3b-8c5d-6e7f8091a2b3";
@@ -87,17 +91,20 @@ const PERSONAL_DIRECTORY: EnvironmentDirectoryResult = {
 const fixtureMock = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
+    otherClient: HostClient<HostRpcRegistry> | null;
     binding: {
       auth: unknown;
       directory: EmptyHostDirectory;
     } | null;
   } => ({
     client: null,
+    otherClient: null,
     binding: null,
   }),
 );
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => fixtureMock.client,
+  useHostClientForHostId: (hostId: string) =>
+    hostId === OTHER_HOST_ID ? fixtureMock.otherClient : fixtureMock.client,
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
@@ -419,11 +426,28 @@ interface StatusFeed {
   poolBinding: EnvironmentHostBinding | null;
   /** While set, a binding request waits on it before the computer answers. */
   bindingHold: Promise<void> | null;
-  /** Optional explicit verdict override for move-acceptances/:id. */
-  verdictOverride: "committed" | "closed" | "waiting" | null;
+}
+
+type Verdict = "committed" | "closed";
+const verdicts = new Map<
+  string,
+  { move: PendingMove["move"]; verdict: Verdict }
+>();
+
+function watchMove({
+  verdict,
+  ...pending
+}: PendingMove & { readonly verdict: Verdict }): void {
+  const { move } = pending;
+  verdicts.set(
+    `/api/v3/hosts/${move.hostId}/move-acceptances/${move.acceptanceId}`,
+    { move, verdict },
+  );
+  useSettingsEnvironmentPickStore.getState().waitForMove(pending);
 }
 
 interface Harness {
+  readonly verdictPaths: readonly string[];
   readonly feed: StatusFeed;
   readonly queryClient: QueryClient;
   /** How many times the dialog has asked the computer for its status. */
@@ -484,7 +508,6 @@ function mountOnWithExtra(
     binding: DEFAULT_PERSONAL_BINDING,
     poolBinding: null,
     bindingHold: null,
-    verdictOverride: null,
   };
   const statusReadTimes: number[] = [];
   const { client, messenger } = buildEnvironmentClient({
@@ -511,22 +534,16 @@ function mountOnWithExtra(
       "environment.setup.attempts": () => ({ attempts: [...feed.attempts] }),
     },
   });
+  const verdictPaths: string[] = [];
   const authn = fakeEnvironmentCloud((request) => {
     const path = new URL(request.url).pathname;
-    if (path.includes("/move-acceptances/")) {
-      const move = useSettingsEnvironmentPickStore
-        .getState()
-        .pendingMoves.at(0)?.move;
-      if (move === undefined) return { status: 404, body: {} };
-      if (feed.verdictOverride === "waiting") {
-        return { status: 404, body: {} };
-      }
-      const committed =
-        feed.verdictOverride !== null
-          ? feed.verdictOverride === "committed"
-          : feed.answer.sharingGeneration === move.commitGeneration ||
-            (move.destinationKind === "local" &&
-              feed.answer.planes.records === "local");
+    if (request.method === "GET" && path.includes("/move-acceptances/")) {
+      verdictPaths.push(path);
+      const receipt = verdicts.get(path);
+      if (receipt === undefined)
+        throw new Error(`Unexpected verdict request: ${path}`);
+      const { move } = receipt;
+      const committed = receipt.verdict === "committed";
       return {
         status: 200,
         body: committed
@@ -582,6 +599,7 @@ function mountOnWithExtra(
   );
   return {
     feed,
+    verdictPaths,
     queryClient,
     statusReads: () =>
       messenger.calls.filter((call) => call.method === "environment.status")
@@ -642,10 +660,11 @@ function openOnePlan(input: {
   readonly targetEnvironmentId?: string | null;
   readonly commitGeneration?: number;
   readonly commitKnown?: boolean;
+  readonly verdict?: Verdict;
   readonly onLocal?: () => void;
 }): void {
   act(() => {
-    const { onLocal, ...target } = input;
+    const { onLocal, verdict, ...target } = input;
     const acceptanceId =
       input.planId === "old"
         ? "11111111-1111-4111-8111-111111111111"
@@ -658,7 +677,8 @@ function openOnePlan(input: {
     };
     if (input.commitKnown === false && input.commitGeneration !== undefined) {
       const picks = useSettingsEnvironmentPickStore.getState();
-      picks.waitForMove({
+      watchMove({
+        verdict: verdict ?? "committed",
         userId: "user-me",
         act: picks.startMove(HOST_ID),
         onLocal,
@@ -792,6 +812,8 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   fixtureMock.client = null;
+  fixtureMock.otherClient = null;
+  verdicts.clear();
   fixtureMock.binding = null;
   clearHostDoorState(HOST_ID);
   useAuthStore.getState().setSignedOut();
@@ -2080,6 +2102,63 @@ describe("<MoveProgressDialog />", () => {
       });
     }
 
+    it("matches each pending host and acceptance while a committed host still reports Personal", async () => {
+      const source = atRest({ kind: "personal" }, 4);
+      const harness = mount(source);
+      fixtureMock.otherClient = buildEnvironmentClient({
+        hostId: OTHER_HOST_ID,
+        handlers: { "environment.status": () => source },
+      }).client;
+      recordNegotiatedHostManifest(OTHER_HOST_ID, {
+        "environment.status": { major: 1, minor: 4 },
+      });
+      const otherAcceptance = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      const picks = useSettingsEnvironmentPickStore.getState();
+      act(() => {
+        for (const [hostId, acceptanceId, verdict] of [
+          [HOST_ID, ACCEPTANCE_ID, "committed"],
+          [OTHER_HOST_ID, otherAcceptance, "closed"],
+        ] as const) {
+          watchMove({
+            verdict,
+            userId: "user-me",
+            act: picks.startMove(hostId),
+            move: {
+              hostId,
+              hostName: hostId === HOST_ID ? "Old laptop" : "Studio",
+              acceptanceId,
+              direction: "personal_to_local",
+              sourceEnvironmentId: ENVIRONMENT_ID,
+              commitGeneration: 5,
+              destinationKind: "local",
+              targetEnvironmentId: null,
+            },
+          });
+        }
+      });
+      await waitFor(() =>
+        expect(
+          useSettingsEnvironmentPickStore
+            .getState()
+            .pendingMoves.map(({ move }) => move.acceptanceId),
+        ).toEqual([ACCEPTANCE_ID]),
+      );
+      expect(harness.verdictPaths.toSorted()).toEqual([
+        `/api/v3/hosts/${HOST_ID}/move-acceptances/${ACCEPTANCE_ID}`,
+        `/api/v3/hosts/${OTHER_HOST_ID}/move-acceptances/${otherAcceptance}`,
+      ]);
+      expect(useOnePlanMoveStore.getState().keptLocalHostIds.size).toBe(0);
+
+      harness.feed.answer = localStatus();
+      await deliverSteadyStatusRead();
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0);
+      expect([...useOnePlanMoveStore.getState().keptLocalHostIds]).toEqual([
+        HOST_ID,
+      ]);
+    });
+
     it.each([false, true])(
       "keeps the original Personal pick and prior Keep local (%s) after a negative verdict",
       async (kept) => {
@@ -2093,6 +2172,7 @@ describe("<MoveProgressDialog />", () => {
         });
         openOnePlan({
           planId: "unanswered",
+          verdict: "closed",
           movedCount: 2,
           destinationLabel: "Local",
           destinationKind: "local",
@@ -2246,6 +2326,7 @@ describe("<MoveProgressDialog />", () => {
         expect(cancelled).toEqual([HOST_ID]);
         openOnePlan({
           planId: "reconnected",
+          verdict: committed ? "committed" : "closed",
           movedCount: 1,
           destinationLabel: "Personal",
           destinationKind: "personal",
@@ -2819,6 +2900,7 @@ describe("<MoveProgressDialog />", () => {
     function openLostTeamToLocal(input: {
       readonly commitGeneration: number;
       readonly withProgressDialog: boolean;
+      readonly verdict?: Verdict;
       readonly onLocal: (() => void) | undefined;
     }): void {
       act(() => {
@@ -2826,7 +2908,8 @@ describe("<MoveProgressDialog />", () => {
         picks.setPick(FORMER_TEAM_PICK);
         useHostsPageStore.getState().reset();
         const moveAct = picks.startMove(HOST_ID);
-        picks.waitForMove({
+        watchMove({
+          verdict: input.verdict ?? "committed",
           userId: "user-me",
           act: moveAct,
           onLocal: input.onLocal,
@@ -2950,7 +3033,7 @@ describe("<MoveProgressDialog />", () => {
       },
     );
 
-    it("recovers after an ordinary reload (dialog closed, persisted team pick and pendingMove) once the host answers awaiting_consent on Local", async () => {
+    it("recovers a pending team → Local move with the dialog closed once the host answers awaiting_consent on Local", async () => {
       mount(
         awaitingConsentLocalStatus({
           sharingGeneration: 9,
@@ -3100,6 +3183,7 @@ describe("<MoveProgressDialog />", () => {
       );
       const onLocal = vi.fn();
       openLostTeamToLocal({
+        verdict: "closed",
         commitGeneration: 9,
         withProgressDialog: true,
         onLocal,
@@ -3163,7 +3247,8 @@ describe("<MoveProgressDialog />", () => {
         picks.setPick(initialPick);
         useHostsPageStore.getState().reset();
         const actNumber = picks.startMove(HOST_ID);
-        picks.waitForMove({
+        watchMove({
+          verdict: "committed",
           userId: "user-me",
           act: actNumber,
           move: {
@@ -3198,7 +3283,6 @@ describe("<MoveProgressDialog />", () => {
         environmentId: "env-team-a",
       } as const;
       const harness = mount(settledTeam("Charlie", 6));
-      harness.feed.verdictOverride = "committed";
       harness.feed.binding = teamBinding("env-team-b", "Beta", 5);
       openLostTeamB(sourcePick);
       await settle();
@@ -3240,7 +3324,6 @@ describe("<MoveProgressDialog />", () => {
         environmentId: "env-team-a",
       } as const;
       const harness = mount(settledTeam("Beta", 5));
-      harness.feed.verdictOverride = "committed";
       harness.feed.binding = teamBinding("env-team-a", "Alpha", 4);
       openLostTeamB(sourcePick);
       await settle();
@@ -3277,7 +3360,6 @@ describe("<MoveProgressDialog />", () => {
         environmentId: "env-team-a",
       } as const;
       const nullHarness = mount(settledTeam("Beta", 5));
-      nullHarness.feed.verdictOverride = "committed";
       nullHarness.feed.binding = teamBinding("env-team-b", "Beta", null);
       openLostTeamB(sourcePick);
       await settle();
@@ -3303,7 +3385,6 @@ describe("<MoveProgressDialog />", () => {
       // 2) Pool binding.read whose payload omits sharingGeneration.
       poolMock.readsPool = true;
       const poolHarness = mount(settledTeam("Beta", 5));
-      poolHarness.feed.verdictOverride = "committed";
       poolHarness.feed.poolBinding = {
         hostId: HOST_ID,
         environment: {
@@ -3376,7 +3457,6 @@ describe("<MoveProgressDialog />", () => {
         settledTeam("Beta", 5),
         <RevokeFirstBindingBeforePassiveEffect />,
       );
-      harness.feed.verdictOverride = "committed";
       // First accepted answer is mismatched C5; layout effect revokes it before ConfirmPlacement's passive effect runs.
       harness.feed.binding = teamBinding("env-team-c", "Charlie", 5);
       openLostTeamB(sourcePick);

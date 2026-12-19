@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -172,7 +173,7 @@ describe("canonical-sha256 & browser safety", () => {
     );
   });
 
-  it("has zero node:crypto or node: imports in browser-shared environment modules", () => {
+  it("rejects Node built-ins and require calls in browser-shared environment modules", () => {
     const moduleUrls = [
       new URL("../canonical-sha256.ts", import.meta.url),
       new URL("../move-plan.ts", import.meta.url),
@@ -210,7 +211,7 @@ describe("canonical-sha256 & browser safety", () => {
           if (
             node.expression.kind === ts.SyntaxKind.ImportKeyword &&
             firstArg !== undefined &&
-            ts.isStringLiteral(firstArg)
+            ts.isStringLiteralLike(firstArg)
           ) {
             specifiers.push(firstArg.text);
           } else if (
@@ -218,7 +219,7 @@ describe("canonical-sha256 & browser safety", () => {
             node.expression.text === "require"
           ) {
             specifiers.push(
-              firstArg !== undefined && ts.isStringLiteral(firstArg)
+              firstArg !== undefined && ts.isStringLiteralLike(firstArg)
                 ? `require:${firstArg.text}`
                 : "require:<dynamic>",
             );
@@ -233,7 +234,9 @@ describe("canonical-sha256 & browser safety", () => {
     for (const url of moduleUrls) {
       const source = readFileSync(url, "utf8");
       const specifiers = collectModuleSpecifiers(url.pathname, source);
-      expect(specifiers.some((s) => s.startsWith("node:"))).toBe(false);
+      expect(
+        specifiers.filter((s) => s.startsWith("node:") || isBuiltin(s)),
+      ).toEqual([]);
       expect(specifiers.some((s) => s.startsWith("require:"))).toBe(false);
     }
   });
@@ -2046,16 +2049,20 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       ),
     ).toBe(false);
     const mcpOp = plan.operations.find(
-      (op) => op.op === "put_environment_item" && op.kind === "mcp_server",
+      (op) =>
+        op.op === "put_environment_item" &&
+        op.kind === "mcp_server" &&
+        op.key === "shared-mcp",
     );
     if (
-      mcpOp?.op === "put_environment_item" &&
-      typeof mcpOp.value === "object" &&
-      mcpOp.value !== null &&
-      !Array.isArray(mcpOp.value)
+      mcpOp?.op !== "put_environment_item" ||
+      typeof mcpOp.value !== "object" ||
+      mcpOp.value === null ||
+      Array.isArray(mcpOp.value)
     ) {
-      expect("offFor" in mcpOp.value).toBe(false);
+      throw new Error("Expected a shared-mcp write with an object payload");
     }
+    expect("offFor" in mcpOp.value).toBe(false);
   });
 
   it("reconciles xmprov round-trip collision into a single mprov row without duplicate xmprov", () => {
@@ -2649,13 +2656,12 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       ],
     });
 
-    const plan = parsePlan(
-      computeMovePlan(
-        source,
-        dest,
-        makeContext({ direction: "local_to_personal" }),
-      ),
+    const rawPlan = computeMovePlan(
+      source,
+      dest,
+      makeContext({ direction: "local_to_personal" }),
     );
+    const plan = parsePlan(rawPlan);
 
     // Equal config with different UUIDs and ignored disabled-harness offFor -> same
     expect(plan.rows).toContainEqual(
@@ -2745,7 +2751,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     );
 
     // Zero raw URLs, args, headers, tool names, or secret tokens in rows, and zero mcp_server overwrite ops
-    const serializedRows = canonicalJsonStringify(plan.rows);
+    const serializedRows = canonicalJsonStringify([rawPlan.rows, plan.rows]);
     expect(serializedRows).not.toContain(SECRET_SRC_TOKEN);
     expect(serializedRows).not.toContain(SECRET_DEST_TOKEN);
     expect(serializedRows).not.toContain(SECRET_HEADER_ARG);

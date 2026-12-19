@@ -70,12 +70,17 @@ describe("Remove N offline sandboxes", () => {
     vi.restoreAllMocks();
   });
 
-  it("lists sandboxes once, destroys failed and stopped, and leaves suspended", async () => {
+  it("lists sandboxes once, destroys failed and stopped, and skips a sandbox suspended since opening", async () => {
     const failed = row("failed-box", "failed", "agent");
     const stopped = row("stopped-box", "stopped", "agent");
-    const suspended = row("suspended-box", "suspended", "agent");
+    const changed = row("suspended-box", "stopped", "agent");
     const automation = row("automation-box", "stopped", "automation");
-    const listed = [failed, stopped, suspended, automation];
+    const listed = [
+      failed,
+      stopped,
+      { ...changed, state: "suspended" as const },
+      automation,
+    ];
     const listSandboxes = vi
       .spyOn(AuthService.prototype, "listSandboxes")
       .mockResolvedValue({ kind: "ok", response: { sandboxes: listed } });
@@ -83,7 +88,10 @@ describe("Remove N offline sandboxes", () => {
       .spyOn(AuthService.prototype, "destroySandbox")
       .mockResolvedValue({ kind: "ok", settled: true });
 
-    renderDialog(listed.map(offered), () => undefined);
+    renderDialog(
+      [failed, stopped, changed, automation].map(offered),
+      () => undefined,
+    );
     const names = screen.getByTestId("sandbox-destroy-all-idle-targets");
     expect(names.textContent).toContain("failed-box");
     expect(names.textContent).toContain("stopped-box");

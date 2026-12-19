@@ -4,7 +4,10 @@ import { MonitorUp, SquarePen } from "lucide-react";
 import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
 import type { ThisComputersMove } from "@/components/settings/move/use-this-computers-move";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { HostPageTarget } from "@/stores/settings/hosts-page-store";
+import {
+  useHostsPageStore,
+  type HostPageTarget,
+} from "@/stores/settings/hosts-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -67,6 +70,7 @@ const TASK_ENTRY: GettingStartedEntry = {
   presentation: { done: false, status: "To do", action: "Start a task" },
 };
 
+const MOVE_CARD_NAME = "Move this computer to Personal, Not started";
 const MOVE_ENTRY: GettingStartedEntry = {
   card: {
     id: "move",
@@ -95,6 +99,7 @@ beforeEach(() => {
     status: "signed-in",
     contextMetadata: { userId: USER_ID, username: USER_ID },
   });
+  useHostsPageStore.getState().reset();
   useOnePlanMoveStore.setState({ request: null });
   useMoveProgressDialogStore.setState({ target: null });
   useSettingsEnvironmentPickStore.setState({
@@ -168,12 +173,7 @@ describe("the Getting started move card while a move is running", () => {
     });
 
     render(<GettingStartedCards entries={[MOVE_ENTRY]} surface="settings" />);
-    const card = screen.getByTestId("getting-started-card-move");
-    expect(card.getAttribute("aria-label")).toBe(
-      "Move this computer to Personal, Not started",
-    );
-
-    fireEvent.click(card);
+    fireEvent.click(screen.getByRole("button", { name: MOVE_CARD_NAME }));
 
     expect(useMoveProgressDialogStore.getState().target).toEqual(
       progressTarget,
@@ -215,7 +215,7 @@ describe("the Getting started move card while a move is running", () => {
     });
 
     render(<GettingStartedCards entries={[MOVE_ENTRY]} surface="home" />);
-    fireEvent.click(screen.getByTestId("getting-started-card-move"));
+    fireEvent.click(screen.getByRole("button", { name: MOVE_CARD_NAME }));
 
     expect(useMoveProgressDialogStore.getState().target).toEqual({
       hostId: HOST_ID,
@@ -240,7 +240,7 @@ describe("the Getting started move card while a move is running", () => {
     spies.thisComputersMove = "moving";
 
     render(<GettingStartedCards entries={[MOVE_ENTRY]} surface="settings" />);
-    fireEvent.click(screen.getByTestId("getting-started-card-move"));
+    fireEvent.click(screen.getByRole("button", { name: MOVE_CARD_NAME }));
 
     expect(spies.openHostPage).toHaveBeenCalledTimes(1);
     expect(spies.openHostPage).toHaveBeenCalledWith({
@@ -283,7 +283,7 @@ describe("the Getting started move card while a move is running", () => {
     });
 
     render(<GettingStartedCards entries={[MOVE_ENTRY]} surface="settings" />);
-    fireEvent.click(screen.getByTestId("getting-started-card-move"));
+    fireEvent.click(screen.getByRole("button", { name: MOVE_CARD_NAME }));
 
     expect(useOnePlanMoveStore.getState().request).toMatchObject({
       hostId: HOST_ID,

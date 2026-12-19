@@ -1,4 +1,5 @@
 import "../../../../../../__tests__/test-browser-apis";
+import { notifyManager } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -34,6 +35,7 @@ import { followMovedComputer } from "@/components/settings/move/one-plan/follow-
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { isRecord } from "@/lib/editor/prosemirror-json";
+import { hostOverrideMutationKeys } from "@/lib/query-keys/host-override-keys";
 import {
   useHostsPageStore,
   type openHostPage as openHostPageFn,
@@ -286,12 +288,20 @@ async function mountEditor(
   return harness;
 }
 
-/** Lets a held write's continuation and its React update finish before the assert. */
-async function flushSettledWrite(): Promise<void> {
+async function waitForSavedWrite(
+  harness: TeamPageHarness,
+  method: "PUT" | "DELETE",
+): Promise<void> {
+  const mutationKey =
+    method === "PUT"
+      ? hostOverrideMutationKeys.put()
+      : hostOverrideMutationKeys.delete();
+  await waitFor(() => {
+    const write = harness.queryClient.getMutationCache().find({ mutationKey });
+    expect(write?.state.data).toMatchObject({ outcome: "saved" });
+  });
   await act(async () => {
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
   });
 }
 
@@ -373,7 +383,7 @@ describe("T7 review fixes", () => {
     await waitFor(() => {
       expect(gets).toBeGreaterThanOrEqual(3);
     });
-    await flushSettledWrite();
+    await waitForSavedWrite(harness, "PUT");
     expect(field("Value for DB_HOST on Beta")).toHaveProperty(
       "value",
       "from-beta",
@@ -451,7 +461,7 @@ describe("T7 review fixes", () => {
         revision: "2",
       }),
     );
-    await flushSettledWrite();
+    await waitForSavedWrite(harness, "PUT");
     expect(field("New variable name")).toHaveProperty("value", "OTHER");
   });
 
@@ -509,7 +519,7 @@ describe("T7 review fixes", () => {
         revision: "2",
       }),
     );
-    await flushSettledWrite();
+    await waitForSavedWrite(harness, "PUT");
     expect(field("Custom path")).toHaveProperty("value", "/opt/codex");
   });
 
@@ -626,9 +636,8 @@ describe("T7 review fixes", () => {
     });
     await user.click(screen.getByTestId("host-shell-picker"));
     await user.click(screen.getByRole("menuitem", { name: "None" }));
-    await waitFor(() => {
-      expect(writes(harness, "DELETE", "/host-a/shell")).toHaveLength(1);
-    });
+    await waitForSavedWrite(harness, "DELETE");
+    expect(writes(harness, "DELETE", "/host-a/shell")).toHaveLength(1);
     expect(writes(harness, "PUT", "/host-a/shell")).toHaveLength(0);
 
     cleanup();
@@ -651,11 +660,19 @@ describe("T7 review fixes", () => {
     const before = empty.cloudRequests.filter(
       (request) => request.method === "PUT" || request.method === "DELETE",
     ).length;
-    await user.click(screen.getByTestId("host-shell-picker"));
-    await user.click(screen.getByRole("menuitem", { name: "None" }));
-    await new Promise((resolve) => {
-      setTimeout(resolve, 50);
-    });
+    const picker = screen.getByTestId("host-shell-picker");
+    await waitFor(() => expect(picker).toHaveProperty("disabled", false));
+    await user.click(picker);
+    const none = screen.getByRole("menuitem", { name: "None" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(none);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(
       empty.cloudRequests.filter(
         (request) => request.method === "PUT" || request.method === "DELETE",
@@ -692,19 +709,22 @@ describe("T7 review fixes", () => {
     await user.clear(input);
     await user.type(input, "once");
     const save = screen.getByRole("button", { name: "Save" });
-    await holdingNotifications(() => {
-      act(() => {
-        fireEvent.click(save);
-        fireEvent.click(save);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await holdingNotifications(() => {
+        act(() => {
+          fireEvent.click(save);
+          fireEvent.click(save);
+        });
+        return Promise.resolve();
       });
-      return Promise.resolve();
-    });
-    await waitFor(() => {
-      expect(writes(harness, "PUT", "/host-a/variable")).toHaveLength(1);
-    });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 30);
-    });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitForSavedWrite(harness, "PUT");
     expect(writes(harness, "PUT", "/host-a/variable")).toHaveLength(1);
   });
 

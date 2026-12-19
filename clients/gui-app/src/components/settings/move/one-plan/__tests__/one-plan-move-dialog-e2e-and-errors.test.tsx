@@ -53,6 +53,8 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import { unavailableSignInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-request-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { onePlanMoveKeys } from "@/lib/query-keys/one-plan-move-keys";
 import { emptyHostDirectory } from "@/lib/host/__tests__/empty-host-directory-fixture";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -95,17 +97,19 @@ import {
   TEST_USER_ID,
 } from "./one-plan-move-test-fixtures";
 
+const OTHER_HOST_ID = "9f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a61";
+const OTHER_ACCEPTANCE_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const TEST_TEAM_C_ID = "44444444-4444-4444-8444-444444444444";
 const TEST_TEAM_C_ENV_ID = "env-team-gamma";
 
 const boundary = vi.hoisted(
   (): {
-    client: HostClient<HostRpcRegistry> | null;
+    clients: Map<string, HostClient<HostRpcRegistry>>;
     auth: unknown;
     registeredHosts: HostListItem[];
     openedHostTargets: HostPageTarget[];
   } => ({
-    client: null,
+    clients: new Map(),
     auth: null,
     registeredHosts: [],
     openedHostTargets: [],
@@ -131,9 +135,10 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => boundary.client,
-  useHostDirectoryEntryForHostId: () => ({
-    ...hostEntryFixture(TEST_HOST_ID),
+  useHostClientForHostId: (hostId: string) =>
+    boundary.clients.get(hostId) ?? null,
+  useHostDirectoryEntryForHostId: (hostId: string) => ({
+    ...hostEntryFixture(hostId),
     label: TEST_HOST_NAME,
     version: "1.6.0",
   }),
@@ -232,11 +237,12 @@ vi.mock("@/components/settings/move/this-computer", () => ({
   useThisComputer: () => ({
     hostId: TEST_HOST_ID,
     hostName: TEST_HOST_NAME,
-    client: boundary.client,
+    client: boundary.clients.get(TEST_HOST_ID) ?? null,
   }),
 }));
 
 interface E2eHarness {
+  readonly queryClient: QueryClient;
   /** How many times the account's environment list has been read. */
   readonly environmentListReads: () => number;
   readonly plansServed: Array<{
@@ -279,9 +285,18 @@ async function holdingNotifications(run: () => Promise<void>): Promise<void> {
   }
 }
 
+function moveRequestHost(pathname: string): string {
+  const id = /^\/api\/v3\/hosts\/([^/]+)\//u.exec(pathname)?.[1];
+  if (id === undefined || !boundary.clients.has(id)) {
+    throw new Error("Unexpected move request host");
+  }
+  return id;
+}
+
 function handleE2eMovePlan(
   rawBody: unknown,
   ctx: {
+    readonly hostId: string;
     readonly planIndex: number;
     readonly registeredOwner: HostListItem["owner"];
     readonly environments: readonly EnvironmentDescriptorV11[];
@@ -309,7 +324,7 @@ function handleE2eMovePlan(
       : undefined;
   const built = buildServerMovePlanResponse({
     planIndex: ctx.planIndex,
-    hostId: TEST_HOST_ID,
+    hostId: ctx.hostId,
     hostName: TEST_HOST_NAME,
     sourceHostOs: "macos",
     direction: body.direction,
@@ -334,6 +349,7 @@ function handleE2eMovePlan(
 }
 
 function handleE2eMoveAcceptance(
+  acceptanceId: string,
   acceptanceAttempt: number,
   body: Record<string, unknown>,
   acceptanceResponder: (
@@ -348,14 +364,14 @@ function handleE2eMoveAcceptance(
   return {
     status: 201,
     text: JSON.stringify({
-      acceptanceId: TEST_ACCEPTANCE_ID,
+      acceptanceId,
       expiresAt: "2026-12-18T00:10:00.000Z",
       planHash: body.expectedPlanHash,
       requiresExecutableWrite: false,
       commit:
         body.commitNow === true
           ? {
-              acceptanceId: TEST_ACCEPTANCE_ID,
+              acceptanceId,
               direction: body.direction,
               environmentId: null,
               targetEnvironmentId: null,
@@ -456,7 +472,7 @@ function mountE2eDialog(input: {
       ...input.extraHostHandlers,
     },
   });
-  boundary.client = client;
+  boundary.clients.set(TEST_HOST_ID, client);
   boundary.registeredHosts = [
     makeRegisteredHostItem({
       hostId: TEST_HOST_ID,
@@ -499,6 +515,7 @@ function mountE2eDialog(input: {
             };
           }
           return handleE2eMovePlan(request.body, {
+            hostId: moveRequestHost(pathname),
             planIndex,
             registeredOwner: input.registeredOwner,
             environments: input.environments,
@@ -530,6 +547,9 @@ function mountE2eDialog(input: {
             await hold.wait;
           }
           return handleE2eMoveAcceptance(
+            moveRequestHost(pathname) === OTHER_HOST_ID
+              ? OTHER_ACCEPTANCE_ID
+              : TEST_ACCEPTANCE_ID,
             acceptanceAttempt,
             body,
             input.acceptanceResponder,
@@ -583,6 +603,7 @@ function mountE2eDialog(input: {
   );
 
   return {
+    queryClient,
     environmentListReads: () => environmentListReads,
     plansServed,
     planCalls,
@@ -781,7 +802,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
-  boundary.client = null;
+  boundary.clients.clear();
   boundary.auth = null;
   boundary.registeredHosts = [];
   useOnePlanMoveStore.setState({
@@ -1069,13 +1090,17 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
 
     await screen.findByText("FIRST_VAR");
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
-    await screen.findByTestId("one-plan-move-plan-error");
+    const failure = await screen.findByTestId("one-plan-move-plan-error");
+    expect(failure.classList).toContain("border-destructive/30");
+    expect(failure.classList).toContain("bg-destructive/10");
+    expect(failure.classList).toContain("text-destructive");
     expect(screen.queryByTestId("one-plan-move-confirm")).toBeNull();
     expect(harness.acceptanceRequests).toHaveLength(1);
     expect(harness.executeRequests).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     const banner = await screen.findByTestId("one-plan-move-stale-banner");
+    expect(banner.classList).toContain("text-warning-foreground");
     expect(banner.textContent).toBe(
       "Settings changed while this review was open — review the updated plan before confirming.",
     );
@@ -1538,21 +1563,15 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     });
     await screen.findByTestId("one-plan-move-confirm");
 
-    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
-    const first = await Promise.race([
-      held.reached.then(() => "sent"),
-      new Promise<string>((resolve) => {
-        setTimeout(() => {
-          resolve("a timer ran first");
-        }, 0);
-      }),
-    ]);
-    expect(first).toBe("sent");
-
-    await act(async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+      // The transport must be reached with the clock still frozen.
+      await held.reached;
+    } finally {
+      vi.useRealTimers();
       held.release();
-      await Promise.resolve();
-    });
+    }
     await waitFor(() =>
       expect(useOnePlanMoveStore.getState().request).toBeNull(),
     );
@@ -2083,11 +2102,36 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
   });
 
   describe("an answer that lands after the account changed", () => {
-    function switchAccount(): void {
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: { userId: "user-next", username: "user-next" },
+    async function switchBeforeAnswer(
+      harness: E2eHarness,
+      release: () => void,
+    ): Promise<void> {
+      await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
+      const filter = { mutationKey: onePlanMoveKeys.confirm() };
+      expect(harness.queryClient.isMutating(filter)).toBe(1);
+      act(() => {
+        useAuthStore.setState({
+          status: "signed-in",
+          contextMetadata: { userId: "user-next", username: "user-next" },
+        });
       });
+      release();
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating(filter)).toBe(0);
+        expect(
+          screen.queryByTestId("one-plan-move-confirm-spinner"),
+        ).toBeNull();
+      });
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-next");
+      expect(useSettingsEnvironmentPickStore.getState().pendingMoves).toEqual(
+        [],
+      );
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+      ).toBe(false);
+      expect(useMoveProgressDialogStore.getState().target).toBeNull();
+      expect(boundary.openedHostTargets).toEqual([]);
     }
 
     function localSnapshot(): HostEffectiveSettingsSnapshot {
@@ -2108,7 +2152,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         ownerId: TEST_TEAM_A_ID,
         label: "Alpha",
       });
-      mountE2eDialog({
+      const answer = Promise.withResolvers<void>();
+      const harness = mountE2eDialog({
         initialSnapshot: localSnapshot(),
         destSnapshot: makeCloudSnapshot({
           kind: "team",
@@ -2121,8 +2166,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         registeredOwner: undefined,
         manifest: fullHostManifest(),
         acceptanceResponder: () => null,
-        executeResponder: () => {
-          switchAccount();
+        executeResponder: async () => {
+          await answer.promise;
           const lostError = new RetryableTransportError({
             replaySafetyFromKey: false,
             code: "RPC_ERROR",
@@ -2144,19 +2189,12 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       await screen.findByTestId("one-plan-move-review-body");
       fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
 
-      await waitFor(() =>
-        expect(useAuthStore.getState().contextMetadata?.userId).toBe(
-          "user-next",
-        ),
-      );
-      await act(async () => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      });
-      expect(useMoveProgressDialogStore.getState().target).toBeNull();
+      await switchBeforeAnswer(harness, answer.resolve);
     });
 
     it("writes no pick, remembers no Keep local and opens no host page for a completed move", async () => {
-      mountE2eDialog({
+      const answer = Promise.withResolvers<void>();
+      const harness = mountE2eDialog({
         initialSnapshot: localSnapshot(),
         destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
         storedSourceTeamSnapshot: null,
@@ -2164,8 +2202,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         registeredOwner: undefined,
         manifest: fullHostManifest(),
         acceptanceResponder: () => null,
-        executeResponder: (_attempt, request) => {
-          switchAccount();
+        executeResponder: async (_attempt, request) => {
+          await answer.promise;
           return {
             outcome: "completed",
             newEnvironmentId: request.targetEnvironmentId,
@@ -2183,17 +2221,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       await screen.findByTestId("one-plan-move-confirm");
       fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
 
-      await waitFor(() =>
-        expect(useAuthStore.getState().contextMetadata?.userId).toBe(
-          "user-next",
-        ),
-      );
-      await act(async () => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      });
-      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
-      expect(useMoveProgressDialogStore.getState().target).toBeNull();
-      expect(boundary.openedHostTargets).toEqual([]);
+      await switchBeforeAnswer(harness, answer.resolve);
     });
   });
 
@@ -2863,7 +2891,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
 
   describe("running and unresolved move guards (4988158514)", () => {
     it("preserves the running and lost move across dismissal, card reopen, and fresh review, allows another host independently, and recovers once", async () => {
-      const OTHER_HOST_ID = "9f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a61";
       let releaseExecute = (): void => undefined;
       const heldExecute = new Promise<void>((resolve) => {
         releaseExecute = resolve;
@@ -2901,27 +2928,19 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
             },
           },
         }),
-        executeResponder: async (attempt, request) => {
-          if (attempt === 1) {
-            await heldExecute;
-            executeLost = true;
-            const lostError = new RetryableTransportError({
-              replaySafetyFromKey: false,
-              code: "RPC_ERROR",
-              message: "The relay did not answer.",
-              requestId: "req-lost-card-reopen",
-              method: "environment.move.execute",
-              fatalDetails: null,
-            });
-            markMayHaveReachedHost(lostError);
-            throw lostError;
-          }
-          return {
-            outcome: "completed",
-            newEnvironmentId: request.targetEnvironmentId,
-            newSharingGeneration: 3,
-            profileResults: [],
-          };
+        executeResponder: async () => {
+          await heldExecute;
+          executeLost = true;
+          const lostError = new RetryableTransportError({
+            replaySafetyFromKey: false,
+            code: "RPC_ERROR",
+            message: "The relay did not answer.",
+            requestId: "req-lost-card-reopen",
+            method: "environment.move.execute",
+            fatalDetails: null,
+          });
+          markMayHaveReachedHost(lostError);
+          throw lostError;
         },
         extraHostHandlers: {
           "environment.status": async () => {
@@ -2967,6 +2986,26 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           }),
         },
       });
+      const otherExecutions: string[] = [];
+      const other = buildEnvironmentClient({
+        hostId: OTHER_HOST_ID,
+        handlers: {
+          "host.effectiveSettings.read": () => ({
+            ...initialSnapshot,
+            hostId: OTHER_HOST_ID,
+          }),
+          "environment.move.execute": (request) => {
+            otherExecutions.push(request.acceptanceId);
+            return {
+              outcome: "completed",
+              newEnvironmentId: request.targetEnvironmentId,
+              newSharingGeneration: 3,
+              profileResults: [],
+            };
+          },
+        },
+      });
+      boundary.clients.set(OTHER_HOST_ID, other.client);
       recordNegotiatedHostManifest(OTHER_HOST_ID, fullHostManifest());
 
       // Start move from the Getting Started card and hold execute.
@@ -3089,18 +3128,28 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       const otherConfirm = await screen.findByTestId("one-plan-move-confirm");
       expect(otherConfirm.hasAttribute("disabled")).toBe(false);
       fireEvent.click(otherConfirm);
-      await waitFor(() => expect(harness.executeRequests).toHaveLength(2));
+      await waitFor(() =>
+        expect(otherExecutions).toEqual([OTHER_ACCEPTANCE_ID]),
+      );
       await waitFor(() =>
         expect(useOnePlanMoveStore.getState().request).toBeNull(),
       );
-      // TEST_HOST_ID's original act and pending acceptance are still intact.
+      expect(harness.acceptanceRequests).toMatchObject([
+        { sourceSnapshot: { hostId: TEST_HOST_ID } },
+        { sourceSnapshot: { hostId: OTHER_HOST_ID } },
+      ]);
       expect(
         useSettingsEnvironmentPickStore.getState().moveActs.get(TEST_HOST_ID),
       ).toBe(originalAct);
       expect(
-        useSettingsEnvironmentPickStore.getState().pendingMoves[0]?.move
-          .acceptanceId,
-      ).toBe(TEST_ACCEPTANCE_ID);
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toMatchObject([
+        {
+          act: originalAct,
+          executing: false,
+          move: { hostId: TEST_HOST_ID, acceptanceId: TEST_ACCEPTANCE_ID },
+        },
+      ]);
 
       // Eventual recovery: host settles on Personal, watcher verifies and marks Done.
       releaseSettledStatus();
@@ -3111,7 +3160,10 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       );
       expect(screen.getByText(`${TEST_HOST_NAME} is on Personal`)).toBeTruthy();
       expect(harness.acceptanceRequests).toHaveLength(2);
-      expect(harness.executeRequests).toHaveLength(2);
+      expect(harness.executeRequests).toMatchObject([
+        { acceptanceId: TEST_ACCEPTANCE_ID },
+      ]);
+      expect(otherExecutions).toEqual([OTHER_ACCEPTANCE_ID]);
     });
 
     it("preserves explicit retry after a settled refusal clears the move attempt", async () => {
@@ -3272,13 +3324,17 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
 
         // Once the host settles on Personal at generation 7, Done appears.
         settled = true;
-        await waitFor(
-          () =>
-            expect(
-              screen.getByText(`${TEST_HOST_NAME} is on Personal`),
-            ).toBeTruthy(),
-          { timeout: 5_000 },
-        );
+        await act(async () => {
+          await harness.queryClient.refetchQueries({
+            queryKey: hostQueryKeys.method<
+              HostRpcRegistry,
+              "environment.status"
+            >(TEST_HOST_ID, "environment.status", {}),
+          });
+        });
+        expect(
+          await screen.findByText(`${TEST_HOST_NAME} is on Personal`),
+        ).toBeTruthy();
       },
     );
   });

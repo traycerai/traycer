@@ -37,7 +37,8 @@ export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
   const names = preview.map((host) => host.name).join(", ");
   let description = "Personal shares one set between the computers you move.";
   if (inPersonal.length > 0) {
-    description = `${names}${extraCount > 0 ? ` and ${String(extraCount)} more` : ""} already share Personal. ${hostName} keeps its own settings until you move it.`;
+    const verb = inPersonal.length === 1 ? "shares" : "share";
+    description = `${names}${extraCount > 0 ? ` and ${String(extraCount)} more` : ""} already ${verb} Personal. ${hostName} keeps its own settings until you move it.`;
   } else if (hostsKnown) {
     description = `Each computer keeps its own settings today. ${description}`;
   }

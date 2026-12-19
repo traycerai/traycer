@@ -322,6 +322,23 @@ async function mountFilteredHostsPage(options: {
   return harness;
 }
 
+async function pressBlockedShortcut(
+  ...targets: (Element | null)[]
+): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      for (const target of targets) {
+        if (target !== null)
+          fireEvent.keyDown(target, { key: "ArrowDown", altKey: true });
+      }
+      await vi.advanceTimersByTimeAsync(500);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe("Save and next", () => {
   let restoreLayout: (() => void) | null = null;
 
@@ -441,14 +458,12 @@ describe("Save and next", () => {
   it("ignores Alt+ArrowDown from a visited hidden tab, an open menu, and rapid repeats", async () => {
     restoreLayout = installListLayout();
     const user = userEvent.setup();
-    let releasePut: ((row: HostOverrideRow) => void) | null = null;
+    const pendingPut = Promise.withResolvers<HostOverrideRow>();
     let putAttempts = 0;
     const harness = await mountFilteredHostsPage({
       onPutHostA: () => {
         putAttempts += 1;
-        return new Promise<HostOverrideRow>((resolve) => {
-          releasePut = resolve;
-        });
+        return pendingPut.promise;
       },
     });
 
@@ -465,23 +480,17 @@ describe("Save and next", () => {
       "host-overview-tab-panel-variables",
     );
     expect(inactivePanel.getAttribute("data-state")).toBe("inactive");
-    fireEvent.keyDown(screen.getByTestId("host-overview-tab-panel-overview"), {
-      key: "ArrowDown",
-      altKey: true,
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await pressBlockedShortcut(
+      screen.getByTestId("host-overview-tab-panel-overview"),
+      dbInput,
+    );
     expect(putAttempts).toBe(0);
 
     // Return to Variables & shell and open the Shell dropdown menu.
     await user.click(screen.getByTestId("host-overview-tab-variables"));
     await user.click(screen.getByTestId("host-shell-picker"));
     expect(screen.getByRole("menu")).toBeTruthy();
-    fireEvent.keyDown(dbInput, { key: "ArrowDown", altKey: true });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await pressBlockedShortcut(dbInput);
     expect(putAttempts).toBe(0);
 
     await user.keyboard("{Escape}");
@@ -491,7 +500,7 @@ describe("Save and next", () => {
 
     dbInput.focus();
     await holdingNotifications(async () => {
-      await act(async () => {
+      act(() => {
         fireEvent.keyDown(dbInput, {
           key: "ArrowDown",
           altKey: true,
@@ -507,14 +516,15 @@ describe("Save and next", () => {
           altKey: true,
           repeat: false,
         });
-        await Promise.resolve();
       });
       await waitFor(() => {
         expect(putAttempts).toBe(1);
       });
       await act(async () => {
-        releasePut?.(makeOverrideRow("host-a", "DB_HOST", "db.override", "2"));
-        await Promise.resolve();
+        pendingPut.resolve(
+          makeOverrideRow("host-a", "DB_HOST", "db.override", "2"),
+        );
+        await pendingPut.promise;
       });
     });
 
@@ -541,14 +551,7 @@ describe("Save and next", () => {
     const shellPicker = screen.getByTestId("host-shell-picker");
     expect(shellPicker.getAttribute("aria-haspopup")).toBe("menu");
     shellPicker.focus();
-    fireEvent.keyDown(shellPicker, { key: "ArrowDown", altKey: true });
-    const pickerSpan = shellPicker.querySelector("span");
-    if (pickerSpan !== null) {
-      fireEvent.keyDown(pickerSpan, { key: "ArrowDown", altKey: true });
-    }
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await pressBlockedShortcut(shellPicker, shellPicker.querySelector("span"));
 
     const shellPutsBefore = harness.cloudRequests.filter(
       (req) =>
