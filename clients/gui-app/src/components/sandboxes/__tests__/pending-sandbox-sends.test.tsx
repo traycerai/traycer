@@ -2859,6 +2859,15 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     });
     onTestFinished(unsubscribe);
     const { client } = mountDroppableStrip();
+    // Ownership mounts the driver whose effect reports the wake ID.
+    const ownership = holdPendingSandboxSendOwnership(SEND_ID);
+    try {
+      await act(async () => {
+        expect(await ownership.ready).toBe(true);
+      });
+    } finally {
+      ownership.release();
+    }
     await act(async () => listed.promise);
     const binding = renderHook(() => useHostBinding()).result.current;
     if (binding === null) throw new Error("Expected a host binding");
