@@ -174,12 +174,13 @@ describe("pending sandbox sends across registered account sign-out", () => {
       let signOut: Promise<boolean> | null = null;
       let retiredLandingMain: LandingSendsTestMain | null = null;
       let retiredDiskChangeCount = 0;
+      let authLifecycle: { unmount(): void } | null = null;
 
-      signInRenderer(useAuthStore, main.ACCOUNT_A);
-      const authLifecycle = render(
-        <EpicSessionLifecycleBridge>{null}</EpicSessionLifecycleBridge>,
-      );
       try {
+        signInRenderer(useAuthStore, main.ACCOUNT_A);
+        authLifecycle = render(
+          <EpicSessionLifecycleBridge>{null}</EpicSessionLifecycleBridge>,
+        );
         const draftAddress = { epicId: "epic-1", chatId: "saved-composer" };
         const messageContent = {
           type: "doc" as const,
@@ -722,7 +723,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
       } finally {
         if (cleanupHold.release !== null) main.releaseHold(cleanupHold);
         await signOut?.catch(() => undefined);
-        authLifecycle.unmount();
+        authLifecycle?.unmount();
         stopAccountRetirement();
         stopRetirement();
         resetUndeliveredSendsForTests();

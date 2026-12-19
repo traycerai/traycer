@@ -252,11 +252,12 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     });
     await disk.load();
     const stopClearFence = disk.bindClearFence(service);
+    let store: LandingSendStore | null = null;
     let disposeBinding: (() => void) | null = null;
     let attached: LandingSendsTestMain;
     try {
       const fs = new FaultyLandingSendsFs();
-      const store = new LandingSendStore({
+      store = new LandingSendStore({
         directory: folder,
         fs,
         clock,
@@ -277,10 +278,26 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
         clock,
       });
     } catch (error) {
-      disposeBinding?.();
-      stopClearFence();
-      await disk.flush().catch(() => undefined);
-      throw error;
+      const failures: unknown[] = [error];
+      for (const cleanup of [
+        disposeBinding,
+        stopClearFence,
+        store === null ? null : () => store?.dispose(),
+      ]) {
+        if (cleanup === null) continue;
+        try {
+          cleanup();
+        } catch (cleanupError) {
+          failures.push(cleanupError);
+        }
+      }
+      try {
+        await disk.flush();
+      } catch (flushError) {
+        failures.push(flushError);
+      }
+      if (failures.length === 1) throw error;
+      throw new AggregateError(failures);
     }
     attached.disposeFns.push(stopClearFence, disposeBinding);
     return attached;
