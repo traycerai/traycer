@@ -16,6 +16,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type {
+  DraftsPutBlobResponseV12,
+  DraftsReadBlobResponseV11,
+} from "@traycer/protocol/host/drafts/schemas";
+import type {
   CreateChatRequestV18,
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -63,6 +67,8 @@ export class FakeComputer {
   readonly blobs = new Map<string, string>();
   /** Every `drafts.*` method a device asked, in order, with its outcome. */
   readonly requests: string[] = [];
+  /** Every pre-send version-floor refusal recorded against this computer. */
+  readonly refusals: string[] = [];
   readonly created: CreateChatRequestV18[] = [];
   readonly createAttempts: CreateChatRequestV18[] = [];
   readonly fault: ComputerFault = { loseNextCreateAnswer: false };
@@ -70,11 +76,31 @@ export class FakeComputer {
   upsertMinor = 1;
   private storeSeq = 0;
   private readonly listeners = new Set<FrameListener>();
+  private readonly refusalWaiters = new Set<() => void>();
   private readonly firstSends = new Map<string, string>();
 
   /** A device's stream subscription. */
   subscribe(listener: FrameListener): void {
     this.listeners.add(listener);
+  }
+
+  recordRefusal(method: string): void {
+    this.refusals.push(method);
+    queueMicrotask(() => {
+      for (const waiter of this.refusalWaiters) waiter();
+    });
+  }
+
+  waitForRefusals(count: number): Promise<void> {
+    if (this.refusals.length >= count) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const check = (): void => {
+        if (this.refusals.length < count) return;
+        this.refusalWaiters.delete(check);
+        resolve();
+      };
+      this.refusalWaiters.add(check);
+    });
   }
 
   list() {
@@ -108,8 +134,7 @@ export class FakeComputer {
     }
     const revision =
       (existing?.revision ?? this.tombstones.get(write.draftId) ?? 0) + 1;
-    const common = {
-      ...write,
+    const metadata = {
       revision,
       ownerHostId: HOST,
       origin: "own" as const,
@@ -123,8 +148,8 @@ export class FakeComputer {
     };
     const document: DraftDocument =
       write.kind === "chat-composer"
-        ? ({ ...common, kind: "chat-composer", opening } as DraftDocument)
-        : common;
+        ? { ...write, ...metadata, opening }
+        : { ...write, ...metadata };
     this.rows.set(write.draftId, document);
     this.tombstones.delete(write.draftId);
     this.storeSeq += 1;
@@ -214,6 +239,8 @@ export interface Device extends DeviceModules {
   readonly storage: IDBFactory;
   /** What the tile does on mount: seed the opening, hand the body over, bind the computer. */
   readonly mount: (draft: ChatDraft) => Promise<void>;
+  /** Unmounts the tile for `draft`: invokes `bindComposerDraftHost`'s cleanup and closes custody. */
+  readonly unmount: (draft: ChatDraft) => Promise<void>;
   /** The person types `text` into the tab's synced row. */
   readonly type: (draft: ChatDraft, text: string) => void;
   /** What the tab's synced row holds now. */
@@ -226,12 +253,19 @@ export interface Device extends DeviceModules {
   readonly pauseFrames: () => void;
   /** Delivers what was held back. */
   readonly resumeFrames: () => void;
+  /** Holds this device's next `drafts.upsert` RPCs at the computer's door until released. */
+  readonly holdUpserts: () => {
+    readonly started: Promise<void>;
+    readonly release: () => void;
+  };
   /** Holds this device's next sends at the computer's door until released. */
   readonly holdSends: () => () => void;
   /** Waits until this device has frozen a send for `draft`. */
   readonly sendFrozen: (draft: ChatDraft) => Promise<void>;
   /** Waits until the mirror has written everything this device owes the computer. */
   readonly settle: () => Promise<void>;
+  /** The currently signed-in account on this device. */
+  readonly userId: () => string;
   /** The chat drafts the Drafts list shows on this device. */
   readonly listed: () => readonly DraftInventoryRow[];
   readonly custody: (draft: ChatDraft) => Promise<ChatDraft | undefined>;
@@ -243,11 +277,7 @@ export interface Device extends DeviceModules {
 
 /** Waits until `ready` holds, over real microtasks and timers the mirror uses. */
 export async function until(ready: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    if (ready()) return;
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error("the condition never held");
+  await vi.waitUntil(ready, { timeout: 2_000, interval: 5 });
 }
 
 /** What a "+" press opens: a bot, or a thread of the bot, anchored or forked. */
@@ -259,176 +289,333 @@ export interface PressTarget {
 export const NEW_BOT: PressTarget = { thread: null, fork: null };
 
 export function device(computer: FakeComputer): Promise<Device> {
-  return build(computer, new IDBFactory(), "fresh");
+  return build(computer, new IDBFactory(), "fresh", USER);
 }
 
 /** The same device after the app reloaded: its storage kept, its modules new. */
 export function reloaded(previous: Device): Promise<Device> {
-  return build(previous.computer, previous.storage, "kept");
+  return build(previous.computer, previous.storage, "kept", previous.userId());
 }
 
 async function build(
   computer: FakeComputer,
   storage: IDBFactory,
   local: "fresh" | "kept",
+  initialUser: string,
 ): Promise<Device> {
   globalThis.indexedDB = storage;
   if (local === "fresh") localStorage.clear();
   vi.resetModules();
+  const [
+    store,
+    send,
+    auth,
+    composer,
+    coordinator,
+    inventory,
+    actions,
+    canvas,
+    images,
+    blobTransport,
+    messengerModule,
+    protocolHost,
+    hostClientModule,
+    mockMessengerModule,
+    mockDirModule,
+    requestContextModule,
+    fakeStreamModule,
+    capabilityModule,
+    policyModule,
+  ] = await Promise.all([
+    import("@/stores/task-bots/chat-draft-store"),
+    import("@/lib/bots-in-tasks/first-send"),
+    import("@/stores/auth/auth-store"),
+    import("@/stores/composer/composer-draft-store"),
+    import("@/lib/drafts/draft-mirror-coordinator"),
+    import("@/lib/drafts/draft-inventory"),
+    import("@/lib/drafts/draft-inventory-actions"),
+    import("@/stores/epics/canvas/store"),
+    import("@/lib/composer/landing-image-store"),
+    import("@/lib/drafts/draft-blob-transport"),
+    import("@traycer-clients/shared/host-transport/host-messenger"),
+    import("@traycer/protocol/host"),
+    import("@traycer-clients/shared/host-client/host-client"),
+    import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
+    import("@traycer-clients/shared/host-client/mock/mock-host-directory"),
+    import("@traycer-clients/shared/test-fixtures/request-context"),
+    import("@traycer-clients/shared/host-transport/__testing__/fake-stream-client"),
+    import("@/lib/drafts/draft-capability"),
+    import("@/lib/host-rpc-policy/host-method-policy-table"),
+  ]);
   const modules: DeviceModules = {
-    store: await import("@/stores/task-bots/chat-draft-store"),
-    send: await import("@/lib/bots-in-tasks/first-send"),
-    auth: await import("@/stores/auth/auth-store"),
-    composer: await import("@/stores/composer/composer-draft-store"),
-    coordinator: await import("@/lib/drafts/draft-mirror-coordinator"),
-    inventory: await import("@/lib/drafts/draft-inventory"),
-    actions: await import("@/lib/drafts/draft-inventory-actions"),
-    canvas: await import("@/stores/epics/canvas/store"),
-    images: await import("@/lib/composer/landing-image-store"),
-    blobTransport: await import("@/lib/drafts/draft-blob-transport"),
-    messenger:
-      await import("@traycer-clients/shared/host-transport/host-messenger"),
+    store,
+    send,
+    auth,
+    composer,
+    coordinator,
+    inventory,
+    actions,
+    canvas,
+    images,
+    blobTransport,
+    messenger: messengerModule,
   };
+  let activeUser = initialUser;
   // Pin this device's storage before another device replaces the global.
-  await modules.store.readChatDraft(USER, "chat-draft:prime");
-  modules.auth.useAuthStore
-    .getState()
-    .setSignedIn(
-      { userId: USER, userName: USER, email: `${USER}@test.dev` },
-      { userId: USER, username: USER },
-      [],
-    );
+  await modules.store.readChatDraft(activeUser, "chat-draft:prime");
+  modules.auth.useAuthStore.getState().setSignedIn(
+    {
+      userId: activeUser,
+      userName: activeUser,
+      email: `${activeUser}@test.dev`,
+    },
+    { userId: activeUser, username: activeUser },
+    [],
+  );
   const { HostMethodVersionUnsatisfiedError } = modules.messenger;
   let current = computer;
-  const requestAsVersion = (
-    method: string,
-    params: unknown,
-    options: {
-      readonly requiredHostMethodVersion?: {
-        readonly method: string;
-        readonly version: { readonly major: number; readonly minor: number };
-      } | null;
-    },
-  ): Promise<unknown> => {
-    current.requests.push(method);
-    try {
-      if (method === "drafts.list") return Promise.resolve(current.list());
-      if (method === "drafts.upsert") {
-        const required = options.requiredHostMethodVersion;
-        if (
-          required !== undefined &&
-          required !== null &&
-          required.version.minor > current.upsertMinor
-        ) {
-          return Promise.reject(
-            new HostMethodVersionUnsatisfiedError({
-              requirement: required,
-              negotiated: { major: 2, minor: current.upsertMinor },
-              requestId: "request",
-              method,
-              hostId: HOST,
-            }),
-          );
-        }
-        const { draft } = params as { draft: DraftWrite };
-        return Promise.resolve({ draft: current.upsert(draft) });
-      }
-      if (method === "drafts.readBlob") {
-        const { sha256 } = params as { sha256: string };
-        const bytesBase64 = current.blobs.get(sha256);
-        return Promise.resolve(
-          bytesBase64 === undefined
+  let inFlightRpcs = 0;
+  let upsertGate: Promise<void> = Promise.resolve();
+  let onUpsertAttempt: (() => void) | null = null;
+  const messengers = new WeakMap<
+    FakeComputer,
+    InstanceType<
+      typeof mockMessengerModule.MockHostMessenger<
+        typeof protocolHost.hostRpcRegistry
+      >
+    >
+  >();
+  const messengerFor = (target: FakeComputer) => {
+    const existing = messengers.get(target);
+    if (existing !== undefined) return existing;
+    const created = new mockMessengerModule.MockHostMessenger({
+      registry: protocolHost.hostRpcRegistry,
+      requestId: () => "request",
+      handlers: {
+        "drafts.readBlob": ({ sha256 }): DraftsReadBlobResponseV11 => {
+          const bytesBase64 = target.blobs.get(sha256);
+          return bytesBase64 === undefined
             ? { ok: false, reason: "missing" }
-            : { ok: true, bytesBase64 },
-        );
-      }
-      if (method === "drafts.putBlob") {
-        const { sha256, bytesBase64 } = params as {
-          sha256: string;
-          bytesBase64: string;
-        };
-        current.blobs.set(sha256, bytesBase64);
-        return Promise.resolve({ ok: true });
-      }
-      if (method === "drafts.delete") {
-        const { draftId } = params as { draftId: string };
-        return Promise.resolve({ deleted: current.delete(draftId) });
-      }
-    } catch (error) {
-      return Promise.reject(
-        error instanceof Error ? error : new Error(String(error)),
-      );
+            : { ok: true, bytesBase64 };
+        },
+        "drafts.putBlob": ({
+          sha256,
+          bytesBase64,
+        }): DraftsPutBlobResponseV12 => {
+          target.blobs.set(sha256, bytesBase64);
+          return { ok: true };
+        },
+      },
+    });
+    created.setHandlerAtVersion(
+      "drafts.list",
+      capabilityModule.DRAFT_LIST_OPTIONS.callerVersion,
+      () => target.list(),
+    );
+    created.setHandlerAtVersion(
+      "drafts.upsert",
+      capabilityModule.RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+      ({ draft }) => ({ draft: target.upsert(draft) }),
+    );
+    created.setHandlerAtVersion(
+      "drafts.delete",
+      capabilityModule.RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS.callerVersion,
+      ({ draftId }) => ({ deleted: target.delete(draftId) }),
+    );
+    created.setHandlerAtVersion(
+      "drafts.retract",
+      capabilityModule.RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS.callerVersion,
+      ({ draftId }) => ({ retracted: target.delete(draftId) }),
+    );
+    messengers.set(target, created);
+    return created;
+  };
+  const checkVersionFloor = (
+    target: FakeComputer,
+    method: string,
+    required: {
+      readonly method: string;
+      readonly version: { readonly major: number; readonly minor: number };
+    } | null,
+  ): void => {
+    if (
+      method === "drafts.upsert" &&
+      required !== null &&
+      required.version.minor > target.upsertMinor
+    ) {
+      target.recordRefusal(method);
+      throw new HostMethodVersionUnsatisfiedError({
+        requirement: required,
+        negotiated: { major: 2, minor: target.upsertMinor },
+        requestId: "request",
+        method,
+        hostId: HOST,
+      });
     }
-    return Promise.reject(new Error(`unexpected ${method}`));
   };
-  const requester = {
-    request: requestAsVersion,
-    requestAsVersion,
-    requestWithOptions: requestAsVersion,
+  const dispatchWithTarget = async <T>(
+    method: string,
+    requiredHostMethodVersion: {
+      readonly method: string;
+      readonly version: { readonly major: number; readonly minor: number };
+    } | null,
+    abortSignal: AbortSignal,
+    send: (
+      messenger: InstanceType<
+        typeof mockMessengerModule.MockHostMessenger<
+          typeof protocolHost.hostRpcRegistry
+        >
+      >,
+    ) => Promise<T>,
+  ): Promise<T> => {
+    const target = current;
+    inFlightRpcs += 1;
+    target.requests.push(method);
+    try {
+      checkVersionFloor(target, method, requiredHostMethodVersion);
+      if (method === "drafts.upsert") {
+        onUpsertAttempt?.();
+        await upsertGate;
+        if (abortSignal.aborted) {
+          throw new modules.messenger.HostRequestAbortedError({
+            message: "The draft request was aborted before dispatch.",
+            requestId: "request",
+            method,
+            mayHaveDispatched: false,
+          });
+        }
+      }
+      return await send(messengerFor(target));
+    } finally {
+      inFlightRpcs -= 1;
+    }
   };
-  const frameHandlers: Array<
-    (frame: StreamFrameEnvelope, buffer: null) => void
-  > = [];
+  const checkedMessenger: import("@traycer-clients/shared/host-transport/host-messenger").IHostMessenger<
+    typeof protocolHost.hostRpcRegistry
+  > = {
+    request: (method, params, options) =>
+      dispatchWithTarget(
+        method,
+        options.requiredHostMethodVersion,
+        options.authority.abortSignal,
+        (messenger) => messenger.request(method, params, options),
+      ),
+    requestWithResponseTimeout: (method, params, responseTimeoutMs, options) =>
+      dispatchWithTarget(
+        method,
+        options.requiredHostMethodVersion,
+        options.authority.abortSignal,
+        (messenger) =>
+          messenger.requestWithResponseTimeout(
+            method,
+            params,
+            responseTimeoutMs,
+            options,
+          ),
+      ),
+  };
+  const hostEntry = { ...mockDirModule.mockLocalHostEntry, hostId: HOST };
+  const hostClient = new hostClientModule.HostClient({
+    registry: protocolHost.hostRpcRegistry,
+    messenger: checkedMessenger,
+    schedulingPolicy: policyModule.hostRpcSchedulingPolicy,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (id) => (id === HOST ? hostEntry : null),
+  });
+  const applyRequestContext = (userId: string): void => {
+    hostClient.setRequestContext(
+      requestContextModule.createRequestContextFixture({
+        identity: {
+          userId,
+          username: userId,
+          providerHandle: null,
+        },
+        origin: "renderer",
+      }),
+    );
+  };
+  applyRequestContext(activeUser);
+  const requester = hostClient.createRequester(hostEntry);
+  let streamClient = new fakeStreamModule.FakeStreamClient(true);
   let paused = false;
   const buffered: StreamFrameEnvelope[] = [];
+  const followed = new Set<FakeComputer>();
+  const deliverFrame = (frame: StreamFrameEnvelope): void => {
+    for (const session of streamClient.sessions) {
+      if (!session.closed) session.emit(frame, null);
+    }
+  };
   const follow = (target: FakeComputer): void => {
+    if (followed.has(target)) return;
+    followed.add(target);
     target.subscribe((frame) => {
+      if (target !== current) return;
       if (paused) {
         buffered.push(frame);
         return;
       }
-      for (const handler of frameHandlers) handler(frame, null);
+      deliverFrame(frame);
     });
   };
   follow(computer);
   const connect = (): void => {
+    streamClient = new fakeStreamModule.FakeStreamClient(true);
     modules.coordinator.acquireDraftMirrorSession({
       hostId: HOST,
-      client: requester as never,
-      streamClient: {
-        subscribeAtVersion: () => ({
-          sendClientFrame: () => undefined,
-          onServerFrame: (
-            handler: (frame: StreamFrameEnvelope, buffer: null) => void,
-          ) => {
-            frameHandlers.push(handler);
-          },
-          onStatusChange: () => undefined,
-          hasSentOpenRequest: () => false,
-          requestReconnect: () => undefined,
-          close: () => undefined,
-          getNegotiatedSchemaVersion: () => ({ major: 1, minor: 2 }),
-        }),
-      } as never,
+      client: requester,
+      streamClient,
       timing: { debounceMs: 0, maxWaitMs: 0 },
     });
   };
   connect();
   let gate: Promise<void> = Promise.resolve();
+  const unbindByMountKey = new Map<string, () => void>();
+  const mountKey = (userId: string, draftId: string): string =>
+    `${userId}\0${draftId}`;
+  const bindDraftHost = (userId: string, draft: ChatDraft): void => {
+    const key = mountKey(userId, draft.id);
+    unbindByMountKey.get(key)?.();
+    const release = modules.coordinator.bindComposerDraftHost(
+      addressOf(draft),
+      HOST,
+    );
+    unbindByMountKey.set(key, release);
+  };
   const addressOf = (draft: ChatDraft) => ({
     epicId: draft.epicId,
     chatId: draft.chatId,
   });
   return {
     ...modules,
-    computer,
+    get computer() {
+      return current;
+    },
     storage,
-    client: requester as never,
+    client: requester,
+    userId: () => activeUser,
     press: async (target) => {
       const created = await modules.store.createChatDraft({
-        userId: USER,
+        userId: activeUser,
         epicId: EPIC,
         hostId: HOST,
         thread: target.thread,
         fork: target.fork,
       });
       await modules.store.handOverChatDraftBody(created);
-      modules.coordinator.bindComposerDraftHost(addressOf(created), HOST);
+      bindDraftHost(activeUser, created);
       return created;
     },
     mount: async (draft) => {
       await modules.store.handOverChatDraftBody(draft);
-      modules.coordinator.bindComposerDraftHost(addressOf(draft), HOST);
+      bindDraftHost(activeUser, draft);
+    },
+    unmount: async (draft) => {
+      const key = mountKey(draft.userId, draft.id);
+      const release = unbindByMountKey.get(key);
+      if (!release) throw new Error("No mounted composer for this draft");
+      unbindByMountKey.delete(key);
+      release();
+      await modules.store.closeChatDraft(draft.userId, draft.id);
     },
     type: (draft, text) => {
       modules.composer.useComposerDraftStore
@@ -438,19 +625,19 @@ async function build(
     body: (draft) =>
       modules.composer.readComposerDraftSnapshot(addressOf(draft)).content,
     sendNow: async (draft) => {
-      const current =
-        (await modules.store.readChatDraft(USER, draft.id)) ?? draft;
-      const bot = current.thread === null;
-      await modules.send.sendChatDraft(current, {
+      const live =
+        (await modules.store.readChatDraft(activeUser, draft.id)) ?? draft;
+      const bot = live.thread === null;
+      await modules.send.sendChatDraft(live, {
         settings: bot ? SETTINGS : null,
         workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
-        content: modules.composer.readComposerDraftSnapshot(addressOf(current))
+        content: modules.composer.readComposerDraftSnapshot(addressOf(live))
           .content,
         dispatch: async (request) => {
           await gate;
-          const response = computer.createChat(request);
-          if (computer.fault.loseNextCreateAnswer) {
-            computer.fault.loseNextCreateAnswer = false;
+          const response = current.createChat(request);
+          if (current.fault.loseNextCreateAnswer) {
+            current.fault.loseNextCreateAnswer = false;
             throw new modules.messenger.HostRpcError({
               code: "RPC_ERROR",
               message: "The connection was lost.",
@@ -464,6 +651,8 @@ async function build(
       });
     },
     switchAccount: (userId, target) => {
+      activeUser = userId;
+      applyRequestContext(userId);
       modules.auth.useAuthStore
         .getState()
         .setSignedIn(
@@ -481,8 +670,22 @@ async function build(
     resumeFrames: () => {
       paused = false;
       for (const frame of buffered.splice(0)) {
-        for (const handler of frameHandlers) handler(frame, null);
+        deliverFrame(frame);
       }
+    },
+    holdUpserts: () => {
+      const held = Promise.withResolvers<void>();
+      const arrived = Promise.withResolvers<void>();
+      upsertGate = held.promise;
+      onUpsertAttempt = () => arrived.resolve();
+      return {
+        started: arrived.promise,
+        release: () => {
+          upsertGate = Promise.resolve();
+          onUpsertAttempt = null;
+          held.resolve();
+        },
+      };
     },
     holdSends: () => {
       const held = Promise.withResolvers<void>();
@@ -498,11 +701,16 @@ async function build(
         return frozen !== undefined && frozen.submission !== null;
       }),
     settle: async () => {
+      await until(() => streamClient.sessions.length > 0);
+      await modules.coordinator.flushDraftMirrorSessions(null);
       await until(
         () =>
-          modules.coordinator.collectDraftMirrorDirtyWrites(HOST).length === 0,
+          inFlightRpcs === 0 &&
+          modules.coordinator.collectDraftMirrorDirtyWrites(HOST).length ===
+            0 &&
+          modules.composer.pendingSubmittedDraftDeletesForHost(HOST).length ===
+            0,
       );
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
     },
     listed: () =>
       modules.inventory.listDraftInventory({
@@ -519,6 +727,6 @@ async function build(
         poolScopeId: undefined,
         poolServes: undefined,
       }),
-    custody: (draft) => modules.store.readChatDraft(USER, draft.id),
+    custody: (draft) => modules.store.readChatDraft(activeUser, draft.id),
   };
 }

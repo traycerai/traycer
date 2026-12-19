@@ -29,6 +29,82 @@ import {
 
 beforeEach(startFirstSendTest);
 
+// Hold delivery of the real transaction completion so the composer can change
+// after the custody write was chosen but before changeChatDraft resumes.
+let onWrite: (() => Promise<void>) | null = null;
+vi.mock("idb-keyval", async (importOriginal) => {
+  const idb = await importOriginal<typeof import("idb-keyval")>();
+  return {
+    ...idb,
+    async promisifyRequest<T>(request: IDBRequest<T> | IDBTransaction) {
+      const result = await idb.promisifyRequest(request);
+      if (
+        "db" in request &&
+        request.db.name === "traycer-chat-drafts" &&
+        request.mode === "readwrite" &&
+        request.objectStoreNames.contains("drafts")
+      )
+        await onWrite?.();
+      return result;
+    },
+  };
+});
+
+function holdCustodyWrite() {
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  onWrite = () => {
+    held.resolve();
+    return release.promise;
+  };
+  return {
+    started: held.promise,
+    finish() {
+      onWrite = null;
+      release.resolve();
+    },
+  };
+}
+
+describe("typing during a custody write", () => {
+  it.each(["claim", "receipt"])("keeps the edit during the %s", async (gap) => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "initial");
+    const { dispatch, started, answer } = held();
+    const address = bodyAddress(draft);
+    const content = doc(
+      gap === "claim" ? "initial + during claim" : "typed during receipt",
+    );
+    const claim = gap === "claim" ? holdCustodyWrite() : null;
+    const sending = sendOf(r, draft, dispatch);
+    if (claim === null) await started;
+    const gate = claim ?? holdCustodyWrite();
+    answer({ chatId: draft.chatId, resolution: "created" });
+    try {
+      await Promise.race([
+        gate.started,
+        sending.then(() => {
+          throw new Error("Send skipped custody write");
+        }),
+      ]);
+      r.composer.useComposerDraftStore
+        .getState()
+        .setSnapshot(address, content, null);
+    } finally {
+      gate.finish();
+    }
+    await sending;
+    expect(dispatch.mock.calls[0][0].initialMessage?.content).toEqual(
+      doc("initial"),
+    );
+    expect((await stored(r, draft)).destination).toBe(draft.chatId);
+    expect(r.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      content,
+      opening: null,
+    });
+  });
+});
+
 describe("an edit made while the first Send is out", () => {
   it("stays in the sent chat's message box as its own draft, and the sent message stays the one that was frozen", async () => {
     const r = await rig();
@@ -231,6 +307,40 @@ describe("recovering a transfer after the destination chat's row arrives", () =>
     expect(after.transfer).toEqual({ epicId: EPIC, chatId: TARGET_CHAT });
     expect(bodyText(r, draft)).toEqual(doc("sent words, then more"));
     expect(after.issue).toMatchObject({ code: "mismatch" });
+  });
+
+  it("keeps typing in the source composer during the recovery write", async () => {
+    const r = await rig();
+    const edit = doc("later edit");
+    const draft = await sentThenEdited(r, {}, edit);
+    await rowArrives(USER);
+    const pending = await stored(r, draft);
+    const address = bodyAddress(draft);
+    const gate = holdCustodyWrite();
+    const recovering = r.send.recoverChatDraft(pending, null);
+    const content = doc("typed during recovery");
+    try {
+      await Promise.race([
+        gate.started,
+        recovering.then(() => {
+          throw new Error("Recovery skipped custody write");
+        }),
+      ]);
+      r.composer.useComposerDraftStore
+        .getState()
+        .setSnapshot(address, content, null);
+    } finally {
+      gate.finish();
+    }
+    await recovering;
+    expect((await stored(r, draft)).destination).toBe(TARGET_CHAT);
+    expect(bodyText(r, draft)).toEqual(content);
+    expect(
+      r.composer.readComposerDraftSnapshot({
+        epicId: EPIC,
+        chatId: TARGET_CHAT,
+      }).content,
+    ).toEqual(edit);
   });
 
   it("moves the edit into the sent chat once the row is here, and leaves no issue", async () => {

@@ -65,7 +65,9 @@ import {
 import {
   applyComposerHostDeleteAtAddress,
   applyComposerHostDocument,
+  currentComposerAccountId,
   readComposerDraftSnapshot,
+  seedOpeningComposerDraft,
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
@@ -123,8 +125,13 @@ function untilCleared(
   undo: (press: WritePress) => boolean,
 ): (press: WritePress) => boolean {
   const offeredAt = preferenceStorage.writeClearRevision();
+  const offeredOwner = currentComposerAccountId();
+  const offeredLifetime = captureAccountWriteLifetime();
   return (press) =>
-    preferenceStorage.writeClearRevision() === offeredAt && undo(press);
+    preferenceStorage.writeClearRevision() === offeredAt &&
+    currentComposerAccountId() === offeredOwner &&
+    accountWriteLifetimeCurrent(offeredLifetime) &&
+    undo(press);
 }
 
 export type DraftRowDeleteOutcome =
@@ -219,23 +226,31 @@ export function openOpeningDraftRow(
     readonly chatTitle: string | null;
     readonly ownerHostId: string | null;
     readonly opening: DraftOpening;
+    readonly accountId: string | null | undefined;
   },
 ): void {
   const chats = getOpenEpicRegistry().peek(row.epicId)?.store.getState()
     .chats.byId;
-  const userId = useAuthStore.getState().profile?.userId;
+  const userId = currentComposerAccountId();
   const hostId = row.ownerHostId;
-  if ((chats && Object.hasOwn(chats, row.chatId)) || !userId || !hostId) {
+  if (userId === null || row.accountId !== userId) return;
+  if ((chats && Object.hasOwn(chats, row.chatId)) || !hostId) {
     openChatDraftRow(navigate, row);
     return;
   }
+  const lifetime = captureAccountWriteLifetime();
   void openChatDraftForOpening(
     { userId, epicId: row.epicId, hostId },
     row.chatId,
     row.opening,
   )
     .then((draft) => {
-      if (useAuthStore.getState().profile?.userId !== userId) return;
+      if (
+        currentComposerAccountId() !== userId ||
+        !accountWriteLifetimeCurrent(lifetime)
+      ) {
+        return;
+      }
       activateTabIntent(
         navigate,
         resourceEpicTabIntent({
@@ -619,6 +634,7 @@ export function deleteComposerDraftRow(
 ): DraftRowDeleteOutcome {
   const address = { epicId: row.epicId, chatId: row.chatId };
   const before = readComposerDraftSnapshot(address);
+  if (before.draftId !== row.draftId) return { deleted: false };
   const store = useComposerDraftStore.getState();
   store.clearDraft(address);
   // Retire the id before any host round trip: `clearDraft` keeps it, so an
@@ -707,6 +723,9 @@ function restoreComposerDraft(
   },
 ): void {
   const { hostId: ownerHostId, client, press } = owner;
+  if (before.opening !== null) {
+    seedOpeningComposerDraft(address, before.opening, null);
+  }
   useComposerDraftStore
     .getState()
     .replaceDraft(address, before.content, before.selection);
@@ -801,13 +820,24 @@ async function publishRestoredDraft(
  * session for that host mounts next to retry.
  */
 function settleComposerDelete(answer: Promise<unknown>, draftId: string): void {
+  const lifetime = captureAccountWriteLifetime();
+  const owner = currentComposerAccountId();
+  const stillCurrent = (): boolean =>
+    currentComposerAccountId() === owner &&
+    accountWriteLifetimeCurrent(lifetime);
   void answer.then(
     () => {
-      useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+      if (stillCurrent()) {
+        useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+      }
     },
     (error: unknown) => {
       if (isDraftsCapabilityMissing(error)) {
-        useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+        if (stillCurrent()) {
+          useComposerDraftStore
+            .getState()
+            .completeSubmittedDraftDelete(draftId);
+        }
         return;
       }
       appLogger.warn("[drafts] direct chat draft delete failed", {

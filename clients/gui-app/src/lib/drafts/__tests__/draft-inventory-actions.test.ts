@@ -1082,6 +1082,7 @@ describe("openOpeningDraftRow", () => {
 
   function openingRow() {
     return {
+      accountId: USER_ID,
       chatId: CHAT_ID,
       epicId: EPIC_ID,
       epicTitle: "Parser work",

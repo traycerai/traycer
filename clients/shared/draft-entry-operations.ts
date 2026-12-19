@@ -25,6 +25,7 @@ export const COMPOSER_DRAFTS_KEY = DRAFT_RECORD_KEYS[0];
 const fenceSchema = z.strictObject({
   hostId: z.string(),
   retract: z.boolean(),
+  accountId: z.string().min(1).optional(),
 });
 
 const segment = z.string().min(1);

@@ -86,8 +86,12 @@ import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  composerAccountIdOf,
+  currentComposerAccountId,
+  dropEmptyOpeningSeed,
   EMPTY_COMPOSER_DRAFT,
   readComposerDraftSnapshot,
+  retireOpeningComposerDraft,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -118,12 +122,11 @@ interface TileProps {
 }
 
 export function ChatDraftTile(props: TileProps) {
-  const userId = useAuthStore((s) => s.profile?.userId);
+  const userId = useAuthStore(composerAccountIdOf);
   const hostId = useTabHostId();
   const { id } = props.node;
   const draft = useChatDrafts((s) => s.get(id));
   const [failed, setFailed] = useState(false);
-  const [handedOver, setHandedOver] = useState<string | null>(null);
   const load = useCallback(() => {
     if (!userId) return;
     void readChatDraft(userId, id)
@@ -136,27 +139,11 @@ export function ChatDraftTile(props: TileProps) {
     draft.userId === userId &&
     draft.hostId === hostId &&
     draft.epicId === props.epicId;
-  useEffect(() => {
-    if (draft === undefined || !usable) return;
-    let live = true;
-    void handOverChatDraftBody(draft)
-      .catch(() =>
-        appLogger.warn("[chat-draft] hand-over to the synced draft failed", {
-          operation: "hand-over",
-        }),
-      )
-      .finally(() => {
-        if (live) setHandedOver(draft.id);
-      });
-    return () => {
-      live = false;
-    };
-  }, [draft, usable]);
   // Another device sent it: the chat exists, so this tab becomes the chat.
   const chatExists = useEpicStore(
     (s) => draft !== undefined && Object.hasOwn(s.chats.byId, draft.chatId),
   );
-  if (draft === undefined || !usable || handedOver !== draft.id) {
+  if (!usable) {
     return (
       <div className="p-4">
         {failed || !userId ? (
@@ -170,13 +157,50 @@ export function ChatDraftTile(props: TileProps) {
       </div>
     );
   }
-  if (draft.destination !== null) {
-    return <ConfirmedDraft draft={draft} chatId={draft.destination} />;
-  }
-  if (chatExists && draft.submission === null) {
-    return <ConfirmedDraft draft={draft} chatId={draft.chatId} />;
-  }
-  return <DraftEditor key={draft.id} draft={draft} active={props.isActive} />;
+  const confirmedChatId =
+    draft.destination ??
+    (chatExists && draft.submission === null ? draft.chatId : null);
+  return confirmedChatId === null ? (
+    <OpeningDraftBody
+      key={`${draft.userId}:${draft.id}`}
+      draft={draft}
+      active={props.isActive}
+    />
+  ) : (
+    <ConfirmedDraft draft={draft} chatId={confirmedChatId} />
+  );
+}
+
+function OpeningDraftBody({
+  draft,
+  active,
+}: {
+  draft: ChatDraft;
+  active: boolean;
+}) {
+  const [handedOver, setHandedOver] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void handOverChatDraftBody(draft)
+      .catch(() =>
+        appLogger.warn("[chat-draft] hand-over to the synced draft failed", {
+          operation: "hand-over",
+        }),
+      )
+      .finally(() => {
+        if (live && currentComposerAccountId() === draft.userId) {
+          setHandedOver(true);
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [draft]);
+  return handedOver ? (
+    <DraftEditor draft={draft} active={active} />
+  ) : (
+    <div className="p-4">Opening draft…</div>
+  );
 }
 
 function ConfirmedDraft({
@@ -202,7 +226,7 @@ function ConfirmedDraft({
       row.hostId !== draft.hostId ||
       row.archivedAt !== null ||
       row.pendingMove ||
-      useAuthStore.getState().profile?.userId !== draft.userId
+      currentComposerAccountId() !== draft.userId
     )
       return;
     if (!draft.thread) startNewBotInView(chatId, readNewBotsDetailedView());
@@ -436,7 +460,11 @@ async function adoptChat(
       ? null
       : current,
   );
-  if (remaining !== undefined) return;
+  if (remaining !== undefined || currentComposerAccountId() !== draft.userId)
+    return;
+  const openingAddress = { epicId: draft.epicId, chatId: draft.chatId };
+  dropEmptyOpeningSeed(openingAddress);
+  retireOpeningComposerDraft(openingAddress);
   const canvasStore = useEpicCanvasStore.getState();
   for (const [tabId, canvas] of Object.entries(canvasStore.canvasByTabId)) {
     if (!canvas || canvasStore.tabsById[tabId]?.epicId !== draft.epicId)
@@ -710,10 +738,20 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
   const canSubmit = readyToSend(draft, content, held || pending, problem);
   const canSendOpening = canSubmit && draft.submission === null && !picking;
   const submit = () => {
-    if (!canSubmit) return;
+    if (!canSubmit || currentComposerAccountId() !== userId) return;
     const release = slot.take("send");
     if (!release) return;
     const press = takePress();
+    const pressedRow = readComposerDraftSnapshot(address);
+    const pressedBody = {
+      draftId: pressedRow.draftId,
+      content: buildSubmittedChatJSONContent(
+        pressedRow.content,
+        pickerStore.getState().knownSlashCommands,
+      ),
+      rawContent: pressedRow.content,
+      revision: pressedRow.revision,
+    };
     const submitDraft = async () => {
       const current = await readChatDraft(userId, draft.id);
       if (
@@ -732,10 +770,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         return;
       }
       await sendChatDraft(current, {
-        content: buildSubmittedChatJSONContent(
-          readComposerDraftSnapshot(address).content,
-          pickerStore.getState().knownSlashCommands,
-        ),
+        body: pressedBody,
         settings,
         workspaceMode,
         dispatch: async (request, files) => {

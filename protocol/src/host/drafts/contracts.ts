@@ -302,21 +302,9 @@ export const draftsListUpgradeV20ToV21 = defineUpgradePath<
 });
 
 /**
- * Omits each live row the 1.0 document cannot represent; everything else is
- * untouched, `tombstones` and `snapshotSeq` included. The request drops
- * `draftIds`, which `@1.0` cannot carry, so a `@1.0` host lists every
- * tombstone.
- *
- * Omission is the honest arm here because of what this listing already means
- * to its reader: "absence from `drafts` is not a delete". A 1.0 client that is
- * not shown a row neither deletes it nor writes over it - it has no id to
- * address it by. The alternatives both rewrite the user's draft: clearing
- * `runSettings` hands the client a draft it would save back with the choice
- * gone, and refusing the whole listing takes every other draft away with it.
- *
- * The frontier holds. `snapshotSeq` still bounds every mutation the response
- * reflects; a withheld row is simply one this subscriber is also never sent an
- * `upsert` for (`drafts.subscribe@1.0`), so nothing later contradicts it.
+ * Request is identical to `@2.1`. On the response, `@2.1` rows predate
+ * `opening`, so `upgradeDraftDocument` defaults `opening: null` on every
+ * `chat-composer` row and leaves the other kinds untouched.
  */
 export const draftsListUpgradeV21ToV22 = defineUpgradePath<
   typeof draftsListV21,
@@ -333,11 +321,24 @@ export const draftsListUpgradeV21ToV22 = defineUpgradePath<
 
 /**
  * Omits each live row that carries an `opening`, then each row the 1.0
- * document cannot represent. Everything else is untouched, `tombstones` and
- * `snapshotSeq` included. The request drops `draftIds`.
+ * document cannot represent; everything else is untouched, `tombstones` and
+ * `snapshotSeq` included. The request drops `draftIds`, which `@1.0` cannot
+ * carry, so a `@1.0` host lists every tombstone.
  *
  * Opening is omitted first: the 1.0 document is a non-strict object, so a
  * parse of an opening row would strip the fact and hand it back.
+ *
+ * Omission is the honest arm here because of what this listing already means
+ * to its reader: "absence from `drafts` is not a delete". A 1.0 client that is
+ * not shown a row neither deletes it nor writes over it - it has no id to
+ * address it by. The alternatives both rewrite the user's draft: clearing
+ * `runSettings` or `opening` hands the client a draft it would save back with
+ * the choice gone, and refusing the whole listing takes every other draft away
+ * with it.
+ *
+ * The frontier holds. `snapshotSeq` still bounds every mutation the response
+ * reflects; a withheld row is simply one this subscriber is also never sent an
+ * `upsert` for (`drafts.subscribe@1.0`), so nothing later contradicts it.
  */
 export const draftsListDowngradeV22ToV10 = defineDowngradePath<
   typeof draftsListV22,

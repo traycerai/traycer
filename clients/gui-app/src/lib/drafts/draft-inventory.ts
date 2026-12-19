@@ -72,6 +72,7 @@ export type DraftInventoryRow =
       readonly chatTitle: string;
       /** Set while the row is a New bot or New thread nothing has sent. */
       readonly opening: DraftOpening | null;
+      readonly accountId?: string | null | undefined;
     })
   | (ChatDraftRowFields & { readonly kind: "new-chat" });
 
@@ -254,8 +255,10 @@ export function draftInventoryOwnerHostIds(
 ): ReadonlyArray<string> {
   const hostIds = new Set<string>();
   for (const draft of Object.values(composer)) {
-    if (draft === undefined || draft.ownerHostId === null) continue;
-    hostIds.add(draft.ownerHostId);
+    if (draft === undefined) continue;
+    const hostId = draft.ownerHostId ?? draft.routeHostId ?? null;
+    if (hostId === null) continue;
+    hostIds.add(hostId);
   }
   for (const [epicId, patch] of Object.entries(newChat)) {
     if (patch === undefined) continue;
@@ -310,7 +313,8 @@ function chatRows(
   for (const [key, draft] of Object.entries(input.composer)) {
     if (draft === undefined) continue;
     const address = chatDraftAddressFromKey(key);
-    const { draftId, ownerHostId } = draft;
+    const { draftId } = draft;
+    const ownerHostId = draft.ownerHostId ?? draft.routeHostId ?? null;
     if (address === null || draftId === null || ownerHostId === null) {
       continue;
     }
@@ -327,6 +331,9 @@ function chatRows(
       ownerHostId,
       chatTitle,
       opening: draft.opening,
+      ...(typeof draft.accountId === "string"
+        ? { accountId: draft.accountId }
+        : {}),
       epicTitle: draft.epicTitle ?? EPIC_TITLE_FALLBACK,
     });
   }

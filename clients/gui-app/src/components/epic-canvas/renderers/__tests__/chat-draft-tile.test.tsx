@@ -404,16 +404,16 @@ afterEach(() => {
   coolAllEpics();
   resetHostConnectionRegistryForTest();
   resetNegotiatedManifests();
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useAccountContextStore.setState(
     useAccountContextStore.getInitialState(),
     true,
   );
   useChatDrafts.setState(new Map(), true);
-  useComposerDraftStore.setState({
-    drafts: {},
-    pendingSubmittedDraftDeletes: {},
-  });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useComposerHarnessMemoryStore.getState().resetForTests();
   useSettingsStore.setState(useSettingsStore.getInitialState(), true);

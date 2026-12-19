@@ -15,6 +15,11 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { typed } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
@@ -53,6 +58,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useChatDrafts.setState(new Map(), true);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -67,7 +73,10 @@ function row(id: string, overrides: Partial<ChatProjection>) {
   });
 }
 
-async function mountConfirmed(destination: string, rows: ChatProjection[]) {
+async function mountConfirmed(
+  destination: string | null,
+  rows: ChatProjection[],
+) {
   const draft = await createChatDraft({
     userId: USER,
     epicId: EPIC,
@@ -75,7 +84,10 @@ async function mountConfirmed(destination: string, rows: ChatProjection[]) {
     thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
     fork: null,
   });
-  await changeChatDraft(draft, (current) => ({ ...current, destination }));
+  await changeChatDraft(draft, (current) => ({
+    ...current,
+    destination: destination ?? draft.chatId,
+  }));
   warmEpic(EPIC, rows);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC);
   if (handle === null) throw new Error("the task is not warm");
@@ -110,6 +122,46 @@ function tilesOf(tabId: string) {
 }
 
 describe("a confirmed chat draft tab", () => {
+  it("keeps follow-up typing ordinary while the confirmed chat is still arriving", async () => {
+    const { draft, handle, tabId } = await mountConfirmed(null, [
+      row(BOT, { chatKind: "bot", title: "Builder" }),
+    ]);
+    await screen.findByText("Opening conversation…");
+    const address = { epicId: EPIC, chatId: draft.chatId };
+    const content = typed("ordinary follow-up");
+    act(() => {
+      useComposerDraftStore.getState().setSnapshot(address, content, null);
+    });
+    const followUp = readComposerDraftSnapshot(address);
+    expect(followUp).toMatchObject({ content, opening: null });
+    expect(followUp.draftId).toBeTruthy();
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          allIds: [...state.chats.allIds, draft.chatId],
+          byId: {
+            ...state.chats.byId,
+            [draft.chatId]: row(draft.chatId, {
+              chatKind: "thread",
+              threadOf: BOT,
+              parentId: BOT,
+            }),
+          },
+        },
+      }));
+    });
+    await waitFor(() => {
+      expect(tilesOf(tabId)).toEqual([
+        expect.objectContaining({ type: "chat", id: draft.chatId }),
+      ]);
+    });
+    expect(readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: followUp.draftId,
+      content,
+      opening: null,
+    });
+  });
+
   it("turns into the winning chat's tab and deletes the draft once the chat's row is here", async () => {
     const { draft, tabId } = await mountConfirmed(WINNER, [
       row(BOT, { chatKind: "bot", title: "Builder" }),

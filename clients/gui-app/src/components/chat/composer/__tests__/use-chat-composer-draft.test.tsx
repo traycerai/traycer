@@ -14,11 +14,16 @@ import { Editor } from "@tiptap/core";
 
 import {
   composerDraftRememberSynced,
+  seedOpeningComposerDraft,
   recordComposerAuthoredEdit,
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { applyIncomingDraftDocument } from "@/lib/drafts/draft-mirror-coordinator";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  applyIncomingDraftDocument,
+  composerBoundHostId,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import {
   docOfFileNodes,
   fileNodeAttrs,
@@ -232,6 +237,61 @@ function renderBridgeHook(initial: BridgeHookProps) {
 }
 
 describe("useChatComposerDraft bridge", () => {
+  it("clears the mounted editor on account switch and retains the dirty route after unmount", () => {
+    const previous = useAuthStore.getState().contextMetadata;
+    const address = epic1Chat("opening-account-switch");
+    const opening = {
+      messageId: "message-1",
+      clientActionId: "action-1",
+      thread: null,
+      fork: null,
+    };
+    const switchTo = (userId: string) => {
+      act(() => {
+        useAuthStore.setState({
+          contextMetadata: { userId, username: userId },
+        });
+      });
+    };
+    try {
+      switchTo("writer-a");
+      seedOpeningComposerDraft(address, opening, "host-1");
+      const mounted = render(
+        <ComposerDraftEditorHarness
+          {...address}
+          hostId="host-1"
+          isActive
+          editorRef={{ current: null }}
+          selectionRef={{ current: null }}
+          onReady={null}
+        />,
+      );
+      const editor = editorOf(screen.getByRole("textbox", { name: "test" }));
+      typeAtCaret(editor, "private words");
+      expect(editor.getText()).toBe("private words");
+      switchTo("writer-b");
+      expect(editor.getText()).toBe("");
+      typeAtCaret(editor, "other account");
+      switchTo("writer-a");
+      expect(editor.getText()).toBe("private words");
+      expect(composerBoundHostId(address)).toBe("host-1");
+      mounted.unmount();
+      expect(composerBoundHostId(address)).toBeNull();
+      const dirty = readComposerDraftSnapshot(address);
+      expect(dirty).toMatchObject({
+        accountId: "writer-a",
+        ownerHostId: null,
+        routeHostId: "host-1",
+        opening,
+        content: doc("private words"),
+      });
+      expect(dirty.generation).toBeGreaterThan(dirty.syncedGeneration);
+    } finally {
+      cleanup();
+      useAuthStore.setState({ contextMetadata: previous });
+    }
+  });
+
   it("applies a resetEpoch bump immediately when the handle is already ready (normal epoch-change path)", () => {
     const taskId = "task-1";
     const { handle, syncContent } = fakeHandle(true);

@@ -37,9 +37,18 @@ import {
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentComposerAccountId } from "@/stores/composer/composer-draft-store";
 
 /** How long the Undo action stays on screen. */
 const UNDO_TOAST_MS = 6000;
+
+function rowIsFromOtherAccount(row: DraftInventoryRow): boolean {
+  return (
+    row.kind === "chat" &&
+    typeof row.accountId === "string" &&
+    row.accountId !== currentComposerAccountId()
+  );
+}
 
 function watchUndoExpiry(expireUndo: () => void): {
   readonly expire: () => void;
@@ -117,6 +126,7 @@ export function useDraftInventoryActions(
       input: AnalyticsDraftInput,
       usedSearch: boolean,
     ) => {
+      if (rowIsFromOtherAccount(row)) return;
       Analytics.getInstance().track(AnalyticsEvent.DraftOpened, {
         surface,
         draft_kind: draftKind(row),
@@ -137,7 +147,11 @@ export function useDraftInventoryActions(
         return;
       }
       if (row.opening !== null) {
-        openOpeningDraftRow(navigate, { ...row, opening: row.opening });
+        openOpeningDraftRow(navigate, {
+          ...row,
+          opening: row.opening,
+          accountId: row.accountId,
+        });
         return;
       }
       // No toast on `false`: that is only the unaddressable no-owner row the
@@ -150,6 +164,7 @@ export function useDraftInventoryActions(
 
   const copyRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+      if (rowIsFromOtherAccount(row)) return;
       const draft_kind = draftKind(row);
       copyWith(() =>
         navigator.clipboard
@@ -168,6 +183,7 @@ export function useDraftInventoryActions(
 
   const deleteRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+      if (rowIsFromOtherAccount(row)) return;
       // The account the delete is made as: its Undo is that account's alone.
       const press = takeWritePress();
       const draft_kind = draftKind(row);

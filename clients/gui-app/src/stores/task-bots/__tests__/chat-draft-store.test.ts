@@ -367,6 +367,35 @@ describe("handing a draft's body to the synced composer row", () => {
     content: [{ type: "paragraph", content: [{ type: "text", text: "old" }] }],
   };
 
+  async function signedInStore(): Promise<Store> {
+    const store = await loadStore();
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: USER, userName: USER, email: `${USER}@test.dev` },
+        { userId: USER, username: USER },
+        [],
+      );
+    return store;
+  }
+
+  it("leaves queued custody untouched after sign-out", async () => {
+    const store = await signedInStore();
+    const draft = await withText(store, false);
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore.getState().setSignedOut();
+    const composer = await import("@/stores/composer/composer-draft-store");
+    await store.handOverChatDraftBody(draft);
+    expect(
+      composer.readComposerDraftSnapshot({
+        epicId: draft.epicId,
+        chatId: draft.chatId,
+      }),
+    ).toMatchObject({ draftId: null, opening: null });
+    expect((await store.readChatDraft(USER, draft.id))?.content).toEqual(TEXT);
+  });
+
   async function withText(store: Store, send: boolean): Promise<Draft> {
     const draft = await store.createChatDraft(TARGET);
     await store.changeChatDraft(draft, (current) => ({
@@ -391,7 +420,7 @@ describe("handing a draft's body to the synced composer row", () => {
   }
 
   it("moves a pre-change draft's text into the row once, and seeds its opening", async () => {
-    const store = await loadStore();
+    const store = await signedInStore();
     const composer = await import("@/stores/composer/composer-draft-store");
     const draft = await withText(store, false);
     const address = { epicId: draft.epicId, chatId: draft.chatId };
@@ -414,7 +443,7 @@ describe("handing a draft's body to the synced composer row", () => {
   });
 
   it("keeps the text on a draft with a send in flight", async () => {
-    const store = await loadStore();
+    const store = await signedInStore();
     const composer = await import("@/stores/composer/composer-draft-store");
     const draft = await withText(store, true);
 
@@ -430,7 +459,7 @@ describe("handing a draft's body to the synced composer row", () => {
   });
 
   it("leaves no row behind when an empty tab is closed", async () => {
-    const store = await loadStore();
+    const store = await signedInStore();
     const composer = await import("@/stores/composer/composer-draft-store");
     const draft = await store.createChatDraft(TARGET);
     await store.handOverChatDraftBody(draft);
@@ -444,7 +473,7 @@ describe("handing a draft's body to the synced composer row", () => {
   });
 
   it("keeps the row of a tab with text when it is closed", async () => {
-    const store = await loadStore();
+    const store = await signedInStore();
     const composer = await import("@/stores/composer/composer-draft-store");
     const draft = await store.createChatDraft(TARGET);
     await store.handOverChatDraftBody(draft);

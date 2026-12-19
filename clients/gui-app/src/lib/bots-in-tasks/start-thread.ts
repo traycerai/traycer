@@ -26,10 +26,11 @@ import {
 } from "@/stores/task-bots/chat-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  currentComposerAccountId,
   seedOpeningComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { bindComposerDraftHost } from "@/lib/drafts/draft-mirror-coordinator";
+import { captureDraftMirrorApplyLifetime } from "@/lib/drafts/draft-mirror-coordinator";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
@@ -101,6 +102,7 @@ function openDraft(
   if (
     !handle ||
     !userId ||
+    currentComposerAccountId() !== userId ||
     tabId === null ||
     !initialCanvas.openTabOrder.includes(tabId)
   ) {
@@ -130,11 +132,13 @@ function openDraft(
     quote === null
       ? null
       : { type: "doc", content: [quote, { type: "paragraph" }] };
+  const currentLifetime = captureDraftMirrorApplyLifetime();
   void createChatDraft({ epicId, userId, hostId, thread, fork })
     .then((draft) => {
       const canvas = useEpicCanvasStore.getState();
       if (
-        useAuthStore.getState().profile?.userId !== userId ||
+        !currentLifetime() ||
+        currentComposerAccountId() !== userId ||
         canvas.resolveTabIdForEpic(epicId) !== tabId ||
         !canvas.openTabOrder.includes(tabId)
       ) {
@@ -143,9 +147,8 @@ function openDraft(
       // The text lives in the synced composer row from the first keystroke.
       // An empty "+" seeds the opening only, so nothing reaches the computer.
       const address = { epicId, chatId: draft.chatId };
-      seedOpeningComposerDraft(address, chatDraftOpening(draft));
+      seedOpeningComposerDraft(address, chatDraftOpening(draft), hostId);
       if (body !== null) {
-        bindComposerDraftHost(address, hostId);
         useComposerDraftStore.getState().replaceDraft(address, body, null);
       }
       const initialTitle =

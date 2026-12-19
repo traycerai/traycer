@@ -17,13 +17,16 @@ import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms"
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftOpening } from "@traycer/protocol/persistence/draft/opening";
 import {
+  currentComposerAccountId,
   dropEmptyOpeningSeed,
+  noteComposerDraftRouteHost,
   readComposerDraftSnapshot,
   seedOpeningComposerDraft,
   useComposerDraftStore,
   type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
-import { bindComposerDraftHost } from "@/lib/drafts/draft-mirror-coordinator";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
@@ -66,6 +69,10 @@ export interface ChatDraft extends DraftTarget, DraftBody {
      * moved to the composer row). An edit made after the claim moves it.
      */
     bodyRevision: number | null;
+    /** Draft ID of the synced composer row when the send was claimed. */
+    bodyDraftId?: string | null | undefined;
+    /** Composer row content captured atomically with `bodyDraftId` and `bodyRevision`. */
+    bodyContent?: JsonContent | undefined;
   } | null;
   destination: string | null;
   transfer: ChatDraftAddress | null;
@@ -89,14 +96,41 @@ export const useChatDrafts = create<ReadonlyMap<string, ChatDraft>>(
 );
 const activeSweeps = new Set<Set<string>>();
 
-function publish(id: string, draft: ChatDraft | undefined): void {
+function publish(
+  userId: string,
+  id: string,
+  draft: ChatDraft | undefined,
+): void {
+  const active = currentComposerAccountId();
+  if (active !== null && active !== userId) return;
   useChatDrafts.setState((state) => {
+    const previous = state.get(id);
+    if (draft === undefined && previous && previous.userId !== userId) {
+      return state;
+    }
     const next = new Map(state);
     if (draft === undefined) next.delete(id);
     else next.set(id, draft);
     return next;
   }, true);
 }
+
+useAuthStore.subscribe((state, previous) => {
+  const nextUserId =
+    state.contextMetadata?.userId ?? state.profile?.userId ?? null;
+  const prevUserId =
+    previous.contextMetadata?.userId ?? previous.profile?.userId ?? null;
+  if (nextUserId === prevUserId) return;
+  useChatDrafts.setState((entries) => {
+    if (entries.size === 0) return entries;
+    if (nextUserId === null) return new Map();
+    const kept = new Map<string, ChatDraft>();
+    for (const [key, value] of entries) {
+      if (value.userId === nextUserId) kept.set(key, value);
+    }
+    return kept;
+  }, true);
+});
 
 const CHAT_DRAFT_TILE_ID_PREFIX = "chat-draft:";
 
@@ -164,7 +198,7 @@ export async function createChatDraft(target: DraftTarget): Promise<ChatDraft> {
   });
   for (const sweep of activeSweeps) sweep.add(draft.id);
   await set([draft.userId, draft.id], draft, storage());
-  publish(draft.id, draft);
+  publish(draft.userId, draft.id, draft);
   return draft;
 }
 
@@ -196,7 +230,7 @@ export async function openChatDraftForOpening(
     await promisifyRequest(store.transaction);
     return draft;
   });
-  publish(stored.id, stored);
+  publish(target.userId, stored.id, stored);
   return stored;
 }
 
@@ -211,18 +245,24 @@ export function chatDraftOpening(draft: ChatDraft): DraftOpening {
 
 /**
  * Give the tab's synced composer row its opening and, once, the text a
- * draft made before that kept here. A draft with a send in flight keeps its
- * text: its frozen submission and any transfer still read it.
+ * draft made before that kept here. Confirmed or existing chats and drafts
+ * with a send in flight are skipped so an ordinary successor never receives
+ * a retired opening.
  */
 export async function handOverChatDraftBody(draft: ChatDraft): Promise<void> {
+  if (currentComposerAccountId() !== draft.userId) return;
+  if (draft.destination !== null || draft.submission !== null) return;
+  const existingChats = getOpenEpicRegistry()
+    .peek(draft.epicId)
+    ?.store.getState().chats.byId;
+  if (existingChats && Object.hasOwn(existingChats, draft.chatId)) return;
   const address = { epicId: draft.epicId, chatId: draft.chatId };
-  seedOpeningComposerDraft(address, chatDraftOpening(draft));
-  if (draft.submission !== null || isEmptyLandingDraftContent(draft.content))
-    return;
+  seedOpeningComposerDraft(address, chatDraftOpening(draft), draft.hostId);
+  if (isEmptyLandingDraftContent(draft.content)) return;
   const prior = readComposerDraftSnapshot(address);
   if (prior.draftId !== null || !isEmptyLandingDraftContent(prior.content))
     return;
-  bindComposerDraftHost(address, draft.hostId);
+  noteComposerDraftRouteHost(address, draft.hostId);
   useComposerDraftStore
     .getState()
     .replaceDraft(address, draft.content, draft.selection);
@@ -238,7 +278,7 @@ export async function readChatDraft(
   id: string,
 ): Promise<ChatDraft | undefined> {
   const draft = await get<ChatDraft>([userId, id], storage());
-  publish(id, draft);
+  publish(userId, id, draft);
   return draft;
 }
 
@@ -260,7 +300,7 @@ export async function changeChatDraft(
     await promisifyRequest(store.transaction);
     return next ?? undefined;
   });
-  publish(address.id, result);
+  publish(address.userId, address.id, result);
   return result;
 }
 
@@ -297,7 +337,9 @@ export async function closeChatDraft(
   });
   if (remaining === undefined) {
     for (const sweep of activeSweeps) sweep.delete(id);
-    if (closed.address !== null) dropEmptyOpeningSeed(closed.address);
+    if (closed.address !== null && currentComposerAccountId() === userId) {
+      dropEmptyOpeningSeed(closed.address);
+    }
   }
 }
 
@@ -350,8 +392,10 @@ export async function sweepClosedChatDrafts(
       };
       return promisifyRequest(store.transaction);
     });
-    for (const id of removed) publish(id, undefined);
-    for (const address of droppedSeeds) dropEmptyOpeningSeed(address);
+    for (const id of removed) publish(userId, id, undefined);
+    if (currentComposerAccountId() === userId) {
+      for (const address of droppedSeeds) dropEmptyOpeningSeed(address);
+    }
   } finally {
     activeSweeps.delete(openedDuringSweep);
   }

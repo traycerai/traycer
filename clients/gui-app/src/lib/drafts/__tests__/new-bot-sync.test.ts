@@ -59,6 +59,7 @@ async function openRow(on: Device, chatId: string): Promise<ChatDraft> {
   if (row === undefined || row.kind !== "chat" || row.opening === null)
     throw new Error("the row is not listed here");
   on.actions.openOpeningDraftRow(vi.fn(), {
+    accountId: row.accountId,
     chatId: row.chatId,
     epicId: row.epicId,
     epicTitle: row.epicTitle,
@@ -211,6 +212,58 @@ describe("both devices press Send", () => {
       expect(second.body(onSecond)).toEqual(doc(words));
     },
   );
+
+  it.each(["B's words", "B's words + more"])(
+    "keeps %s when the winner's tombstone precedes the mismatch reply",
+    async (words) => {
+      const { a, b, onA, onB } = await twoWithSameText();
+      b.pauseFrames();
+      a.pauseFrames();
+      a.type(onA, "A's words");
+      await a.settle();
+      b.type(onB, "B's words");
+      await b.settle();
+      b.resumeFrames();
+
+      const address = { epicId: EPIC, chatId: onB.chatId };
+      const snapshot = () => b.composer.readComposerDraftSnapshot(address);
+      const openingDraftId = snapshot().draftId;
+      expect(openingDraftId).toBeTruthy();
+      expect(b.body(onB)).toEqual(doc("B's words"));
+      const release = b.holdSends();
+      const sending = b.sendNow(onB);
+      await b.sendFrozen(onB);
+
+      await a.sendNow(onA);
+      await a.settle();
+      await until(() => snapshot().draftId === null);
+      expect(b.body(onB)).toEqual(b.composer.EMPTY_COMPOSER_DRAFT.content);
+
+      if (words !== "B's words") b.type(onB, words);
+      const typedId = snapshot().draftId;
+      release();
+      await sending;
+      await b.settle();
+
+      expect(await b.custody(onB)).toMatchObject({
+        destination: onA.chatId,
+        issue: null,
+      });
+      const recovered = snapshot();
+      expect(recovered.draftId).toBeTruthy();
+      expect(recovered.draftId).not.toBe(openingDraftId);
+      if (words !== "B's words") expect(recovered.draftId).toBe(typedId);
+      expect(recovered).toMatchObject({ content: doc(words), opening: null });
+      expect([...computer.rows.values()]).toMatchObject([
+        {
+          kind: "chat-composer",
+          draftId: recovered.draftId,
+          opening: null,
+          portable: { content: doc(words) },
+        },
+      ]);
+    },
+  );
 });
 
 describe("an anchored or forked thread", () => {
@@ -274,6 +327,83 @@ describe("closing a tab", () => {
     expect(a.body(reopened)).toEqual(doc("keep me"));
   });
 
+  it("unmounts before acknowledgement and still syncs via routeHostId, lists before ACK, and restores on reopen", async () => {
+    const a = await device(computer);
+    const b = await device(computer);
+    const held = a.holdUpserts();
+    const onA = await a.press(NEW_BOT);
+    a.type(onA, "quick close");
+    await a.unmount(onA);
+
+    const beforeAck = a.composer.readComposerDraftSnapshot({
+      epicId: EPIC,
+      chatId: onA.chatId,
+    });
+    expect(beforeAck.ownerHostId).toBeNull();
+    expect(beforeAck.routeHostId).toBe(HOST);
+    expect(a.listed()).toHaveLength(1);
+    expect(
+      a.coordinator.composerBoundHostId({ epicId: EPIC, chatId: onA.chatId }),
+    ).toBeNull();
+
+    await held.started;
+    held.release();
+    await a.settle();
+
+    expect(computer.rows.size).toBe(1);
+    expect(a.listed()).toHaveLength(1);
+    await until(() => b.listed().length === 1);
+
+    const reopened = await openRow(a, onA.chatId);
+    expect(reopened.messageId).toBe(onA.messageId);
+    expect(reopened.clientActionId).toBe(onA.clientActionId);
+    expect(a.body(reopened)).toEqual(doc("quick close"));
+  });
+
+  it("unmounts before acknowledgement on a host below drafts.upsert@2.1, stays listed locally, and restores on reopen", async () => {
+    computer.upsertMinor = 0;
+    const a = await device(computer);
+    const onA = await a.press(NEW_BOT);
+    a.type(onA, "quick close old host");
+    await a.unmount(onA);
+    await computer.waitForRefusals(1);
+
+    expect(computer.rows.size).toBe(0);
+    expect(a.listed()).toHaveLength(1);
+
+    const reopened = await openRow(a, onA.chatId);
+    expect(reopened.messageId).toBe(onA.messageId);
+    expect(a.body(reopened)).toEqual(doc("quick close old host"));
+  });
+
+  it("deletes the published opening row when unmounted while Send is pending", async () => {
+    const a = await device(computer);
+    const b = await device(computer);
+    const onA = await a.press(NEW_BOT);
+    a.type(onA, "send then unmount");
+    await a.settle();
+    await until(() => b.listed().length === 1);
+
+    const release = a.holdSends();
+    const sending = a.sendNow(onA);
+    await a.sendFrozen(onA);
+    await a.unmount(onA);
+    expect(
+      a.coordinator.composerBoundHostId({ epicId: EPIC, chatId: onA.chatId }),
+    ).toBeNull();
+
+    release();
+    await sending;
+    await a.settle();
+
+    expect(computer.created).toHaveLength(1);
+    expect(computer.rows.size).toBe(0);
+    expect(computer.tombstones.size).toBe(1);
+    expect(a.listed()).toEqual([]);
+    await until(() => b.listed().length === 0);
+    expect(b.listed()).toEqual([]);
+  });
+
   it("empty writes nothing and leaves no row", async () => {
     const a = await device(computer);
     const b = await device(computer);
@@ -330,8 +460,9 @@ describe("a computer below drafts.upsert@2.1", () => {
     const a = await device(computer);
     const onA = await a.press(NEW_BOT);
     a.type(onA, "stays here");
-    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    await computer.waitForRefusals(1);
 
+    expect(computer.refusals).toEqual(["drafts.upsert"]);
     expect(computer.upserts).toEqual([]);
     expect(computer.rows.size).toBe(0);
 
@@ -369,6 +500,44 @@ describe("an edit made after Send and before its answer", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ kind: "chat-composer", opening: null });
   });
+
+  it("reloading and mounting a confirmed draft before the chat row arrives keeps follow-up typing ordinary with null opening", async () => {
+    const a = await device(computer);
+    const onA = await a.press(NEW_BOT);
+    a.type(onA, "first words");
+    await a.settle();
+
+    await a.sendNow(onA);
+    await a.settle();
+    expect(computer.rows.size).toBe(0);
+
+    const afterReload = await reloaded(a);
+    const confirmedCustody = await afterReload.custody(onA);
+    expect(confirmedCustody).toMatchObject({
+      destination: onA.chatId,
+      issue: null,
+    });
+    if (confirmedCustody === undefined) {
+      throw new Error("expected confirmed custody after reload");
+    }
+
+    await afterReload.mount(confirmedCustody);
+    afterReload.type(confirmedCustody, "ordinary follow-up");
+    await afterReload.settle();
+
+    expect(
+      afterReload.composer.readComposerDraftSnapshot({
+        epicId: EPIC,
+        chatId: onA.chatId,
+      }).opening,
+    ).toBeNull();
+    const rows = [...computer.rows.values()];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "chat-composer", opening: null });
+    expect(afterReload.body(confirmedCustody)).toEqual(
+      doc("ordinary follow-up"),
+    );
+  });
 });
 
 describe("after an account switch", () => {
@@ -377,7 +546,6 @@ describe("after an account switch", () => {
     const onA = await a.press(NEW_BOT);
     a.type(onA, "first account's words");
     await a.settle();
-
     const second = new FakeComputer();
     a.switchAccount("user-someone-else", second);
     await until(
@@ -393,6 +561,140 @@ describe("after an account switch", () => {
     });
     expect(second.rows.size).toBe(0);
     expect(second.upserts).toEqual([]);
+  });
+
+  it("hides a settled opening across reload on the same host and restores it when switching back", async () => {
+    const a = await device(computer);
+    const onA = await a.press(NEW_BOT);
+    a.type(onA, "first account's words");
+    await a.settle();
+
+    const stale = a
+      .listed()
+      .find((row) => row.kind === "chat" && row.chatId === onA.chatId);
+    if (stale?.kind !== "chat" || stale.opening === null)
+      throw new Error("missing first account opening");
+
+    const second = new FakeComputer();
+    a.switchAccount("user-someone-else", second);
+    await until(() => second.requests.length > 0);
+    await a.settle();
+
+    expect(a.listed()).toEqual([]);
+    expect(a.body(onA)).toEqual(a.composer.EMPTY_COMPOSER_DRAFT.content);
+    expect(await a.custody(onA)).toBeUndefined();
+    expect(a.store.useChatDrafts.getState().get(onA.id)).toBeUndefined();
+    a.actions.openOpeningDraftRow(vi.fn(), {
+      ...stale,
+      accountId: stale.accountId,
+      opening: stale.opening,
+    });
+    expect(
+      await a.store.readChatDraft("user-someone-else", onA.id),
+    ).toBeUndefined();
+    await a.store.handOverChatDraftBody(onA);
+    expect(a.body(onA)).toEqual(a.composer.EMPTY_COMPOSER_DRAFT.content);
+    expect(
+      a.composer.readComposerDraftSnapshot({
+        epicId: EPIC,
+        chatId: onA.chatId,
+      }).opening,
+    ).toBeNull();
+    expect(second.upserts).toEqual([]);
+
+    const reloadedB = await reloaded(a);
+    await reloadedB.settle();
+    expect(reloadedB.userId()).toBe("user-someone-else");
+    expect(reloadedB.listed()).toEqual([]);
+    expect(reloadedB.body(onA)).toEqual(
+      reloadedB.composer.EMPTY_COMPOSER_DRAFT.content,
+    );
+
+    reloadedB.switchAccount(USER, computer);
+    await reloadedB.settle();
+    const restoredRows = reloadedB.listed();
+    expect(restoredRows).toHaveLength(1);
+    expect(restoredRows[0]).toMatchObject({
+      kind: "chat",
+      chatId: onA.chatId,
+      opening: {
+        messageId: onA.messageId,
+        clientActionId: onA.clientActionId,
+        thread: null,
+        fork: null,
+      },
+    });
+    expect(reloadedB.body(onA)).toEqual(doc("first account's words"));
+  });
+
+  it("isolates an unsynced dirty opening with an in-flight upsert across switch, reload, and same-address typing", async () => {
+    const a = await device(computer);
+    const held = a.holdUpserts();
+    const onA = await a.press(NEW_BOT);
+    a.type(onA, "unsynced first account");
+    await held.started;
+
+    const second = new FakeComputer();
+    a.switchAccount("user-someone-else", second);
+    held.release();
+    await until(() => second.requests.length > 0);
+    await a.settle();
+
+    expect(a.listed()).toEqual([]);
+    expect(second.upserts).toEqual([]);
+    expect(computer.rows.size).toBe(0);
+
+    const reloadedB = await reloaded(a);
+    await reloadedB.settle();
+    expect(reloadedB.listed()).toEqual([]);
+
+    reloadedB.coordinator.bindComposerDraftHost(
+      { epicId: EPIC, chatId: onA.chatId },
+      HOST,
+    );
+    reloadedB.type(onA, "second account same address");
+    await reloadedB.settle();
+    expect(reloadedB.body(onA)).toEqual(doc("second account same address"));
+    expect(second.rows.size).toBe(1);
+
+    reloadedB.switchAccount(USER, computer);
+    await reloadedB.settle();
+    expect(reloadedB.body(onA)).toEqual(doc("unsynced first account"));
+    expect(reloadedB.listed()).toHaveLength(1);
+    expect(computer.rows.size).toBe(1);
+  });
+
+  it("keeps an unsynced dirty opening on a < 2.1 host isolated across immediate switch and same-address typing", async () => {
+    computer.upsertMinor = 0;
+    const a = await device(computer);
+    const onA = await a.press(NEW_BOT);
+    a.type(onA, "old host unsynced");
+
+    const second = new FakeComputer();
+    a.switchAccount("user-someone-else", second);
+    await until(() => second.requests.length > 0);
+    await a.settle();
+
+    expect(a.listed()).toEqual([]);
+    expect(second.upserts).toEqual([]);
+
+    const reloadedB = await reloaded(a);
+    await reloadedB.settle();
+    expect(reloadedB.listed()).toEqual([]);
+
+    reloadedB.coordinator.bindComposerDraftHost(
+      { epicId: EPIC, chatId: onA.chatId },
+      HOST,
+    );
+    reloadedB.type(onA, "second account text");
+    await reloadedB.settle();
+    expect(reloadedB.body(onA)).toEqual(doc("second account text"));
+    expect(second.rows.size).toBe(1);
+
+    reloadedB.switchAccount(USER, computer);
+    await computer.waitForRefusals(1);
+    expect(reloadedB.body(onA)).toEqual(doc("old host unsynced"));
+    expect(computer.rows.size).toBe(0);
   });
 });
 

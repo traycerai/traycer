@@ -11,19 +11,28 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   changeChatDraft,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
+  composerSubmittedDraftDeleteIsPending,
+  currentComposerAccountId,
+  noteComposerDraftRouteHost,
   readComposerDraftSnapshot,
+  recordPendingSubmittedDraftDelete,
   retainUnsentOpening,
   retireOpeningComposerDraft,
   useComposerDraftStore,
+  type DraftState,
 } from "@/stores/composer/composer-draft-store";
-import { submitComposerDraft } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  captureDraftMirrorApplyLifetime,
+  retrySubmittedDraftDelete,
+  submitComposerDraftOnHost,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { readChatPowers } from "./use-chat-powers";
 import {
   fileAttachmentIdentities,
@@ -54,10 +63,18 @@ export interface RecoverChatDraftOptions {
   readonly uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null;
 }
 
+export interface FirstSendBodySnapshot {
+  readonly draftId: string | null;
+  readonly content: JsonContent;
+  readonly rawContent: JsonContent;
+  readonly revision: number;
+}
+
 interface FirstSend {
   settings: ChatRunSettings | null;
   workspaceMode: WorktreeBindingWorkspaceMode | null;
   content?: JsonContent;
+  body?: FirstSendBodySnapshot;
   dispatch: (
     request: CreateChatRequestV18,
     files: ChatDraft["files"],
@@ -107,6 +124,7 @@ function draftTitle(draft: ChatDraft, content: JsonContent): string {
 function freeze(
   draft: ChatDraft,
   input: FirstSend,
+  frozenBody: FirstSendBodySnapshot | null,
 ): NonNullable<ChatDraft["submission"]> {
   const {
     thread,
@@ -120,12 +138,20 @@ function freeze(
     browserAnnotations,
   } = draft;
   const opening = openingSettings(draft, input);
+  const baseContent =
+    frozenBody !== null ? frozenBody.content : (input.content ?? draft.content);
   const content = stripInlineImageHashes(
-    appendImageAttachmentAtoms(input.content ?? draft.content, draft.crops),
+    appendImageAttachmentAtoms(baseContent, draft.crops),
   );
   return {
     revision: draft.revision,
-    bodyRevision: readComposerDraftSnapshot(bodyAddress(draft)).revision,
+    bodyRevision: frozenBody !== null ? frozenBody.revision : null,
+    ...(frozenBody === null
+      ? {}
+      : {
+          bodyDraftId: frozenBody.draftId,
+          bodyContent: frozenBody.rawContent,
+        }),
     files: attachedFiles(draft, content),
     request: {
       epicId,
@@ -180,28 +206,123 @@ function bodyInComposer(draft: ChatDraft): boolean {
   return typeof draft.submission?.bodyRevision === "number";
 }
 
-/** The text a transfer moves: the composer row's, or this record's own. */
-function draftText(draft: ChatDraft): JsonContent {
-  return bodyInComposer(draft)
-    ? readComposerDraftSnapshot(bodyAddress(draft)).content
-    : draft.content;
+function claimedDraftContent(draft: ChatDraft): JsonContent {
+  return (
+    draft.submission?.bodyContent ??
+    draft.submission?.request.initialMessage?.content ??
+    draft.content
+  );
 }
 
-/** The row's text was sent or moved: delete it everywhere, then keep `later`. */
+/** The text a transfer moves: the composer row's, or the unsent snapshot if tombstoned. */
+function draftText(draft: ChatDraft, live: DraftState): JsonContent {
+  if (!bodyInComposer(draft)) return draft.content;
+  if (!isEmptyLandingDraftContent(live.content) || live.draftId !== null) {
+    return live.content;
+  }
+  return claimedDraftContent(draft);
+}
+
+interface UnsentBodyReplacement {
+  readonly content: JsonContent;
+  readonly selection: ChatDraft["selection"];
+  readonly annotations: DraftState["browserAnnotations"];
+}
+
+function writeOrdinaryUnsentBody(
+  address: ChatDraftAddress,
+  hostId: string,
+  later: UnsentBodyReplacement,
+): void {
+  if (
+    isEmptyLandingDraftContent(later.content) &&
+    later.annotations.length === 0
+  ) {
+    return;
+  }
+  const store = useComposerDraftStore.getState();
+  store.replaceDraft(address, later.content, later.selection);
+  if (later.annotations.length > 0) {
+    store.restoreBrowserAnnotations(address, later.annotations);
+  }
+  noteComposerDraftRouteHost(address, hostId);
+}
+
+function scheduleRetiredDraftIdDelete(
+  draftId: string | null | undefined,
+  hostId: string,
+): void {
+  if (
+    draftId === null ||
+    draftId === undefined ||
+    composerSubmittedDraftDeleteIsPending(draftId)
+  ) {
+    return;
+  }
+  recordPendingSubmittedDraftDelete(draftId, hostId);
+  void retrySubmittedDraftDelete(draftId);
+}
+
+/** The row's text was sent or moved: compare owner, ID, and revision at the destructive step. */
 function retireSentBody(
   draft: ChatDraft,
-  later: {
-    readonly content: JsonContent;
-    readonly selection: ChatDraft["selection"];
-  } | null,
+  expected: {
+    readonly draftId: string | null | undefined;
+    readonly revision: number;
+  },
+  fallbackUnsent: UnsentBodyReplacement | null,
 ): void {
+  if (!isDraftOwnerSignedIn(draft.userId)) return;
   const address = bodyAddress(draft);
+  const live = readComposerDraftSnapshot(address);
+  const sameId =
+    expected.draftId === undefined || live.draftId === expected.draftId;
+  const edited = !sameId || live.revision !== expected.revision;
+  if (!edited && fallbackUnsent === null) {
+    retireOpeningComposerDraft(address);
+    void submitComposerDraftOnHost(address, draft.hostId);
+    return;
+  }
+  if (sameId) {
+    const keep: UnsentBodyReplacement | null =
+      !isEmptyLandingDraftContent(live.content) ||
+      live.browserAnnotations.length > 0
+        ? {
+            content: live.content,
+            selection: live.selection,
+            annotations: live.browserAnnotations,
+          }
+        : fallbackUnsent;
+    retireOpeningComposerDraft(address);
+    void submitComposerDraftOnHost(address, draft.hostId);
+    if (keep !== null) {
+      writeOrdinaryUnsentBody(address, draft.hostId, keep);
+    }
+    return;
+  }
+  scheduleRetiredDraftIdDelete(expected.draftId, draft.hostId);
+  if (
+    live.draftId !== null ||
+    !isEmptyLandingDraftContent(live.content) ||
+    live.browserAnnotations.length > 0
+  ) {
+    if (live.opening !== null) {
+      const keep: UnsentBodyReplacement = {
+        content: live.content,
+        selection: live.selection,
+        annotations: live.browserAnnotations,
+      };
+      retireOpeningComposerDraft(address);
+      void submitComposerDraftOnHost(address, draft.hostId);
+      writeOrdinaryUnsentBody(address, draft.hostId, keep);
+    } else {
+      noteComposerDraftRouteHost(address, draft.hostId);
+    }
+    return;
+  }
   retireOpeningComposerDraft(address);
-  void submitComposerDraft(address);
-  if (later !== null) {
-    useComposerDraftStore
-      .getState()
-      .replaceDraft(address, later.content, later.selection);
+  if (fallbackUnsent !== null) {
+    writeOrdinaryUnsentBody(address, draft.hostId, fallbackUnsent);
   }
 }
 
@@ -311,7 +432,40 @@ function hostIssue(code: HostRpcError["code"]): Outcome {
   }
 }
 
-async function claim(draft: ChatDraft, input: FirstSend) {
+function isDraftOwnerSignedIn(userId: string): boolean {
+  const active = currentComposerAccountId();
+  return active === userId;
+}
+
+function captureBodyForClaim(
+  draft: ChatDraft,
+  input: FirstSend,
+): FirstSendBodySnapshot | null {
+  if (input.body !== undefined) return input.body;
+  const live = readComposerDraftSnapshot(bodyAddress(draft));
+  const usesComposer =
+    input.content !== undefined ||
+    live.draftId !== null ||
+    live.revision > 0 ||
+    !isEmptyLandingDraftContent(live.content) ||
+    isEmptyLandingDraftContent(draft.content);
+  if (!usesComposer) return null;
+  return {
+    draftId: live.draftId,
+    content: input.content ?? live.content,
+    rawContent:
+      live.draftId !== null || !isEmptyLandingDraftContent(live.content)
+        ? live.content
+        : (input.content ?? live.content),
+    revision: live.revision,
+  };
+}
+
+async function claim(
+  draft: ChatDraft,
+  input: FirstSend,
+  frozenBody: FirstSendBodySnapshot | null,
+) {
   const token = uuid();
   const pending = await changeChatDraft(draft, (current) => {
     if (
@@ -323,7 +477,7 @@ async function claim(draft: ChatDraft, input: FirstSend) {
       return current;
     return {
       ...current,
-      submission: current.submission ?? freeze(current, input),
+      submission: current.submission ?? freeze(current, input, frozenBody),
       attempt: current.attempt + 1,
       token,
       issue: { message: "The send was not confirmed.", retryable: true },
@@ -337,10 +491,12 @@ export async function sendChatDraft(
   draft: ChatDraft,
   input: FirstSend,
 ): Promise<void> {
+  const currentLifetime = captureDraftMirrorApplyLifetime();
   const signedIn = () =>
-    useAuthStore.getState().profile?.userId === draft.userId;
+    currentLifetime() && isDraftOwnerSignedIn(draft.userId);
   if (!signedIn()) return;
-  const pending = await claim(draft, input);
+  const frozenBody = captureBodyForClaim(draft, input);
+  const pending = await claim(draft, input, frozenBody);
   if (!pending?.submission || !signedIn()) return;
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
@@ -355,36 +511,69 @@ export async function sendChatDraft(
   } catch (error) {
     outcome = failure(error);
   }
-  const body = sentBodyState(pending);
-  const saved = await changeChatDraft(pending, (current) =>
+  let saved = await changeChatDraft(pending, (current) =>
     current.token === pending.token
-      ? recordOutcome(current, outcome, mismatch, body)
+      ? recordOutcome(
+          current,
+          outcome,
+          mismatch,
+          signedIn() ? sentBodyState(current) : null,
+        )
       : current,
   );
-  if (saved !== undefined && saved.token === pending.token && body !== null) {
-    settleSentBody(saved, body, mismatch);
+  if (
+    saved !== undefined &&
+    saved.token === pending.token &&
+    signedIn() &&
+    bodyInComposer(saved)
+  ) {
+    saved = await settleComposerReceipt(saved, mismatch);
   }
-  if (canAutoRecover(saved)) {
+  if (signedIn() && canAutoRecover(saved)) {
     await recoverChatDraft(saved, null);
   }
+}
+
+async function settleComposerReceipt(
+  saved: ChatDraft,
+  mismatch: ChatDraftAddress | null,
+): Promise<ChatDraft> {
+  const lateCrossChatEdit =
+    mismatch === null &&
+    saved.destination !== null &&
+    saved.destination !== saved.chatId &&
+    saved.issue === null &&
+    sentBodyState(saved)?.edited === true;
+  if (!lateCrossChatEdit) {
+    settleSentBody(saved, mismatch);
+    return saved;
+  }
+  return (
+    (await changeChatDraft(saved, (current) =>
+      current.token === saved.token
+        ? {
+            ...current,
+            issue: laterEditIssue,
+          }
+        : current,
+    )) ?? saved
+  );
 }
 
 interface SentBodyState {
   /** The row changed after the claim, on this device or another. */
   readonly edited: boolean;
-  readonly later: {
-    readonly content: JsonContent;
-    readonly selection: ChatDraft["selection"];
-  };
 }
 
 function sentBodyState(pending: ChatDraft): SentBodyState | null {
-  const claimed = pending.submission?.bodyRevision;
+  const submission = pending.submission;
+  const claimed = submission?.bodyRevision;
   if (typeof claimed !== "number") return null;
   const row = readComposerDraftSnapshot(bodyAddress(pending));
+  const claimedId = submission?.bodyDraftId;
+  const sameId = claimedId === undefined || row.draftId === claimedId;
   return {
-    edited: row.revision !== claimed,
-    later: { content: row.content, selection: row.selection },
+    edited: !sameId || row.revision !== claimed,
   };
 }
 
@@ -395,22 +584,35 @@ function sameChat(draft: ChatDraft, address: ChatDraftAddress): boolean {
 /**
  * Sent into this draft's own chat: the row is now that chat's message box.
  * It keeps only text that was not sent (an edit after the claim, or another
- * device's different text). Sent into another chat with nothing later: the
- * row goes. A later edit for another chat stays until a transfer moves it.
+ * device's different text, even when a competing send's delete tombstone
+ * arrived first). Sent into another chat with nothing later: the row goes.
+ * A later edit for another chat stays until a transfer moves it.
  */
 function settleSentBody(
   saved: ChatDraft,
-  body: SentBodyState,
   mismatch: ChatDraftAddress | null,
 ): void {
+  const submission = saved.submission;
+  const claimedRevision = submission?.bodyRevision;
+  if (typeof claimedRevision !== "number") return;
+  const expected = {
+    draftId: submission?.bodyDraftId,
+    revision: claimedRevision,
+  };
   if (saved.destination === saved.chatId) {
-    const unsent =
-      body.edited || (mismatch !== null && sameChat(saved, mismatch));
-    retireSentBody(saved, unsent ? body.later : null);
+    const isMismatch = mismatch !== null && sameChat(saved, mismatch);
+    const fallbackUnsent: UnsentBodyReplacement | null = isMismatch
+      ? {
+          content: claimedDraftContent(saved),
+          selection: null,
+          annotations: saved.browserAnnotations,
+        }
+      : null;
+    retireSentBody(saved, expected, fallbackUnsent);
     return;
   }
   if (saved.destination !== null && saved.issue === null) {
-    retireSentBody(saved, null);
+    retireSentBody(saved, expected, null);
   }
 }
 
@@ -422,6 +624,12 @@ function canAutoRecover(saved: ChatDraft | undefined): saved is ChatDraft {
     !saved.crops.length,
   );
 }
+
+const laterEditIssue = {
+  code: "unsent",
+  message: "Message sent. Your later edit is unsent.",
+  retryable: false,
+} as const;
 
 function recordOutcome(
   current: ChatDraft,
@@ -471,11 +679,7 @@ function recordOutcome(
     return {
       ...current,
       destination: outcome.destination,
-      issue: {
-        code: "unsent",
-        message: "Message sent. Your later edit is unsent.",
-        retryable: false,
-      },
+      issue: laterEditIssue,
     };
   }
   return { ...current, ...outcome };
@@ -485,7 +689,7 @@ export function canRecoverChatDraft(
   saved: Pick<ChatDraft, "userId" | "hostId">,
   destination: ChatDraftAddress,
 ): boolean {
-  if (useAuthStore.getState().profile?.userId !== saved.userId) return false;
+  if (!isDraftOwnerSignedIn(saved.userId)) return false;
   const handle = getOpenEpicRegistry().peek(destination.epicId);
   const rows = handle?.store.getState().chats.byId;
   const row =
@@ -513,25 +717,29 @@ function pendingTransferAddress(draft: ChatDraft): ChatDraftAddress | null {
 interface RecoverCommitContext {
   readonly snapshotRevision: number;
   readonly address: ChatDraftAddress;
+  readonly uploadedFiles: ReadonlySet<string>;
 }
 
 function commitRecoveredDraft(
   current: ChatDraft,
   context: RecoverCommitContext,
+  source: DraftState,
 ): ChatDraft {
-  const { snapshotRevision, address } = context;
+  const { snapshotRevision, address, uploadedFiles } = context;
   const target = pendingTransferAddress(current);
   if (target?.epicId !== address.epicId || target.chatId !== address.chatId) {
     return current;
   }
+  // Take the latest text once the attachments are ready. If this edit added
+  // a file during upload, leave the transfer pending for a new upload.
+  const content = draftText(current, source);
   if (
     current.revision !== snapshotRevision ||
     !canRecoverChatDraft(current, address) ||
-    !retainUnsentOpening(
-      address,
-      draftText(current),
-      current.browserAnnotations,
-    )
+    attachedFiles(current, content).some(
+      (file) => !uploadedFiles.has(fileAttachmentIdentity(file)),
+    ) ||
+    !retainUnsentOpening(address, content, current.browserAnnotations)
   )
     return current;
   return address.epicId === current.epicId
@@ -552,9 +760,14 @@ export async function recoverChatDraft(
 ): Promise<void> {
   const address = pendingTransferAddress(draft);
   if (!address || !canRecoverChatDraft(draft, address)) return;
+  const currentLifetime = captureDraftMirrorApplyLifetime();
+  const sourceAddress = bodyAddress(draft);
   const restore = draft.crops.length ? startImageRestore() : null;
   try {
-    const files = attachedFiles(draft, draftText(draft));
+    const files = attachedFiles(
+      draft,
+      draftText(draft, readComposerDraftSnapshot(sourceAddress)),
+    );
     if (files.length) {
       if (!options?.uploadFiles) return;
       await options.uploadFiles(files);
@@ -570,16 +783,23 @@ export async function recoverChatDraft(
     const context: RecoverCommitContext = {
       snapshotRevision: draft.revision,
       address,
+      uploadedFiles: new Set(files.map(fileAttachmentIdentity)),
     };
-    const moved = await changeChatDraft(draft, (current) =>
-      commitRecoveredDraft(current, context),
-    );
+    const completion: { source: DraftState | null } = { source: null };
+    const moved = await changeChatDraft(draft, (current) => {
+      if (!currentLifetime()) return current;
+      const source = readComposerDraftSnapshot(sourceAddress);
+      const next = commitRecoveredDraft(current, context, source);
+      if (next !== current) completion.source = source;
+      return next;
+    });
     if (
+      currentLifetime() &&
       moved !== undefined &&
-      bodyInComposer(moved) &&
-      pendingTransferAddress(moved) === null
+      completion.source !== null &&
+      bodyInComposer(moved)
     ) {
-      retireSentBody(moved, null);
+      retireSentBody(moved, completion.source, null);
     }
   } catch {
     // The durable unsent state offers another transfer, including after restart.
