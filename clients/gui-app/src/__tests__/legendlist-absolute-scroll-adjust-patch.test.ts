@@ -1392,6 +1392,9 @@ interface InitialScrollState {
   refScroller: { current: { getCurrentScrollOffset: () => number } | null };
   didContainersLayout: boolean;
   didFinishInitialScroll: boolean;
+  mvcpAnchorLock?: object | undefined;
+  scrollTargetPinnedRange?: object | undefined;
+  triggerCalculateItemsInView?: (() => void) | undefined;
   scrollingTo: { isInitialScroll?: boolean; offset: number } | undefined;
   initialScroll: { index: number } | undefined;
   initialScrollSession:
@@ -2273,6 +2276,81 @@ describe("@legendapp/list web patch", () => {
       runFrames();
 
       expect(delivered).toEqual([250]);
+    });
+
+    it(`${file} clears prior mvcpAnchorLock on a moving command before animated recalc while keeping initial, noScrollingTo, and same-offset locks`, () => {
+      const { scrollTo, writes } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state } = initialScrollInFlight();
+      state.didFinishInitialScroll = true;
+      state.scrollingTo = undefined;
+      state.scroll = 1400;
+
+      const tailLock = {
+        id: "tail",
+        position: 1400,
+        quietPasses: 0,
+        expiresAt: 2000,
+      };
+      state.mvcpAnchorLock = tailLock;
+      scrollTo(ctx, { offset: 400, animated: false });
+      expect(state.mvcpAnchorLock).toBeUndefined();
+      expect(writes).toEqual([400]);
+
+      let lockSeenByAnimatedRecalc: object | undefined = tailLock;
+      state.scrollingTo = undefined;
+      state.mvcpAnchorLock = tailLock;
+      state.scrollTargetPinnedRange = {};
+      state.triggerCalculateItemsInView = () => {
+        lockSeenByAnimatedRecalc = state.mvcpAnchorLock;
+      };
+      scrollTo(ctx, { offset: 900, animated: true });
+      expect(lockSeenByAnimatedRecalc).toBeUndefined();
+      expect(state.mvcpAnchorLock).toBeUndefined();
+
+      state.scrollingTo = undefined;
+      state.mvcpAnchorLock = tailLock;
+      state.scroll = 900;
+      scrollTo(ctx, { offset: 900.5, animated: false });
+      expect(state.mvcpAnchorLock).toBe(tailLock);
+      scrollTo(ctx, { offset: 1200, isInitialScroll: true, forceScroll: true });
+      expect(state.mvcpAnchorLock).toBe(tailLock);
+      scrollTo(ctx, { offset: 1200, noScrollingTo: true });
+      expect(state.mvcpAnchorLock).toBe(tailLock);
+    });
+
+    it(`${file} leaves a takeover owner's mvcpAnchorLock intact when yielding an initial scroll`, () => {
+      const { scrollTo, writes } = loadScrollRuntime(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      const { ctx, state } = initialScrollInFlight();
+      const priorLock = {
+        id: "prior",
+        position: 900,
+        quietPasses: 0,
+        expiresAt: 2000,
+      };
+      const ownerLock = {
+        id: "owner",
+        position: 600,
+        quietPasses: 0,
+        expiresAt: 2000,
+      };
+      state.mvcpAnchorLock = priorLock;
+      let lockSeenBeforeYieldDecision: object | undefined;
+      state.props.onLoad = () => {
+        lockSeenBeforeYieldDecision = state.mvcpAnchorLock;
+        scrollTo(ctx, { offset: 600, animated: false });
+        state.mvcpAnchorLock = ownerLock;
+      };
+
+      scrollTo(ctx, { offset: 300, animated: false });
+
+      expect(lockSeenBeforeYieldDecision).toBe(priorLock);
+      expect(state.mvcpAnchorLock).toBe(ownerLock);
+      expect(state.scrollingTo?.offset).toBe(600);
+      expect(writes).toEqual([600]);
     });
 
     it(`${file} delivers the report held at the yield on the next frame, at the list's offset when there is no scroller`, () => {

@@ -184,6 +184,8 @@ declare global {
     __retireOnViewable?: () => void;
     /** Non-animated `scrollToOffset` on the list. */
     __scrollToOffset?: (offset: number) => void;
+    /** Non-animated `scrollToOffset` returning the list's completion promise. */
+    __scrollToOffsetAsync?: (offset: number) => Promise<void>;
     /** `recheckReaderAnchor` on the list for the generation last supplied. */
     __recheck?: () => boolean;
     /** Sets how far past the list's content an absolutely positioned child
@@ -726,6 +728,12 @@ export function Harness() {
       listRef.current
         ?.scrollToOffset({ offset, animated: false })
         .catch(() => undefined);
+    };
+    window.__scrollToOffsetAsync = (offset) => {
+      if (listRef.current === null) {
+        return Promise.reject(new Error("no list"));
+      }
+      return listRef.current.scrollToOffset({ offset, animated: false });
     };
     window.__recheck = () =>
       listRef.current?.recheckReaderAnchor(anchorGeneration.current) ?? false;

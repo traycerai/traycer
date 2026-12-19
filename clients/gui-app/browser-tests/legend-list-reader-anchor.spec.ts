@@ -83,6 +83,7 @@ declare global {
     __scrollToEndOnRead?: () => void;
     __retireOnViewable?: () => void;
     __scrollToOffset?: (offset: number) => void;
+    __scrollToOffsetAsync?: (offset: number) => Promise<void>;
     __recheck?: () => boolean;
     __setOverflow?: (extent: number) => void;
     __reindexWithoutHeader?: () => void;
@@ -1959,5 +1960,124 @@ test.describe("a reader anchor waiting for container height to commit", () => {
     // Retiring inside the Commit 1 report prevents Commit 2's recheck from
     // firing another hold or pulling the scroller away from the end.
     expect(await heldSince(page, start)).toHaveLength(1);
+  });
+});
+
+test.describe("a moving scrollToOffset clears an old data lock", () => {
+  test("keeps the destination in view when a row below it shrinks", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c10", 0);
+    const destScrollTop = (await metrics(page)).scrollTop;
+
+    await place(page, "c57", 100);
+
+    // Lock the tail row with a data update, immediately jump to `c10` via
+    // non-animated `scrollToOffset`, shrink `c12` (below `c10`, above the old
+    // tail) as soon as `c12` mounts during the command, and await completion.
+    const shrinkInfo = await page.evaluate(async (targetOffset) => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (
+        scroller === null ||
+        window.__makePlaceholder === undefined ||
+        window.__scrollToOffsetAsync === undefined ||
+        window.__resizeBlock === undefined ||
+        window.__log === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      const nextRow = document.querySelector<HTMLElement>(
+        '[data-content="c58"]',
+      );
+      const nextHeight = nextRow?.parentElement?.getBoundingClientRect().height;
+      if (nextHeight === undefined) throw new Error("missing c58 row");
+
+      const waitForElement = (selector: string): Promise<HTMLElement> => {
+        const existing = document.querySelector<HTMLElement>(selector);
+        if (existing !== null) return Promise.resolve(existing);
+        return new Promise((resolve, reject) => {
+          const observer = new MutationObserver(() => {
+            const match = document.querySelector<HTMLElement>(selector);
+            if (match === null) return;
+            observer.disconnect();
+            clearTimeout(timeout);
+            resolve(match);
+          });
+          const timeout = setTimeout(() => {
+            observer.disconnect();
+            reject(new Error(`timed out waiting for ${selector}`));
+          }, 2000);
+          observer.observe(scroller, { childList: true, subtree: true });
+        });
+      };
+
+      window.__makePlaceholder("c58", nextHeight);
+      const scrollState = { settled: false };
+      const scrollDone = window.__scrollToOffsetAsync(targetOffset).then(() => {
+        scrollState.settled = true;
+      });
+      const tail12 = await waitForElement('[data-tail="c12"]');
+      const row12 = document.querySelector<HTMLElement>('[data-content="c12"]');
+      if (row12 === null) throw new Error("missing c12 row after jump");
+
+      const tailBefore = tail12.getBoundingClientRect().height;
+      const rowBefore = row12.getBoundingClientRect().height;
+      if (tailBefore <= 100) {
+        throw new Error(`expected c12 tail > 100, got ${String(tailBefore)}`);
+      }
+      if (scrollState.settled) {
+        throw new Error("scroll command settled before c12 resized");
+      }
+      const scrollHeightBefore = scroller.scrollHeight;
+      const shrinkStart = window.__log.length;
+      window.__resizeBlock({ contentId: "c12", block: "tail", height: 40 });
+      await scrollDone;
+      return {
+        shrinkStart,
+        rowBefore,
+        scrollHeightBefore,
+      };
+    }, destScrollTop);
+
+    await expect
+      .poll(async () => (await metrics(page)).scrollHeight)
+      .toBeLessThanOrEqual(shrinkInfo.scrollHeightBefore - 140);
+    await nextFrames(page, 4);
+
+    const c12After = await page.evaluate(() => {
+      const tail12 = document.querySelector<HTMLElement>('[data-tail="c12"]');
+      const row12 = document.querySelector<HTMLElement>('[data-content="c12"]');
+      if (tail12 === null || row12 === null) {
+        throw new Error("missing c12 at completion");
+      }
+      return {
+        tailHeight: tail12.getBoundingClientRect().height,
+        rowHeight: row12.getBoundingClientRect().height,
+      };
+    });
+    expect(c12After.tailHeight).toBe(40);
+    expect(shrinkInfo.rowBefore - c12After.rowHeight).toBeGreaterThanOrEqual(
+      150,
+    );
+    expect(await writesSince(page, shrinkInfo.shrinkStart)).toEqual([]);
+    expect(
+      Math.abs((await metrics(page)).scrollTop - destScrollTop),
+    ).toBeLessThanOrEqual(POSITION_TOLERANCE);
+    await expectReadingAt(page, "c10", 0);
+
+    // Shrinking a row above `c10` still compensates once and keeps `c10` at 0.
+    const aboveScrollHeightBefore = (await metrics(page)).scrollHeight;
+    const aboveStart = await logLength(page);
+    await resize(page, [{ contentId: "c9", block: "tail", height: 60 }]);
+    await waitForWrite(page, aboveStart);
+    await expect
+      .poll(async () => (await metrics(page)).scrollHeight)
+      .toBeLessThanOrEqual(aboveScrollHeightBefore - 120);
+    await nextFrames(page, 4);
+    expect(await writesSince(page, aboveStart)).toHaveLength(1);
+    await expectReadingAt(page, "c10", 0);
   });
 });
