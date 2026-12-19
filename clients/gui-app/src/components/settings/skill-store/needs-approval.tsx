@@ -57,12 +57,13 @@ interface BulkConfirmState {
   readonly snapshotRows: readonly WaitingRow[];
 }
 
+function rowWaitingSignature(row: WaitingRow): string {
+  return `${row.skill.shared ?? ""}:${row.changes.map((change) => change.version).join(",")}`;
+}
+
 function confirmRowsSignature(rows: readonly WaitingRow[]): string {
   return rows
-    .map(
-      (row) =>
-        `${row.skill.skillId}:${row.skill.shared ?? ""}:${row.changes.map((change) => change.version).join(",")}`,
-    )
+    .map((row) => `${row.skill.skillId}:${rowWaitingSignature(row)}`)
     .join("\0");
 }
 
@@ -86,23 +87,25 @@ function resolveConfirmRows(
   return bulkBusy ? confirm.snapshotRows : selectedRows;
 }
 
-function pruneSelectedIds(
-  selectedIds: ReadonlySet<string>,
+function pruneSelected(
+  selected: ReadonlyMap<string, string>,
   selectableRows: readonly WaitingRow[],
-): ReadonlySet<string> {
-  if (selectedIds.size === 0) return selectedIds;
-  const validIds = new Set(selectableRows.map((row) => row.skill.skillId));
+): ReadonlyMap<string, string> {
+  if (selected.size === 0) return selected;
+  const current = new Map(
+    selectableRows.map((row) => [row.skill.skillId, rowWaitingSignature(row)]),
+  );
   let changed = false;
-  for (const id of selectedIds) {
-    if (!validIds.has(id)) {
+  for (const [id, signature] of selected) {
+    if (current.get(id) !== signature) {
       changed = true;
       break;
     }
   }
-  if (!changed) return selectedIds;
-  const next = new Set<string>();
-  for (const id of selectedIds) {
-    if (validIds.has(id)) next.add(id);
+  if (!changed) return selected;
+  const next = new Map<string, string>();
+  for (const [id, signature] of selected) {
+    if (current.get(id) === signature) next.set(id, signature);
   }
   return next;
 }
@@ -299,8 +302,8 @@ function AdminNeedsApproval(props: {
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
   const { environment, rows, selectableRows } = props;
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const [selected, setSelected] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
   );
   const [confirmState, setConfirmState] = useState<BulkConfirmState | null>(
     null,
@@ -310,26 +313,24 @@ function AdminNeedsApproval(props: {
   const bulkBusy = bulkSettle.isPending || anyWritePending;
   const agentReview = useSkillAgentReview();
 
-  const selectableIdsKey = selectableRows
-    .map((row) => row.skill.skillId)
-    .join("\0");
+  const selectableKey = confirmRowsSignature(selectableRows);
   const [trackedPickKey, setTrackedPickKey] = useState(props.pickKey);
   const [trackedSelectableKey, setTrackedSelectableKey] =
-    useState(selectableIdsKey);
+    useState(selectableKey);
   if (trackedPickKey !== props.pickKey) {
     setTrackedPickKey(props.pickKey);
-    setTrackedSelectableKey(selectableIdsKey);
-    setSelectedIds(new Set());
+    setTrackedSelectableKey(selectableKey);
+    setSelected(new Map());
     setConfirmState(null);
-  } else if (!bulkBusy && trackedSelectableKey !== selectableIdsKey) {
-    setTrackedSelectableKey(selectableIdsKey);
-    const pruned = pruneSelectedIds(selectedIds, selectableRows);
-    if (pruned !== selectedIds) setSelectedIds(pruned);
+  } else if (!bulkBusy && trackedSelectableKey !== selectableKey) {
+    setTrackedSelectableKey(selectableKey);
+    const pruned = pruneSelected(selected, selectableRows);
+    if (pruned !== selected) setSelected(pruned);
   }
 
-  const selectedRows = selectableRows.filter((row) =>
-    selectedIds.has(row.skill.skillId),
-  );
+  const isRowSelected = (row: WaitingRow): boolean =>
+    selected.get(row.skill.skillId) === rowWaitingSignature(row);
+  const selectedRows = selectableRows.filter(isRowSelected);
   const hasSelection = selectedRows.length > 0;
   const dialogStillValid =
     confirmState !== null &&
@@ -343,29 +344,40 @@ function AdminNeedsApproval(props: {
   const activeConfirm = dialogStillValid ? confirmState : null;
   const confirmRows = resolveConfirmRows(activeConfirm, selectedRows, bulkBusy);
 
-  const toggleRow = (skillId: string): void => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(skillId)) next.delete(skillId);
-      else next.add(skillId);
+  const toggleRow = (row: WaitingRow): void => {
+    const signature = rowWaitingSignature(row);
+    setSelected((prev) => {
+      const next = new Map(prev);
+      if (next.get(row.skill.skillId) === signature) {
+        next.delete(row.skill.skillId);
+      } else {
+        next.set(row.skill.skillId, signature);
+      }
       return next;
     });
   };
 
   const handleHeaderCheckbox = (): void => {
     if (hasSelection) {
-      setSelectedIds(new Set());
+      setSelected(new Map());
       setConfirmState(null);
       return;
     }
-    setSelectedIds(new Set(selectableRows.map((row) => row.skill.skillId)));
+    setSelected(
+      new Map(
+        selectableRows.map((row) => [
+          row.skill.skillId,
+          rowWaitingSignature(row),
+        ]),
+      ),
+    );
   };
 
   const runBulk = (input: SkillBulkSettleInput): void => {
     bulkSettle.mutate(input, {
       onSuccess: (result) => {
         if (result.settled.length > 0 || result.stale > 0) {
-          setSelectedIds(new Set());
+          setSelected(new Map());
           setConfirmState(null);
         }
       },
@@ -444,9 +456,9 @@ function AdminNeedsApproval(props: {
           key={row.skill.skillId}
           row={row}
           selectable={row.skill.reviewer}
-          selected={selectedIds.has(row.skill.skillId)}
+          selected={isRowSelected(row)}
           disabled={bulkBusy}
-          onToggle={() => toggleRow(row.skill.skillId)}
+          onToggle={() => toggleRow(row)}
           onOpenReview={() => props.onOpenReview(row)}
         />
       ))}

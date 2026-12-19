@@ -840,7 +840,12 @@ export function waitingRowsFor(
         changes,
         rowBySkillId.get(skill.skillId)?.descriptionLine ?? "",
       ),
-      places: waitingRowPlaces(skill, changes),
+      places: waitingRowPlaces(
+        skill,
+        changes,
+        pick,
+        rowBySkillId.has(skill.skillId),
+      ),
       customized: isCustomizedSourcedSkill(skill),
       oldestAt: Math.min(...changes.map((change) => change.at)),
       latestAt: first.at,
@@ -870,6 +875,8 @@ function waitingRowDescription(
 function waitingRowPlaces(
   skill: ListedSkill,
   changes: readonly [WaitingChange, ...WaitingChange[]],
+  pick: SkillPick,
+  hasListedRow: boolean,
 ): readonly SkillPlace[] {
   if (changes.length === 1) {
     const [only] = changes;
@@ -877,6 +884,16 @@ function waitingRowPlaces(
     return skill.inUse?.places ?? skill.builtIn?.places ?? [];
   }
   if (skill.inUse !== null) return skill.inUse.places;
+  if (!hasListedRow && pick.kind !== "environment") {
+    const forPick = changes.find(
+      (change) =>
+        !change.gone &&
+        change.places.length > 0 &&
+        slotsOf(pick, change.places, skill.owner, skill.builtIn !== null)
+          .length > 0,
+    );
+    if (forPick !== undefined) return forPick.places;
+  }
   const withPlaces = changes.find(
     (change) => !change.gone && change.places.length > 0,
   );
