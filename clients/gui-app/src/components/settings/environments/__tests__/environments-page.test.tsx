@@ -18,7 +18,7 @@ import {
 } from "vitest";
 import type {
   EnvironmentDescriptorV11,
-  EnvironmentHostRecordV11,
+  EnvironmentHostRecordV13,
   EnvironmentInvitation,
 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -47,6 +47,9 @@ import {
   environmentPickValue,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
+import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
@@ -250,7 +253,15 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
 }));
 
 vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
-  useEnvironmentHostLists: () => mockState.getState().hostLists,
+  useEnvironmentHostLists: (ids: readonly string[]) => {
+    const lists = mockState.getState().hostLists;
+    return {
+      ...lists,
+      hostsByEnvironmentId: new Map(
+        [...lists.hostsByEnvironmentId].filter(([id]) => ids.includes(id)),
+      ),
+    };
+  },
 }));
 
 vi.mock("@/hooks/environment/use-environment-members-list", () => ({
@@ -305,7 +316,13 @@ function makeQueryClient(): QueryClient {
 }
 
 function renderWithProviders(ui: React.ReactNode): RenderResult {
-  const queryClient = makeQueryClient();
+  return renderWithQueryClient(ui, makeQueryClient());
+}
+
+function renderWithQueryClient(
+  ui: React.ReactNode,
+  queryClient: QueryClient,
+): RenderResult {
   const runnerHost = createFakeRunnerHost({});
   return render(
     <QueryClientProvider client={queryClient}>
@@ -337,7 +354,7 @@ function makeTeamHostRecord(input: {
   readonly hostId: string;
   readonly hostName: string;
   readonly online: boolean;
-}): EnvironmentHostRecordV11 {
+}): EnvironmentHostRecordV13 {
   return {
     hostId: input.hostId,
     hostLabel: input.hostName,
@@ -348,6 +365,7 @@ function makeTeamHostRecord(input: {
     reachable: input.online,
     lastReportedAt: 1_700_000_000_000,
     applied: [],
+    hasLocalRow: false,
   };
 }
 
@@ -386,6 +404,276 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     restorePhoneViewport();
     resetStores();
     vi.clearAllMocks();
+  });
+
+  it("counts updates from the same version and eligibility facts as Hosts, including a failed check", () => {
+    const mac = hostScopeOptionFixture({
+      hostId: "host-mac",
+      version: "0.0.0-dev",
+      updateState: "failed",
+    });
+    const record = {
+      ...makeTeamHostRecord({
+        hostId: mac.hostId,
+        hostName: mac.name,
+        online: true,
+      }),
+      latestAvailableVersion: "2.0.1",
+    };
+    harnessState.hostScope = hostScopeFixture({
+      hosts: [mac],
+      activeHostId: mac.hostId,
+    });
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([
+        ["env-personal", [record]],
+        [
+          "env-acme",
+          [
+            { ...record, hostId: "build", appVersion: "1.0.0" },
+            {
+              ...record,
+              hostId: "queued",
+              appVersion: "1.0.0",
+              desiredVersion: "2.0.1",
+            },
+            {
+              ...record,
+              hostId: "managed",
+              appVersion: "1.0.0",
+              updatesExternallyManaged: true,
+            },
+            {
+              ...record,
+              hostId: "offline",
+              appVersion: "1.0.0",
+              reachable: false,
+            },
+          ],
+        ],
+      ]),
+    };
+    renderWithProviders(<EnvironmentsPage />);
+    expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
+      "Cloud · 1 host · 1 can update",
+    );
+    expect(screen.getByText("MacBook Pro")).toBeTruthy();
+    expect(screen.getAllByLabelText("Update available")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("environments-row-team-env-acme"));
+    expect(
+      screen.getByTestId("environments-detail-meta").textContent,
+    ).toContain("4 hosts · 1 can update");
+    expect(screen.getAllByLabelText("Update available")).toHaveLength(1);
+  });
+
+  it("uses the raw Personal name for collisions in preview, search and Open", () => {
+    const ids = ["00000000-0101", "00000000-0202"];
+    harnessState.personalRunning = {
+      ...harnessState.personalRunning,
+      hosts: ids.map((hostId, i) => ({
+        hostId,
+        hostName: "Studio",
+        name: i === 0 ? "Studio (this computer)" : "Studio",
+        isThisComputer: i === 0,
+        kind: "personal",
+      })),
+    };
+    setSystemTabModalApi(makeModalApiSpies().api);
+    renderWithProviders(<EnvironmentsPage />);
+    expect(
+      screen.getByTestId("environments-preview-host-00000000-0101").textContent,
+    ).toContain("Studio0101This Mac");
+    expect(
+      screen.getByTestId("environments-preview-host-00000000-0202").textContent,
+    ).toContain("Studio0202");
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "0101" },
+    });
+    const match = screen.getByTestId("environments-search-host-00000000-0101");
+    expect(match.textContent).toContain("0101");
+    fireEvent.click(match);
+    const open = screen.getByTestId("environments-open-host");
+    expect(open.textContent).toBe("Open Studio · 0101");
+    fireEvent.click(open);
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal,
+    ).toEqual({ hostId: ids[0], name: "Studio" });
+  });
+
+  it("uses the answered empty inventory in the team row and detail after a destroy", () => {
+    const removed: EnvironmentHostRecordV13 = {
+      ...makeTeamHostRecord({
+        hostId: "gone",
+        hostName: "Gone",
+        online: false,
+      }),
+      kind: "sandbox",
+      sandboxState: "destroying",
+    };
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([["env-acme", [removed]]]),
+    };
+    renderWithProviders(<EnvironmentsPage />);
+    const team = screen.getByTestId("environments-row-team-env-acme");
+    expect(team.textContent).toContain("no hosts yet");
+    fireEvent.click(team);
+    expect(
+      screen.getByTestId("environments-detail-meta").textContent,
+    ).toContain("no hosts yet");
+  });
+
+  it("shows known members beside the host count and keeps the role in the detail", () => {
+    harnessState.membersByEnvId = new Map([
+      ["env-acme", { ...emptyMembersResult(), legacyMembers: ["member-a"] }],
+    ]);
+    renderWithProviders(<EnvironmentsPage />);
+    const team = screen.getByTestId("environments-row-team-env-acme");
+    expect(team.textContent).toContain("1 member · 4 hosts");
+    expect(team.textContent).not.toContain("Admin");
+    fireEvent.click(team);
+    expect(
+      screen.getByTestId("environments-detail-meta").textContent,
+    ).toContain("Team · 1 member · Admin");
+  });
+
+  it("omits unresolved member counts without claiming the team is empty", () => {
+    harnessState.membersByEnvId = new Map([
+      ["env-acme", { ...emptyMembersResult(), isPending: true }],
+    ]);
+    renderWithProviders(<EnvironmentsPage />);
+    const team = screen.getByTestId("environments-row-team-env-acme");
+    expect(team.textContent).toContain("4 hosts");
+    expect(team.textContent).not.toMatch(/member|Admin/);
+  });
+
+  it("keeps the long Local title and shortens Open without changing the selected computer", () => {
+    const hostId = "remote";
+    const name = "hardik-remote-host-2";
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: {
+        defaultPick: PERSONAL_PICK,
+        localRows: [
+          makeLocalRow({
+            hostId,
+            name,
+            verb: "move_to_personal",
+            defaultsToLocal: false,
+          }),
+        ],
+      },
+    };
+    harnessState.hostScope = hostScopeFixture({
+      hosts: [
+        hostScopeOptionFixture({
+          hostId,
+          name,
+          platform: "linux",
+          health: OFFLINE_HEALTH,
+          isLocalMachine: false,
+        }),
+      ],
+    });
+    renderWithProviders(<EnvironmentsPage />);
+    fireEvent.click(screen.getByTestId("environments-row-local-remote"));
+    expect(screen.getByRole("heading", { name })).toBeTruthy();
+    expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
+      "Local · Linux · Offline",
+    );
+    expect(screen.getByTestId("environments-open-settings").textContent).toBe(
+      "Open settings",
+    );
+    expect(
+      screen.getByTestId("environments-move-remote").hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("shows only complete cached Local counts for the previewed host", () => {
+    const hostId = "local-one";
+    const other = "local-two";
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: {
+        defaultPick: PERSONAL_PICK,
+        localRows: [hostId, other].map((id) =>
+          makeLocalRow({
+            hostId: id,
+            name: id,
+            verb: "move_to_personal",
+            defaultsToLocal: false,
+          }),
+        ),
+      },
+    };
+    const queryClient = makeQueryClient();
+    const catalog = {
+      providers: [
+        {
+          providerId: "codex",
+          enabled: true,
+          nativeCapabilities: { supportedTabs: ["mcp"] },
+        },
+        {
+          providerId: "claude-code",
+          enabled: false,
+          nativeCapabilities: { supportedTabs: [] },
+        },
+      ],
+    };
+    for (const id of [hostId, other]) {
+      queryClient.setQueryData(
+        hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+          id,
+          "providers.list",
+          { native: null },
+        ),
+        catalog,
+      );
+    }
+    queryClient.setQueryData(
+      providersNativeQueryKeys.mcpList(hostId, {
+        providerId: "codex",
+        scope: "global",
+        workspaceRoot: null,
+      }),
+      {
+        servers: [{ name: "tickets" }, { name: "docs" }],
+        notices: [],
+        refreshError: null,
+      },
+    );
+    queryClient.setQueryData(
+      hostQueryKeys.method<HostRpcRegistry, "config.env.list">(
+        hostId,
+        "config.env.list",
+        {},
+      ),
+      { entries: [] },
+    );
+    queryClient.setQueryData(
+      providersNativeQueryKeys.mcpList(other, {
+        providerId: "codex",
+        scope: "global",
+        workspaceRoot: null,
+      }),
+      {
+        servers: [{ name: "partial" }],
+        notices: [],
+        refreshError: null,
+        coverage: { complete: false },
+      },
+    );
+    renderWithQueryClient(<EnvironmentsPage />, queryClient);
+    fireEvent.click(screen.getByTestId("environments-row-local-local-one"));
+    expect(
+      screen.getByTestId("environments-detail-meta").textContent,
+    ).toContain("1 provider · 2 connectors · 0 variables");
+    fireEvent.click(screen.getByTestId("environments-row-local-local-two"));
+    expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
+      "Local · Offline · 1 provider",
+    );
   });
 
   it("previews clicked rows and search updates without mutating the active environment pick", () => {
@@ -691,7 +979,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
   });
 
   it("caps Cloud/Team host preview at 6 with All N hosts and hides host preview on Local with online/offline Move states", () => {
-    const eightHosts: EnvironmentHostRecordV11[] = Array.from(
+    const eightHosts: EnvironmentHostRecordV13[] = Array.from(
       { length: 8 },
       (_, idx) =>
         makeTeamHostRecord({
@@ -818,6 +1106,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       buildLocalDetailViewModel(
         { kind: "local", hostId: "host-away", hostName: "Away Mac" },
         undefined,
+        "",
       ),
     ).toEqual({
       displayName: "Away Mac",

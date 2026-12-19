@@ -1,9 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type {
-  EnvironmentHostRecordV11,
-  EnvironmentInvitation,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import {
   ArrowLeft,
   Check,
@@ -34,6 +31,11 @@ import {
   WINDOW_HOST_SELECTION,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import {
+  buildHostsPageRows,
+  type BuildHostsPageRowsInput,
+  type HostListRowItem,
+} from "@/components/settings/hosts/hosts-page-model";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { SettingsMasterDetail } from "@/components/settings/settings-master-detail";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
@@ -48,6 +50,8 @@ import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-m
 import { useEnvironmentStatusPlacementLists } from "@/hooks/environment/use-environment-status-lifecycle";
 import { refreshEnvironmentHostLists } from "@/hooks/environment/environment-host-list-key";
 import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import type { LinkClickEvent } from "@/lib/links/open-link";
@@ -70,6 +74,7 @@ import {
 } from "@/stores/settings/move-sheet-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useLocalSettingsCounts } from "./use-local-settings-counts";
 import { ENVIRONMENTS } from "./environments.definitions";
 import {
   buildCloudDetailMetaLine,
@@ -80,7 +85,8 @@ import {
   formatHostDisplayName,
   formatHostsCountWord,
   formatLocalRowSubtitle,
-  formatTeamRoleLabel,
+  formatMembersWord,
+  localOpenSettingsLabel,
   hostMatchesSearch,
   LOCAL_COLLAPSED_THRESHOLD,
   localRowVerb,
@@ -116,49 +122,12 @@ function isScopeHostOnline(host: HostScopeOption): boolean {
   );
 }
 
-function previewSandboxStatus(
-  sbState: string | null,
-  recordReachable: boolean,
-): {
-  readonly status: "awake" | "suspended" | "offline";
-  readonly statusLabel: string;
-} {
-  if (
-    sbState === "awake" ||
-    sbState === "creating" ||
-    sbState === "resuming" ||
-    sbState === "starting"
-  ) {
-    return { status: "awake", statusLabel: "Awake" };
-  }
-  if (sbState === "suspended" || sbState === "suspending") {
-    return { status: "suspended", statusLabel: "Suspended" };
-  }
-  if (sbState === null && recordReachable) {
-    return { status: "awake", statusLabel: "Awake" };
-  }
-  return { status: "offline", statusLabel: "Offline" };
-}
-
-function previewHostStatus(
-  scopeHost: HostScopeOption | undefined,
-  recordReachable: boolean,
-  isSandbox: boolean,
-): {
-  readonly status: "online" | "offline" | "awake" | "suspended";
-  readonly statusLabel: string;
-} {
-  if (isSandbox) {
-    return previewSandboxStatus(
-      scopeHost?.sandbox?.state ?? null,
-      recordReachable,
-    );
-  }
-  const online =
-    scopeHost !== undefined ? isScopeHostOnline(scopeHost) : recordReachable;
-  return online
-    ? { status: "online", statusLabel: "Online" }
-    : { status: "offline", statusLabel: "Offline" };
+function previewStatus(
+  row: HostListRowItem,
+): EnvironmentHostPreviewItem["status"] {
+  if (row.sandboxBucket === "suspended") return "suspended";
+  if (!row.isOnline) return "offline";
+  return row.kind === "sandbox" ? "awake" : "online";
 }
 
 function formatPageSubtitle(thisMac: ThisMacEnvironmentInfo | null): string {
@@ -250,6 +219,7 @@ function useEnvironmentsFleetData(input: {
   readonly personalRunningHosts: ReadonlyArray<{
     readonly hostId: string;
     readonly name: string;
+    readonly hostName: string;
     readonly kind: "personal" | "sandbox";
     readonly isThisComputer: boolean;
   }>;
@@ -293,128 +263,121 @@ function useEnvironmentsFleetData(input: {
     return map;
   }, [teams]);
 
-  const teamIds = useMemo(
-    () => teams.map((team) => team.environmentId),
-    [teams],
+  const environmentIds = useMemo(
+    () => (rawEnvironments ?? []).map((entry) => entry.environmentId),
+    [rawEnvironments],
   );
-  const teamHostLists = useEnvironmentHostLists(teamIds, teamIds.length > 0);
+  const { hostsByEnvironmentId } = useEnvironmentHostLists(
+    environmentIds,
+    environmentIds.length > 0,
+  );
+  const personalId = rawEnvironments?.find(
+    (entry) => entry.ownerKind === "user",
+  )?.environmentId;
+  // Host scope already reads the sandbox list. Observe its existing answer.
+  const sandboxList = useSandboxList(false).data ?? null;
 
-  const shortIds = useMemo(() => {
-    const allHosts: Array<{ readonly hostId: string; readonly name: string }> =
-      [];
-    const seen = new Set<string>();
-    for (const host of personalRunningHosts) {
-      if (seen.has(host.hostId)) continue;
-      seen.add(host.hostId);
-      allHosts.push({ hostId: host.hostId, name: host.name });
-    }
+  const { shortIds, names } = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const host of personalRunningHosts)
+      names.set(host.hostId, host.hostName);
     for (const team of teams) {
-      const rows =
-        teamHostLists.hostsByEnvironmentId.get(team.environmentId) ?? [];
+      const rows = hostsByEnvironmentId.get(team.environmentId) ?? [];
       for (const row of rows) {
-        if (seen.has(row.hostId)) continue;
-        seen.add(row.hostId);
+        if (names.has(row.hostId)) continue;
         const scopeHost = scopeByHostId.get(row.hostId);
-        allHosts.push({
-          hostId: row.hostId,
-          name: scopeHost?.name ?? row.hostLabel ?? row.hostId,
-        });
+        names.set(row.hostId, scopeHost?.name ?? row.hostLabel ?? row.hostId);
       }
     }
     for (const row of status.picker.localRows) {
-      if (seen.has(row.hostId)) continue;
-      seen.add(row.hostId);
-      allHosts.push({ hostId: row.hostId, name: row.name });
+      if (!names.has(row.hostId)) names.set(row.hostId, row.name);
     }
-    return buildShortHostIds(allHosts);
+    const shortIds = buildShortHostIds(
+      Array.from(names, ([hostId, name]) => ({ hostId, name })),
+    );
+    return { shortIds, names };
   }, [
     personalRunningHosts,
     scopeByHostId,
     status.picker.localRows,
-    teamHostLists.hostsByEnvironmentId,
+    hostsByEnvironmentId,
     teams,
   ]);
 
-  const personalHosts: readonly EnvironmentHostPreviewItem[] = useMemo(
-    () =>
-      personalRunningHosts.map((host) => {
-        const scopeHost = scopeByHostId.get(host.hostId);
-        const isSandbox =
-          host.kind === "sandbox" ||
-          (scopeHost !== undefined && scopeHost.sandbox !== null);
-        const { status: st, statusLabel } = previewHostStatus(
-          scopeHost,
-          true,
-          isSandbox,
-        );
-        const idInfo = shortIds.get(host.hostId) ?? {
-          shortId: host.hostId.slice(0, 4),
-          isDuplicateName: false,
-        };
+  const { personalHosts, teamHostsById } = useMemo(() => {
+    // Use the sidebar's inventory and update rules. Only the picker knows
+    // about duplicate names across environments, so keep its global IDs.
+    const listedSandboxes =
+      sandboxList === null ? null : listedSandboxRows(sandboxList);
+    function preview(
+      environmentPick: EnvironmentPick,
+      environmentLabel: string,
+      envRecords: BuildHostsPageRowsInput["envRecords"],
+    ): readonly EnvironmentHostPreviewItem[] {
+      const { envHosts } = buildHostsPageRows({
+        isTeamEnvironment: environmentPick.kind === "team",
+        envRecords,
+        fallbackMembers:
+          environmentPick.kind === "personal" ? personalRunningHosts : [],
+        stillLocalRows: [],
+        scopeHosts: globalScope.hosts,
+        listedSandboxes,
+        summaryByHostId: null,
+      });
+      return envHosts.map((row) => {
+        const status = previewStatus(row);
+        const id = shortIds.get(row.hostId) ?? row;
         return {
-          hostId: host.hostId,
-          name: host.name,
-          shortId: idInfo.shortId,
-          isDuplicateName: idInfo.isDuplicateName,
-          kind: isSandbox ? "sandbox" : "computer",
-          platformLabel: formatPlatform(scopeHost?.platform ?? null),
-          isThisMac:
-            host.isThisComputer || (scopeHost?.isLocalMachine ?? false),
-          status: st,
-          statusLabel,
-          canUpdate: scopeHost?.updateState === "available" && st !== "offline",
-          environmentPick: PERSONAL_PICK,
-          environmentLabel: "Personal",
-        };
-      }),
-    [personalRunningHosts, scopeByHostId, shortIds],
-  );
-
-  const teamHostsById = useMemo(() => {
-    const map = new Map<string, readonly EnvironmentHostPreviewItem[]>();
-    for (const team of teams) {
-      const records: ReadonlyArray<EnvironmentHostRecordV11> =
-        teamHostLists.hostsByEnvironmentId.get(team.environmentId) ?? [];
-      const teamPick: EnvironmentPick = {
-        kind: "team",
-        environmentId: team.environmentId,
-      };
-      const items: EnvironmentHostPreviewItem[] = records.map((record) => {
-        const scopeHost = scopeByHostId.get(record.hostId);
-        const isSandbox =
-          record.kind === "sandbox" ||
-          (scopeHost !== undefined && scopeHost.sandbox !== null);
-        const { status: st, statusLabel } = previewHostStatus(
-          scopeHost,
-          record.reachable,
-          isSandbox,
-        );
-        const name = scopeHost?.name ?? record.hostLabel ?? record.hostId;
-        const idInfo = shortIds.get(record.hostId) ?? {
-          shortId: record.hostId.slice(0, 4),
-          isDuplicateName: false,
-        };
-        return {
-          hostId: record.hostId,
-          name,
-          shortId: idInfo.shortId,
-          isDuplicateName: idInfo.isDuplicateName,
-          kind: isSandbox ? "sandbox" : "computer",
-          platformLabel: formatPlatform(
-            scopeHost?.platform ?? record.hostPlatform,
-          ),
-          isThisMac: scopeHost?.isLocalMachine ?? false,
-          status: st,
-          statusLabel,
-          canUpdate: scopeHost?.updateState === "available" && st !== "offline",
-          environmentPick: teamPick,
-          environmentLabel: team.label,
+          hostId: row.hostId,
+          name: names.get(row.hostId) ?? row.name,
+          shortId: id.shortId,
+          isDuplicateName: id.isDuplicateName,
+          kind: row.kind,
+          platformLabel: row.platformLabel,
+          isThisMac: row.isThisMac,
+          status,
+          statusLabel: status.charAt(0).toUpperCase() + status.slice(1),
+          canUpdate: row.canUpdate,
+          environmentPick,
+          environmentLabel,
         };
       });
-      map.set(team.environmentId, items);
     }
-    return map;
-  }, [scopeByHostId, shortIds, teamHostLists.hostsByEnvironmentId, teams]);
+    // A listed computer can still be waiting on its first placement answer.
+    const personalRecords =
+      personalId === undefined || personalRunningHosts.length === 0
+        ? []
+        : (hostsByEnvironmentId.get(personalId) ?? []);
+    const teamHostsById = new Map<
+      string,
+      readonly EnvironmentHostPreviewItem[]
+    >();
+    for (const team of teams) {
+      const records = hostsByEnvironmentId.get(team.environmentId);
+      if (records === undefined) continue;
+      teamHostsById.set(
+        team.environmentId,
+        preview(
+          { kind: "team", environmentId: team.environmentId },
+          team.label,
+          records,
+        ),
+      );
+    }
+    return {
+      personalHosts: preview(PERSONAL_PICK, "Personal", personalRecords),
+      teamHostsById,
+    };
+  }, [
+    globalScope.hosts,
+    hostsByEnvironmentId,
+    names,
+    personalId,
+    personalRunningHosts,
+    sandboxList,
+    shortIds,
+    teams,
+  ]);
 
   const localItems: readonly LocalEnvironmentRowItem[] = useMemo(() => {
     const mapped = status.picker.localRows.map((pickerRow) => {
@@ -466,8 +429,18 @@ function useEnvironmentsFleetData(input: {
     [globalScope, status, teamLabelById],
   );
 
+  const countedTeams = useMemo(
+    () =>
+      teams.map((team) => ({
+        ...team,
+        hostCount:
+          teamHostsById.get(team.environmentId)?.length ?? team.hostCount,
+      })),
+    [teams, teamHostsById],
+  );
+
   return {
-    teams,
+    teams: countedTeams,
     teamLabelById,
     personalHosts,
     teamHostsById,
@@ -710,7 +683,6 @@ export function EnvironmentsPage(): ReactNode {
       matchingTeams={matchingTeams}
       showMoreTeams={showMoreTeams}
       onExpandTeams={() => setShowMoreTeams(true)}
-      teamHostsById={fleet.teamHostsById}
       envListQuery={envListQuery}
       invitationsQuery={invitationsQuery}
       openCreateTeam={openCreateTeam}
@@ -825,10 +797,6 @@ function EnvironmentsListPane(props: {
   readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly showMoreTeams: boolean;
   readonly onExpandTeams: () => void;
-  readonly teamHostsById: ReadonlyMap<
-    string,
-    ReadonlyArray<EnvironmentHostPreviewItem>
-  >;
   readonly envListQuery: QueryStatusHandle;
   readonly invitationsQuery: QueryStatusHandle & {
     readonly data:
@@ -915,7 +883,6 @@ function EnvironmentsListPane(props: {
           matchingTeams={props.matchingTeams}
           showMoreTeams={props.showMoreTeams}
           onExpandTeams={props.onExpandTeams}
-          teamHostsById={props.teamHostsById}
           envListQuery={props.envListQuery}
           invitationsQuery={props.invitationsQuery}
           openCreateTeam={props.openCreateTeam}
@@ -969,15 +936,11 @@ function EnvironmentsListPane(props: {
   );
 }
 
-function TeamsListSection(props: {
+interface TeamsListSectionProps {
   readonly isSearching: boolean;
   readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly showMoreTeams: boolean;
   readonly onExpandTeams: () => void;
-  readonly teamHostsById: ReadonlyMap<
-    string,
-    ReadonlyArray<EnvironmentHostPreviewItem>
-  >;
   readonly envListQuery: QueryStatusHandle;
   readonly invitationsQuery: QueryStatusHandle;
   readonly openCreateTeam: ((event: LinkClickEvent) => void) | null;
@@ -986,7 +949,9 @@ function TeamsListSection(props: {
   readonly isRowSelected: (pick: EnvironmentPick) => boolean;
   readonly onPreviewEnvironment: (pick: EnvironmentPick) => void;
   readonly onOpenAddHost: () => void;
-}): ReactNode {
+}
+
+function TeamsListSection(props: TeamsListSectionProps): ReactNode {
   const results = [props.envListQuery, props.invitationsQuery];
   const unread = results.filter(
     (result) => result.isError || (result.isPending && !result.isEnabled),
@@ -1049,32 +1014,9 @@ function TeamsListSection(props: {
         />
       ) : null}
 
-      {shownTeams.map((team) => {
-        const teamPick: EnvironmentPick = {
-          kind: "team",
-          environmentId: team.environmentId,
-        };
-        const teamVal = environmentPickValue(teamPick);
-        const answered = props.teamHostsById.get(team.environmentId);
-        const hostCount =
-          answered === undefined ? team.hostCount : answered.length;
-        return (
-          <EnvironmentListRow
-            key={team.environmentId}
-            testId={`environments-row-team-${team.environmentId}`}
-            selected={props.isRowSelected(teamPick)}
-            isActiveEnv={props.activeValue === teamVal}
-            isThisMac={props.thisMacValue === teamVal}
-            tileKind="team"
-            hostIcon={null}
-            title={team.label}
-            shortId={null}
-            subtitle={`${formatTeamRoleLabel(team.effectiveRole)} · ${formatHostsCountWord(hostCount)}`}
-            trailingAction={null}
-            onSelect={() => props.onPreviewEnvironment(teamPick)}
-          />
-        );
-      })}
+      {shownTeams.map((team) => (
+        <TeamListRow key={team.environmentId} team={team} section={props} />
+      ))}
 
       {shownTeams.length < props.matchingTeams.length ? (
         <button
@@ -1088,6 +1030,41 @@ function TeamsListSection(props: {
         </button>
       ) : null}
     </section>
+  );
+}
+
+function useTeamMemberCount(teamId: string | null): number | null {
+  const list = useEnvironmentMembersList(teamId, teamId !== null);
+  if (teamId === null || list.isPending || list.isError) return null;
+  return list.members.length + list.legacyMembers.length;
+}
+
+function TeamListRow(props: {
+  readonly team: TeamEnvironmentRowItem;
+  readonly section: TeamsListSectionProps;
+}): ReactNode {
+  const { team, section } = props;
+  const pick: EnvironmentPick = {
+    kind: "team",
+    environmentId: team.environmentId,
+  };
+  const value = environmentPickValue(pick);
+  const members = formatMembersWord(useTeamMemberCount(team.environmentId));
+  const hosts = formatHostsCountWord(team.hostCount);
+  return (
+    <EnvironmentListRow
+      testId={`environments-row-team-${team.environmentId}`}
+      selected={section.isRowSelected(pick)}
+      isActiveEnv={section.activeValue === value}
+      isThisMac={section.thisMacValue === value}
+      tileKind="team"
+      hostIcon={null}
+      title={team.label}
+      shortId={null}
+      subtitle={members === null ? hosts : `${members} · ${hosts}`}
+      trailingAction={null}
+      onSelect={() => section.onPreviewEnvironment(pick)}
+    />
   );
 }
 
@@ -1570,7 +1547,8 @@ function LocalEnvironmentDetailView(props: {
   readonly onFinishMoving: (hostId: string) => void;
 }): ReactNode {
   const { env, local } = props;
-  const view = buildLocalDetailViewModel(env, local);
+  const settingsCounts = useLocalSettingsCounts(env.hostId);
+  const view = buildLocalDetailViewModel(env, local, settingsCounts);
   const verb =
     local === undefined
       ? null
@@ -1583,7 +1561,7 @@ function LocalEnvironmentDetailView(props: {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
+        <div className="flex min-w-0 flex-auto w-max max-w-full items-start gap-3">
           <span
             className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-foreground"
             aria-hidden
@@ -1593,9 +1571,7 @@ function LocalEnvironmentDetailView(props: {
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <h2 className="min-w-0 max-w-full font-semibold text-base text-foreground">
-                <StartTruncatedText className="block min-w-0 truncate">
-                  {view.displayName}
-                </StartTruncatedText>
+                <span className="wrap-anywhere">{view.displayName}</span>
               </h2>
               {view.shortId === null ? null : (
                 <span className="shrink-0 font-mono text-ui-xs text-muted-foreground">
@@ -1653,7 +1629,7 @@ function LocalEnvironmentDetailView(props: {
               className="max-w-full"
             >
               <StartTruncatedText className="min-w-0 truncate">
-                {`Open ${view.displayName}'s settings`}
+                {localOpenSettingsLabel(view)}
               </StartTruncatedText>
             </Button>
           )}
@@ -1680,15 +1656,11 @@ function CloudEnvironmentDetailView(props: {
 }): ReactNode {
   const { env, selectedHost } = props;
   const teamId = env.kind === "team" ? env.environmentId : null;
-  const membersList = useEnvironmentMembersList(teamId, teamId !== null);
+  const memberCount = useTeamMemberCount(teamId);
   const team =
     env.kind === "team"
       ? props.teams.find((entry) => entry.environmentId === env.environmentId)
       : undefined;
-  const memberCount =
-    env.kind === "team" && !membersList.isPending && !membersList.isError
-      ? membersList.members.length + membersList.legacyMembers.length
-      : null;
   const { envName, metaLine } = buildCloudDetailMetaLine({
     env,
     team,

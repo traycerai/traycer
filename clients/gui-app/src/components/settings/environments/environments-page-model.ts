@@ -318,9 +318,18 @@ export interface LocalDetailViewModel {
   readonly openSettingsDisabled: boolean;
 }
 
+/** The prototype budgets title, duplicate ID, gap and named action together. */
+export function localOpenSettingsLabel(view: LocalDetailViewModel): string {
+  const named = `Open ${view.displayName}'s settings`;
+  const titleWidth =
+    view.displayName.length * 10.5 + (view.shortId === null ? 0 : 52);
+  return titleWidth + 22 + named.length * 6.3 <= 408 ? named : "Open settings";
+}
+
 export function buildLocalDetailViewModel(
   env: Extract<ResolvedEnvironmentPick, { readonly kind: "local" }>,
   local: LocalEnvironmentRowItem | undefined,
+  settingsCounts: string,
 ): LocalDetailViewModel {
   if (local === undefined) {
     return {
@@ -340,6 +349,7 @@ export function buildLocalDetailViewModel(
   const parts = ["Local"];
   if (local.platformLabel !== null) parts.push(local.platformLabel);
   if (detailStatePart.length > 0) parts.push(detailStatePart);
+  if (settingsCounts.length > 0) parts.push(settingsCounts);
   if (local.canUpdate) parts.push("Update available");
   const needsUpdate = local.pickerRow.needsUpdate;
   return {
@@ -352,7 +362,7 @@ export function buildLocalDetailViewModel(
   };
 }
 
-function formatMembersWord(count: number | null): string | null {
+export function formatMembersWord(count: number | null): string | null {
   if (count === null) return null;
   return count === 1 ? "1 member" : `${count} members`;
 }
