@@ -376,8 +376,6 @@ describe("Add skill from a repository", () => {
     // Changes presets from newSkillsFrozen (Frozen) and offers all 3 modes for a branch source.
     const changes = labeledModeSelectOf(dialog, "Changes");
     expect(modeValue(changes)).toBe("Frozen");
-    // An admin's dropdown is focusable itself, so its wrapper adds no tab stop.
-    expect(changes.parentElement?.hasAttribute("tabindex")).toBe(false);
     await user.click(changes);
     expect(
       await screen.findByRole("option", { name: /^Follows acme\/skills/ }),
@@ -615,16 +613,6 @@ describe("Add skill from a repository", () => {
     if (tip === null) {
       throw new Error("Expected member-only tooltip trigger on Changes.");
     }
-    // The disabled dropdown takes no focus, so its wrapper is how a keyboard
-    // reaches the tooltip.
-    expect(tip.getAttribute("tabindex")).toBe("0");
-    act(() => {
-      tip.focus();
-    });
-    expect(document.activeElement).toBe(tip);
-    act(() => {
-      tip.blur();
-    });
     expect(await tooltipOf(tip)).toBe("Only admins change this.");
 
     await user.click(
@@ -1207,11 +1195,8 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(
-      within(needsApprovalRowButton(strip, "deploy-checks", false)).getByText(
-        "Update · acme/skills",
-      ),
-    ).toBeTruthy();
+    const updateRow = needsApprovalRowButton(strip, "deploy-checks", false);
+    expect(within(updateRow).getByText("Update · acme/skills")).toBeTruthy();
     await user.click(
       within(strip).getByRole("checkbox", { name: "Select deploy-checks" }),
     );

@@ -780,6 +780,41 @@ function changeReviewHeadings(
   return { before: "Yours", after };
 }
 
+function changeReviewCompareContext(
+  skill: ListedSkill,
+  change: WaitingChange,
+  sourceChanges: boolean,
+): {
+  readonly source: string | null;
+  readonly customizedSourceUpdate: boolean;
+  readonly toggleSource: string | null;
+  readonly effectiveSourceChanges: boolean;
+  readonly beforeVersion: string | null;
+  readonly headings: { readonly before: string; readonly after: string };
+} {
+  const source = sourceUpdateName(change);
+  const customizedSourceUpdate =
+    source !== null && isCustomizedSourcedSkill(skill);
+  const settledMarker = skill.builtIn?.settled ?? skill.source?.settled ?? null;
+  const toggleSource =
+    customizedSourceUpdate && settledMarker !== null ? source : null;
+  const effectiveSourceChanges = toggleSource !== null && sourceChanges;
+  const beforeVersion = effectiveSourceChanges ? settledMarker : skill.shared;
+  const headings = changeReviewHeadings(
+    source,
+    customizedSourceUpdate,
+    effectiveSourceChanges,
+  );
+  return {
+    source,
+    customizedSourceUpdate,
+    toggleSource,
+    effectiveSourceChanges,
+    beforeVersion,
+    headings,
+  };
+}
+
 /** A change against the skill's shared copy: Now on the left, Proposed on the right. */
 function ChangeReview(props: {
   readonly environmentId: string;
@@ -790,17 +825,14 @@ function ChangeReview(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const [sourceChanges, setSourceChanges] = useState(false);
-  const source = sourceUpdateName(props.change);
-  const customizedSourceUpdate =
-    source !== null && isCustomizedSourcedSkill(props.skill);
-  const settledMarker =
-    props.skill.builtIn?.settled ?? props.skill.source?.settled ?? null;
-  const showSourceToggle =
-    customizedSourceUpdate && source !== null && settledMarker !== null;
-  const effectiveSourceChanges = showSourceToggle && sourceChanges;
-  const beforeVersion = effectiveSourceChanges
-    ? settledMarker
-    : props.skill.shared;
+  const {
+    source,
+    customizedSourceUpdate,
+    toggleSource,
+    effectiveSourceChanges,
+    beforeVersion,
+    headings,
+  } = changeReviewCompareContext(props.skill, props.change, sourceChanges);
   const versions = useComparedChange({
     environmentId: props.environmentId,
     skillId: props.skill.skillId,
@@ -836,11 +868,6 @@ function ChangeReview(props: {
   const classificationFailed =
     needsBuiltInClassification(props.skill, props.change) &&
     classification.failed;
-  const headings = changeReviewHeadings(
-    source,
-    customizedSourceUpdate,
-    effectiveSourceChanges,
-  );
   return (
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
@@ -854,9 +881,9 @@ function ChangeReview(props: {
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-        {showSourceToggle ? (
+        {toggleSource !== null ? (
           <SourceCompare
-            source={source}
+            source={toggleSource}
             sourceChanges={effectiveSourceChanges}
             onChange={(next) => {
               setDrawnPair(null);
