@@ -114,6 +114,8 @@ export interface HostScopeSandbox {
    * of the lifecycle (a wait for capacity) is not current.
    */
   readonly lifecycleFromRegistry?: true;
+  /** No host row matched, so even the lifecycle comes from a cached list. */
+  readonly cachedListOnly?: true;
   /**
    * The registry, directory or control plane identifies this as a team
    * sandbox. Decides the card's team lines and whether a wake asks first.
@@ -289,6 +291,7 @@ function unenrolledSandboxOption(
       state: summary.state,
       frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
       summary,
+      ...(input.sandboxListFailed ? { cachedListOnly: true as const } : {}),
       ...sandboxOwnership(undefined, null, summary),
     },
   };

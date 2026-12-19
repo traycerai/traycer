@@ -691,6 +691,28 @@ describe("per state", () => {
     },
   );
 
+  it("hides removal policy after a failed sandbox refresh with only a cached summary", () => {
+    const destroyAt = removalDate - 86_400_000;
+    const sandbox = resolvedSandbox({
+      listed: "absent",
+      summaryFrozen: false,
+      sandboxListFailed: true,
+      retention: {
+        state: "suspended",
+        destroyAt,
+        destroyAfterRestingMinutes: 10_080,
+      },
+    });
+    expect(sandbox.lifecycleFromRegistry).not.toBe(true);
+    expect(sandbox).toMatchObject({
+      state: "suspended",
+      frozen: false,
+      summary: { state: "suspended", destroyAt },
+    });
+    renderCardWithMenuClosed(sandbox);
+    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
+  });
+
   it("shows the current removal deadline after a successful sandbox refresh", async () => {
     renderCardWithMenuClosed(
       resolvedSandbox({
@@ -1134,13 +1156,16 @@ describe("rates", () => {
  * row, then directory entry) when it has them, the sandbox list's summary
  * otherwise. `listed` is what `GET /api/v3/hosts?include=sandboxState` said;
  * `null` is a registry row that carried no sandbox facts (and no directory
- * entry to copy them from).
+ * entry to copy them from). `"absent"` leaves both host lists empty.
  */
 function resolvedSandbox(input: {
-  readonly listed: {
-    readonly state: HostScopeSandbox["state"];
-    readonly frozen: boolean;
-  } | null;
+  readonly listed:
+    | {
+        readonly state: HostScopeSandbox["state"];
+        readonly frozen: boolean;
+      }
+    | "absent"
+    | null;
   readonly summaryFrozen: boolean;
   readonly sandboxListFailed: boolean;
   readonly retention: {
@@ -1166,7 +1191,7 @@ function resolvedSandbox(input: {
       lastSeenAt: "2026-01-01T00:00:00Z",
     },
     profile: "agent",
-    ...(input.listed === null
+    ...(input.listed === null || input.listed === "absent"
       ? {}
       : {
           sandboxState: input.listed.state,
@@ -1177,10 +1202,10 @@ function resolvedSandbox(input: {
     leases: [],
     authorityAttached: false,
     directory:
-      input.listed === null
+      input.listed === null || input.listed === "absent"
         ? []
         : [hostListItemToDirectoryEntry(item, "wss://relay.example.test")],
-    registry: [item],
+    registry: input.listed === "absent" ? [] : [item],
     localHostId: null,
     activeHostId: null,
     localService: undefined,
