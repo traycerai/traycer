@@ -681,6 +681,12 @@ function RepositoryImportForm(props: {
   const selectedCount = props.skills.filter((skill) =>
     props.selected.has(skill.name),
   ).length;
+  const eligibleCount = props.skills.filter(
+    (skill) => !skill.alreadyHere && !skill.reserved,
+  ).length;
+  const selectionLimitReached =
+    eligibleCount > MAX_IMPORT_SELECTION &&
+    selectedCount >= MAX_IMPORT_SELECTION;
   const followSourceLabel = source.refKind === "branch" ? source.label : null;
   return (
     <>
@@ -695,7 +701,7 @@ function RepositoryImportForm(props: {
               {source.label}
               {source.subpath.length > 0 ? `/${source.subpath}` : ""}
             </span>
-            <span className="shrink-0 font-mono text-ui-xs text-muted-foreground">
+            <span className="min-w-0 truncate font-mono text-ui-xs text-muted-foreground">
               · {refBadge}
             </span>
             <Button
@@ -720,6 +726,12 @@ function RepositoryImportForm(props: {
               missing.
             </p>
           ) : null}
+          {selectionLimitReached ? (
+            <p className="text-ui-xs text-muted-foreground">
+              Up to {MAX_IMPORT_SELECTION} skills can be imported at once.
+              Deselect one to choose another.
+            </p>
+          ) : null}
         </div>
 
         <div
@@ -727,12 +739,15 @@ function RepositoryImportForm(props: {
           className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto rounded-md border border-border/60"
         >
           {props.skills.map((skill) => {
-            const disabled =
-              skill.alreadyHere || skill.reserved || props.pending;
             const checked =
               !skill.alreadyHere &&
               !skill.reserved &&
               props.selected.has(skill.name);
+            const disabled =
+              skill.alreadyHere ||
+              skill.reserved ||
+              props.pending ||
+              (!checked && selectionLimitReached);
             const checkboxId = `${appliesToLabel}-${skill.name}`;
             let statusLabel: string | null = null;
             if (skill.alreadyHere) statusLabel = "Already here";

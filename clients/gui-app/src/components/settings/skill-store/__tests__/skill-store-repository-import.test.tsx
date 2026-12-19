@@ -217,6 +217,18 @@ const SCANNED_DEPLOY_CHECKS = {
   ],
 };
 
+/** The scanned skill at a zero-based position of a long scan: `skill-01`, … */
+function skillAt(index: number) {
+  const name = `skill-${String(index + 1).padStart(2, "0")}`;
+  return {
+    name,
+    description: `Instructions for ${name}.`,
+    path: `skills/${name}`,
+    alreadyHere: false,
+    reserved: false,
+  };
+}
+
 async function openAddSkillDialog(user: UserEvent): Promise<HTMLElement> {
   const button = await screen.findByRole("button", { name: "Add skill" });
   await waitFor(() => {
@@ -682,6 +694,42 @@ describe("Add skill from a repository", () => {
     expect(
       within(dialog).queryByRole("checkbox", { name: "deploy-checks" }),
     ).toBeNull();
+  });
+
+  it("selects at most 64 skills of a longer scan and frees a choice once one is deselected", async () => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: BRANCH_SCAN_SOURCE,
+        truncated: false,
+        skills: Array.from({ length: 65 }, (_, index) => skillAt(index)),
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, dialog, "acme/skills");
+
+    const first = await within(dialog).findByRole("checkbox", {
+      name: "skill-01",
+    });
+    const last = within(dialog).getByRole("checkbox", { name: "skill-65" });
+    const limitNotice =
+      "Up to 64 skills can be imported at once. Deselect one to choose another.";
+    expect(within(dialog).getByText(limitNotice)).toBeTruthy();
+    expect(first.getAttribute("aria-checked")).toBe("true");
+    expect(first.hasAttribute("disabled")).toBe(false);
+    expect(last.getAttribute("aria-checked")).toBe("false");
+    expect(last.hasAttribute("disabled")).toBe(true);
+
+    await user.click(first);
+
+    expect(first.getAttribute("aria-checked")).toBe("false");
+    expect(within(dialog).queryByText(limitNotice)).toBeNull();
+    expect(last.hasAttribute("disabled")).toBe(false);
+    await user.click(last);
+    expect(last.getAttribute("aria-checked")).toBe("true");
   });
 
   it.each([
