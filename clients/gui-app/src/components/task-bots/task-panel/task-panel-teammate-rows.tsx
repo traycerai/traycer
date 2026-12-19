@@ -17,7 +17,10 @@ import {
 } from "./use-open-cloud-task-chat";
 import { useInFrontOnCanvas } from "./use-task-bots";
 import { useTeammateBotOrderDrag } from "./use-task-panel-chat-drag";
-import { BotOrderReordersContext } from "./task-bots-order-target";
+import {
+  BotOrderListContext,
+  useBotOrderCancelClaim,
+} from "./task-bots-order-target";
 
 /**
  * A teammate's bot in the Bots list: read-only, marked as theirs. Nothing on
@@ -50,8 +53,9 @@ export function TeammateBotRow(props: {
     ownerUserId: chat.identity.ownerUserId,
     ownerHostId: chat.ownerHostId,
     title,
-    reorders: use(BotOrderReordersContext),
+    reorders: use(BotOrderListContext).reorders,
   });
+  useBotOrderCancelClaim(drag?.isDragging === true, true);
   return (
     <PanelRow
       notice={words === null || inDrawer ? null : words.notice}

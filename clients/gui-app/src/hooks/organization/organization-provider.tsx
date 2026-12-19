@@ -35,6 +35,7 @@ import {
   hostRpcServingTierHostId,
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthService, useHostClient } from "@/lib/host";
 import {
   readServingTierHostId,
@@ -60,7 +61,9 @@ import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   BOT_ORDER_CONFLICT_MESSAGE,
+  botOrderAnswer,
   createBotOrderAnswers,
+  upgradedBotOrders,
   isBotOrderScope,
   mergeBotOrders,
   nextBotOrderRequests,
@@ -392,7 +395,6 @@ export function OrganizationProvider({
         current.viewHostId !== viewHostId
       )
         return;
-      edits.answered(taskIds, answered !== undefined);
       if (answered === undefined) return;
       const view = queryClient.getQueryData<OrganizationView>(key);
       if (view === undefined) {
@@ -410,7 +412,27 @@ export function OrganizationProvider({
         botOrders: mergeBotOrders(view.botOrders, answered, taskIds),
       });
     },
-    [key, queryClient, client, userId, hostId, viewHostId, edits],
+    [key, queryClient, client, userId, hostId, viewHostId],
+  );
+  // The one read after a pool save, when a stream answer came after it left:
+  // only a newer version of an order the view still serves is taken.
+  const upgradeBotOrders = useCallback(
+    (answered: OrganizationView["botOrders"]) => {
+      const current = identityScope.current;
+      if (
+        client.getRequestContextUserId() !== userId ||
+        client.getActiveHostId() !== hostId ||
+        current === null ||
+        current.viewHostId !== viewHostId
+      )
+        return;
+      const view = queryClient.getQueryData<OrganizationView>(key);
+      if (view === undefined) return;
+      const botOrders = upgradedBotOrders(view.botOrders, answered);
+      if (botOrders !== view.botOrders)
+        queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
+    },
+    [key, queryClient, client, userId, hostId, viewHostId],
   );
   const mutation = useHostMutation({
     client,
@@ -473,10 +495,21 @@ export function OrganizationProvider({
         shownBefore: shown.entries,
       };
       if (!edits.begin(save)) return null;
-      void sendBotOrder({ save, edits, send: sendCommand });
+      void sendBotOrder({
+        save,
+        edits,
+        send: sendCommand,
+        viaPool: () =>
+          readServingTierHostId(
+            "organization.command",
+            client.getActiveHostId(),
+            null,
+            null,
+          ) === POOL_HOST_ID,
+      });
       return save;
     },
-    [edits, sendCommand],
+    [client, edits, sendCommand],
   );
   // A dropped order is held only while its task is shown, and the saves'
   // reads stop with the provider.
@@ -610,6 +643,7 @@ export function OrganizationProvider({
                 taskIds={ids}
                 userId={userId}
                 acceptBotOrders={acceptBotOrders}
+                upgradeBotOrders={upgradeBotOrders}
                 edits={edits}
               />
             ))
@@ -653,19 +687,23 @@ function toastOrganizationFailure(
 }
 
 /**
- * Sends one Bots-order save; its answer ends the task's lock. A refusal (a
- * conflict included) ends the save at once, so the lists go back to the
- * served order, and refreshes it. A command the computer took keeps the
- * dropped order shown until a served order replaces it, reading the task's
- * order until one does (`BotOrderEdits.accept`). Every read goes through the
- * order request, so its answer passes `acceptBotOrders` like any other.
+ * Sends one Bots-order save and releases it at its answer, as the save
+ * lifecycle in `organization-bot-order-edits.ts` says. The pool shows nothing
+ * of a save, so any answer of its, taken or refused, is followed by one read
+ * of the task's order, and the save is released once that read settles.
+ * `viaPool` says whether the pool takes the command; read before the send and
+ * again at the answer, either saying so is enough. A save the host took is
+ * kept for its failure.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
   readonly edits: BotOrderEdits;
   readonly send: (command: OrganizationCommand) => Promise<void>;
+  readonly viaPool: () => boolean;
 }): Promise<void> {
   const { save, edits } = input;
+  const sentToPool = input.viaPool();
+  let taken = true;
   try {
     await input.send({
       commandId: save.commandId,
@@ -677,10 +715,14 @@ async function sendBotOrder(input: {
       },
     });
   } catch {
-    edits.refuse(save);
-    return;
+    taken = false;
   }
-  edits.accept(save);
+  if (sentToPool || input.viaPool()) {
+    await edits.read(save.taskId).catch(() => undefined);
+  } else if (taken) {
+    edits.acknowledged(save);
+  }
+  edits.release(save);
 }
 
 /**
@@ -818,9 +860,10 @@ function OrganizationBotOrderSubscription(props: {
     answered: OrganizationView["botOrders"],
     taskIds: readonly string[],
   ) => void;
+  readonly upgradeBotOrders: (answered: OrganizationView["botOrders"]) => void;
   readonly edits: BotOrderEdits;
 }) {
-  const { taskIds, acceptBotOrders, userId, edits } = props;
+  const { taskIds, acceptBotOrders, upgradeBotOrders, userId, edits } = props;
   const client = usePoolTierHostClient(useHostClient());
   const binding = useSurfaceHostStreamBinding(null);
   const routed = useRoutedStreamClient(
@@ -841,6 +884,19 @@ function OrganizationBotOrderSubscription(props: {
   const { hostId } = useReactiveHostReadiness(client);
   const refreshSupported = useHostMethodSupport(hostId, "organization.refresh");
   const refreshes = serves && (!poolBuild || refreshSupported === true);
+  // A real answer of this request, as it may be taken: it alone tells the
+  // saves which of its tasks it served, and which it shows a save waiting on.
+  const take = useEffectEvent((view: OrganizationView) => {
+    const answer = botOrderAnswer(view, taskIds, edits.failed);
+    edits.answered(
+      answer.taskIds,
+      answer.orders !== undefined,
+      answer.projected,
+    );
+    return answer;
+  });
+  // The tasks the last stream answer was taken for, which its replay uses.
+  const lastStreamedTaskIds = useRef<ReadonlyArray<string>>(taskIds);
   const refresh = useHostQuery({
     client,
     method: "organization.refresh",
@@ -856,12 +912,27 @@ function OrganizationBotOrderSubscription(props: {
       refetchOnMount: "always",
     },
   });
-  // A save's outcome asks for a fresh answer. Only while the query may run:
-  // a refetch runs even while it is disabled.
+  // The one read after a pool save's answer: this request's own refresh,
+  // awaited by its own promise, its answer taken from that promise rather
+  // than from the query's data, which an unchanged answer leaves as it was.
+  // Only while the query may run: a refetch runs even while it is disabled.
   const { refetch } = refresh;
+  const readOnce = useEffectEvent(async (): Promise<void> => {
+    const result = await refetch();
+    if (!result.isSuccess) return;
+    if (answers.refreshIsLatest(source)) {
+      const answer = take(result.data);
+      acceptBotOrders(answer.orders, answer.taskIds);
+      return;
+    }
+    // A stream answer came after this read left, and stands: from the read,
+    // only a newer version of an order still served.
+    upgradeBotOrders(botOrderAnswer(result.data, taskIds, edits.failed).orders);
+  });
   useEffect(
-    () => (refreshes ? edits.registerRefresh(taskIds, refetch) : undefined),
-    [edits, refetch, refreshes, taskIds],
+    () =>
+      refreshes ? edits.registerRead(taskIds, () => readOnce()) : undefined,
+    [edits, refreshes, taskIds],
   );
   // As `OrganizationSubscription`: only this mount's own successful answer.
   const refreshedAfterMount = refresh.isFetchedAfterMount && refresh.isSuccess;
@@ -870,21 +941,18 @@ function OrganizationBotOrderSubscription(props: {
       refresh.data !== undefined &&
       refreshedAfterMount &&
       answers.refreshIsLatest(source)
-    )
-      acceptBotOrders(refresh.data.botOrders, taskIds);
-  }, [
-    acceptBotOrders,
-    answers,
-    refresh.data,
-    refreshedAfterMount,
-    source,
-    taskIds,
-  ]);
+    ) {
+      const answer = take(refresh.data);
+      acceptBotOrders(answer.orders, answer.taskIds);
+    }
+  }, [acceptBotOrders, answers, refresh.data, refreshedAfterMount, source]);
   useEffect(() => {
     // A new read key shows the latest stream answer, when it is the latest.
-    if (!answers.refreshIsLatest(source))
-      acceptBotOrders(answers.lastStreamed(source), taskIds);
-  }, [acceptBotOrders, answers, source, taskIds]);
+    // Before any stream answer there is none, and nothing was answered.
+    const streamed = answers.lastStreamed(source);
+    if (!answers.refreshIsLatest(source) && streamed !== undefined)
+      acceptBotOrders(streamed, lastStreamedTaskIds.current);
+  }, [acceptBotOrders, answers, source]);
   const acceptFrame = useEffectEvent(
     (
       view: OrganizationView,
@@ -892,8 +960,12 @@ function OrganizationBotOrderSubscription(props: {
       fromUserId: string | null,
     ) => {
       if (from !== streamClient || fromUserId !== userId) return;
-      answers.streamed(source, view.botOrders);
-      acceptBotOrders(view.botOrders, taskIds);
+      // What it shows of saves still waiting is decided before it counts as
+      // the latest answer.
+      const answer = take(view);
+      answers.streamed(source, answer.orders);
+      lastStreamedTaskIds.current = answer.taskIds;
+      acceptBotOrders(answer.orders, answer.taskIds);
     },
   );
   useEffect(() => {

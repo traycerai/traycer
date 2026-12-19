@@ -5,35 +5,32 @@ import type { OrganizationView } from "@traycer/protocol/host/organization/contr
  * A person's save of one task's Bots order goes through ONE lifecycle, and
  * this store is where it is kept:
  *
- *     dropped → sending → acknowledged → settled
- *                       ↘ refused / conflict → settled
+ *     dropped → sending → answered → released
  *
  * - **dropped → sending** (`begin`): the drop sends the whole new order at the
- *   version the person was shown. While it is `sending`, the task is locked:
- *   no other reorder of it starts.
- * - **sending → acknowledged** (`accept`): the computer took it. The pool has
- *   saved it; the host has queued it.
- * - **sending → refused / conflict** (`refuse`): the computer turned it down.
- * - **acknowledged → refused / conflict** (`settle`): the host could not save
- *   a save it had queued (a failure naming the command).
- * - **acknowledged → settled** (`settle`): a served order newer than the
- *   version sent arrived, or the task is not served any more.
+ *   version the person was shown. While it is out, the task is locked: no
+ *   other reorder of it starts. The order it left is shown, by every list that
+ *   follows the person's order, while the window shows the task (`shown`).
+ * - **sending → answered**: the computer that takes organization edits
+ *   answers, taking the command or refusing it.
+ *   - The host answers once it has queued the command, before the cloud has
+ *     it. Its own view then shows the save waiting (`botOrder:<task>`), which
+ *     keeps the task from being reordered, and it pushes the outcome itself.
+ *   - The pool answers once the cloud has applied the command, or refused it.
+ *     It shows nothing of the save, so its answer is followed by ONE read of
+ *     the task's order (`read`), awaited by its own request.
+ * - **answered → released** (`release`): on the host's answer at once; on the
+ *   pool's once that one read settles, served or not. The lock ends and the
+ *   order the drop left is no longer shown: the served order is.
  *
- * The lock ends at acknowledged, refused or conflict, never later.
- *
- * The order the drop left is shown, by every list that follows the person's
- * order, only from the drop until a served order newer than the version sent
- * arrives or the save is refused, and only while the window shows the task
- * (`shown`). While it is shown nobody reorders the task: what is on screen
- * has no served version to send. A refusal takes it away at once, and with it
- * anything the computer projected from the save (the provider restores the
- * last confirmed order through `mergeBotOrders`).
- *
- * No outcome waits on nothing. From the answer on, the task's order is read
- * again and again, backing off, until an answer carries it and (after an
- * acknowledgement) shows the save settled; except while the computer shows
- * the save still waiting on it (`botOrder:<task>`), when it sends the outcome
- * itself.
+ * Nothing waits after that: there are no timers and no second read. One thing
+ * is kept, passively, for a save the host took (`acknowledged`): the order
+ * shown before the drop. If the host reports that save failed while the task
+ * is still served with what it showed of the save, its lists show that order
+ * again in its place; once the task is served at a newer version, or not
+ * served, it is forgotten. What the host shows of a save that failed is never
+ * taken again, and a task an answer shows a save waiting on (its own
+ * `botOrder:<task>`) is not reordered until the wait is gone.
  */
 export interface BotOrderSave {
   readonly taskId: string;
@@ -48,30 +45,25 @@ export interface BotOrderSave {
 
 interface SaveState {
   readonly save: BotOrderSave;
-  readonly phase: "sending" | "acknowledged";
   /** Whether the task's lists show the order the drop left. */
   readonly holds: boolean;
 }
 
 export interface BotOrderEditsSnapshot {
-  /** The save of each task that has not settled, at most one. */
+  /** The save each task has out, at most one: the task's lock. */
   readonly saves: ReadonlyMap<string, SaveState>;
   /**
-   * Tasks whose order on screen may be out of date: the last answer to their
-   * order request carried no orders (a pool read that failed), or a save of
-   * theirs was refused. Nobody reorders them until an answer serves them.
+   * Tasks whose last answer to their order request carried no orders at all
+   * (a pool read that failed): the order they show may be out of date, so
+   * nobody reorders them until an answer serves them again.
    */
   readonly unconfirmed: ReadonlySet<string>;
+  /**
+   * Tasks whose last answer to their order request showed a save of them
+   * waiting: what it served of them is that save, not yet confirmed.
+   */
+  readonly projected: ReadonlySet<string>;
 }
-
-/**
- * How long a task waits before its order is read again, read after read,
- * after a save's answer and until an answer shows the outcome. The last one
- * repeats.
- */
-export const BOT_ORDER_OUTCOME_READ_DELAYS_MS = [
-  1_000, 2_000, 4_000, 8_000, 16_000, 30_000,
-] as const;
 
 /**
  * The person's own Bots-order saves on the computer that serves their
@@ -82,45 +74,58 @@ export const BOT_ORDER_OUTCOME_READ_DELAYS_MS = [
 export interface BotOrderEdits {
   readonly subscribe: (listener: () => void) => () => void;
   readonly getSnapshot: () => BotOrderEditsSnapshot;
-  /** dropped → sending; `false` when the task has a save sending already. */
+  /** dropped → sending; `false` while the task has a save out. */
   readonly begin: (save: BotOrderSave) => boolean;
-  /** sending → acknowledged. */
-  readonly accept: (save: BotOrderSave) => void;
-  /** sending → refused or conflict. */
-  readonly refuse: (save: BotOrderSave) => void;
+  /** The save's answer is in: the lock ends, and the order it left goes. */
+  readonly release: (save: BotOrderSave) => void;
+  /**
+   * The host took the save, still out: kept for its failure (`settle`). Call
+   * before `release`.
+   */
+  readonly acknowledged: (save: BotOrderSave) => void;
   /**
    * The tasks the window shows now. A save of a task it does not show stops
-   * holding the dropped order; its lifecycle goes on.
+   * showing the dropped order; the lock lasts until the save's answer.
    */
   readonly shown: (taskIds: ReadonlyArray<string>) => void;
   /**
-   * The latest view: settles each acknowledged save it shows the outcome of,
-   * and tells `onFailed`'s listener of one the host could not save.
+   * The latest view: tells `onFailed`'s listeners of a save the host took and
+   * reports failed, and forgets one whose task the view serves at a newer
+   * version or not at all.
    */
   readonly settle: (view: OrganizationView | undefined) => void;
-  /**
-   * Hears each save the host could not save, to put back in the view the
-   * order confirmed before it in place of what the host projected from it;
-   * returns the unsubscribe.
-   */
+  /** Hears each save the host took and could not save; returns the unsubscribe. */
   readonly onFailed: (listener: (save: BotOrderSave) => void) => () => void;
   /**
-   * An answer to the order request of `taskIds`, carrying orders or not
-   * (`carried`).
+   * An answer to the order request of `taskIds` that came from the computer,
+   * carrying orders or not (`carried`), and showing a save waiting on some
+   * of them (`projected`).
    */
-  readonly answered: (taskIds: ReadonlyArray<string>, carried: boolean) => void;
-  /**
-   * Lets the order request of `taskIds` be refreshed for one of them;
-   * returns the release.
-   */
-  readonly registerRefresh: (
+  readonly answered: (
     taskIds: ReadonlyArray<string>,
-    refresh: () => Promise<unknown>,
+    carried: boolean,
+    projected: ReadonlyArray<string>,
+  ) => void;
+  /** Whether the host reported a save of this window's command failed. */
+  readonly failed: (commandId: string) => boolean;
+  /**
+   * Lets the order request of `taskIds` be read for one of them (`read`):
+   * `onRead` resolves once its own request settles, served or not. Returns
+   * the release.
+   */
+  readonly registerRead: (
+    taskIds: ReadonlyArray<string>,
+    onRead: () => Promise<void>,
   ) => () => void;
   /**
-   * Forgets the saves and the unconfirmed tasks, and stops their reads. The
-   * refreshers stay: each belongs to a mounted order request, which releases
-   * its own.
+   * Reads the order request that holds `taskId` once; resolves once that
+   * request settles, at once when no mounted request holds the task.
+   */
+  readonly read: (taskId: string) => Promise<void>;
+  /**
+   * Forgets the saves, the ones the host took and the unconfirmed tasks. The
+   * readers stay: each belongs to a mounted order request, which releases its
+   * own.
    */
   readonly reset: () => void;
 }
@@ -128,123 +133,54 @@ export interface BotOrderEdits {
 const EMPTY: BotOrderEditsSnapshot = {
   saves: new Map(),
   unconfirmed: new Set(),
+  projected: new Set(),
 };
 
 export function createBotOrderEdits(): BotOrderEdits {
   let snapshot = EMPTY;
-  let latestView: OrganizationView | undefined;
   let shownTasks: ReadonlySet<string> = new Set();
   const listeners = new Set<() => void>();
   const failedListeners = new Set<(save: BotOrderSave) => void>();
-  const refreshers = new Set<{
+  const readers = new Set<{
     readonly taskIds: ReadonlySet<string>;
-    readonly refresh: () => Promise<unknown>;
+    readonly read: () => Promise<void>;
   }>();
-  // Tasks whose order is read until an answer carries it, and their timers.
-  const awaited = new Set<string>();
-  const reads = new Map<string, number>();
-  const publish = (next: BotOrderEditsSnapshot): void => {
-    snapshot = next;
-    for (const listener of [...listeners]) listener();
-  };
-  const stateOf = (save: BotOrderSave): SaveState | null => {
-    const state = snapshot.saves.get(save.taskId);
-    return state?.save === save ? state : null;
-  };
-  const replace = (save: BotOrderSave, next: SaveState | null): void => {
-    const saves = new Map(snapshot.saves);
-    if (next === null) saves.delete(save.taskId);
-    else saves.set(save.taskId, next);
-    publish({ ...snapshot, saves });
-  };
-  const markUnconfirmed = (taskId: string): void => {
-    if (snapshot.unconfirmed.has(taskId)) return;
-    publish({
-      ...snapshot,
-      unconfirmed: new Set(snapshot.unconfirmed).add(taskId),
-    });
-  };
-  const refresh = async (taskId: string): Promise<boolean> => {
-    const entry = [...refreshers].find((candidate) =>
-      candidate.taskIds.has(taskId),
-    );
-    if (entry === undefined) return false;
-    await entry.refresh();
-    return true;
-  };
-  const stopReads = (taskId: string): void => {
-    const timer = reads.get(taskId);
-    if (timer !== undefined) window.clearTimeout(timer);
-    reads.delete(taskId);
-  };
-  const stillAwaited = (taskId: string): boolean =>
-    awaited.has(taskId) || snapshot.saves.get(taskId)?.phase === "acknowledged";
-  // Reads the task's order now, unless the computer shows a save of it still
-  // waiting, and again after the next delay while it is still awaited. A task
-  // no mounted request can read is not awaited any more: nothing would end
-  // the wait.
-  const readUntilAnswered = (taskId: string, attempt: number): void => {
-    stopReads(taskId);
-    if (!stillAwaited(taskId)) return;
-    const waiting =
-      latestView?.pending.some(
-        (item) => item.scope === `botOrder:${taskId}`,
-      ) === true;
-    const read = waiting ? Promise.resolve(true) : refresh(taskId);
-    void read
-      .catch(() => true)
-      .then((readable) => {
-        if (!stillAwaited(taskId) || reads.has(taskId)) return;
-        if (!readable) {
-          awaited.delete(taskId);
-          const state = snapshot.saves.get(taskId);
-          if (state !== undefined) replace(state.save, null);
-          return;
-        }
-        const delays = BOT_ORDER_OUTCOME_READ_DELAYS_MS;
-        reads.set(
-          taskId,
-          window.setTimeout(
-            () => {
-              reads.delete(taskId);
-              readUntilAnswered(taskId, attempt + 1);
-            },
-            delays[Math.min(attempt, delays.length - 1)],
-          ),
-        );
-      });
-  };
-  // Any outcome: the task's order is read until an answer carries it.
-  const awaitAnswer = (taskId: string): void => {
-    awaited.add(taskId);
-    readUntilAnswered(taskId, 0);
-  };
-  const failed = (save: BotOrderSave): void => {
-    replace(save, null);
-    markUnconfirmed(save.taskId);
-    for (const listener of [...failedListeners]) listener(save);
-    awaitAnswer(save.taskId);
-  };
-  const settleOne = (state: SaveState): void => {
-    const { save } = state;
-    if (state.phase !== "acknowledged" || latestView === undefined) return;
+  // The saves the host took, by command, until the view shows their outcome,
+  // and the commands it reported failed.
+  const taken = new Map<string, BotOrderSave>();
+  const failedCommands = new Set<string>();
+  let latestView: OrganizationView | undefined;
+  // What `view` says of a save the host took: failed (restored while the
+  // view still shows it), or served at a newer version, or not served.
+  const settleTaken = (save: BotOrderSave, view: OrganizationView): void => {
     if (
-      latestView.failures.some((failure) =>
+      view.failures.some((failure) =>
         failure.commandIds.includes(save.commandId),
       )
     ) {
-      failed(save);
+      taken.delete(save.commandId);
+      failedCommands.add(save.commandId);
+      if (showsSave(view, save))
+        for (const listener of [...failedListeners]) listener(save);
       return;
     }
-    if (latestView.botOrders === undefined) return;
-    const served = latestView.botOrders.find(
-      (order) => order.taskId === save.taskId,
-    );
+    if (view.botOrders === undefined) return;
+    const served = view.botOrders.find((order) => order.taskId === save.taskId);
     if (
       served === undefined ||
       newerBotOrderVersion(served.version, save.version)
     )
-      replace(save, null);
+      taken.delete(save.commandId);
+  };
+  const publish = (next: BotOrderEditsSnapshot): void => {
+    snapshot = next;
+    for (const listener of [...listeners]) listener();
+  };
+  const replace = (taskId: string, next: SaveState | null): void => {
+    const saves = new Map(snapshot.saves);
+    if (next === null) saves.delete(taskId);
+    else saves.set(taskId, next);
+    publish({ ...snapshot, saves });
   };
   return {
     subscribe: (listener) => {
@@ -255,56 +191,33 @@ export function createBotOrderEdits(): BotOrderEdits {
     },
     getSnapshot: () => snapshot,
     begin: (save) => {
-      if (snapshot.saves.get(save.taskId)?.phase === "sending") return false;
-      replace(save, {
-        save,
-        phase: "sending",
-        holds: shownTasks.has(save.taskId),
-      });
+      if (snapshot.saves.has(save.taskId)) return false;
+      replace(save.taskId, { save, holds: shownTasks.has(save.taskId) });
       return true;
     },
-    accept: (save) => {
-      const state = stateOf(save);
-      if (state?.phase !== "sending") return;
-      const acknowledged: SaveState = { ...state, phase: "acknowledged" };
-      replace(save, acknowledged);
-      settleOne(acknowledged);
-      awaitAnswer(save.taskId);
+    release: (save) => {
+      if (snapshot.saves.get(save.taskId)?.save === save)
+        replace(save.taskId, null);
     },
-    refuse: (save) => {
-      if (stateOf(save)?.phase !== "sending") return;
-      replace(save, null);
-      markUnconfirmed(save.taskId);
-      awaitAnswer(save.taskId);
+    acknowledged: (save) => {
+      // A save answered after a reset belongs to the computer or person the
+      // store has forgotten.
+      if (snapshot.saves.get(save.taskId)?.save !== save) return;
+      taken.set(save.commandId, save);
+      // The view may have shown its outcome before the answer came.
+      if (latestView !== undefined) settleTaken(save, latestView);
     },
     shown: (taskIds) => {
       shownTasks = new Set(taskIds);
       for (const state of [...snapshot.saves.values()]) {
         if (state.holds && !shownTasks.has(state.save.taskId))
-          replace(state.save, { ...state, holds: false });
+          replace(state.save.taskId, { ...state, holds: false });
       }
     },
     settle: (view) => {
       latestView = view;
-      for (const state of [...snapshot.saves.values()]) settleOne(state);
-    },
-    answered: (taskIds, carried) => {
-      if (carried) {
-        for (const taskId of taskIds) {
-          awaited.delete(taskId);
-          if (!stillAwaited(taskId)) stopReads(taskId);
-        }
-      }
-      const changed = taskIds.some(
-        (taskId) => snapshot.unconfirmed.has(taskId) !== !carried,
-      );
-      if (!changed) return;
-      const unconfirmed = new Set(snapshot.unconfirmed);
-      for (const taskId of taskIds) {
-        if (carried) unconfirmed.delete(taskId);
-        else unconfirmed.add(taskId);
-      }
-      publish({ ...snapshot, unconfirmed });
+      if (view === undefined) return;
+      for (const save of [...taken.values()]) settleTaken(save, view);
     },
     onFailed: (listener) => {
       failedListeners.add(listener);
@@ -312,26 +225,66 @@ export function createBotOrderEdits(): BotOrderEdits {
         failedListeners.delete(listener);
       };
     },
-    registerRefresh: (taskIds, onRefresh) => {
-      const entry = { taskIds: new Set(taskIds), refresh: onRefresh };
-      refreshers.add(entry);
+    answered: (taskIds, carried, projectedTaskIds) => {
+      const unconfirmed = new Set(snapshot.unconfirmed);
+      const projected = new Set(snapshot.projected);
+      for (const taskId of taskIds) {
+        if (carried) unconfirmed.delete(taskId);
+        else unconfirmed.add(taskId);
+        if (projectedTaskIds.includes(taskId)) projected.add(taskId);
+        else projected.delete(taskId);
+      }
+      if (
+        sameSet(unconfirmed, snapshot.unconfirmed) &&
+        sameSet(projected, snapshot.projected)
+      )
+        return;
+      publish({ ...snapshot, unconfirmed, projected });
+    },
+    failed: (commandId) => failedCommands.has(commandId),
+    registerRead: (taskIds, onRead) => {
+      const entry = { taskIds: new Set(taskIds), read: onRead };
+      readers.add(entry);
       return () => {
-        refreshers.delete(entry);
+        readers.delete(entry);
       };
     },
+    read: async (taskId) => {
+      const entry = [...readers].find((candidate) =>
+        candidate.taskIds.has(taskId),
+      );
+      if (entry !== undefined) await entry.read();
+    },
     reset: () => {
-      for (const timer of reads.values()) window.clearTimeout(timer);
-      reads.clear();
-      awaited.clear();
+      taken.clear();
+      failedCommands.clear();
+      latestView = undefined;
       if (snapshot !== EMPTY) publish(EMPTY);
     },
   };
 }
 
+/** Whether `view` still serves the task with what the host showed of `save`. */
+function showsSave(view: OrganizationView, save: BotOrderSave): boolean {
+  const served = view.botOrders?.find((order) => order.taskId === save.taskId);
+  return (
+    served !== undefined &&
+    served.version === save.version &&
+    served.entries.length === save.entries.length &&
+    served.entries.every((entry, index) => entry === save.entries[index])
+  );
+}
+
+function sameSet(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  return left.size === right.size && [...left].every((key) => right.has(key));
+}
+
 /**
  * The order a save leaves shown for its task, `null` for none: the dropped
- * order, from the drop until the save settles or is refused, while the window
- * shows the task.
+ * order, while the save is out and the window shows the task.
  */
 export function heldBotOrder(
   snapshot: BotOrderEditsSnapshot,
@@ -353,7 +306,7 @@ export function newerBotOrderVersion(version: string, than: string): boolean {
 /**
  * The provider's Bots-order saves, and the one way to send one: `save` sends
  * the task's whole new order (`entries`) at the version the person was shown
- * (`shown`), and returns the save, `null` while one is sending for the task.
+ * (`shown`), and returns the save, `null` while one is out for the task.
  */
 export interface BotOrderEditsValue {
   readonly edits: BotOrderEdits;

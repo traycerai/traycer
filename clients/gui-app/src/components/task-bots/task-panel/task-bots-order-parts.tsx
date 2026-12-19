@@ -1,8 +1,12 @@
-import type { ReactNode } from "react";
+import { useDroppable } from "@dnd-kit/core";
+import { useLayoutEffect, type ReactNode } from "react";
 import { useTaskBotOrderLineEdge } from "@/components/epic-canvas/dnd/dnd-store";
 import { DropLine } from "@/components/ui/drop-line";
 import { cn } from "@/lib/utils";
-import type { BotOrderSaid } from "./task-bots-order-target";
+import type {
+  BotOrderDropZoneProps,
+  BotOrderSaid,
+} from "./task-bots-order-target";
 
 /**
  * The reorder line on one edge of the row `rowKey`, while a drop there is
@@ -45,4 +49,21 @@ export function BotOrderAnnouncer(props: {
       {said === null ? null : <span key={said.nonce}>{said.text}</span>}
     </span>
   );
+}
+
+/**
+ * The Bots list's droppable, on its own: the drag context it reads changes
+ * on every drag, and only this draws again, not the list.
+ */
+export function BotOrderDropZone(props: BotOrderDropZoneProps): ReactNode {
+  const { setNodeRef } = useDroppable({
+    id: props.id,
+    disabled: props.disabled,
+    data: props.data,
+  });
+  const { element } = props;
+  useLayoutEffect(() => {
+    setNodeRef(element);
+  }, [element, setNodeRef]);
+  return null;
 }

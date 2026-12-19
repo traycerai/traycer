@@ -44,6 +44,12 @@ interface PanelProbe {
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;
   readonly setTwoLists: (visible: boolean) => void;
+  readonly setPendingMove: (chatId: string, pendingMove: boolean) => void;
+  readonly setEditsContext: (enabled: boolean) => void;
+  readonly bumpUnrelated: () => void;
+  readonly startRenderMeasure: () => void;
+  readonly sampleRenderCount: () => void;
+  readonly renderSamples: () => ReadonlyArray<ReadonlyArray<number>>;
   readonly mentions: () => ReadonlyArray<string>;
   readonly reset: () => void;
 }
@@ -314,41 +320,70 @@ test("does not show a reorder line for a thread row", async () => {
   expect(await saves(page)).toEqual([]);
 });
 
-test("relocates the displayed gap after text layout changes under a still pointer", async () => {
+test("cancels a drop after the heading moves the list under a still pointer", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
-  await startDrag(page, teammateRow(page), TEAM_NAME);
-  const target = await pointAtTop(botRow(page, BOT_C));
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
   await page.mouse.move(target.x, target.y, { steps: 10 });
-  await expect(
-    list(page).getByTestId("task-panel-bot-order-drop-line"),
-  ).toBeVisible();
-  await page.evaluate(() => {
-    document.documentElement.style.fontSize = "21px";
+  await expect(line(page, BOT_A)).toBeVisible();
+  await list(page).evaluate((element) => {
+    const heading = element.previousElementSibling;
+    if (!(heading instanceof HTMLElement))
+      throw new Error("Bots list has no heading sibling");
+    heading.style.height = "100px";
   });
-  await nextFrames(page, 3);
-  const activeLine = list(page).getByTestId("task-panel-bot-order-drop-line");
-  await expect(activeLine).toBeVisible();
-  const dropLine = activeLine.locator("..");
-  const edge = await dropLine.getAttribute("data-bot-order-drop-edge");
-  const rowKey = await activeLine.evaluate(
-    (element) => element.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey,
-  );
-  expect(rowKey).toMatch(/^bot:/);
-  expect(edge).toMatch(/^(top|bottom)$/);
-  const displayedIds = [...(await orderRowIds(page))];
-  const teammateIndex = displayedIds.indexOf(TEAM_BOT);
-  expect(teammateIndex).toBeGreaterThanOrEqual(0);
-  displayedIds.splice(teammateIndex, 1);
-  const anchorId = rowKey?.slice("bot:".length);
-  const anchorIndex = displayedIds.indexOf(anchorId ?? "");
-  expect(anchorIndex).toBeGreaterThanOrEqual(0);
-  displayedIds.splice(anchorIndex + (edge === "bottom" ? 1 : 0), 0, TEAM_BOT);
+  await nextFrames(page, 2);
   await page.mouse.up();
-  await expect.poll(() => saves(page)).toHaveLength(1);
-  const savedEntries = (await saves(page))[0].entries;
-  expect(savedEntries).toEqual(
-    displayedIds.map((id) => (id === TEAM_BOT ? `t:${id}` : `me:${id}`)),
+  await expect(line(page, BOT_A)).toHaveCount(0);
+  expect(await saves(page)).toEqual([]);
+  await expect(list(page).locator("..").getByRole("status")).toHaveText(
+    "Reorder cancelled",
+  );
+  await expect(list(page).locator("..").getByRole("status")).toHaveCount(1);
+});
+
+test("cancels a drop after the Bots scroller moves under a still pointer", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_A)).toBeVisible();
+  await list(page)
+    .locator("..")
+    .evaluate((element) => {
+      if (!(element instanceof HTMLElement))
+        throw new Error("Bots scroller is not an HTML element");
+      element.style.transform = "translateY(60px)";
+    });
+  await nextFrames(page, 2);
+  await page.mouse.up();
+  await expect(line(page, BOT_A)).toHaveCount(0);
+  expect(await saves(page)).toEqual([]);
+  await expect(list(page).locator("..").getByRole("status")).toHaveText(
+    "Reorder cancelled",
+  );
+});
+
+test("cancels a drop after the Bots section moves outside the pointer", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_A)).toBeVisible();
+  await page.getByRole("region", { name: "Bots area" }).evaluate((element) => {
+    if (!(element instanceof HTMLElement))
+      throw new Error("Bots area is not an HTML element");
+    element.style.transform = "translateX(270px)";
+  });
+  await nextFrames(page, 2);
+  await page.mouse.up();
+  await expect(line(page, BOT_A)).toHaveCount(0);
+  expect(await saves(page)).toEqual([]);
+  await expect(list(page).locator("..").getByRole("status")).toHaveText(
+    "Reorder cancelled",
   );
 });
 
@@ -366,6 +401,21 @@ test("clears the reorder line when eligibility is lost during a drag", async () 
   await expect(
     list(page).getByTestId("task-panel-bot-order-drop-line"),
   ).toHaveCount(0);
+  await page.mouse.up();
+  expect(await saves(page)).toEqual([]);
+});
+
+test("cancels when the dragged bot becomes pending move", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_A)).toBeVisible();
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setPendingMove("bot-reorder-b", true),
+  );
+  await expect(line(page, BOT_A)).toHaveCount(0);
   await page.mouse.up();
   expect(await saves(page)).toEqual([]);
 });
@@ -403,6 +453,104 @@ test("announces Escape cancellation after the pointer leaves the Bots list", asy
     "Reorder cancelled",
   );
   expect(await saves(page)).toEqual([]);
+});
+
+test("announces Escape after eligibility loss exactly once", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, teammateRow(page), TEAM_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_A)).toBeVisible();
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setPending("queued"),
+  );
+  await expect(line(page, BOT_A)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  const status = list(page).locator("..").getByRole("status");
+  await expect(status).toHaveText("Reorder cancelled");
+  await expect(status).toHaveCount(1);
+  expect(await saves(page)).toEqual([]);
+});
+
+test("Escape is announced only by the source list when two lists are mounted", async () => {
+  const page = getPage();
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setTwoLists(true),
+  );
+  await expect(list(page).nth(1)).toBeVisible();
+  await serveDefaultOrder(page);
+  await startDrag(page, teammateRow(page), TEAM_NAME);
+  const target = await pointAtTop(botRow(page, BOT_A));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_A)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(list(page).nth(0).locator("..").getByRole("status")).toHaveText(
+    "Reorder cancelled",
+  );
+  await expect(list(page).nth(1).locator("..").getByRole("status")).toHaveText(
+    "",
+  );
+  expect(await saves(page)).toEqual([]);
+});
+
+test("Bots list render counts are unchanged by reorder context", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+
+  const measure = async (): Promise<ReadonlyArray<ReadonlyArray<number>>> => {
+    await page.evaluate(() =>
+      window.__taskPanelBotReorderProbe?.startRenderMeasure(),
+    );
+    const unrelatedBefore = Number(
+      await page.getByTestId("unrelated-count").textContent(),
+    );
+    await page.evaluate(() =>
+      window.__taskPanelBotReorderProbe?.bumpUnrelated(),
+    );
+    await expect(page.getByTestId("unrelated-count")).toHaveText(
+      String(unrelatedBefore + 1),
+    );
+    await page.evaluate(() =>
+      window.__taskPanelBotReorderProbe?.sampleRenderCount(),
+    );
+
+    await startDrag(page, threadRow(page), "Alpha thread");
+    await page.evaluate(() =>
+      window.__taskPanelBotReorderProbe?.sampleRenderCount(),
+    );
+    const composer = await centreOf(page.getByTestId("message-box-here-field"));
+    await page.mouse.move(composer.x, composer.y, { steps: 8 });
+    await nextFrames(page, 2);
+    await page.evaluate(() =>
+      window.__taskPanelBotReorderProbe?.sampleRenderCount(),
+    );
+    await page.keyboard.press("Escape");
+    await expect(overlay(page)).toHaveCount(0);
+    await page.evaluate(() =>
+      window.__taskPanelBotReorderProbe?.sampleRenderCount(),
+    );
+    return page.evaluate(
+      () => window.__taskPanelBotReorderProbe?.renderSamples() ?? [],
+    );
+  };
+
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setEditsContext(true),
+  );
+  await nextFrames(page, 2);
+  const withReorder = await measure();
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setEditsContext(false),
+  );
+  await nextFrames(page, 2);
+  const withoutReorder = await measure();
+  await test.info().attach("render-count-sequences", {
+    body: JSON.stringify({ withReorder, withoutReorder }),
+    contentType: "application/json",
+  });
+  expect(withoutReorder).toEqual(withReorder);
+  expect(withReorder).toHaveLength(4);
 });
 
 test("holds the reorder lock until the save finishes", async () => {

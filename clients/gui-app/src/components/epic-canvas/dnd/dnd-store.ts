@@ -138,7 +138,23 @@ function matchingEpicCanvasDropPreviewEqual(
 ): boolean {
   return (
     matchingArtifactDropPreviewEqual(left, right) ||
-    matchingLeftPanelDropPreviewEqual(left, right)
+    matchingLeftPanelDropPreviewEqual(left, right) ||
+    matchingBotOrderDropPreviewEqual(left, right)
+  );
+}
+
+function matchingBotOrderDropPreviewEqual(
+  left: NonNullable<EpicCanvasDropPreview>,
+  right: NonNullable<EpicCanvasDropPreview>,
+): boolean {
+  return (
+    left.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    right.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    left.viewTabId === right.viewTabId &&
+    left.listId === right.listId &&
+    left.before === right.before &&
+    left.lineRowKey === right.lineRowKey &&
+    left.lineEdge === right.lineEdge
   );
 }
 
@@ -740,25 +756,26 @@ export function useTaskBotOrderLineEdge(
   );
 }
 
-const dragCancelListeners = new Set<
-  (source: EpicCanvasDragSourceData) => void
->();
-
 /**
- * Hears every cancelled drag of a typed source (Escape), wherever the pointer
- * was; returns the unsubscribe. A list that announces its own reorders hears
- * its gesture cancelled here even once the pointer has left it.
+ * Who announces it when the drag in flight is cancelled (Escape): the Bots
+ * list a reorder-capable row was dragged from, claimed by that row as its
+ * drag starts. One gesture, one announcer, wherever the pointer is.
  */
-export function subscribeDragCancelled(
-  listener: (source: EpicCanvasDragSourceData) => void,
-): () => void {
-  dragCancelListeners.add(listener);
-  return () => {
-    dragCancelListeners.delete(listener);
-  };
+let dragCancelAnnouncer: (() => void) | null = null;
+
+/** Claims the cancellation of the drag in flight for `announce`. */
+export function claimDragCancel(announce: () => void): void {
+  dragCancelAnnouncer = announce;
 }
 
-/** Tells every listener the drag of `source` was cancelled. */
-export function dragCancelled(source: EpicCanvasDragSourceData): void {
-  for (const listener of [...dragCancelListeners]) listener(source);
+/** The drag in flight was cancelled: its announcer, if any, says so once. */
+export function dragCancelled(): void {
+  const announce = dragCancelAnnouncer;
+  dragCancelAnnouncer = null;
+  announce?.();
+}
+
+/** The drag ended: no announcer outlives it. */
+export function forgetDragCancel(): void {
+  dragCancelAnnouncer = null;
 }

@@ -1,10 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import {
-  BOT_ORDER_OUTCOME_READ_DELAYS_MS,
   createBotOrderEdits,
   heldBotOrder,
-  newerBotOrderVersion,
   type BotOrderSave,
 } from "../organization-bot-order-edits";
 
@@ -39,123 +37,70 @@ function view(
 function order(
   taskId: string,
   version: string,
+  entries: ReadonlyArray<string>,
 ): NonNullable<OrganizationView["botOrders"]>[number] {
-  return { taskId, version, entries: ["me:b", "me:a"] };
+  return { taskId, version, entries: [...entries] };
 }
 
-async function settleMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+function failure(
+  saveValue: BotOrderSave,
+): OrganizationView["failures"][number] {
+  return {
+    commandIds: [saveValue.commandId],
+    scope: `botOrder:${saveValue.taskId}`,
+    reason: "conflict",
+    message: "conflict",
+  };
 }
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 describe("createBotOrderEdits lifecycle", () => {
-  it("begins once per task while a command is sending", () => {
+  it("keeps the sending lock when the task is hidden", () => {
     const edits = createBotOrderEdits();
-    edits.shown(["task-a"]);
     const current = save("task-a", "command-a");
+    edits.shown(["task-a"]);
     expect(edits.begin(current)).toBe(true);
+
+    edits.shown([]);
+
     expect(edits.begin(save("task-a", "command-b"))).toBe(false);
-    expect(edits.begin(save("task-b", "command-c"))).toBe(true);
-    expect(edits.getSnapshot().saves.size).toBe(2);
-  });
-
-  it("accepts the command, releases the sending lock, and keeps the shown drop", () => {
-    const edits = createBotOrderEdits();
-    edits.shown(["task-a"]);
-    const current = save("task-a", "command-a");
-    edits.begin(current);
-    edits.accept(current);
-    expect(edits.begin(save("task-a", "command-b"))).toBe(true);
-    expect(heldBotOrder(edits.getSnapshot(), "task-a")).toEqual(
-      current.entries,
-    );
-  });
-
-  it("refuses a command, drops the hold, marks unconfirmed, and stops after an answer", async () => {
-    vi.useFakeTimers();
-    const edits = createBotOrderEdits();
-    edits.shown(["task-a"]);
-    let reads = 0;
-    edits.registerRefresh(["task-a"], () => {
-      reads += 1;
-      return Promise.resolve(undefined);
-    });
-    const current = save("task-a", "command-a");
-    edits.begin(current);
-    edits.refuse(current);
-    await settleMicrotasks();
-    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+    expect(edits.getSnapshot().saves.get("task-a")?.save).toBe(current);
     expect(heldBotOrder(edits.getSnapshot(), "task-a")).toBeNull();
-    expect(edits.getSnapshot().unconfirmed.has("task-a")).toBe(true);
-    expect(reads).toBe(1);
-    edits.answered(["task-a"], true);
-    expect(edits.getSnapshot().unconfirmed.has("task-a")).toBe(false);
-    await vi.advanceTimersByTimeAsync(BOT_ORDER_OUTCOME_READ_DELAYS_MS[0]);
-    expect(reads).toBe(1);
   });
 
-  it("settles acknowledged saves only on a newer or unserved order", () => {
+  it("releases only the current save and ignores late acknowledgement after reset", () => {
     const edits = createBotOrderEdits();
-    edits.registerRefresh(["task-a"], () => Promise.resolve(undefined));
-    const current = save("task-a", "command-a");
-    edits.begin(current);
-    edits.accept(current);
-    edits.settle(view([order("task-a", "3")], [], []));
-    expect(edits.getSnapshot().saves.has("task-a")).toBe(true);
-    edits.settle(view(undefined, [], []));
-    expect(edits.getSnapshot().saves.has("task-a")).toBe(true);
-    edits.settle(view([order("task-a", "4")], [], []));
-    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
-    edits.answered(["task-a"], true);
-
-    const unserved = save("task-a", "command-b");
-    edits.begin(unserved);
-    edits.accept(unserved);
-    edits.settle(view([], [], []));
-    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
-  });
-
-  it("acknowledges a host failure by restoring, unconfirming, and reading the order", async () => {
-    vi.useFakeTimers();
-    const edits = createBotOrderEdits();
-    const onFailed = vi.fn<(save: BotOrderSave) => void>();
+    const onFailed = vi.fn<(current: BotOrderSave) => void>();
     edits.onFailed(onFailed);
+    const oldSave = save("task-a", "command-old");
     edits.shown(["task-a"]);
-    let reads = 0;
-    edits.registerRefresh(["task-a"], () => {
-      reads += 1;
-      return Promise.resolve(undefined);
-    });
-    const current = save("task-a", "command-a");
-    edits.begin(current);
-    edits.accept(current);
+    expect(edits.begin(oldSave)).toBe(true);
+
+    edits.reset();
+    const current = save("task-a", "command-new");
+    expect(edits.begin(current)).toBe(true);
+    edits.release(oldSave);
+    expect(edits.getSnapshot().saves.get("task-a")?.save).toBe(current);
+    expect(heldBotOrder(edits.getSnapshot(), "task-a")).toEqual(
+      current.entries,
+    );
+
+    edits.acknowledged(oldSave);
     edits.settle(
       view(
-        [order("task-a", "3")],
-        [
-          {
-            commandIds: [current.commandId],
-            scope: "botOrder:task-a",
-            reason: "conflict",
-            message: "conflict",
-          },
-        ],
+        [order("task-a", oldSave.version, oldSave.entries)],
+        [failure(oldSave)],
         [],
       ),
     );
-    await settleMicrotasks();
-    expect(onFailed).toHaveBeenCalledWith(current);
-    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
-    expect(heldBotOrder(edits.getSnapshot(), "task-a")).toBeNull();
-    expect(edits.getSnapshot().unconfirmed.has("task-a")).toBe(true);
-    expect(reads).toBeGreaterThan(0);
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(edits.failed(oldSave.commandId)).toBe(false);
+    expect(edits.getSnapshot().saves.get("task-a")?.save).toBe(current);
+    expect(heldBotOrder(edits.getSnapshot(), "task-a")).toEqual(
+      current.entries,
+    );
   });
 
-  it("holds a dropped order only while its task is shown", () => {
+  it("drops only the shown task's hold and keeps its lock", () => {
     const edits = createBotOrderEdits();
     const current = save("task-a", "command-a");
     edits.shown(["task-a"]);
@@ -163,84 +108,166 @@ describe("createBotOrderEdits lifecycle", () => {
     expect(heldBotOrder(edits.getSnapshot(), "task-a")).toEqual(
       current.entries,
     );
+
     edits.shown(["task-b"]);
+
     expect(heldBotOrder(edits.getSnapshot(), "task-a")).toBeNull();
+    expect(edits.getSnapshot().saves.get("task-a")?.save).toBe(current);
+    expect(edits.begin(save("task-a", "command-b"))).toBe(false);
     edits.shown(["task-a"]);
     expect(heldBotOrder(edits.getSnapshot(), "task-a")).toBeNull();
-
-    const hidden = save("task-c", "command-c");
-    edits.begin(hidden);
-    expect(heldBotOrder(edits.getSnapshot(), "task-c")).toBeNull();
   });
 
-  it("backs off reads, skips a pending command, and stops when a carried order settles", async () => {
-    vi.useFakeTimers();
+  it("awaits the registered reader and resolves immediately without one", async () => {
     const edits = createBotOrderEdits();
-    let reads = 0;
-    edits.registerRefresh(["task-a"], () => {
-      reads += 1;
-      return Promise.resolve(undefined);
+    let resolveRead: (() => void) | undefined;
+    const readResult = new Promise<void>((resolve) => {
+      resolveRead = resolve;
     });
+    const read = vi.fn(() => readResult);
+    const releaseReader = edits.registerRead(["task-a", "task-b"], read);
+    let completed = false;
+    const pendingRead = edits.read("task-b").then(() => {
+      completed = true;
+    });
+
+    expect(read).toHaveBeenCalledOnce();
+    expect(completed).toBe(false);
+    const finish = resolveRead;
+    if (finish === undefined) throw new Error("expected read resolver");
+    finish();
+    await pendingRead;
+    expect(completed).toBe(true);
+
+    releaseReader();
+    await expect(edits.read("task-a")).resolves.toBeUndefined();
+  });
+
+  it("keeps a pending read across reset and ignores its old save release", async () => {
+    const edits = createBotOrderEdits();
+    let resolveRead: (() => void) | undefined;
+    const pendingRead = new Promise<void>((resolve) => {
+      resolveRead = resolve;
+    });
+    edits.registerRead(["task-a"], () => pendingRead);
+    const oldSave = save("task-a", "command-old");
+    edits.shown(["task-a"]);
+    edits.begin(oldSave);
+    const read = edits.read("task-a");
+
+    edits.reset();
+    const current = save("task-a", "command-new");
+    edits.begin(current);
+    const finish = resolveRead;
+    if (finish === undefined) throw new Error("expected read resolver");
+    finish();
+    await read;
+    edits.release(oldSave);
+
+    expect(edits.getSnapshot().saves.get("task-a")?.save).toBe(current);
+    expect(heldBotOrder(edits.getSnapshot(), "task-a")).toEqual(
+      current.entries,
+    );
+  });
+
+  it("restores a failed acknowledged projection exactly once", () => {
+    const edits = createBotOrderEdits();
+    const current = save("task-a", "command-a");
+    const onFailed = vi.fn<(current: BotOrderSave) => void>();
+    edits.onFailed(onFailed);
+    edits.begin(current);
+    edits.acknowledged(current);
+
     edits.settle(
       view(
-        [order("task-a", "3")],
+        [order("task-a", current.version, current.entries)],
+        [failure(current)],
         [],
-        [
-          {
-            commandIds: ["command-a"],
-            scope: "botOrder:task-a",
-            status: "queued",
-          },
-        ],
       ),
     );
-    const current = save("task-a", "command-a");
-    edits.begin(current);
-    edits.accept(current);
-    await settleMicrotasks();
-    expect(reads).toBe(0);
-    await vi.advanceTimersByTimeAsync(BOT_ORDER_OUTCOME_READ_DELAYS_MS[0]);
-    expect(reads).toBe(0);
-    edits.settle(view([order("task-a", "3")], [], []));
-    await vi.advanceTimersByTimeAsync(BOT_ORDER_OUTCOME_READ_DELAYS_MS[1]);
-    await settleMicrotasks();
-    expect(reads).toBe(1);
-    edits.answered(["task-a"], true);
-    edits.settle(view([order("task-a", "4")], [], []));
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(reads).toBe(1);
+
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith(current);
+    expect(edits.failed(current.commandId)).toBe(true);
   });
 
-  it("stops awaiting a task with no registered request and reset clears read timers", async () => {
-    vi.useFakeTimers();
-    const edits = createBotOrderEdits();
-    edits.shown(["task-a"]);
-    const current = save("task-a", "command-a");
-    edits.begin(current);
-    edits.accept(current);
-    await settleMicrotasks();
-    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+  it.each([
+    ["omitted", []],
+    ["served with other entries", [order("task-a", "3", ["me:x"])]],
+  ] as const)(
+    "does not restore a failed save when its order is %s",
+    (label, orders) => {
+      const edits = createBotOrderEdits();
+      const current = save("task-a", `command-${label}`);
+      const onFailed = vi.fn<(value: BotOrderSave) => void>();
+      edits.onFailed(onFailed);
+      edits.begin(current);
+      edits.acknowledged(current);
 
+      edits.settle(view([...orders], [failure(current)], []));
+
+      expect(onFailed).not.toHaveBeenCalled();
+      expect(edits.failed(current.commandId)).toBe(true);
+    },
+  );
+
+  it("forgets an acknowledged save at a newer version before a later failure", () => {
+    const edits = createBotOrderEdits();
+    const current = save("task-a", "command-a");
+    const onFailed = vi.fn<(value: BotOrderSave) => void>();
+    edits.onFailed(onFailed);
+    edits.begin(current);
+    edits.acknowledged(current);
+    edits.settle(view([order("task-a", "4", current.entries)], [], []));
+
+    edits.settle(
+      view(
+        [order("task-a", current.version, current.entries)],
+        [failure(current)],
+        [],
+      ),
+    );
+
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(edits.failed(current.commandId)).toBe(false);
+  });
+
+  it("tracks unconfirmed and projected answers independently", () => {
+    const edits = createBotOrderEdits();
+    edits.answered(["task-a", "task-b"], false, ["task-b"]);
+    expect(edits.getSnapshot().unconfirmed).toEqual(
+      new Set(["task-a", "task-b"]),
+    );
+    expect(edits.getSnapshot().projected).toEqual(new Set(["task-b"]));
+
+    edits.answered(["task-a", "task-b"], true, []);
+
+    expect(edits.getSnapshot().unconfirmed.size).toBe(0);
+    expect(edits.getSnapshot().projected.size).toBe(0);
+  });
+
+  it("reset clears saves and answer state but leaves mounted readers", async () => {
+    const edits = createBotOrderEdits();
+    const current = save("task-a", "command-a");
     let reads = 0;
-    edits.registerRefresh(["task-a"], () => {
+    edits.registerRead(["task-a"], () => {
       reads += 1;
-      return Promise.resolve(undefined);
+      return Promise.resolve();
     });
-    const refused = save("task-a", "command-b");
-    edits.begin(refused);
-    edits.refuse(refused);
-    await settleMicrotasks();
-    expect(reads).toBe(1);
+    edits.begin(current);
+    edits.acknowledged(current);
+    edits.settle(
+      view([order("task-a", "3", current.entries)], [failure(current)], []),
+    );
+    edits.answered(["task-b"], false, ["task-b"]);
+    expect(edits.failed(current.commandId)).toBe(true);
+
     edits.reset();
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(reads).toBe(1);
+
     expect(edits.getSnapshot().saves.size).toBe(0);
     expect(edits.getSnapshot().unconfirmed.size).toBe(0);
-  });
-
-  it("compares decimal versions by value", () => {
-    expect(newerBotOrderVersion("10", "9")).toBe(true);
-    expect(newerBotOrderVersion("3", "3")).toBe(false);
-    expect(newerBotOrderVersion("2", "10")).toBe(false);
+    expect(edits.getSnapshot().projected.size).toBe(0);
+    expect(edits.failed(current.commandId)).toBe(false);
+    await edits.read("task-a");
+    expect(reads).toBe(1);
   });
 });

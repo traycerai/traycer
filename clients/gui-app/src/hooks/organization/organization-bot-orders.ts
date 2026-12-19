@@ -114,6 +114,27 @@ export function mergeBotOrders(
 }
 
 /**
+ * `held`, with each order `answered` serves at a newer version than the one
+ * held for its task. Nothing is added and nothing removed: an answer older by
+ * arrival than one already taken (`BotOrderAnswers`) can still say a newer
+ * version exists, never that a task is or is not served.
+ */
+export function upgradedBotOrders(
+  held: OrganizationView["botOrders"],
+  answered: OrganizationView["botOrders"],
+): OrganizationView["botOrders"] {
+  if (held === undefined || answered === undefined) return held;
+  return held.map(
+    (order) =>
+      answered.find(
+        (candidate) =>
+          candidate.taskId === order.taskId &&
+          newerBotOrderVersion(candidate.version, order.version),
+      ) ?? order,
+  );
+}
+
+/**
  * Which answer to one Bots-order request is the latest, for one computer and
  * one person (`source`): a refresh answer counts only when no stream answer
  * carrying orders arrived after that refresh was sent. It outlives a stream
@@ -269,6 +290,38 @@ function botOrderScope(taskId: string): string {
   return `botOrder:${taskId}`;
 }
 
+/**
+ * An answer to the order request of `taskIds`, as it may be taken.
+ *
+ * `projected` are the tasks the answer itself shows a save waiting on: what
+ * it serves of them is that save, not a confirmed order. A task whose waiting
+ * save is one the host reported failed (`failed`) is left out of `orders` and
+ * `taskIds`, so the order the view holds for it stays.
+ */
+export function botOrderAnswer(
+  view: OrganizationView,
+  taskIds: ReadonlyArray<string>,
+  failed: (commandId: string) => boolean,
+): {
+  readonly orders: OrganizationView["botOrders"];
+  readonly taskIds: ReadonlyArray<string>;
+  readonly projected: ReadonlyArray<string>;
+} {
+  const waitingOn = (taskId: string): ReadonlyArray<string> =>
+    view.pending
+      .filter((item) => item.scope === botOrderScope(taskId))
+      .flatMap((item) => item.commandIds);
+  const projected = taskIds.filter((taskId) => waitingOn(taskId).length > 0);
+  const stale = new Set(
+    projected.filter((taskId) => waitingOn(taskId).some(failed)),
+  );
+  return {
+    orders: view.botOrders?.filter((order) => !stale.has(order.taskId)),
+    taskIds: taskIds.filter((taskId) => !stale.has(taskId)),
+    projected,
+  };
+}
+
 type PendingStatus = OrganizationView["pending"][number]["status"];
 
 /**
@@ -312,9 +365,9 @@ const subscribeToNothing = (): (() => void) => () => undefined;
 
 /**
  * The order a drop left for `taskId` (`heldBotOrder`), `null` when none is
- * held. Drawn in the served order's place, so the dropped bot stays where it
- * was dropped, whichever computer serves the task, until its save settles or
- * is refused.
+ * held. Drawn in the served order's place while its save is out, so the
+ * dropped bot stays where it was dropped; then the host's view shows the save
+ * waiting, or the pool's answer is read (see `BotOrderEdits`).
  */
 function useHeldBotOrder(taskId: string): ReadonlyArray<string> | null {
   const edits = use(BotOrderEditsContext)?.edits ?? null;
@@ -345,7 +398,8 @@ export interface TaskBotOrderEdit {
  * Whether the person may reorder `taskId`'s bots now, and how; `null` while
  * they may not:
  * - no order of the task is served, or the last answer to its order request
- *   carried no orders (the order shown may be out of date);
+ *   carried no orders (the order shown may be out of date), or showed a save
+ *   of the task waiting;
  * - the computer that serves the organization is not known to serve orders,
  *   or the one that takes its edits is not known to take this one;
  * - an edit of the order is out: the person's own save from this window,
@@ -367,9 +421,9 @@ export function useTaskBotOrderEdit(taskId: string): TaskBotOrderEdit | null {
       const snapshot = edits?.getSnapshot();
       return (
         snapshot === undefined ||
-        snapshot.saves.get(taskId)?.phase === "sending" ||
-        heldBotOrder(snapshot, taskId) !== null ||
-        snapshot.unconfirmed.has(taskId)
+        snapshot.saves.has(taskId) ||
+        snapshot.unconfirmed.has(taskId) ||
+        snapshot.projected.has(taskId)
       );
     },
   );

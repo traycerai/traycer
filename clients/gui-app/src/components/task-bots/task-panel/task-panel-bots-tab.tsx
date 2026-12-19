@@ -159,11 +159,16 @@ import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 import { usePanelSetAside } from "./use-panel-set-aside";
 import {
-  BotOrderReordersContext,
+  BotOrderListContext,
+  useBotOrderCancelClaim,
   useBotOrderDropTarget,
   type BotOrderTargetBlock,
 } from "./task-bots-order-target";
-import { BotOrderAnnouncer, BotOrderDropLine } from "./task-bots-order-parts";
+import {
+  BotOrderAnnouncer,
+  BotOrderDropLine,
+  BotOrderDropZone,
+} from "./task-bots-order-parts";
 
 /**
  * Its rows' sharing entries read the task's sharing facts, resolved once for
@@ -410,15 +415,33 @@ function TaskBotsList(
     [bots, empty, removed],
   );
   const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
+  // A bot being moved to another computer, or set aside, is not moved here.
+  const blocks = useMemo(() => {
+    const own = new Map(
+      props.bots.map((bot) => [ownBotRankKey(bot.chat.id), bot.chat]),
+    );
+    return bots.placed.map((block): BotOrderTargetBlock => {
+      const chat = own.get(block.rankKey);
+      return {
+        ...block,
+        movable: chat === undefined || (!chat.pendingMove && !isSetAside(chat)),
+      };
+    });
+  }, [bots, isSetAside, props.bots]);
   const target = useBotOrderDropTarget({
     epicId,
     tabId,
     listId,
-    blocks: bots.placed,
+    blocks,
     rowKeys,
     edit,
     liveEdit,
   });
+  const { announceCancelled } = target;
+  const listValue = useMemo(
+    () => ({ reorders: edit !== null, announceCancelled }),
+    [announceCancelled, edit],
+  );
   const canFocusRow = useCallback(
     (key: string) =>
       canFocusBotRow(key, {
@@ -441,7 +464,7 @@ function TaskBotsList(
   );
   return (
     <PendingRestoresContext value={pendingRestores}>
-      <BotOrderReordersContext value={edit !== null}>
+      <BotOrderListContext value={listValue}>
         <TaskPanelVirtualList
           rows={rows}
           testId="task-panel-bots"
@@ -450,7 +473,8 @@ function TaskBotsList(
           arrange={null}
           regionRef={target.setRegion}
         />
-      </BotOrderReordersContext>
+      </BotOrderListContext>
+      <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>
   );
@@ -529,7 +553,7 @@ function botRowsInOrder(
   listId: string,
 ): {
   readonly rows: ReadonlyArray<PanelVirtualRow>;
-  readonly placed: ReadonlyArray<BotOrderTargetBlock>;
+  readonly placed: ReadonlyArray<Omit<BotOrderTargetBlock, "movable">>;
 } {
   const ranked = [...own, ...teammates].flatMap((block) =>
     block.rank === null ? [] : [{ ...block, rank: block.rank }],
@@ -1203,6 +1227,8 @@ function TaskBotRow(props: {
   const holdAnchor = use(OverlayAnchorHoldContext);
   const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
   const setAside = powers === "set-aside";
+  // Opened by a press, and moved by a drag in the list.
+  const movable = !setAside && !bot.chat.pendingMove;
   // As a thread row's "…": always shown to a finger and in the phone's drawer.
   const touch = useCoarsePointer() || revealed;
   // The row is two lines tall, so in the phone layout its "…" is a
@@ -1240,8 +1266,9 @@ function TaskBotRow(props: {
     rowKind: "bot",
     // As its title button: a set-aside bot shows none, and `openBotTab`
     // opens nothing for a bot the host is still moving.
-    opens: !setAside && !bot.chat.pendingMove,
+    opens: movable,
   });
+  useBotOrderCancelClaim(isDragging, movable);
   return (
     <SidebarRowMenuHost
       containerRef={bindMenuRow}

@@ -1,4 +1,5 @@
 import {
+  Profiler,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -99,9 +100,15 @@ interface TaskPanelBotReorderProbe {
   readonly setPending: (
     status: OrganizationView["pending"][number]["status"] | null,
   ) => void;
+  readonly setPendingMove: (chatId: string, pendingMove: boolean) => void;
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;
   readonly setTwoLists: (visible: boolean) => void;
+  readonly setEditsContext: (enabled: boolean) => void;
+  readonly bumpUnrelated: () => void;
+  readonly startRenderMeasure: () => void;
+  readonly sampleRenderCount: () => void;
+  readonly renderSamples: () => ReadonlyArray<ReadonlyArray<number>>;
   readonly mentions: () => ReadonlyArray<string>;
   readonly reset: () => void;
 }
@@ -195,7 +202,7 @@ function projection(chat: TaskChatRow): ChatProjection {
     userId: chat.userId,
     ownedByViewer: true,
     hostId: chat.hostId,
-    pendingMove: false,
+    pendingMove: chat.pendingMove,
     isTitleEditedByUser: false,
     docResident: false,
     settings: null,
@@ -269,6 +276,14 @@ function makeMeta(): EarlyMetaEpic {
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
+let measuringListRenders = false;
+const listRenderCounts = new Map<string, number>();
+const listRenderSamples: number[][] = [];
+
+function recordListRender(listId: string): void {
+  if (!measuringListRenders) return;
+  listRenderCounts.set(listId, (listRenderCounts.get(listId) ?? 0) + 1);
+}
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-reorder",
@@ -351,7 +366,6 @@ const organizationValue: OrganizationContextValue = {
 };
 
 function finishSave(save: BotOrderSave): void {
-  edits.accept(save);
   const current = currentView;
   const version = String(Number(save.version) + 1);
   const next: OrganizationView = {
@@ -359,7 +373,7 @@ function finishSave(save: BotOrderSave): void {
     botOrders: [{ taskId: save.taskId, version, entries: [...save.entries] }],
   };
   publishView(next);
-  edits.settle(next);
+  edits.release(save);
   heldSave = null;
 }
 
@@ -424,6 +438,13 @@ function setReorderPending(
 
 function buildProbe(
   setTwoLists: (visible: boolean) => void,
+  setBots: (
+    update: (
+      current: ReadonlyArray<TaskBotSummary>,
+    ) => ReadonlyArray<TaskBotSummary>,
+  ) => void,
+  setEditsContext: (enabled: boolean) => void,
+  setUnrelated: (update: (current: number) => number) => void,
 ): TaskPanelBotReorderProbe {
   return {
     ready: true,
@@ -435,6 +456,25 @@ function buildProbe(
         botOrders: [{ taskId: EPIC_ID, version, entries: [...entries] }],
       }),
     setPending: setReorderPending,
+    setPendingMove: (chatId, pendingMove) => {
+      setBots((current) =>
+        current.map((bot) =>
+          bot.chat.id === chatId
+            ? { ...bot, chat: { ...bot.chat, pendingMove } }
+            : bot,
+        ),
+      );
+      const chat = SESSION.store.getState().chats.byId[chatId];
+      SESSION.store.setState((current) => ({
+        chats: {
+          ...current.chats,
+          byId: {
+            ...current.chats.byId,
+            [chatId]: { ...chat, pendingMove },
+          },
+        },
+      }));
+    },
     setOutcome: (next) => {
       outcome = next;
     },
@@ -442,12 +482,32 @@ function buildProbe(
       if (heldSave !== null) finishSave(heldSave);
     },
     setTwoLists,
+    setEditsContext,
+    bumpUnrelated: () => setUnrelated((current) => current + 1),
+    startRenderMeasure: () => {
+      listRenderCounts.clear();
+      listRenderSamples.length = 0;
+      measuringListRenders = true;
+    },
+    sampleRenderCount: () => {
+      listRenderSamples.push([
+        listRenderCounts.get("list-1") ?? 0,
+        listRenderCounts.get("list-2") ?? 0,
+      ]);
+    },
+    renderSamples: () => listRenderSamples.map((sample) => [...sample]),
     mentions,
     reset: () => {
       document.documentElement.style.fontSize = "";
       outcome = "saved";
       heldSave = null;
       setTwoLists(false);
+      setBots(() => OWN_BOTS);
+      setEditsContext(true);
+      setUnrelated(() => 0);
+      measuringListRenders = false;
+      listRenderCounts.clear();
+      listRenderSamples.length = 0;
       nextCommand = 0;
       savedOrders.length = 0;
       edits.reset();
@@ -539,6 +599,9 @@ function CanvasHeaderTarget(): ReactNode {
 function FixtureApp(): ReactNode {
   const [epoch, setEpoch] = useState(0);
   const [twoLists, setTwoLists] = useState(false);
+  const [bots, setBots] = useState<ReadonlyArray<TaskBotSummary>>(OWN_BOTS);
+  const [editsContext, setEditsContext] = useState(true);
+  const [unrelated, setUnrelated] = useState(0);
   useLayoutEffect(() => {
     replacePanel = () => setEpoch((current) => current + 1);
     return () => {
@@ -549,7 +612,12 @@ function FixtureApp(): ReactNode {
     let frame = 0;
     const poll = (): void => {
       if (editorHandles.here?.isReady() === true) {
-        window.__taskPanelBotReorderProbe = buildProbe(setTwoLists);
+        window.__taskPanelBotReorderProbe = buildProbe(
+          setTwoLists,
+          setBots,
+          setEditsContext,
+          setUnrelated,
+        );
         return;
       }
       frame = requestAnimationFrame(poll);
@@ -560,6 +628,66 @@ function FixtureApp(): ReactNode {
       window.__taskPanelBotReorderProbe = undefined;
     };
   }, []);
+  const panelOne = (
+    <TeammateTaskBotsContext value={TEAMMATES}>
+      <Profiler id="list-1" onRender={() => recordListRender("list-1")}>
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={VIEW_TAB_ID}
+          sessionHostId={HOST_ID}
+          bots={bots}
+          frontBotId={null}
+        />
+      </Profiler>
+    </TeammateTaskBotsContext>
+  );
+  const panelTwo = (
+    <TeammateTaskBotsContext value={TEAMMATES}>
+      <Profiler id="list-2" onRender={() => recordListRender("list-2")}>
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={VIEW_TAB_ID}
+          sessionHostId={HOST_ID}
+          bots={bots}
+          frontBotId={null}
+        />
+      </Profiler>
+    </TeammateTaskBotsContext>
+  );
+  const panel = (
+    <RootDndProvider key={epoch}>
+      <div className="flex h-safe-dvh gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
+        <section
+          aria-label="Bots area"
+          className="w-full max-w-96 shrink-0 overflow-hidden"
+        >
+          {panelOne}
+        </section>
+        {twoLists ? (
+          <section
+            aria-label="Second Bots area"
+            className="w-full max-w-96 shrink-0 overflow-hidden"
+          >
+            {panelTwo}
+          </section>
+        ) : null}
+        <div className="flex w-full max-w-96 flex-col gap-4">
+          <output data-testid="unrelated-count">{unrelated}</output>
+          <CanvasHeaderTarget />
+          <div
+            data-testid="canvas-surface"
+            className="min-h-48 flex-1 rounded border border-dashed border-border"
+          />
+          <MessageBox />
+        </div>
+      </div>
+    </RootDndProvider>
+  );
+  const panelWithEdits = editsContext ? (
+    <BotOrderEditsContext value={botOrderEdits}>{panel}</BotOrderEditsContext>
+  ) : (
+    panel
+  );
   return (
     <FixtureProviders
       queryClient={queryClient}
@@ -571,50 +699,7 @@ function FixtureApp(): ReactNode {
           value={{ snapshotLoaded: true, snapshotFetchError: null }}
         >
           <OrganizationContext value={organizationValue}>
-            <BotOrderEditsContext value={botOrderEdits}>
-              <RootDndProvider key={epoch}>
-                <div className="flex h-safe-dvh gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
-                  <section
-                    aria-label="Bots area"
-                    className="w-full max-w-96 shrink-0 overflow-hidden"
-                  >
-                    <TeammateTaskBotsContext value={TEAMMATES}>
-                      <TaskPanelBotsTab
-                        epicId={EPIC_ID}
-                        tabId={VIEW_TAB_ID}
-                        sessionHostId={HOST_ID}
-                        bots={OWN_BOTS}
-                        frontBotId={null}
-                      />
-                    </TeammateTaskBotsContext>
-                  </section>
-                  {twoLists ? (
-                    <section
-                      aria-label="Second Bots area"
-                      className="w-full max-w-96 shrink-0 overflow-hidden"
-                    >
-                      <TeammateTaskBotsContext value={TEAMMATES}>
-                        <TaskPanelBotsTab
-                          epicId={EPIC_ID}
-                          tabId={VIEW_TAB_ID}
-                          sessionHostId={HOST_ID}
-                          bots={OWN_BOTS}
-                          frontBotId={null}
-                        />
-                      </TeammateTaskBotsContext>
-                    </section>
-                  ) : null}
-                  <div className="flex w-full max-w-96 flex-col gap-4">
-                    <CanvasHeaderTarget />
-                    <div
-                      data-testid="canvas-surface"
-                      className="min-h-48 flex-1 rounded border border-dashed border-border"
-                    />
-                    <MessageBox />
-                  </div>
-                </div>
-              </RootDndProvider>
-            </BotOrderEditsContext>
+            {panelWithEdits}
           </OrganizationContext>
         </SnapshotLoadingProvider>
       </EpicSessionContext>

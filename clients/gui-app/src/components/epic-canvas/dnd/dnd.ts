@@ -341,15 +341,21 @@ export interface TaskBotOrderDropTargetData {
   readonly viewport: () => RectLike | null;
   /**
    * Where a release at `point` would land, `null` where it moves nothing:
-   * the place the line is drawn at. The list keeps it, and moves it when its
-   * rows move under a still pointer, until `leave`.
+   * the place the line is drawn at.
    */
   readonly preview: (
     source: EpicCanvasDragSourceData,
     point: PointLike,
   ) => TaskBotOrderDrop | null;
-  /** Releases the drag where the line is, once the list checks it again. */
-  readonly drop: (source: EpicCanvasDragSourceData) => void;
+  /**
+   * Releases the drag at `point`. It saves only the place the line was
+   * showing (`displayed`), and only if a fresh look at `point` lands there.
+   */
+  readonly drop: (
+    source: EpicCanvasDragSourceData,
+    displayed: TaskBotOrderDrop | null,
+    point: PointLike | null,
+  ) => void;
   /** The drag left the list, or ended. */
   readonly leave: () => void;
 }

@@ -32,6 +32,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   dragCancelled,
+  forgetDragCancel,
   readHeaderTabDragGhost,
   useEpicDndStore,
 } from "@/components/epic-canvas/dnd/dnd-store";
@@ -644,13 +645,24 @@ function isTaskPanelRowSource(
   );
 }
 
-/** Hands a release to the Bots list it landed on; a throw is logged. */
-function commitBotOrderDrop(drop: {
-  readonly source: EpicCanvasDragSourceData;
-  readonly target: TaskBotOrderDropTargetData;
-}): void {
+/**
+ * Hands a release to the Bots list it landed on, with the place its line was
+ * showing just before (`displayed`); a throw is logged.
+ */
+function commitBotOrderDrop(
+  drop: {
+    readonly source: EpicCanvasDragSourceData;
+    readonly target: TaskBotOrderDropTargetData;
+  },
+  displayed: EpicCanvasDropPreview,
+): void {
+  const shown =
+    displayed?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    displayed.listId === drop.target.listId
+      ? displayed
+      : null;
   try {
-    drop.target.drop(drop.source);
+    drop.target.drop(drop.source, shown, currentReleasePointerPoint());
   } catch (error: unknown) {
     appLogger.error(
       "[epic-dnd] Bots list drop threw; ending the gesture anyway",
@@ -1714,6 +1726,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
     clearLastCollisionPointerPoint();
     clearKeptMentionOnlyDragSource();
     overBotOrderTarget(null);
+    forgetDragCancel();
     activeHeaderStripSession = null;
     activeTileDrag = null;
     promotedPreviewOnDrag = null;
@@ -1736,6 +1749,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
     (event: DragEndEvent) => {
       releasePointerDragFocus(event.activatorEvent);
       const source = readActiveDragSource(event.active);
+      // What the person saw at release, before the refresh below repaints it:
+      // a Bots list saves only the place its line was showing.
+      const displayed = useEpicDndStore.getState().dropPreview;
       // Pointer-up can race the final collision update. Refresh first so an
       // explicit in-app target wins over the viewport-edge tear-off affordance
       // on overlapping edge pixels.
@@ -1809,7 +1825,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
       const botOrderDrop = acceptedBotOrderDrop(source, event);
       if (botOrderDrop !== null) {
         // As a reparent: the gesture ends whatever the list's drop does.
-        commitBotOrderDrop(botOrderDrop);
+        commitBotOrderDrop(botOrderDrop, displayed);
         endGesture();
         return;
       }
@@ -1832,9 +1848,8 @@ export function RootDndProvider(props: RootDndProviderProps) {
       // a gesture the user abandoned.
       releasePointerDragFocus(event.activatorEvent);
       restorePromotedPreview();
-      const source = readActiveDragSource(event.active);
+      dragCancelled();
       endGesture();
-      if (source !== null) dragCancelled(source);
     },
     [endGesture],
   );

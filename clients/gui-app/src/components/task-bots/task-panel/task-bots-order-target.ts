@@ -1,6 +1,6 @@
-import { useDroppable } from "@dnd-kit/core";
 import {
   createContext,
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,7 +21,7 @@ import {
   type TaskBotOrderDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
-  subscribeDragCancelled,
+  claimDragCancel,
   useEpicDndStore,
 } from "@/components/epic-canvas/dnd/dnd-store";
 import type { TaskBotOrderEdit } from "@/hooks/organization/organization-bot-orders";
@@ -36,13 +36,50 @@ import {
   type MeasuredListRow,
 } from "./task-bots-order-drop";
 
-/** A bot of the list a dragged bot can be put before or after, and its name. */
+/** A bot of the list a dragged bot can be put before or after. */
 export interface BotOrderTargetBlock extends BotOrderListBlock {
   readonly name: string;
+  /**
+   * Whether the bot itself may be moved now: not one being moved to another
+   * computer or set aside. Any bot can stand beside the moved one.
+   */
+  readonly movable: boolean;
 }
 
-/** Whether the Bots list a row is drawn in takes reorders now. */
-export const BotOrderReordersContext = createContext(false);
+/**
+ * What a row of a Bots list knows of the list: whether it takes reorders
+ * now, and how it says a reorder dragged from it was cancelled.
+ */
+export interface BotOrderListValue {
+  readonly reorders: boolean;
+  readonly announceCancelled: () => void;
+}
+
+export const BotOrderListContext = createContext<BotOrderListValue>({
+  reorders: false,
+  announceCancelled: () => undefined,
+});
+
+/**
+ * A bot row's drag, as a reorder of its list: once a drag of a row that can
+ * be reordered (`movable`) starts while the list takes reorders, a
+ * cancellation (Escape) is announced by that list, once, wherever the
+ * pointer is then and whatever the list takes by then.
+ */
+export function useBotOrderCancelClaim(
+  isDragging: boolean,
+  movable: boolean,
+): void {
+  const list = use(BotOrderListContext);
+  const reorders = useRef(list.reorders);
+  useLayoutEffect(() => {
+    if (!isDragging) reorders.current = list.reorders;
+  });
+  const claims = isDragging && movable;
+  useEffect(() => {
+    if (claims && reorders.current) claimDragCancel(list.announceCancelled);
+  }, [claims, list.announceCancelled]);
+}
 
 /** One announcement, told apart from an earlier one with the same words. */
 export interface BotOrderSaid {
@@ -57,11 +94,13 @@ interface Landing {
   readonly entries: ReadonlyArray<string>;
 }
 
-/** The drag over the list: what it carries, where the pointer is, and where it lands. */
-interface Over {
-  readonly source: EpicCanvasDragSourceData;
-  readonly point: PointLike;
-  readonly landing: Landing | null;
+/** The droppable a list registers, drawn by `BotOrderDropZone`. */
+export interface BotOrderDropZoneProps {
+  readonly id: string;
+  readonly data: TaskBotOrderDropTargetData;
+  readonly disabled: boolean;
+  /** The list's scroller, the droppable's box. */
+  readonly element: HTMLElement | null;
 }
 
 /**
@@ -70,22 +109,20 @@ interface Over {
  * It takes a drag of one of its own live bot rows, the person's own or a
  * teammate's, while the person may reorder the task both as the drag began
  * (`edit`, the order shown then, kept for the whole drag) and now
- * (`liveEdit`): not a thread, an archived row, a bot still opening, or a row
- * that can only be mentioned. Its box is the list's scroller, so the space
- * below a short list is part of it, and only the part of the scroller the
- * rows are seen in counts.
+ * (`liveEdit`), and while that bot may be moved: not a thread, an archived
+ * row, a bot still opening, or a row that can only be mentioned. Its box is
+ * the list's scroller, so the space below a short list is part of it, and
+ * only the part of the scroller the rows are seen in counts.
  *
- * Where a drag lands is ONE computation (`landing`), from the mounted rows
+ * Where a drag lands is ONE computation (`landing`): from the mounted rows
  * (`botOrderDropAt`) and the order shown when the drag began
- * (`movedBotOrder`). The line is drawn from it, it is done again whenever the
- * rows move under a still pointer (a row arriving, a thread opening, the
- * list scrolling, the text growing), and a release saves the landing the line
- * shows, once the list still takes the drag. A landing that would move
- * nothing draws no line and saves nothing.
+ * (`movedBotOrder`). The line is drawn from it as the pointer moves, and
+ * again when the list's rows or what it takes change. A release saves the
+ * place the line was showing, and only if a fresh look at the release point
+ * lands there, inside the list: anything else cancels.
  *
  * What it tells the list's polite live region (`said`): where the bot went,
- * or that the reorder was cancelled, by a release that moved nothing or by
- * Escape wherever the pointer was.
+ * or that the reorder was cancelled.
  */
 export function useBotOrderDropTarget(input: {
   readonly epicId: string;
@@ -101,20 +138,27 @@ export function useBotOrderDropTarget(input: {
   readonly setRegion: (element: HTMLDivElement | null) => void;
   /** What the list's live region says now. */
   readonly said: BotOrderSaid | null;
+  readonly announceCancelled: () => void;
+  readonly dropZone: BotOrderDropZoneProps;
 } {
   const { epicId, tabId, listId } = input;
-  const region = useRef<HTMLDivElement | null>(null);
-  const latest = useRef(input);
+  const [region, setRegionElement] = useState<HTMLDivElement | null>(null);
+  const latest = useRef({ ...input, region });
   useLayoutEffect(() => {
-    latest.current = input;
+    latest.current = { ...input, region };
   });
   const [said, setSaid] = useState<BotOrderSaid | null>(null);
   const say = useCallback((text: string) => {
     setSaid((current) => ({ text, nonce: (current?.nonce ?? 0) + 1 }));
   }, []);
-  const over = useRef<Over | null>(null);
-  // Whether a drag is over the list, which watches its rows meanwhile.
-  const [watching, setWatching] = useState(false);
+  const announceCancelled = useCallback(() => {
+    say(REORDER_CANCELLED);
+  }, [say]);
+  // The drag over the list, and where the pointer last was.
+  const over = useRef<{
+    readonly source: EpicCanvasDragSourceData;
+    readonly point: PointLike;
+  } | null>(null);
   const movedKey = useCallback(
     (source: EpicCanvasDragSourceData): string | null => {
       const current = latest.current;
@@ -128,7 +172,7 @@ export function useBotOrderDropTarget(input: {
         return null;
       const key = rankKeyOfRow(source);
       return key !== null &&
-        current.blocks.some((block) => block.rankKey === key)
+        current.blocks.some((block) => block.rankKey === key && block.movable)
         ? key
         : null;
     },
@@ -138,10 +182,10 @@ export function useBotOrderDropTarget(input: {
     (source: EpicCanvasDragSourceData, point: PointLike): Landing | null => {
       const current = latest.current;
       const moved = movedKey(source);
-      const list = region.current;
+      const list = current.region;
       if (moved === null || current.edit === null || list === null) return null;
       const view = listViewport(list);
-      if (view === null) return null;
+      if (view === null || !insideRect(point, view)) return null;
       const drop = botOrderDropAt({
         blocks: current.blocks,
         rowKeys: current.rowKeys,
@@ -161,26 +205,6 @@ export function useBotOrderDropTarget(input: {
     },
     [movedKey],
   );
-  // The same computation again for a still pointer, drawn as the root
-  // context draws it.
-  const relocate = useCallback(() => {
-    const current = over.current;
-    if (current === null) return;
-    const next = landing(current.source, current.point);
-    over.current = { ...current, landing: next };
-    const store = useEpicDndStore.getState();
-    if (store.activeSource === null) return;
-    store.dropPreviewChanged(
-      next === null
-        ? null
-        : {
-            kind: TASK_BOT_ORDER_DROP_TARGET_TYPE,
-            viewTabId: tabId,
-            listId,
-            ...next.drop,
-          },
-    );
-  }, [landing, listId, tabId]);
   const data = useMemo(
     (): TaskBotOrderDropTargetData => ({
       kind: TASK_BOT_ORDER_DROP_TARGET_TYPE,
@@ -189,31 +213,23 @@ export function useBotOrderDropTarget(input: {
       listId,
       accepts: (source) => movedKey(source) !== null,
       viewport: () =>
-        region.current === null ? null : listViewport(region.current),
+        latest.current.region === null
+          ? null
+          : listViewport(latest.current.region),
       preview: (source, point) => {
-        const next = landing(source, point);
-        over.current = { source, point, landing: next };
-        setWatching(true);
-        return next?.drop ?? null;
+        over.current = { source, point };
+        return landing(source, point)?.drop ?? null;
       },
-      drop: (source) => {
-        const shown = over.current;
+      drop: (source, displayed, point) => {
         over.current = null;
-        setWatching(false);
         const current = latest.current;
-        const landed =
-          shown !== null && sameRow(shown.source, source)
-            ? shown.landing
-            : null;
+        const landed = point === null ? null : landing(source, point);
         if (
           landed === null ||
+          displayed === null ||
           current.edit === null ||
           current.liveEdit === null ||
-          movedKey(source) !== landed.moved ||
-          (landed.drop.before !== null &&
-            !current.blocks.some(
-              (block) => block.rankKey === landed.drop.before,
-            ))
+          !sameDrop(landed.drop, displayed)
         ) {
           say(REORDER_CANCELLED);
           return;
@@ -236,71 +252,42 @@ export function useBotOrderDropTarget(input: {
       },
       leave: () => {
         over.current = null;
-        setWatching(false);
       },
     }),
     [epicId, landing, listId, movedKey, say, tabId],
   );
-  // While a drag is over the list: its rows moving, or what it takes
-  // changing, moves the line.
+  // The list's rows, or what it takes, changed under a drag over it: the
+  // line goes where the same computation puts it now.
   useLayoutEffect(() => {
-    if (watching) relocate();
-  }, [input.blocks, input.rowKeys, input.liveEdit, relocate, watching]);
-  useEffect(() => {
-    const list = region.current;
-    const scroller = list?.parentElement ?? null;
-    if (!watching || list === null || scroller === null) return undefined;
-    let frame: number | null = null;
-    const soon = (): void => {
-      if (frame !== null) return;
-      frame = requestAnimationFrame(() => {
-        frame = null;
-        relocate();
-      });
-    };
-    const resized =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(soon);
-    resized?.observe(list);
-    const moved = new MutationObserver(soon);
-    moved.observe(list, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["style"],
-    });
-    scroller.addEventListener("scroll", soon, { passive: true });
-    return () => {
-      if (frame !== null) cancelAnimationFrame(frame);
-      resized?.disconnect();
-      moved.disconnect();
-      scroller.removeEventListener("scroll", soon);
-    };
-  }, [relocate, watching]);
-  // Escape cancels a reorder of this list wherever the pointer is.
-  useEffect(
-    () =>
-      subscribeDragCancelled((source) => {
-        over.current = null;
-        setWatching(false);
-        if (movedKey(source) !== null) say(REORDER_CANCELLED);
-      }),
-    [movedKey, say],
-  );
-  // Keyed by the mounted list, as a row's drag is by the mounted row: one
-  // task's list can be drawn twice in a view tab.
-  const { setNodeRef } = useDroppable({
-    id: getPaneScopedDndId(tabId, `task-bot-order:${listId}`),
-    disabled: input.edit === null,
-    data,
-  });
-  const setRegion = useCallback(
-    (element: HTMLDivElement | null) => {
-      region.current = element;
-      setNodeRef(element?.parentElement ?? null);
+    const current = over.current;
+    if (current === null) return;
+    const store = useEpicDndStore.getState();
+    if (store.activeSource === null) return;
+    const next = landing(current.source, current.point);
+    store.dropPreviewChanged(
+      next === null
+        ? null
+        : {
+            kind: TASK_BOT_ORDER_DROP_TARGET_TYPE,
+            viewTabId: tabId,
+            listId,
+            ...next.drop,
+          },
+    );
+  }, [input.blocks, input.rowKeys, input.liveEdit, landing, listId, tabId]);
+  return {
+    setRegion: setRegionElement,
+    said,
+    announceCancelled,
+    dropZone: {
+      // Keyed by the mounted list, as a row's drag is by the mounted row:
+      // one task's list can be drawn twice in a view tab.
+      id: getPaneScopedDndId(tabId, `task-bot-order:${listId}`),
+      data,
+      disabled: input.edit === null,
+      element: region?.parentElement ?? null,
     },
-    [setNodeRef],
-  );
-  return { setRegion, said };
+  };
 }
 
 const REORDER_CANCELLED = "Reorder cancelled";
@@ -316,16 +303,20 @@ function rankKeyOfRow(source: EpicCanvasDragSourceData): string | null {
   return null;
 }
 
-function sameRow(
-  left: EpicCanvasDragSourceData,
-  right: EpicCanvasDragSourceData,
-): boolean {
+function sameDrop(left: TaskBotOrderDrop, right: TaskBotOrderDrop): boolean {
   return (
-    left.kind === SIDEBAR_NODE_DND_TYPE &&
-    right.kind === SIDEBAR_NODE_DND_TYPE &&
-    left.nodeId === right.nodeId &&
-    left.rowKind === right.rowKind &&
-    left.viewTabId === right.viewTabId
+    left.before === right.before &&
+    left.lineRowKey === right.lineRowKey &&
+    left.lineEdge === right.lineEdge
+  );
+}
+
+function insideRect(point: PointLike, rect: RectLike): boolean {
+  return (
+    point.x >= rect.left &&
+    point.x < rect.left + rect.width &&
+    point.y >= rect.top &&
+    point.y < rect.top + rect.height
   );
 }
 
