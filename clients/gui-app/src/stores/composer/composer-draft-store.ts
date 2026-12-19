@@ -20,6 +20,10 @@ import {
   routedComposerDraftStorage,
 } from "@/lib/persist/routed-persist";
 import {
+  acknowledgeDesktopComposerTransfer,
+  discardDesktopDraftRestore,
+  readDesktopDraftRestoreClaim,
+  readDesktopComposerRecoverySource,
   desktopLandingDraftAdmission,
   desktopAllowedDraftIds,
   desktopLandingSends,
@@ -27,7 +31,14 @@ import {
   type MainDraftHandBack,
 } from "@/lib/persist/landing-sends-port";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
-import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
+import {
+  preferenceStorage,
+  desktopPreferenceWritePending,
+  pendingDesktopPreferenceWrites,
+  saveDurableDeviceEdit,
+  sendLocalEdit,
+  subscribeDraftsClear,
+} from "@/lib/persist/preference-storage";
 import {
   draftRecordKnown,
   draftsServedByMainProcess,
@@ -46,7 +57,12 @@ import {
   type DraftOpening,
 } from "@traycer/protocol/persistence/draft/opening";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  basePersistOptions,
+  CURRENT_PERSIST_VERSION,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
 import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
 import {
   persistedComposerDraftId,
@@ -56,6 +72,7 @@ import {
 } from "@/lib/drafts/draft-ids";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
@@ -210,6 +227,7 @@ interface ComposerDraftStore {
    * key is the only place its task is recorded.
    */
   readonly drafts: Partial<Record<string, DraftState>>;
+  readonly localTransferReceipts: Readonly<Record<string, true>>;
   readonly pendingSubmittedDraftDeletes: Partial<
     Record<string, PendingSubmittedDraftDelete>
   >;
@@ -431,6 +449,7 @@ interface PersistedPendingSubmittedDraftDelete extends PendingSubmittedDraftDele
 
 interface PersistedComposerDrafts {
   readonly drafts: Partial<Record<string, DraftState | string>>;
+  readonly localTransferReceipts?: Readonly<Record<string, true>>;
   readonly pendingSubmittedDraftDeletes: Partial<
     Record<string, PersistedPendingSubmittedDraftDelete>
   >;
@@ -613,10 +632,10 @@ function observedLegacyComposerRow(scopedKey: string): string | undefined {
   const { accountId, key } = splitComposerDraftStorageKey(scopedKey);
   if (accountId === null || readRows.has(scopedKey)) return undefined;
   const inherited = readRows.get(key);
-  return inherited?.draft.accountId === undefined &&
-    typeof inherited?.raw === "string"
-    ? inherited.raw
-    : undefined;
+  if (inherited === undefined || inherited.draft.accountId !== undefined)
+    return undefined;
+  if (typeof inherited.raw === "string") return inherited.raw;
+  return isRecord(inherited.raw) ? JSON.stringify(inherited.raw) : undefined;
 }
 
 /** Keeps `readRows` to the rows of the record just read. */
@@ -625,7 +644,7 @@ function rememberReadRows(
   held: Partial<Record<string, DraftState>>,
   decoded: Partial<Record<string, DraftState>>,
 ): void {
-  if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) return;
+  if (!hasDraftMap(persistedState)) return;
   const next = new Map<string, ReadRow>();
   for (const [key, raw] of Object.entries(persistedState.drafts)) {
     const draft = decoded[key] ?? held[key];
@@ -842,6 +861,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
   persistRouted(
     (set, get) => ({
       drafts: {},
+      localTransferReceipts: {},
       pendingSubmittedDraftDeletes: {},
       setSnapshot: (address, content, selection) => {
         const key = writableChatDraftKey(address);
@@ -1137,7 +1157,14 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               observedLegacyComposerRow,
             )
           : createJSONStorage<PersistedComposerDrafts>(() =>
-              composerDraftStorage(window.localStorage),
+              composerDraftStorage(window.localStorage, {
+                observed: observedLegacyComposerRow,
+                claimed: (key) => readRows.delete(key),
+                refresh: () =>
+                  queueMicrotask(() => {
+                    void useComposerDraftStore.persist.rehydrate();
+                  }),
+              }),
             ),
       // Serialization boundary: a persisted chat draft NEVER carries base64.
       // The in-memory `drafts` map is canonical and DOES hold a paste's
@@ -1173,6 +1200,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         }
         return {
           ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
+          ...(draftHome.kind === "local"
+            ? { localTransferReceipts: state.localTransferReceipts }
+            : {}),
           pendingSubmittedDraftDeletes: savedComposerFences(
             state.pendingSubmittedDraftDeletes,
           ),
@@ -1185,6 +1215,16 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       merge: (persistedState, currentState) => {
         unchangedByRead = null;
         const windowAnnotations = savedWindowAnnotations(persistedState);
+        const transfers = isRecord(persistedState)
+          ? persistedState.localTransferReceipts
+          : null;
+        const localTransferReceipts = isRecord(transfers)
+          ? Object.fromEntries<true>(
+              Object.entries(transfers)
+                .filter(([, value]) => value === true)
+                .map(([key]) => [key, true] as const),
+            )
+          : {};
         if (
           !hasDraftMap(persistedState) &&
           Object.keys(windowAnnotations).length === 0
@@ -1218,6 +1258,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         inactivePendingDeletesByAccount = inactivePendingDeletes;
         sendFenceMoves(movedFences);
         if (
+          Object.keys(localTransferReceipts).length ===
+            Object.keys(currentState.localTransferReceipts).length &&
+          Object.keys(localTransferReceipts).every((key) =>
+            Object.hasOwn(currentState.localTransferReceipts, key),
+          ) &&
           readHoldsOnlyHeld(
             {
               drafts,
@@ -1231,7 +1276,12 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           unchangedByRead = currentState;
           return currentState;
         }
-        return { ...currentState, drafts, pendingSubmittedDraftDeletes };
+        return {
+          ...currentState,
+          drafts,
+          localTransferReceipts,
+          pendingSubmittedDraftDeletes,
+        };
       },
     },
   ),
@@ -1903,6 +1953,24 @@ export function pendingComposerDraftRecord(): Promise<void> | undefined {
     : undefined;
 }
 
+export function persistComposerDraftDiscard(
+  address: ChatDraftAddress,
+  before: DraftState,
+): boolean {
+  if (!desktopLandingSends()) return true;
+  if (activeAccountId === null || before.draftId === null) return false;
+  return discardDesktopDraftRestore({
+    address: {
+      kind: "chat-composer",
+      key: composerStorageKey(chatDraftKey(address)),
+    },
+    draftId: before.draftId,
+    editId: before.draftEditId ?? null,
+    clearRevision: preferenceStorage.editClearRevision(),
+    accountId: activeAccountId,
+  });
+}
+
 /** Undo replaces only the empty slot left by this delete, with a fresh line. */
 export function restoreDeletedComposerDraft(
   address: ChatDraftAddress,
@@ -2076,31 +2144,186 @@ export function retireOpeningComposerDraft(address: ChatDraftAddress): void {
   });
 }
 
-/** A mismatch is an edit, never a queued send. Leave an occupied slot alone,
- * including a sibling window's intervening write on a desktop restore. */
-export function retainUnsentOpening(
-  destination: ChatDraftAddress,
+function transferReceiptKey(claim: ChatDraftRestoreClaim): string {
+  return JSON.stringify([
+    claim.accountId,
+    claim.hostId,
+    claim.epicId,
+    claim.chatId,
+    claim.id,
+  ]);
+}
+
+export function readComposerTransferReceipt(
+  claim: ChatDraftRestoreClaim,
+): "claimed" | "unclaimed" | "unavailable" {
+  if (desktopLandingSends()) return readDesktopDraftRestoreClaim(claim);
+  if (draftHome.kind === "desktop") return "unavailable";
+  const { name, storage } = useComposerDraftStore.persist.getOptions();
+  const stored = name === undefined ? null : storage?.getItem(name);
+  if (stored === undefined || stored === null || "then" in stored)
+    return "unclaimed";
+  const state = stored.state;
+  const receipts: unknown = isRecord(state)
+    ? state.localTransferReceipts
+    : null;
+  return isRecord(receipts) && receipts[transferReceiptKey(claim)]
+    ? "claimed"
+    : "unclaimed";
+}
+
+export function acknowledgeComposerTransfer(
+  claim: ChatDraftRestoreClaim,
+): boolean {
+  if (desktopLandingSends()) return acknowledgeDesktopComposerTransfer(claim);
+  const key = transferReceiptKey(claim);
+  const result = sendLocalEdit(COMPOSER_DRAFTS_KEY, {
+    version: CURRENT_PERSIST_VERSION,
+    fields: [{ kind: "delete", path: ["localTransferReceipts", key] }],
+  });
+  if (result.outcome === "refused") return false;
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const { [key]: _finished, ...localTransferReceipts } =
+        state.localTransferReceipts;
+      return { localTransferReceipts };
+    });
+  });
+  return readComposerTransferReceipt(claim) === "unclaimed";
+}
+
+/**
+ * The custody record cannot forget an installed transfer while main still
+ * has the original source. A no-op edit waits for prior writes of this record.
+ */
+export async function confirmComposerTransferCleanup(
+  address: ChatDraftAddress,
+  opening: DraftOpening,
+  sourceDraftId: string | null,
+  claimedDraftId: string | null | undefined,
+): Promise<boolean> {
+  const retainedSourceId = readComposerDraftSnapshot(address).draftId;
+  const guards = { opening, sourceDraftId, claimedDraftId, retainedSourceId };
+  if (draftHome.kind !== "desktop") {
+    const row = readStoredComposerDraft(address);
+    return row === null || sourceCleanupWasSaved(row, guards);
+  }
+  const key = composerStorageKey(chatDraftKey(address));
+  const saved = await saveDurableDeviceEdit(
+    COMPOSER_DRAFTS_KEY,
+    { version: CURRENT_PERSIST_VERSION, fields: [] },
+    preferenceStorage.editClearRevision(),
+  );
+  if (saved === null) return false;
+  const value = saved.value;
+  if (value === null) return true;
+  if (!isRecord(value)) return false;
+  const state = value.state;
+  if (!hasDraftMap(state)) return true;
+  const stored = state.drafts[key];
+  if (stored === undefined) return true;
+  const row = parseMirroredDraftRow(stored);
+  if (row === null) return false;
+  return sourceCleanupWasSaved(
+    {
+      draftId: row.draftId,
+      opening: parsedOpening(row.opening),
+      openingSendClaim:
+        parseOpeningSendClaim(row.openingSendClaim) ?? undefined,
+    },
+    guards,
+  );
+}
+
+function sourceCleanupWasSaved(
+  row: {
+    readonly draftId: unknown;
+    readonly opening: DraftOpening | null;
+    readonly openingSendClaim?: DraftState["openingSendClaim"];
+  },
+  {
+    opening,
+    sourceDraftId,
+    claimedDraftId,
+    retainedSourceId,
+  }: {
+    readonly opening: DraftOpening;
+    readonly sourceDraftId: string | null;
+    readonly claimedDraftId: string | null | undefined;
+    readonly retainedSourceId: string | null;
+  },
+): boolean {
+  return (
+    (row.opening?.messageId !== opening.messageId ||
+      row.opening.clientActionId !== opening.clientActionId) &&
+    (typeof claimedDraftId !== "string" ||
+      row.openingSendClaim?.draftId !== claimedDraftId) &&
+    (retainedSourceId !== null ||
+      sourceDraftId === null ||
+      row.draftId !== sourceDraftId)
+  );
+}
+
+/** Leave an occupied destination alone. Persist the claim with the edit so
+ * consuming the edit does not let an interrupted transfer put it back. */
+export function retainTransferredOpening(
+  claim: ChatDraftRestoreClaim,
   content: JsonContent,
   annotations: readonly BrowserAnnotationRecord[],
 ): boolean {
+  if (activeAccountId !== claim.accountId) return false;
+  return retainOpeningAt(claim, content, annotations, claim);
+}
+
+export function retainUnsentOpening(
+  address: ChatDraftAddress,
+  content: JsonContent,
+  annotations: readonly BrowserAnnotationRecord[],
+): boolean {
+  return retainOpeningAt(address, content, annotations, null);
+}
+
+function retainOpeningAt(
+  address: ChatDraftAddress,
+  content: JsonContent,
+  annotations: readonly BrowserAnnotationRecord[],
+  claim: ChatDraftRestoreClaim | null,
+): boolean {
+  const key = writableChatDraftKey(address);
+  if (key === null) return false;
+  const receipt =
+    claim !== null && !desktopLandingSends() ? transferReceiptKey(claim) : null;
+  const result = restoreComposerDraft(
+    address,
+    () => {
+      const prior = readComposerDraftSnapshot(address);
+      if (occupiedComposerRow(prior)) return false;
+      if (
+        receipt !== null &&
+        occupiedComposerRow(readStoredComposerDraft(address))
+      )
+        return false;
+      const draftId = touchLocalComposerDraft(key, {
+        content,
+        selection: null,
+        bumpRevision: true,
+        bumpResetEpoch: true,
+        recovered: { annotations, receipt },
+      });
+      notifyDraftLocalEdit(draftId);
+      return true;
+    },
+    claim,
+  );
+  return result === "restored" || (claim !== null && result !== "refused");
+}
+
+function occupiedComposerRow(row: DraftState | null): boolean {
   return (
-    restoreComposerDraft(
-      destination,
-      () => {
-        const prior = readComposerDraftSnapshot(destination);
-        if (
-          prior.draftId !== null ||
-          prior.browserAnnotations.length > 0 ||
-          !isEmptyLandingDraftContent(prior.content)
-        )
-          return false;
-        const store = useComposerDraftStore.getState();
-        store.replaceDraft(destination, content, null);
-        store.restoreBrowserAnnotations(destination, annotations);
-        return true;
-      },
-      null,
-    ) === "restored"
+    row !== null &&
+    (row.draftId !== null ||
+      row.browserAnnotations.length > 0 ||
+      !isEmptyLandingDraftContent(row.content))
   );
 }
 
@@ -2113,6 +2336,118 @@ export function retainUnsentOpening(
 export function readStoredComposerDraftContent(
   address: ChatDraftAddress,
 ): JsonContent | null {
+  return readStoredComposerDraft(address)?.content ?? null;
+}
+
+export interface ComposerRecoveryBody {
+  readonly content: JsonContent;
+  readonly annotations: DraftState["browserAnnotations"];
+  readonly opening: DraftState["opening"];
+  readonly claim: DraftState["openingSendClaim"];
+}
+
+/** The parts of a source a transfer chose to move. Local images and notes
+ * are included so a later edit cannot be cleared under an equal revision. */
+export function composerRecoveryBody(source: DraftState): ComposerRecoveryBody {
+  return {
+    content: source.content,
+    annotations: source.browserAnnotations,
+    opening: source.opening,
+    claim: source.openingSendClaim?.tombstone
+      ? source.openingSendClaim
+      : undefined,
+  };
+}
+
+function readAuthoritativeComposerSource(
+  address: ChatDraftAddress,
+): DraftState | null | undefined {
+  if (!desktopLandingSends()) return readStoredComposerDraft(address);
+  if (activeAccountId === null) return undefined;
+  const key = composerStorageKey(chatDraftKey(address));
+  const raw = readDesktopComposerRecoverySource(
+    key,
+    activeAccountId,
+    preferenceStorage.editClearRevision(),
+  );
+  if (raw === null || raw === undefined) return raw;
+  return parsePersistedComposerDraftEntries({
+    [key]: parseMirroredDraftRow(raw),
+  })[key]?.draft;
+}
+
+export function pendingComposerRecoveryWrite(): Promise<void> | undefined {
+  return desktopLandingSends()
+    ? pendingDesktopPreferenceWrites(COMPOSER_DRAFTS_KEY)
+    : undefined;
+}
+
+function matchesComposerRecoveryProjection(
+  source: DraftState,
+  stored: DraftState | null,
+): boolean {
+  return stored === null
+    ? source.draftId === null &&
+        source.openingSendClaim === undefined &&
+        !occupiedComposerRow(source)
+    : stored.draftId === source.draftId &&
+        stored.revision === source.revision &&
+        stored.draftEditId === source.draftEditId &&
+        jsonValuesEqual(
+          composerRecoveryBody(persistedDraftRow(source)),
+          composerRecoveryBody(stored),
+        );
+}
+
+export function composerRecoveryProjectionIsCurrent(
+  address: ChatDraftAddress,
+): boolean {
+  const stored = readAuthoritativeComposerSource(address);
+  return (
+    stored !== undefined &&
+    matchesComposerRecoveryProjection(
+      readComposerDraftSnapshot(address),
+      stored,
+    )
+  );
+}
+
+/** Compare the durable projection rather than dropping in-flight image bytes
+ * or window-local canvas notes when the saved copy is our own row. */
+export function refreshComposerRecoverySource(
+  address: ChatDraftAddress,
+): DraftState | null {
+  const stored = readAuthoritativeComposerSource(address);
+  if (stored === undefined) return null;
+  const source = readComposerDraftSnapshot(address);
+  if (matchesComposerRecoveryProjection(source, stored)) return source;
+  if (
+    desktopLandingSends() &&
+    desktopPreferenceWritePending(COMPOSER_DRAFTS_KEY)
+  )
+    return null;
+  const key = chatDraftKey(address);
+  const row =
+    stored === null
+      ? undefined
+      : {
+          ...stored,
+          browserAnnotations:
+            source.draftId === stored.draftId
+              ? mergeBrowserAnnotationRecords(
+                  stored.browserAnnotations,
+                  source.browserAnnotations.filter(
+                    (record) => record.source.kind === "canvas",
+                  ),
+                )
+              : stored.browserAnnotations,
+          resetEpoch: Math.max(stored.resetEpoch, source.resetEpoch + 1),
+        };
+  projectDraftRow(key, row);
+  return readComposerDraftSnapshot(address);
+}
+
+function readStoredComposerDraft(address: ChatDraftAddress): DraftState | null {
   const { name, storage } = useComposerDraftStore.persist.getOptions();
   if (name === undefined || storage === undefined) return null;
   const stored = storage.getItem(name);
@@ -2135,11 +2470,11 @@ export function readStoredComposerDraftContent(
   );
   for (const draft of Object.values(entries)) {
     if (draft?.accountId === activeAccountId) {
-      return draft.draft.content;
+      return draft.draft;
     }
   }
   const legacy = entries[key];
-  return legacy?.accountId === null ? legacy.draft.content : null;
+  return legacy?.accountId === null ? legacy.draft : null;
 }
 
 /**
@@ -2226,6 +2561,10 @@ function touchLocalComposerDraft(
     readonly selection: DraftSelection | null;
     readonly bumpRevision: boolean;
     readonly bumpResetEpoch: boolean;
+    readonly recovered?: {
+      readonly annotations: readonly BrowserAnnotationRecord[];
+      readonly receipt: string | null;
+    };
   },
 ): string {
   let draftId = "";
@@ -2234,12 +2573,23 @@ function touchLocalComposerDraft(
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
     draftId = current.draftId ?? mintSendableComposerDraftId();
+    const receipt = patch.recovered?.receipt;
     return {
+      ...(typeof receipt === "string"
+        ? {
+            localTransferReceipts: {
+              ...state.localTransferReceipts,
+              [receipt]: true as const,
+            },
+          }
+        : {}),
       drafts: withRowAt(state.drafts, key, {
         ...current,
         accountId: activeAccountId,
         routeHostId: boundHost ?? current.routeHostId ?? null,
         content: patch.content,
+        browserAnnotations:
+          patch.recovered?.annotations ?? current.browserAnnotations,
         selection: patch.selection,
         draftId,
         lastTouchedAt: Date.now(),
@@ -2898,6 +3248,7 @@ useAuthStore.subscribe((state) => {
 });
 
 subscribeDraftsClear(() => {
+  readRows.clear();
   inactiveDraftsByAccount.clear();
   inactivePendingDeletesByAccount.clear();
 });

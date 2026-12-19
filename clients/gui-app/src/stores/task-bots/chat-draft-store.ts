@@ -26,6 +26,7 @@ import {
   useComposerDraftStore,
   pendingComposerDraftRecord,
   type DraftSelection,
+  type ComposerRecoveryBody,
 } from "@/stores/composer/composer-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -52,6 +53,19 @@ interface DraftTarget {
   fork: ThreadFork | null;
 }
 
+export interface ChatDraftRecovery {
+  readonly id: string;
+  readonly address: ChatDraftAddress;
+  readonly phase: "prepared" | "installed" | "removed" | "source-cleaned";
+  readonly source: {
+    readonly draftId: string | null;
+    readonly revision: number;
+    readonly editId: string | null;
+    readonly tombstoneRevision: number | null;
+    readonly body?: ComposerRecoveryBody;
+  };
+}
+
 export interface ChatDraft extends DraftTarget, DraftBody {
   windowId: string;
   id: string;
@@ -75,10 +89,13 @@ export interface ChatDraft extends DraftTarget, DraftBody {
     bodyDraftId?: string | null | undefined;
     /** Composer row content captured atomically with `bodyDraftId` and `bodyRevision`. */
     bodyContent?: JsonContent | undefined;
+    bodyAnnotations?: ReadonlyArray<BrowserAnnotationRecord> | undefined;
   } | null;
   destination: string | null;
   transfer: ChatDraftAddress | null;
   issue: { message: string; retryable: boolean; code?: string } | null;
+  /** The destination admission and source retirement can complete separately. */
+  recovery?: ChatDraftRecovery | undefined;
   /** A recorded receipt still owns the opening until composer settlement. */
   pendingBodySettlement?:
     | { readonly mismatch: ChatDraftAddress | null }
@@ -302,7 +319,14 @@ export async function pendingChatDraftSettlements(
       store.getAll(IDBKeyRange.bound([userId], [userId, []])),
     ),
   );
-  return entries.filter((draft) => draft.pendingBodySettlement !== undefined);
+  return entries.filter(
+    (draft) =>
+      draft.pendingBodySettlement !== undefined ||
+      draft.recovery !== undefined ||
+      (draft.destination !== null &&
+        draft.transfer === null &&
+        draft.issue?.code === "unsent"),
+  );
 }
 
 /** Compare and write inside one transaction, including between windows. */
@@ -395,7 +419,8 @@ export async function closeChatDraft(
 
 /** A lost answer, retry or an edit waiting for its destination still owns its bytes. */
 export function keepClosedDraft(draft: ChatDraft): boolean {
-  if (draft.pendingBodySettlement !== undefined) return true;
+  if (draft.pendingBodySettlement !== undefined || draft.recovery !== undefined)
+    return true;
   if (draft.transfer) return true;
   if (draft.destination !== null) return draft.issue?.code === "unsent";
   return draft.submission !== null && draft.issue?.retryable !== false;

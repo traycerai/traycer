@@ -4449,6 +4449,53 @@ export class DesktopStateService {
     return this.draftTakeSlot(address)?.draftId ?? null;
   }
 
+  /** Read main's live copy even if this window is behind on projections. */
+  composerRecoverySource(
+    key: string,
+    clearRevision: number,
+  ): string | null | undefined {
+    if (clearRevision !== this.clearRevision) return undefined;
+    const address = { kind: "chat-composer" as const, key };
+    const unit = this.loadedRecord({
+      key: draftTakeRecordKey(address),
+      accountId: null,
+    });
+    if (unit.blocked || this.holdsEdits(unit)) return undefined;
+    const owner = splitComposerDraftStorageKey(key).accountId;
+    const slotKey = draftTakeSlotKey(address);
+    const pending = this.draftTakeSlots.get(slotKey);
+    if (pending !== undefined && this.pendingDraftSlots.has(slotKey)) {
+      if (pending.row === null) return null;
+      const row = parseMirroredDraftRow(pending.row);
+      if (
+        row === null ||
+        (typeof row.accountId === "string" && row.accountId !== owner)
+      )
+        return undefined;
+      return JSON.stringify({ ...row, draftEditId: pending.editId });
+    }
+    const state = asRecordValue(unit.current.value?.state ?? null);
+    const raw = mirroredDraftAt(asRecordValue(state?.drafts ?? null), address);
+    const row = parseMirroredDraftRow(raw);
+    if (row === null) return raw === undefined ? null : undefined;
+    if (typeof row.accountId === "string" && row.accountId !== owner)
+      return undefined;
+    return typeof raw === "string" ? raw : undefined;
+  }
+
+  draftSlotMatches(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string | null,
+    clearRevision: number,
+  ): boolean {
+    if (clearRevision !== this.clearRevision) return false;
+    const slot = this.draftTakeSlot(address);
+    return (
+      slot?.draftId === draftId && slot.row !== null && slot.editId === editId
+    );
+  }
+
   /** Installs the slot {@link prepareDraftRestore} admitted for `edit`. */
   installDraftRestore(
     edit: AuthoredDraftEdit,
@@ -4472,6 +4519,54 @@ export class DesktopStateService {
     this.installDraftTakeSlot(address, slot, legacy);
   }
 
+  /** Capacity reclamation checks only durable state and never installs a row. */
+  completedDraftRestore(
+    restored: {
+      readonly address: DraftTakeAddress;
+      readonly draftId: string;
+      readonly editId: string;
+      readonly legacyComposerRow?: string | undefined;
+    },
+    earlierEditIds: ReadonlySet<string>,
+  ): boolean {
+    const { address, draftId, editId } = restored;
+    if (this.pendingDraftSlots.has(draftTakeSlotKey(address))) return false;
+    const unit = this.loadedRecord({
+      key: draftTakeRecordKey(address),
+      accountId: null,
+    });
+    const field = mirroredDraftField(unit);
+    if (
+      field === null ||
+      unit.blocked ||
+      this.holdsEdits(unit) ||
+      unit.durableSeq < unit.editSeq
+    )
+      return false;
+    if (this.legacyComposerClaim(address, restored.legacyComposerRow) != null)
+      return false;
+    const state = asRecordValue(unit.durable.value?.state ?? null);
+    const row = serializedDraftRow(
+      mirroredDraftAt(asRecordValue(state?.[field] ?? null), address),
+      mirroredComposerChatId(unit, address.key),
+    );
+    if (row !== null) {
+      return (
+        row.draftId !== draftId ||
+        row.draftEditId === editId ||
+        (typeof row.draftEditId === "string" &&
+          !earlierEditIds.has(row.draftEditId))
+      );
+    }
+    const lease = asRecordValue(
+      asRecordValue(state?.draftSlotsByAddress ?? null)?.[address.key] ?? null,
+    );
+    return (
+      typeof lease?.draftId === "string" &&
+      (lease.draftId !== draftId || lease.released === true)
+    );
+  }
+
   /**
    * A restore main saved a receipt for, put back after a restart when the
    * preference write did not land. Replay over an empty slot, an earlier restore
@@ -4486,6 +4581,7 @@ export class DesktopStateService {
       readonly legacyComposerRow?: string | undefined;
     },
     earlierEditIds: ReadonlySet<string>,
+    transfer: boolean,
   ): "present" | "reinstalled" | "superseded" {
     const legacy = this.legacyComposerClaim(
       restored.address,
@@ -4493,6 +4589,14 @@ export class DesktopStateService {
     );
     if (legacy === null) return "superseded";
     const current = this.draftTakeSlot(restored.address);
+    if (
+      this.draftSlotReleased(restored.address, restored.draftId) ||
+      (transfer &&
+        current !== null &&
+        current.draftId !== restored.draftId &&
+        !this.draftSlotReleased(restored.address, current.draftId))
+    )
+      return "superseded";
     if (current !== null && current.row !== null) {
       if (current.draftId !== restored.draftId) return "superseded";
       const installing = this.pendingDraftSlots.has(
@@ -4521,10 +4625,7 @@ export class DesktopStateService {
         row: restored.row,
         editId: restored.editId,
         used: true,
-        leased:
-          current !== null &&
-          current.draftId === restored.draftId &&
-          current.leased,
+        leased: true,
       },
       legacy,
     );
@@ -4577,7 +4678,10 @@ export class DesktopStateService {
       const state = asRecordValue(value?.state ?? null);
       const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
       const lease = asRecordValue(leases?.[address.key] ?? null);
-      if (lease?.draftId !== draftId || lease.released === true)
+      if (
+        lease !== null &&
+        (lease.draftId !== draftId || lease.released === true)
+      )
         return Promise.resolve();
       this.applyOrdinary(unit, {
         version: CURRENT_PERSIST_VERSION,

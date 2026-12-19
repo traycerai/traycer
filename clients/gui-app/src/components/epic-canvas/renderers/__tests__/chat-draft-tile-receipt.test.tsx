@@ -11,6 +11,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as firstSend from "@/lib/bots-in-tasks/first-send";
+import * as composerDrafts from "@/stores/composer/composer-draft-store";
 import { ChatDraftTile } from "@/components/epic-canvas/renderers/chat-draft-tile";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -38,6 +39,10 @@ import {
   readChatDraft,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
+
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
 
 /**
  * A draft tab whose first Send was confirmed turns, in place, into the chat
@@ -135,10 +140,14 @@ describe("a confirmed chat draft tab", () => {
       row(BOT, { chatKind: "bot", title: "Builder" }),
     ]);
     await screen.findByText("Opening conversation…");
+    const finish = firstSend.finishRecordedReceipt;
+    let blocked = true;
     const settle = vi
       .spyOn(firstSend, "finishRecordedReceipt")
-      .mockRejectedValueOnce(
-        new Error("receipt settlement could not be saved"),
+      .mockImplementation((receipt) =>
+        blocked
+          ? Promise.reject(new Error("receipt settlement could not be saved"))
+          : finish(receipt),
       );
     const send = vi.spyOn(firstSend, "sendChatDraft");
     try {
@@ -152,17 +161,89 @@ describe("a confirmed chat draft tab", () => {
       expect(
         useChatDrafts.getState().get(draft.id)?.pendingBodySettlement,
       ).toBeDefined();
+      await act(async () => {
+        await changeChatDraft(draft, (current) => current);
+      });
+      expect(settle).toHaveBeenCalledTimes(1);
+      blocked = false;
       fireEvent.click(retry);
+      await screen.findByText("Opening conversation…");
+      expect(settle).toHaveBeenCalledTimes(2);
+      expect(
+        (await readChatDraft(USER, draft.id))?.pendingBodySettlement,
+      ).toBeUndefined();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      settle.mockRestore();
+      send.mockRestore();
+    }
+  });
+
+  it("finishes the mounted receipt after an unrelated composer write drains", async () => {
+    const { draft } = await mountConfirmed(null, [
+      row(BOT, { chatKind: "bot", title: "Builder" }),
+    ]);
+    await screen.findByText("Opening conversation…");
+    const held = Promise.withResolvers<void>();
+    const wrote = Promise.withResolvers<void>();
+    let pending: Promise<void> | undefined;
+    const drain = vi
+      .spyOn(composerDrafts, "pendingComposerRecoveryWrite")
+      .mockImplementation(() => pending);
+    const otherAddress = { epicId: EPIC, chatId: "unrelated-chat" };
+    const otherContent = typed("edit in another composer");
+    const refresh = vi
+      .spyOn(composerDrafts, "refreshComposerRecoverySource")
+      .mockImplementationOnce(() => {
+        pending = held.promise;
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(otherAddress, otherContent, null);
+        wrote.resolve();
+        return null;
+      });
+    const finished = Promise.withResolvers<void>();
+    const finish = firstSend.finishRecordedReceipt;
+    const settle = vi
+      .spyOn(firstSend, "finishRecordedReceipt")
+      .mockImplementation((receipt) => {
+        const result = finish(receipt);
+        void result.then(finished.resolve, finished.reject);
+        return result;
+      });
+    const send = vi.spyOn(firstSend, "sendChatDraft");
+    try {
+      await act(async () => {
+        await changeChatDraft(draft, (current) => ({
+          ...current,
+          pendingBodySettlement: { mismatch: null },
+        }));
+      });
+      await wrote.promise;
+      expect(
+        (await readChatDraft(USER, draft.id))?.pendingBodySettlement,
+      ).toBeDefined();
+      await act(async () => {
+        pending = undefined;
+        held.resolve();
+        await finished.promise;
+      });
 
       await screen.findByText("Opening conversation…");
       expect(
         (await readChatDraft(USER, draft.id))?.pendingBodySettlement,
       ).toBeUndefined();
-      expect(settle).toHaveBeenCalledTimes(2);
+      expect(readComposerDraftSnapshot(otherAddress).content).toEqual(
+        otherContent,
+      );
+      expect(settle).toHaveBeenCalledTimes(1);
       expect(send).not.toHaveBeenCalled();
     } finally {
+      held.resolve();
       settle.mockRestore();
       send.mockRestore();
+      refresh.mockRestore();
+      drain.mockRestore();
     }
   });
 
@@ -319,6 +400,81 @@ describe("a confirmed chat draft tab", () => {
       expect.objectContaining({ type: "chat-draft" }),
     ]);
     expect(await readChatDraft(USER, draft.id)).toBeDefined();
+  });
+
+  it("queues recovery when an occupied destination is cleared during a move", async () => {
+    const { draft, handle, tabId } = await mountConfirmed(WINNER, [
+      row(BOT, { chatKind: "bot", title: "Builder" }),
+    ]);
+    const address = { epicId: EPIC, chatId: WINNER };
+    const store = useComposerDraftStore.getState();
+    const later = typed("later edit to move");
+    const firstCalled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const move = vi
+      .spyOn(firstSend, "recoverChatDraft")
+      .mockImplementationOnce(async () => {
+        firstCalled.resolve();
+        await release.promise;
+      });
+    try {
+      await act(async () => {
+        store.replaceDraft(address, typed("occupied draft"), null);
+        await changeChatDraft(draft, (current) => ({
+          ...current,
+          content: later,
+          issue: {
+            code: "unsent",
+            retryable: false,
+            message: "Later edit is unsent",
+          },
+          recovery: {
+            id: "prepared-transfer",
+            address,
+            phase: "prepared",
+            source: {
+              draftId: null,
+              revision: 0,
+              editId: null,
+              tombstoneRevision: null,
+            },
+          },
+        }));
+        const winner = row(WINNER, {
+          chatKind: "thread",
+          threadOf: BOT,
+          parentId: BOT,
+          title: "Winner",
+        });
+        handle.store.setState((state) => ({
+          chats: {
+            allIds: [...state.chats.allIds, WINNER],
+            byId: { ...state.chats.byId, [WINNER]: winner },
+          },
+        }));
+      });
+      await screen.findByRole("button", { name: "Retry moving edit" });
+      await firstCalled.promise;
+      expect(move).toHaveBeenCalledTimes(1);
+      const occupied = readComposerDraftSnapshot(address).draftId;
+      if (occupied === null) throw new Error("expected the occupied draft");
+      act(() => {
+        store.clearDraft(address);
+        store.fenceAndDetachSubmittedDraft(address, occupied, null);
+      });
+      act(() => release.resolve());
+
+      await waitFor(() => {
+        expect(tilesOf(tabId)).toEqual([
+          expect.objectContaining({ type: "chat", id: WINNER }),
+        ]);
+      });
+      expect(readComposerDraftSnapshot(address).content).toEqual(later);
+      expect(move).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve();
+      move.mockRestore();
+    }
   });
 
   it("shows the host's reason instead, still as a draft tab, when the draft carries an issue", async () => {

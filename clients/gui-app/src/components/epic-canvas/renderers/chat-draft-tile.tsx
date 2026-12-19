@@ -62,6 +62,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
   canRecoverChatDraft,
+  confirmedLaterEditWasRemoved,
   FirstSendValidationError,
   recoverChatDraft,
   finishRecordedReceipt,
@@ -140,13 +141,25 @@ export function ChatDraftTile(props: TileProps) {
     draft.userId === userId &&
     draft.hostId === hostId &&
     draft.epicId === props.epicId;
+  const receiptToken =
+    usable && draft.pendingBodySettlement !== undefined
+      ? draft.token
+      : undefined;
   const settleReceipt = useCallback(() => {
-    if (!usable || draft.pendingBodySettlement === undefined) return;
-    void finishRecordedReceipt(draft).then(
+    if (receiptToken === undefined) return;
+    const current = useChatDrafts.getState().get(id);
+    if (
+      current === undefined ||
+      current.userId !== userId ||
+      current.token !== receiptToken ||
+      current.pendingBodySettlement === undefined
+    )
+      return;
+    void finishRecordedReceipt(current).then(
       () => setFailed(false),
       () => setFailed(true),
     );
-  }, [draft, usable]);
+  }, [id, receiptToken, userId]);
   useEffect(settleReceipt, [settleReceipt]);
   // Another device sent it: the chat exists, so this tab becomes the chat.
   const chatExists = useEpicStore(
@@ -357,15 +370,16 @@ function useRecoverDraft(draft: ChatDraft) {
       mountedRef.current = false;
     };
   }, []);
-  const move = useCallback(
-    function runMove() {
+  const run = useCallback(
+    function runMove(wake: boolean) {
       const targetDraft =
         useChatDrafts.getState().get(draftRef.current.id) ?? draftRef.current;
       const release = take("move");
       if (!release) {
         if (
-          activeRevisionRef.current !== null &&
-          targetDraft.revision !== activeRevisionRef.current
+          wake ||
+          (activeRevisionRef.current !== null &&
+            targetDraft.revision !== activeRevisionRef.current)
         ) {
           queuedRetryRef.current = true;
         }
@@ -403,12 +417,14 @@ function useRecoverDraft(draft: ChatDraft) {
           (queuedRetryRef.current || latest.revision !== movedRevision) &&
           hasPendingRecovery(latest);
         queuedRetryRef.current = false;
-        if (shouldRetry) runMove();
+        if (shouldRetry) runMove(false);
       });
     },
     [client, put, takePress, take],
   );
-  return { move, holder };
+  const move = useCallback(() => run(false), [run]);
+  const wake = useCallback(() => run(true), [run]);
+  return { move, wake, holder };
 }
 
 function usePendingTransfer(draft: ChatDraft) {
@@ -416,34 +432,42 @@ function usePendingTransfer(draft: ChatDraft) {
   const transfer = draft.transfer;
   const transferEpicId = transfer?.epicId ?? null;
   const transferChatId = transfer?.chatId ?? null;
-  const { move, holder } = useRecoverDraft(draft);
+  const { move, wake, holder } = useRecoverDraft(draft);
   const targetReady = useTransferTargetReady(draft);
   const destinationEmpty = useDestinationComposerEmpty(transfer);
-  const eligible = targetReady && destinationEmpty;
-  const eligibleRevision = eligible ? draft.revision : -1;
+  const resume = draft.recovery !== undefined;
+  const ready = targetReady && destinationEmpty;
   useEffect(() => {
     if (transferEpicId === null || transferChatId === null) return;
     invalidateEpicChatRecords(queryClient, draft.hostId);
   }, [draft.hostId, queryClient, transferChatId, transferEpicId]);
   useEffect(() => {
-    if (!eligible || transferEpicId === null || transferChatId === null) return;
-    move();
-  }, [eligible, eligibleRevision, move, transferChatId, transferEpicId]);
+    if (transferEpicId === null || transferChatId === null) return;
+    if (ready || resume) wake();
+  }, [ready, resume, draft.revision, wake, transferChatId, transferEpicId]);
   return { move, holder };
 }
 
 function UnsentEdit({ draft }: { draft: ChatDraft }) {
-  const { move, holder } = useRecoverDraft(draft);
+  const { move, wake, holder } = useRecoverDraft(draft);
   const destinationEmpty = useDestinationComposerEmpty(
     draft.destination
       ? { epicId: draft.epicId, chatId: draft.destination }
       : null,
   );
-  const eligibleRevision = destinationEmpty ? draft.revision : -1;
+  const sourceRemoved = useComposerDraftStore((s) =>
+    confirmedLaterEditWasRemoved(
+      draft,
+      selectComposerDraft(s.drafts, {
+        epicId: draft.epicId,
+        chatId: draft.chatId,
+      }),
+    ),
+  );
+  const resume = draft.recovery !== undefined;
   useEffect(() => {
-    if (!destinationEmpty) return;
-    move();
-  }, [destinationEmpty, eligibleRevision, move]);
+    if (destinationEmpty || sourceRemoved || resume) wake();
+  }, [destinationEmpty, sourceRemoved, resume, draft.revision, wake]);
   return (
     <div className="p-4">
       {draft.issue?.message}{" "}
@@ -782,6 +806,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       ),
       rawContent: pressedRow.content,
       revision: pressedRow.revision,
+      annotations: pressedRow.browserAnnotations,
     };
     const submitDraft = async () => {
       const current = await readChatDraft(userId, draft.id);

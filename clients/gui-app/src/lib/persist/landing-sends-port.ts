@@ -298,6 +298,33 @@ export function restoreDesktopDraft(
     : { kind: "refused" };
 }
 
+export function readDesktopComposerRecoverySource(
+  key: string,
+  accountId: string,
+  clearRevision: number,
+): string | null | undefined {
+  const answer = callLandingRetirement({
+    kind: "read-composer-recovery-source",
+    key,
+    accountId,
+    clearRevision,
+  });
+  return answer.kind === "composer-recovery-source" ? answer.row : undefined;
+}
+
+export function readDesktopDraftRestoreClaim(
+  claim: ChatDraftRestoreClaim,
+): "claimed" | "unclaimed" | "unavailable" {
+  const answer = callLandingRetirement({
+    kind: "read-draft-restore-claim",
+    claim,
+  });
+  if (answer.kind === "draft-restore-claimed") return "claimed";
+  return answer.kind === "draft-restore-unclaimed"
+    ? "unclaimed"
+    : "unavailable";
+}
+
 /**
  * What a claimed restore owed is settled (the host was told it landed, or its
  * handoff released what it wrote): main owes it nothing more.
@@ -307,6 +334,17 @@ export function acknowledgeDesktopDraftRestore(
 ): void {
   if (bridge !== null)
     callLandingRetirement({ kind: "acknowledge-draft-restore", claim });
+}
+
+export function acknowledgeDesktopComposerTransfer(
+  claim: ChatDraftRestoreClaim,
+): boolean {
+  return (
+    callLandingRetirement({
+      kind: "acknowledge-draft-restore",
+      claim,
+    }).kind === "chat-draft-send-settled"
+  );
 }
 
 export function occupyDesktopDraftSlot(
@@ -321,6 +359,22 @@ export function occupyDesktopDraftSlot(
       clearRevision,
       accountId,
     });
+}
+
+/** Persist local deletion intent before clearing a restored destination. */
+export function discardDesktopDraftRestore(
+  request: Omit<
+    Extract<LandingSendsRequest, { kind: "discard-draft-restore" }>,
+    "kind"
+  >,
+): boolean {
+  return (
+    bridge === null ||
+    callLandingRetirement({
+      kind: "discard-draft-restore",
+      ...request,
+    }).kind === "chat-draft-send-settled"
+  );
 }
 
 /** A host delete took `draftId` off the address's row. */

@@ -27,12 +27,180 @@ import {
   rig,
   rpcError,
   sendOf,
+  signIn,
+  signInAs,
   stored,
   typed,
   startFirstSendTest,
 } from "./first-send-test-support";
 
 beforeEach(startFirstSendTest);
+
+function holdClaimSource(r: Rig) {
+  const reached = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  let pending: Promise<void> | undefined;
+  vi.spyOn(r.composer, "pendingComposerRecoveryWrite").mockImplementation(
+    () => pending,
+  );
+  vi.spyOn(r.composer, "refreshComposerRecoverySource").mockImplementationOnce(
+    () => {
+      pending = drained.promise;
+      r.composer.useComposerDraftStore
+        .getState()
+        .setSnapshot(
+          { epicId: EPIC, chatId: "unrelated-composer" },
+          doc("another composer edit"),
+          null,
+        );
+      reached.resolve();
+      return null;
+    },
+  );
+  return {
+    reached: reached.promise,
+    release: () => {
+      pending = undefined;
+      drained.resolve();
+    },
+  };
+}
+
+describe("claiming a first Send while a composer write is pending", () => {
+  it("waits for a write that starts inside the claim and sends the original body once", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    expect((await stored(r, draft)).submission).toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+
+    const competing = sendOf(r, draft, dispatch);
+    editBody(r, draft, "original words and later typing");
+    gate.release();
+    await Promise.all([sending, competing]);
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0].initialMessage?.content).toEqual(
+      doc("original words"),
+    );
+    expect(bodyText(r, draft)).toEqual(doc("original words and later typing"));
+    expect((await stored(r, draft)).destination).toBe(draft.chatId);
+  });
+
+  it("cancels an old press when another account signs in before the owner returns", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    r.auth.useAuthStore.getState().setSignedOut();
+    signInAs(r, "different-account");
+    editBody(r, draft, "the other account's text");
+    r.auth.useAuthStore.getState().setSignedOut();
+    signIn(r);
+    gate.release();
+    await sending;
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await stored(r, draft)).submission).toBeNull();
+    expect(bodyText(r, draft)).toEqual(doc("original words"));
+    await sendOf(r, draft, dispatch);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    r.auth.useAuthStore.getState().setSignedOut();
+    signInAs(r, "different-account");
+    expect(bodyText(r, draft)).toEqual(doc("the other account's text"));
+  });
+
+  it("cancels a press if its opening is replaced while it waits", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const address = bodyAddress(draft);
+    const originalId = r.composer.readComposerDraftSnapshot(address).draftId;
+    if (originalId === null) throw new Error("the opening has no draft ID");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    const store = r.composer.useComposerDraftStore.getState();
+    store.clearDraft(address);
+    store.fenceAndDetachSubmittedDraft(address, originalId, null);
+    editBody(r, draft, "new ordinary draft");
+    const replacement = r.composer.readComposerDraftSnapshot(address);
+    expect(replacement.draftId).not.toBeNull();
+    expect(replacement.draftId).not.toBe(originalId);
+
+    gate.release();
+    await sending;
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await stored(r, draft)).submission).toBeNull();
+    expect(r.composer.readComposerDraftSnapshot(address)).toEqual(replacement);
+  });
+
+  it("cancels a press if custody changes revision while it waits", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    await r.store.recordDraftPick(draft, { model: "claude-opus" }, SETTINGS);
+    gate.release();
+    await sending;
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await stored(r, draft)).toMatchObject({
+      revision: draft.revision + 1,
+      submission: null,
+      overrides: { model: "claude-opus" },
+    });
+  });
+
+  it("cancels a press when the Clear generation advances before the claim resumes", async () => {
+    const r = await rig();
+    const { preferenceStorage } =
+      await import("@/lib/persist/preference-storage");
+    const clear = vi
+      .spyOn(preferenceStorage, "writeClearRevision")
+      .mockReturnValue(4);
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    const gate = holdClaimSource(r);
+    const sending = sendOf(r, draft, dispatch);
+    await gate.reached;
+    clear.mockReturnValue(5);
+    gate.release();
+    await sending;
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await stored(r, draft)).submission).toBeNull();
+    expect(bodyText(r, draft)).toEqual(doc("original words"));
+  });
+
+  it("reports an unavailable saved source when there is no write to await", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "original words");
+    const unavailable = vi
+      .spyOn(r.composer, "refreshComposerRecoverySource")
+      .mockReturnValue(null);
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await expect(sendOf(r, draft, dispatch)).rejects.toThrow(
+      "Couldn't read the saved draft. Try again.",
+    );
+
+    expect(unavailable).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await stored(r, draft)).submission).toBeNull();
+    unavailable.mockRestore();
+    await sendOf(r, draft, dispatch);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("the first Send of a thread draft", () => {
   it("keeps a file, browser note and crop through close, sweep and reopen, then sends without explicit picks", async () => {

@@ -67,6 +67,8 @@ import {
   applyComposerHostDocument,
   currentComposerAccountId,
   readComposerDraftSnapshot,
+  persistComposerDraftDiscard,
+  recordPendingSubmittedDraftDelete,
   restoreDeletedComposerDraft,
   useComposerDraftStore,
   type DraftState,
@@ -635,17 +637,24 @@ export function deleteComposerDraftRow(
   const address = { epicId: row.epicId, chatId: row.chatId };
   const before = readComposerDraftSnapshot(address);
   if (before.draftId !== row.draftId) return { deleted: false };
+  if (!persistComposerDraftDiscard(address, before))
+    return { deleted: false, busy: true };
+  const live = readComposerDraftSnapshot(address);
+  if (live.draftId !== null && live.draftId !== row.draftId)
+    return { deleted: false };
   const store = useComposerDraftStore.getState();
-  store.clearDraft(address);
-  // Retire the id before any host round trip: `clearDraft` keeps it, so an
-  // edit typed in that chat meanwhile would re-dirty the very id about to be
-  // tombstoned. Fenced first, the next edit mints a fresh id and host row.
-  // A foreign row records no pending DELETE - it is retracted, not deleted.
-  store.fenceAndDetachSubmittedDraft(
-    address,
-    row.draftId,
-    row.foreign ? null : row.ownerHostId,
-  );
+  if (live.draftId === row.draftId) {
+    store.clearDraft(address);
+    // Retire the id before the host request so the next edit gets a new id.
+    store.fenceAndDetachSubmittedDraft(
+      address,
+      row.draftId,
+      row.foreign ? null : row.ownerHostId,
+    );
+  } else if (!row.foreign && row.ownerHostId !== null) {
+    // Main may have projected the durable discard before this window cleared.
+    recordPendingSubmittedDraftDelete(row.draftId, row.ownerHostId);
+  }
   // Undo may restore only this cleared buffer, never a later edit.
   const cleared = readComposerDraftSnapshot(address);
   const undo = row.foreign

@@ -16,16 +16,20 @@ import {
   USER,
   bodyAddress,
   bodyText,
+  chatRowArrives,
   created,
   doc,
   editBody,
+  file,
   held,
   rig,
   restart,
   sendOf,
+  signIn,
   stored,
   typed,
   startFirstSendTest,
+  withAttachment,
 } from "./first-send-test-support";
 
 beforeEach(startFirstSendTest);
@@ -51,10 +55,11 @@ vi.mock("idb-keyval", async (importOriginal) => {
   };
 });
 
-function holdCustodyWrite() {
+function holdCustodyWrite(when: (() => boolean) | null) {
   const held = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   onWrite = () => {
+    if (when !== null && !when()) return Promise.resolve();
     held.resolve();
     return release.promise;
   };
@@ -76,10 +81,10 @@ describe("typing during a custody write", () => {
     const content = doc(
       gap === "claim" ? "initial + during claim" : "typed during receipt",
     );
-    const claim = gap === "claim" ? holdCustodyWrite() : null;
+    const claim = gap === "claim" ? holdCustodyWrite(null) : null;
     const sending = sendOf(r, draft, dispatch);
     if (claim === null) await started;
-    const gate = claim ?? holdCustodyWrite();
+    const gate = claim ?? holdCustodyWrite(null);
     answer({ chatId: draft.chatId, resolution: "created" });
     try {
       await Promise.race([
@@ -206,13 +211,7 @@ describe("a first Send receipt", () => {
         }
       });
     });
-    r.auth.useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId: USER, userName: USER, email: `${USER}@test.dev` },
-        { userId: USER, username: USER },
-        [],
-      );
+    signIn(r);
     await settled;
 
     expect((await stored(r, draft)).pendingBodySettlement).toBeUndefined();
@@ -263,48 +262,6 @@ describe("a later edit once the sent chat is here", () => {
 describe("recovering a transfer after the destination chat's row arrives", () => {
   const DOCUMENT_BYTES = new Uint8Array([1, 2, 3, 4]);
 
-  /** A local file whose hash is the real digest of its bytes. */
-  async function file(
-    name: string,
-    bytes: Uint8Array<ArrayBuffer>,
-  ): Promise<ChatDraft["files"][number]> {
-    const { sha256Hex } = await import("@/lib/composer/landing-image-store");
-    return {
-      hash: await sha256Hex(bytes),
-      fileName: name,
-      mediaType: "text/plain",
-      file: new File([bytes], name, { type: "text/plain" }),
-    };
-  }
-
-  function withAttachment(
-    text: string,
-    ...files: ChatDraft["files"]
-  ): JsonContent {
-    return {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            { type: "text", text },
-            ...files.map((attached) => ({
-              type: "fileAttachment",
-              attrs: {
-                id: `node-${attached.fileName}`,
-                hash: attached.hash,
-                fileName: attached.fileName,
-                mediaType: attached.mediaType,
-                size: attached.file.size,
-                uploadState: null,
-              },
-            })),
-          ],
-        },
-      ],
-    };
-  }
-
   const TARGET_CHAT = "transfer-target-thread";
 
   /**
@@ -340,27 +297,8 @@ describe("recovering a transfer after the destination chat's row arrives", () =>
     return draft;
   }
 
-  async function rowArrives(owner: string): Promise<void> {
-    const { newEmptyEpicSession } =
-      await import("@/stores/epics/open-epic/test-support/empty-epic-session");
-    const { chatRow } = await import("./start-thread-harness");
-    const epic = newEmptyEpicSession(EPIC, HOST).handle;
-    const state = epic.store.getState();
-    state.applyChatRecords(
-      [
-        chatRow(BOT, {}, HOST),
-        chatRow(
-          TARGET_CHAT,
-          { chatKind: "thread", threadOf: BOT, parentChatId: BOT },
-          HOST,
-        ),
-      ].map((row) => ({
-        ...row,
-        ownerUserId: owner,
-        origin: owner === USER ? ("own" as const) : ("foreign" as const),
-      })),
-      state.peekChatIngestSeq(),
-    );
+  function rowArrives(owner: string): Promise<void> {
+    return chatRowArrives(TARGET_CHAT, owner);
   }
 
   it("keeps the transfer and the words in the draft's row while no row is here", async () => {
@@ -374,14 +312,54 @@ describe("recovering a transfer after the destination chat's row arrives", () =>
     expect(after.issue).toMatchObject({ code: "mismatch" });
   });
 
-  it("keeps typing in the source composer during the recovery write", async () => {
+  it("prepares again with the latest source rather than installing a stale edit", async () => {
+    const r = await rig();
+    const draft = await sentThenEdited(r, {}, doc("old edit"));
+    await rowArrives(USER);
+    const address = { epicId: EPIC, chatId: TARGET_CHAT };
+    const pending = await stored(r, draft);
+    const gate = holdCustodyWrite(null);
+    const installed: JsonContent[] = [];
+    const stop = r.composer.useComposerDraftStore.subscribe(() => {
+      const row = r.composer.readComposerDraftSnapshot(address);
+      if (row.draftId !== null) installed.push(row.content);
+    });
+    const moving = r.send.recoverChatDraft(pending, null);
+    try {
+      await Promise.race([
+        gate.started,
+        moving.then(() => {
+          throw new Error("Recovery skipped preparation");
+        }),
+      ]);
+      expect(installed).toEqual([]);
+      editBody(r, draft, "the latest edit");
+    } finally {
+      gate.finish();
+    }
+    try {
+      await moving;
+      expect(installed[0]).toEqual(doc("the latest edit"));
+      expect(r.composer.readComposerDraftSnapshot(address).content).toEqual(
+        doc("the latest edit"),
+      );
+      expect((await stored(r, draft)).issue).toBeNull();
+    } finally {
+      stop();
+    }
+  });
+
+  it("keeps typing in the source composer during the installation commit", async () => {
     const r = await rig();
     const edit = doc("later edit");
     const draft = await sentThenEdited(r, {}, edit);
     await rowArrives(USER);
     const pending = await stored(r, draft);
     const address = bodyAddress(draft);
-    const gate = holdCustodyWrite();
+    const destination = { epicId: EPIC, chatId: TARGET_CHAT };
+    const gate = holdCustodyWrite(
+      () => r.composer.readComposerDraftSnapshot(destination).draftId !== null,
+    );
     const recovering = r.send.recoverChatDraft(pending, null);
     const content = doc("typed during recovery");
     try {

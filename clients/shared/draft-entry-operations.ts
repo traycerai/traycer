@@ -163,11 +163,10 @@ export function unownedLegacyComposerRow(
   if (accountId === null || Object.hasOwn(state.drafts, scopedKey))
     return undefined;
   const raw = state.drafts[key];
-  if (typeof raw !== "string") return undefined;
   const row = storedComposerRow(raw);
-  return row !== null && (row.accountId === undefined || row.accountId === null)
-    ? raw
-    : undefined;
+  if (row === null || (row.accountId !== undefined && row.accountId !== null))
+    return undefined;
+  return typeof raw === "string" ? raw : JSON.stringify(row);
 }
 
 /** Move the observed row and its sidecars, or verify this account already claimed it. */

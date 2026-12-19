@@ -110,6 +110,17 @@ async function launch() {
   };
 }
 
+async function launchSignedIn(userId: string) {
+  vi.resetModules();
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId, userName: userId, email: `${userId}@test.dev` },
+    contextMetadata: { userId, username: userId },
+  });
+  return import("../composer-draft-store");
+}
+
 beforeEach(() => {
   window.localStorage.clear();
 });
@@ -205,6 +216,92 @@ describe("rollback privacy: account-scoped rows are unreadable by the released d
     });
     expect(savedText(rawDrafts()[scopedKey("alice", CHAT_TWO)])).toBe(
       "alice scoped",
+    );
+  });
+});
+
+describe("claiming a browser legacy row while already signed in", () => {
+  const canonical = chatDraftKey(CHAT_ONE);
+  const untouched = chatDraftKey(CHAT_TWO);
+
+  it.each(["first hydration", "active rehydrate"] as const)(
+    "retires only the edited canonical predecessor after %s",
+    async (hydration) => {
+      const seed = {
+        [canonical]: {
+          ...savedRow("inherited text", null),
+          draftId: "legacy-one",
+        },
+        [untouched]: {
+          ...savedRow("untouched legacy", null),
+          draftId: "legacy-two",
+        },
+      };
+      if (hydration === "first hydration") seedBlob(seed);
+      const alice = await launchSignedIn("alice");
+      if (hydration === "active rehydrate") {
+        seedBlob(seed);
+        await alice.useComposerDraftStore.persist.rehydrate();
+      }
+      expect(readByReleasedBuild()).toEqual({
+        [canonical]: "inherited text",
+        [untouched]: "untouched legacy",
+      });
+      alice.useComposerDraftStore
+        .getState()
+        .setSnapshot(CHAT_ONE, doc("Alice's edit"), null);
+
+      expect(readByReleasedBuild()).toEqual({
+        [untouched]: "untouched legacy",
+      });
+      expect(savedText(rawDrafts()[scopedKey("alice", CHAT_ONE)])).toBe(
+        "Alice's edit",
+      );
+      const bob = await launchSignedIn("bob");
+      expect(bob.readComposerDraftSnapshot(CHAT_ONE).draftId).toBeNull();
+      expect(bob.readComposerDraftSnapshot(CHAT_TWO).content).toEqual(
+        doc("untouched legacy"),
+      );
+      const returned = await launchSignedIn("alice");
+      expect(returned.readComposerDraftSnapshot(CHAT_ONE).content).toEqual(
+        doc("Alice's edit"),
+      );
+    },
+  );
+
+  it("does not claim a concurrently replaced legacy row at the same address and ID", async () => {
+    const untouchedRow = {
+      ...savedRow("untouched legacy", null),
+      draftId: "legacy-two",
+    };
+    seedBlob({
+      [canonical]: {
+        ...savedRow("inherited text", null),
+        draftId: "legacy-one",
+      },
+      [untouched]: untouchedRow,
+    });
+    const alice = await launchSignedIn("alice");
+    seedBlob({
+      [canonical]: {
+        ...savedRow("replacement text", null),
+        draftId: "legacy-one",
+      },
+      [untouched]: untouchedRow,
+    });
+
+    alice.useComposerDraftStore
+      .getState()
+      .setSnapshot(CHAT_ONE, doc("stale edit"), null);
+
+    expect(readByReleasedBuild()).toEqual({
+      [canonical]: "replacement text",
+      [untouched]: "untouched legacy",
+    });
+    expect(rawDrafts()[scopedKey("alice", CHAT_ONE)]).toBeUndefined();
+    await alice.useComposerDraftStore.persist.rehydrate();
+    expect(alice.readComposerDraftSnapshot(CHAT_ONE).content).toEqual(
+      doc("replacement text"),
     );
   });
 });
