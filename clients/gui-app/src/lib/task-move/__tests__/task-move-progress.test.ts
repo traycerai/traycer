@@ -66,8 +66,8 @@ describe("the moving dialog's status words", () => {
     expect(statuses(target)).toEqual([
       "Refactor retry loop: Finishing its turn +stop",
       "Write the incident summary: Waiting",
-      "Agent: Moving",
-      "Agent: Moved",
+      "Untitled agent: Moving",
+      "Untitled agent: Moved",
     ]);
     // Taken in by the target before the owner changes: arrived, and the
     // move can still be cancelled.

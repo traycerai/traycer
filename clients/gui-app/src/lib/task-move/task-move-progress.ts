@@ -1,4 +1,5 @@
 import { formatSettingsDate } from "@/lib/settings/settings-date";
+import { displayTitle } from "@/lib/display-title";
 import type {
   TaskMove,
   TaskMovePlace,
@@ -254,7 +255,8 @@ export function buildTaskMoveMovingModel(
     const word = taskMoveAgentStatus(move, chat, surroundings);
     return {
       chatId: chat.chatId,
-      title: surroundings.agentTitles.get(chat.chatId) ?? "Agent",
+      title:
+        surroundings.agentTitles.get(chat.chatId) ?? displayTitle("", "chat"),
       ...word,
     };
   });
@@ -351,6 +353,11 @@ export interface TaskMoveSlowSteps {
   readonly waitingChatIds: ReadonlySet<string>;
   /** Putting everything back has shown for more than two minutes. */
   readonly undoingLong: boolean;
+  /**
+   * Every agent has arrived and the move has not finished, for more than two
+   * minutes.
+   */
+  readonly finishingLong: boolean;
 }
 
 /**
@@ -369,6 +376,15 @@ export function taskMoveSlowLines(
         ]
       : [];
   }
+  const canCancel = canCancelTaskMove(move, surroundings.viewer);
+  if (slow.finishingLong) {
+    return [
+      canCancel
+        ? "Finishing is taking longer than usual. You can wait, or cancel the move."
+        : "Finishing is taking longer than usual.",
+    ];
+  }
+  const orCancel = canCancel ? ", or cancel" : "";
   const byComputer = new Map<string, string[]>();
   for (const chat of move.chats) {
     if (chat.state !== "pending") continue;
@@ -386,9 +402,6 @@ export function taskMoveSlowLines(
       `“${title}”`,
     ]);
   }
-  const orCancel = canCancelTaskMove(move, surroundings.viewer)
-    ? ", or cancel"
-    : "";
   return [...byComputer].map(
     ([computer, titles]) =>
       `Still saving ${listWords(titles)} from ${computer}. If that computer is off or offline, turn it on${orCancel}.`,

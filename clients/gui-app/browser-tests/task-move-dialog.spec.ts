@@ -184,6 +184,16 @@ test("agents still being saved after two minutes are named with their computer",
   await picture(page, testInfo, "stuck");
 });
 
+test("a move whose agents all arrived but has not finished says so after two minutes", async ({
+  page,
+}, testInfo) => {
+  await openTask(page, "finish-long");
+  await expect(page.getByTestId("task-move-slow")).toHaveText(
+    "Finishing is taking longer than usual. You can wait, or cancel the move.",
+  );
+  await picture(page, testInfo, "finish-long");
+});
+
 test("a folder not on GitHub is never called not a git repo", async ({
   page,
 }, testInfo) => {

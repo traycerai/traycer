@@ -1,5 +1,10 @@
-import { useMemo } from "react";
-import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  useCloudChatList,
+  useCloudChatViewerId,
+} from "@/hooks/chats/use-cloud-chat-queries";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   useEnvironmentHostLists,
   type EnvironmentHostLists,
@@ -20,6 +25,7 @@ import {
   useTaskMoveTargetComputers,
 } from "@/hooks/task-move/use-task-move-computers";
 import { useHostClient } from "@/lib/host";
+import { chatDisplayTitle } from "@/lib/display-title";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type {
@@ -159,26 +165,77 @@ function useTaskMoveOwner(
     environments,
     toPerson,
   );
-  const hostLists = useEnvironmentHostLists(
+  const listedEnvironmentIds =
     sourceEnvironmentId === null
       ? [target.environmentId]
-      : [target.environmentId, sourceEnvironmentId],
-    true,
-  );
+      : [target.environmentId, sourceEnvironmentId];
+  const hostLists = useEnvironmentHostLists(listedEnvironmentIds, true);
+  const readSinceOpen = useHostListsReadSinceOpen(listedEnvironmentIds);
+  const targetRead = readSinceOpen.has(target.environmentId);
+  const current =
+    targetRead &&
+    (sourceEnvironmentId === null || readSinceOpen.has(sourceEnvironmentId)) &&
+    hostLists.hostsByEnvironmentId.has(target.environmentId);
   const source = sourceHostsOf(hostLists, sourceEnvironmentId, direction);
   const names = useMemo(
     () => namesOf(collaborators.data, environments),
     [collaborators.data, environments],
   );
-  const known = collaborators.data !== undefined && source.known;
+  const known = collaborators.data !== undefined && source.known && current;
   return {
     direction,
     names,
-    teamHosts: hostLists.hostsByEnvironmentId.get(target.environmentId) ?? null,
+    teamHosts: current
+      ? (hostLists.hostsByEnvironmentId.get(target.environmentId) ?? null)
+      : null,
     sourceTeamHosts: source.hosts,
     known,
-    failed: !known && (collaborators.isError || source.failed),
+    failed:
+      !known &&
+      (collaborators.isError ||
+        source.failed ||
+        (targetRead &&
+          hostLists.failedEnvironmentIds.has(target.environmentId))),
   };
+}
+
+/**
+ * The environments whose machine list was read again since the dialog
+ * opened. A list the app read in the last minute is not re-read on mount and
+ * may say a computer is off that is on, so the overview waits for this read.
+ */
+function useHostListsReadSinceOpen(
+  environmentIds: ReadonlyArray<string>,
+): ReadonlySet<string> {
+  const queryClient = useQueryClient();
+  const viewerUserId = useCloudChatViewerId();
+  const asked = useRef(new Set<string>());
+  const [read, setRead] = useState<ReadonlySet<string>>(() => new Set());
+  const idsKey = environmentIds.join("\n");
+  useEffect(() => {
+    for (const environmentId of idsKey.split("\n")) {
+      const askKey = `${viewerUserId}\n${environmentId}`;
+      if (asked.current.has(askKey)) continue;
+      asked.current.add(askKey);
+      // Resolves once the read settles, answered or failed.
+      void queryClient
+        .invalidateQueries({
+          queryKey: environmentCloudQuery(
+            "environment.host.list",
+            { environmentId },
+            viewerUserId,
+            [],
+          ).queryKey,
+          exact: true,
+        })
+        .then(() => {
+          setRead((held) => new Set([...held, askKey]));
+        });
+    }
+  }, [idsKey, queryClient, viewerUserId]);
+  return new Set(
+    environmentIds.filter((id) => read.has(`${viewerUserId}\n${id}`)),
+  );
 }
 
 type Environments = EnvironmentListResponseV11["environments"];
@@ -332,16 +389,25 @@ function moveChatsOf(
   chats: ReadonlyArray<CloudChatSummary>,
   taskId: string,
 ): ReadonlyArray<MoveChat> {
-  // The agent's provider, from the open task's records; a task that is not
-  // open here names none, and its overview says nothing about accounts.
+  // The agent's provider and name, from the open task's records; a task that
+  // is not open here names no provider, and its overview says nothing about
+  // accounts.
   const projected =
     getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId ?? null;
   return chats.map((chat) => {
-    const harnessId =
-      projected?.[chat.identity.chatId]?.listedHarnessId ?? null;
+    const row = projected?.[chat.identity.chatId];
+    const harnessId = row?.listedHarnessId ?? null;
     return {
       chatId: chat.identity.chatId,
-      title: chat.title ?? "Untitled agent",
+      // The name the open task shows for it (its sidebar and tabs), else the
+      // one Traycer cloud holds; "Untitled agent" only when neither has one.
+      title: chatDisplayTitle({
+        title:
+          row !== undefined && row.title.length > 0
+            ? row.title
+            : (chat.title ?? ""),
+        firstUserMessage: null,
+      }),
       hostId: chat.ownerHostId,
       isPrivate: chat.visibility === "private" && chat.isOwnedByViewer,
       providerId:

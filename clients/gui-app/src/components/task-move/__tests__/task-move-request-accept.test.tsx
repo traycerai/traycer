@@ -17,6 +17,19 @@ const harness = vi.hoisted(() => ({
   toastError: vi.fn(),
 }));
 
+const router = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  pathname: "/",
+}));
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => router.navigate,
+  useRouterState: (options: {
+    readonly select: (state: {
+      readonly location: { readonly pathname: string };
+    }) => string;
+  }) => options.select({ location: { pathname: router.pathname } }),
+}));
 vi.mock("sonner", () => ({
   toast: Object.assign(harness.toast, { error: harness.toastError }),
 }));

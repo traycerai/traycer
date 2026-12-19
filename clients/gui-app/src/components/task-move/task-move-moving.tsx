@@ -424,7 +424,17 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
           .map((chat) => chat.chatId)
           .join("\n");
   const undoKey = move?.state === "rolling_back" ? `undo\n${move.moveId}` : "";
-  const key = `${waitingKey}\n\n${undoKey}`;
+  // Every agent arrived, and the move still has to finish.
+  const finishKey =
+    move !== null &&
+    move.state !== "rolling_back" &&
+    move.chats.length > 0 &&
+    move.chats.every(
+      (chat) => chat.state === "adopted" || chat.state === "rekeyed",
+    )
+      ? `finish\n${move.moveId}`
+      : "";
+  const key = `${waitingKey}\n\n${undoKey}\n\n${finishKey}`;
   // When each step was first seen, kept across renders and advanced during
   // render when the steps change (the derived-state idiom). The minute clock
   // below only ever lags the time taken here, so a line can come late, never
@@ -437,6 +447,7 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
     const keys = [
       ...(waitingKey.length === 0 ? [] : waitingKey.split("\n")),
       ...(undoKey.length === 0 ? [] : [undoKey]),
+      ...(finishKey.length === 0 ? [] : [finishKey]),
     ];
     setTracked((held) => ({
       key,
@@ -454,6 +465,7 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
   return {
     waitingChatIds: new Set([...since.keys()].filter(slow)),
     undoingLong: undoKey.length > 0 && slow(undoKey),
+    finishingLong: finishKey.length > 0 && slow(finishKey),
   };
 }
 

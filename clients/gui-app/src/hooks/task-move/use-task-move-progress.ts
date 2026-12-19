@@ -19,6 +19,7 @@ import {
   useEpicArtifactRecords,
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
+import { displayTitle } from "@/lib/display-title";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useHostBinding, useHostClient } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -197,7 +198,10 @@ export function useTaskMoveSurroundings(
     const chats = records.filter((record) => record.type === "chat");
     return {
       toName: toNameOf(move, names, started?.teamName ?? null, viewerId),
-      agentTitles: new Map(chats.map((record) => [record.id, record.name])),
+      // Named as the task's sidebar names them.
+      agentTitles: new Map(
+        chats.map((record) => [record.id, displayTitle(record.name, "chat")]),
+      ),
       agentHosts: new Map(chats.map((record) => [record.id, record.hostId])),
       // A turn holds the move; background work does not.
       busyChatIds: new Set(
@@ -252,7 +256,7 @@ export function swapMovedTaskTabs(
         chatId: chat.chatId,
         sourceHostId: null,
         ownerHostId: targetHostId,
-        name: titles.get(chat.chatId) ?? "Agent",
+        name: titles.get(chat.chatId) ?? displayTitle("", "chat"),
       }) || swapped;
   }
   return swapped;

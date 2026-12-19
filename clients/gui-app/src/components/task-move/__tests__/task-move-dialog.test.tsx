@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  __resetTabNavigationControllerForTesting,
+  tabNavigationController,
+} from "@/lib/tab-navigation";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import type { MoveInputs } from "@/lib/task-move/task-move-overview";
 import { INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
@@ -17,6 +21,19 @@ const harness = vi.hoisted(() => ({
   toastError: vi.fn(),
 }));
 
+const router = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  pathname: "/",
+}));
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => router.navigate,
+  useRouterState: (options: {
+    readonly select: (state: {
+      readonly location: { readonly pathname: string };
+    }) => string;
+  }) => options.select({ location: { pathname: router.pathname } }),
+}));
 vi.mock("sonner", () => ({
   toast: Object.assign(harness.toast, { error: harness.toastError }),
 }));
@@ -96,6 +113,9 @@ function runningMove(moveId: string): TaskMove {
 }
 
 beforeEach(() => {
+  router.navigate.mockReset();
+  router.pathname = "/";
+  __resetTabNavigationControllerForTesting();
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
@@ -285,8 +305,35 @@ describe("the move overview dialog", () => {
     );
   });
 
-  it("hands over a start that timed out when the polled move carries the dialog's id", async () => {
+  it("opens the task when the move starts from a list, so its moving view is in front", async () => {
     const user = userEvent.setup();
+    tabNavigationController.setHydrationReady(true, router.navigate, false);
+    answers.start = { kind: "move", move: runningMove("listed-move") };
+    mount();
+    await answerAllChoices(user);
+    await waitFor(() => expect(moveButton().disabled).toBe(false));
+    await user.click(moveButton());
+    await waitFor(() => expect(router.navigate).toHaveBeenCalledTimes(1));
+    expect(router.navigate.mock.calls[0]?.[0]).toMatchObject({
+      params: { epicId: "task-1" },
+    });
+
+    router.navigate.mockReset();
+    router.pathname = "/epics/task-1/tab-1";
+    cleanup();
+    mount();
+    await answerAllChoices(user);
+    await waitFor(() => expect(moveButton().disabled).toBe(false));
+    await user.click(moveButton());
+    await waitFor(() =>
+      expect(useTaskMoveDialogStore.getState().started).not.toBeNull(),
+    );
+    expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  it("hands over a start that timed out when the polled move carries the dialog's id, without opening the task", async () => {
+    const user = userEvent.setup();
+    tabNavigationController.setHydrationReady(true, router.navigate, false);
     answers.start = { kind: "unavailable" };
     mount();
     await answerAllChoices(user);
@@ -305,6 +352,9 @@ describe("the move overview dialog", () => {
         ),
       { timeout: 6_000 },
     );
+    // Another window with this dialog open sees the same move; only the
+    // window whose start answered opens the task.
+    expect(router.navigate).not.toHaveBeenCalled();
   });
 });
 

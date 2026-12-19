@@ -413,6 +413,37 @@ describe("a move step that is taking long", () => {
       "This is taking longer than usual. You can use your other tasks; this one opens again when it is done.",
     );
   });
+
+  it("says finishing is taking long once every agent arrived and the move is not done after two minutes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    harness.move = moveIn("preparing", {
+      chats: [{ chatId: "chat-1", state: "adopted" }],
+    });
+    mount();
+    expect(screen.queryByTestId("task-move-slow")).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
+    });
+    expect(screen.getByTestId("task-move-slow").textContent).toBe(
+      "Finishing is taking longer than usual. You can wait, or cancel the move.",
+    );
+  });
+
+  it("offers no cancel on a long finish once the move is committed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    harness.move = moveIn("committed", {
+      chats: [{ chatId: "chat-1", state: "rekeyed" }],
+    });
+    mount();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
+    });
+    expect(screen.getByTestId("task-move-slow").textContent).toBe(
+      "Finishing is taking longer than usual.",
+    );
+  });
 });
 
 describe("connector threads a move paused", () => {

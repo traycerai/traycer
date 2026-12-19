@@ -1,5 +1,8 @@
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { activateTabIntent } from "@/lib/tab-navigation";
+import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import { toast } from "sonner";
 import { Dialog } from "@/components/ui/dialog";
 import {
@@ -407,6 +410,7 @@ function useStartedMoveHandOff(
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const { moveId, plan, onRequestRefused } = start;
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
+  const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
   const queryClient = useQueryClient();
   const { taskId, teamName } = target;
   const send = useTaskMoveSendMutation((answer, call) => {
@@ -434,6 +438,7 @@ function useStartedMoveHandOff(
       return;
     }
     showStarted({ taskId, moveId, teamName, plan: call.body.plan });
+    openTask();
   });
   // A request's move is this move's id before it starts: only a start counts.
   const ownMoveSeen =
@@ -442,7 +447,34 @@ function useStartedMoveHandOff(
     current.move.state !== "requested";
   // Showing it closes this dialog, so this runs once.
   useEffect(() => {
-    if (ownMoveSeen) showStarted({ taskId, moveId, teamName, plan });
+    if (!ownMoveSeen) return;
+    showStarted({ taskId, moveId, teamName, plan });
   }, [ownMoveSeen, showStarted, taskId, moveId, teamName, plan]);
   return send;
+}
+
+/**
+ * Brings a task whose move just started to the front. Its moving view lives
+ * in the task, so a move started from a list (the home page, History) would
+ * otherwise go on with nothing on screen.
+ */
+function useOpenMovingTask(taskId: string, title: string | null): () => void {
+  const navigate = useNavigate();
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+  const showing = pathname.startsWith(`/epics/${taskId}/`);
+  return useCallback(() => {
+    if (showing) return;
+    activateTabIntent(
+      navigate,
+      openEpicFromListIntent({
+        epicId: taskId,
+        focus: undefined,
+        name: title ?? undefined,
+        replaceEmptyDraftId: null,
+      }),
+      undefined,
+    );
+  }, [navigate, showing, taskId, title]);
 }

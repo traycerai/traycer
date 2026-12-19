@@ -56,7 +56,8 @@ import "@/index.css";
  * `outdated` or `limits` (unpushed work the package cannot carry all of); after the start, over a sample task,
  * `moving`, `stop` (a busy agent), `problem` (a folder that failed),
  * `undoing`, `undo-long` (the undo is taking long), `stuck` (agents still
- * being saved after two minutes), `hidden`, `finishing` (after the owner changed), `done`, `done-paused` (Slack
+ * being saved after two minutes), `finish-long` (every agent arrived, the
+ * move not finished after two minutes), `hidden`, `finishing` (after the owner changed), `done`, `done-paused` (Slack
  * threads and a Jira issue it paused), `cancelled`, `stale` (a tab left on the old
  * computer), `stale-copy` (that tab offering to delete the copy left there),
  * `stale-dialog` and `stale-dialog-kept` (its confirm, and the copy kept), and `walk` (overview, Move, the move running, done). A team's
@@ -557,6 +558,11 @@ const MOVES: ReadonlyMap<string, TaskMove> = new Map(
       ["copied", "copied", "pending", "pending", "pending"],
       FOLDERS_READY,
     ),
+    "finish-long": sampleMove(
+      "preparing",
+      ["adopted", "adopted", "adopted", "adopted", "adopted"],
+      FOLDERS_READY,
+    ),
     stuck: sampleMove(
       "preparing",
       ["pending", "pending", "pending", "pending", "pending"],
@@ -741,6 +747,7 @@ function MovingFixture(): ReactElement {
                 ? new Set(AGENTS.map((chat) => chat.chatId))
                 : new Set(),
             undoingLong: STATE === "undo-long",
+            finishingLong: STATE === "finish-long",
           })}
           cancelling={false}
           actions={ACTIONS}
