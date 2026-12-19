@@ -1180,6 +1180,53 @@ describe("needs-you conversation counts", () => {
 });
 
 describe("the row and card share one failure reading", () => {
+  it("keeps the focused task tab mounted when its session opens", async () => {
+    const row = await rowOf(OTHER);
+    const tab = within(row).getByRole("tab");
+    tab.focus();
+    expect(document.activeElement).toBe(tab);
+
+    warmEpic(OTHER, [bot("bot", HOST)]);
+    setListed(OTHER, true);
+
+    expect(document.activeElement).toBe(tab);
+    expect(tab.isConnected).toBe(true);
+  });
+
+  it("keeps the focused task tab through a waiting request and arriving host failure", async () => {
+    feed.mode = "local";
+    const row = await rowOf(OTHER);
+    const tab = within(row).getByRole("tab");
+    tab.focus();
+    expect(document.activeElement).toBe(tab);
+
+    warmEpic(OTHER, [bot("bot", HOST)]);
+    setListed(OTHER, false);
+    fleet.state.pending.add(HOST);
+    setListed(OTHER, true);
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "ask",
+            at: 1000,
+            epicId: OTHER,
+            entry: { kind: "approval.requested", agentTitle: "Bot" },
+          }),
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 1,
+      });
+    });
+    expect(document.activeElement).toBe(tab);
+    expect(tab.isConnected).toBe(true);
+
+    fleet.state.pending.delete(HOST);
+    hostAnswers(HOST, ["bot"]);
+    expect(document.activeElement).toBe(tab);
+    expect(tab.isConnected).toBe(true);
+  });
+
   it("does not drop the tab's Failed while the session, its chat list or its host's answer is still arriving, and shows the listed bot's failure once known", async () => {
     feed.mode = "local";
     tabIndicators.failedEpics = [OTHER];
@@ -1294,6 +1341,38 @@ describe("the row and card share one failure reading", () => {
       expectPair("2", "2 failed");
     },
   );
+
+  it("keeps the fallback failure count aligned while a session opens with the card open", async () => {
+    feed.mode = "local";
+    tabIndicators.failedEpics = [OTHER];
+    const row = await rowOf(OTHER);
+    const tab = within(row).getByRole("tab");
+    tab.focus();
+    vi.useFakeTimers();
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    fireEvent.mouseEnter(row);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    const expectAgreement = (): void => {
+      const failed = ping(currentRow(OTHER), "task-row-failed-ping");
+      expect(failed?.dataset["pingCount"]).toBe("1");
+      expect(failed?.querySelector("[aria-hidden]")?.textContent).toBe("1");
+      expect(failed === null ? "" : pingWords(failed)).toBe("Failed");
+      expect(screen.getByTestId("task-hover-card-counts").textContent).toBe(
+        "Failed",
+      );
+    };
+
+    expect(screen.getByTestId("task-hover-card")).toBeTruthy();
+    expectAgreement();
+    warmEpic(OTHER, [bot("bot", HOST)]);
+    setListed(OTHER, false);
+    expectAgreement();
+    expect(document.activeElement).toBe(tab);
+    expect(tab.isConnected).toBe(true);
+  });
 });
 
 function listedTask(id: string, updatedAt: number): ListTaskLight {
