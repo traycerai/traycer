@@ -1695,6 +1695,10 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
   describe("where the wait can be cancelled", () => {
     const OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
 
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+
     /** A signed-in window that can cancel the wait of the staged sandbox's queued wake. */
     function mountQueued(start: "terminal" | "message"): QueryClient {
       const previousAuth = useAuthStore.getState();
@@ -1748,40 +1752,54 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
       return client;
     }
 
-    /** The press's mutation has answered, whatever it answered. */
-    async function settled(client: QueryClient): Promise<void> {
-      await waitFor(() => {
-        expect(
-          client.isMutating({
-            mutationKey: sandboxMutationKeys.cancelWake(
-              "user-1",
-              "sbx-1",
-              OPERATION_ID,
-            ),
-          }),
-        ).toBe(0);
+    /** Observe this operation's mutation reaching idle after a press. */
+    function watchCancelIdle(client: QueryClient): Promise<void> {
+      const mutationKey = sandboxMutationKeys.cancelWake(
+        "user-1",
+        "sbx-1",
+        OPERATION_ID,
+      );
+      const idle = Promise.withResolvers<void>();
+      let observed = false;
+      const unsubscribe = client.getMutationCache().subscribe(() => {
+        if (client.isMutating({ mutationKey, exact: true }) > 0)
+          observed = true;
+        else if (observed) idle.resolve();
       });
-      // The press's own follow-up runs after the mutation's answer.
-      await act(async () => {});
+      return idle.promise.finally(unsubscribe);
     }
 
-    /** Hold the next cancel until the test releases it. */
-    function holdCancel(): PromiseWithResolvers<SandboxCancelWakeFetchResult> {
-      const held = Promise.withResolvers<SandboxCancelWakeFetchResult>();
-      mocks.cancelSandboxWake.mockReturnValueOnce(held.promise);
-      return held;
+    async function pressCancel(client: QueryClient): Promise<void> {
+      const idle = watchCancelIdle(client);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await idle;
+        // The mutation observer schedules its React notification after settlement.
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+
+    /** Hold the next cancel until the test releases it, and signal its start. */
+    function holdCancel(): {
+      readonly answer: PromiseWithResolvers<SandboxCancelWakeFetchResult>;
+      readonly started: Promise<void>;
+    } {
+      const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+      const started = Promise.withResolvers<void>();
+      mocks.cancelSandboxWake.mockImplementationOnce(() => {
+        started.resolve();
+        return answer.promise;
+      });
+      return { answer, started: started.promise };
     }
 
     it("draws one Cancel, whose press cancels the wait and returns the start to staged", async () => {
-      mountQueued("terminal");
+      const client = mountQueued("terminal");
 
       expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
       expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-      await waitFor(() => {
-        expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "staged" });
-      });
+      await pressCancel(client);
+      expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "staged" });
       expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
       expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
         "sbx-1",
@@ -1792,11 +1810,9 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     it("keeps the start and says it couldn't cancel when the cancel fails", async () => {
       mocks.cancelSandboxWake.mockResolvedValue(refusal(500, "provider-error"));
       const client = mountQueued("terminal");
+      await pressCancel(client);
 
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await settled(client);
-
-      expect((await screen.findByRole("alert")).textContent).toBe(
+      expect(screen.getByRole("alert").textContent).toBe(
         "Couldn't cancel the wait. Try again.",
       );
       expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
@@ -1833,8 +1849,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
           });
         }
 
-        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-        await settled(client);
+        await pressCancel(client);
 
         expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(sent);
         expect(readStagedSandbox(SURFACE)).toMatchObject({
@@ -1857,8 +1872,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
         });
       });
 
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await settled(client);
+      await pressCancel(client);
 
       expect(mocks.cancelSandboxWake).not.toHaveBeenCalled();
       expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "creating" });
@@ -1882,11 +1896,9 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
       async (_name, script) => {
         script();
         const client = mountQueued("terminal");
+        await pressCancel(client);
 
-        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-        await settled(client);
-
-        expect((await screen.findByRole("alert")).textContent).toBe(
+        expect(screen.getByRole("alert").textContent).toBe(
           "Couldn't cancel the wait. Try again.",
         );
         expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
@@ -1897,17 +1909,18 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     it("sends one cancel for two presses", async () => {
       const held = holdCancel();
       const client = mountQueued("terminal");
+      const idle = watchCancelIdle(client);
       const cancel = screen.getByRole("button", { name: "Cancel" });
 
       act(() => {
         fireEvent.click(cancel);
         fireEvent.click(cancel);
       });
+      await held.started;
       await act(async () => {
-        held.resolve({ kind: "ok" });
-        await held.promise;
+        held.answer.resolve({ kind: "ok" });
+        await idle;
       });
-      await settled(client);
 
       expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
       expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "staged" });
@@ -1916,12 +1929,12 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     it("leaves a newer start alone when an older start's cancel answers late", async () => {
       const held = holdCancel();
       const client = mountQueued("terminal");
+      const idle = watchCancelIdle(client);
       const older = readStagedSandbox(SURFACE)?.clientRequestId;
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await waitFor(() => {
-        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
-      });
+      await held.started;
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
       act(() => {
         stageExisting();
         useStagedSandboxStore
@@ -1932,10 +1945,9 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
       expect(newer).not.toBe(older);
 
       await act(async () => {
-        held.resolve({ kind: "ok" });
-        await held.promise;
+        held.answer.resolve({ kind: "ok" });
+        await idle;
       });
-      await settled(client);
 
       expect(readStagedSandbox(SURFACE)).toMatchObject({
         phase: "creating",
@@ -1967,9 +1979,17 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
             detail: "capacity-wait-cancelled",
           });
         });
+        const startedA = Promise.withResolvers<void>();
+        const startedB = Promise.withResolvers<void>();
         mocks.startSandboxWake
-          .mockReturnValueOnce(wakeA.promise)
-          .mockReturnValueOnce(wakeB.promise);
+          .mockImplementationOnce(() => {
+            startedA.resolve();
+            return wakeA.promise;
+          })
+          .mockImplementationOnce(() => {
+            startedB.resolve();
+            return wakeB.promise;
+          });
 
         const previousAuth = useAuthStore.getState();
         onTestFinished(() => {
@@ -2023,22 +2043,23 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
         act(() => {
           runner(SURFACE, false, { taskId: "epic-1", resume: false });
         });
-        await waitFor(() => {
-          expect(mocks.startSandboxWake).toHaveBeenCalledTimes(1);
-        });
+        await startedA.promise;
+        expect(mocks.startSandboxWake).toHaveBeenCalledTimes(1);
         const createKey = readStagedSandbox(SURFACE)?.clientRequestId;
         expect(createKey).not.toBeNull();
 
         const heldCancel = holdCancel();
+        const idle = watchCancelIdle(client);
         const heldRefresh = Promise.withResolvers<void>();
-        vi.spyOn(client, "invalidateQueries").mockImplementationOnce(
-          () => heldRefresh.promise,
-        );
+        const invalidating = Promise.withResolvers<void>();
+        vi.spyOn(client, "invalidateQueries").mockImplementationOnce(() => {
+          invalidating.resolve();
+          return heldRefresh.promise;
+        });
 
         fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-        await waitFor(() => {
-          expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
-        });
+        await heldCancel.started;
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
 
         const resting = sandboxSummaryFixture({
           id: "sbx-1",
@@ -2055,13 +2076,13 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
             detail: "capacity-wait-cancelled",
           });
           await wakeA.promise;
+          await vi.advanceTimersByTimeAsync(0);
         });
 
-        const retry = await screen.findByRole("button", { name: "Retry" });
+        const retry = screen.getByRole("button", { name: "Retry" });
         fireEvent.click(retry);
-        await waitFor(() => {
-          expect(mocks.startSandboxWake).toHaveBeenCalledTimes(2);
-        });
+        await startedB.promise;
+        expect(mocks.startSandboxWake).toHaveBeenCalledTimes(2);
         expect(readStagedSandbox(SURFACE)).toMatchObject({
           phase: "creating",
           clientRequestId: createKey,
@@ -2094,14 +2115,13 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
         }
 
         await act(async () => {
-          heldCancel.resolve({ kind: "ok" });
-          await heldCancel.promise;
+          heldCancel.answer.resolve({ kind: "ok" });
+          await invalidating.promise;
         });
         await act(async () => {
           heldRefresh.resolve();
-          await heldRefresh.promise;
+          await idle;
         });
-        await settled(client);
 
         expect(readStagedSandbox(SURFACE)).toMatchObject({
           phase: "creating",
@@ -2112,16 +2132,20 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
 
     it("keeps the start when the sign-in changes during the post-OK list refresh", async () => {
       const client = mountQueued("terminal");
+      const idle = watchCancelIdle(client);
+      const invalidating = Promise.withResolvers<void>();
       const heldRefresh = Promise.withResolvers<void>();
       const invalidate = vi
         .spyOn(client, "invalidateQueries")
-        .mockImplementationOnce(() => heldRefresh.promise);
+        .mockImplementationOnce(() => {
+          invalidating.resolve();
+          return heldRefresh.promise;
+        });
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await waitFor(() => {
-        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
-        expect(invalidate).toHaveBeenCalledTimes(1);
-      });
+      await invalidating.promise;
+      expect(invalidate).toHaveBeenCalledTimes(1);
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
 
       act(() => {
         useAuthStore
@@ -2135,9 +2159,8 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
 
       await act(async () => {
         heldRefresh.resolve();
-        await heldRefresh.promise;
+        await idle;
       });
-      await settled(client);
 
       expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "creating" });
     });
@@ -2145,20 +2168,19 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     it("keeps a start that a message took while its cancel was out", async () => {
       const held = holdCancel();
       const client = mountQueued("terminal");
+      const idle = watchCancelIdle(client);
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await waitFor(() => {
-        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
-      });
+      await held.started;
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
       act(() => {
         useStagedSandboxStore.getState().report(SURFACE, { sendTaken: true });
       });
 
       await act(async () => {
-        held.resolve({ kind: "ok" });
-        await held.promise;
+        held.answer.resolve({ kind: "ok" });
+        await idle;
       });
-      await settled(client);
 
       expect(readStagedSandbox(SURFACE)).toMatchObject({
         phase: "creating",
@@ -2169,18 +2191,17 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     it("leaves the store alone when the surface is gone before the cancel answers", async () => {
       const held = holdCancel();
       const client = mountQueued("terminal");
+      const idle = watchCancelIdle(client);
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await waitFor(() => {
-        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
-      });
+      await held.started;
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
       cleanup();
 
       await act(async () => {
-        held.resolve({ kind: "ok" });
-        await held.promise;
+        held.answer.resolve({ kind: "ok" });
+        await idle;
       });
-      await settled(client);
 
       expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "creating" });
     });
@@ -2188,11 +2209,11 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     it("still returns the start to staged when the wait line is gone before the cancel answers", async () => {
       const held = holdCancel();
       const client = mountQueued("terminal");
+      const idle = watchCancelIdle(client);
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await waitFor(() => {
-        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
-      });
+      await held.started;
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
       act(() => {
         useStagedSandboxStore
           .getState()
@@ -2206,10 +2227,9 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
       ).toHaveLength(0);
 
       await act(async () => {
-        held.resolve({ kind: "ok" });
-        await held.promise;
+        held.answer.resolve({ kind: "ok" });
+        await idle;
       });
-      await settled(client);
 
       expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "staged" });
     });
@@ -2220,8 +2240,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
       expect(buttonNames()).toEqual(
         expect.arrayContaining(["Cancel", "Cancel and keep the draft"]),
       );
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await settled(client);
+      await pressCancel(client);
       expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
       expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
         "sbx-1",
