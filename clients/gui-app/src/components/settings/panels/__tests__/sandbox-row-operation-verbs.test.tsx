@@ -384,6 +384,7 @@ describe("sandbox row operations", () => {
           credits={mocks.configuration}
           unreachable={false}
           frozenOffersAddCredits={false}
+          now={Date.now()}
           settingsFailed={false}
         />
       </section>,
@@ -763,6 +764,7 @@ describe("sandbox row operations", () => {
             credits={mocks.configuration}
             unreachable={false}
             frozenOffersAddCredits={false}
+            now={Date.now()}
             settingsFailed={false}
           />
         </section>

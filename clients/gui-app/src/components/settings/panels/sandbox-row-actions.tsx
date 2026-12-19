@@ -55,7 +55,6 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useSampledNow } from "@/lib/relative-time";
 import {
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
@@ -97,6 +96,11 @@ interface SandboxRowActionsProps {
   readonly unreachable: boolean;
   readonly frozenOffersAddCredits: boolean;
   readonly settingsFailed: boolean;
+  /**
+   * The list's minute clock. The actions read the row's rather than their
+   * own: a reader joining the clock wakes every reader of it.
+   */
+  readonly now: number;
 }
 
 /**
@@ -227,10 +231,9 @@ function SandboxLifecycleRowActions(
     configuration,
   );
   const registryState = useRegistryState(summary.hostId);
-  const now = useSampledNow();
   const actions = settingsRowActions(props);
   const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
-  const giveAnother = sandboxGiveAnotherLabel(summary, now);
+  const giveAnother = sandboxGiveAnotherLabel(summary, props.now);
   const inlineActions = settingsFailureInlineActions(
     actions.menu,
     summary.kind,
