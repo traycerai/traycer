@@ -686,6 +686,10 @@ describe("one Retry per failed pod across surfaces", () => {
     );
     expect(screen.getByTestId("sandbox-row-open-terminal")).toBeTruthy();
     expect(alertIn("Settings row")).toBeNull();
+
+    view.rerender(slotAndSettingsTree({ chat: false, settings: FAILED_POD }));
+    expect(retryIn("Settings row")).toBeTruthy();
+    expect(alertIn("Settings row")).toBeNull();
   });
 
   it("keeps the Settings row's ended Try again hidden after the chat that started the pod unmounts and its attempt is collected", async () => {

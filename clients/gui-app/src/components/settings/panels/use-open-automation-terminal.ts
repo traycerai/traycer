@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient, type Mutation } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
@@ -62,7 +62,7 @@ function selectRetryAttempt(mutation: Mutation): AutomationRetryAttempt | null {
 }
 
 interface AutomationRowRetryIdentity {
-  readonly surfaceId: string;
+  readonly surfaceId: string | null;
   readonly userId: string | null;
   readonly sandboxId: string | null;
   readonly teamEnvironmentId: string | null;
@@ -86,7 +86,12 @@ export function useOpenAutomationTerminal(
   const navigate = useNavigate();
   const open = useSandboxAutomationOpen("inline");
   const automation = useSandboxAutomation(input.teamEnvironmentId);
-  const [surfaceId] = useState(() => uuidv4());
+  // The row stays mounted across wakes. A subsequent failure belongs to
+  // a new attempt, even when another surface woke this pod.
+  const surfaceId = useMemo(
+    () => (input.existing?.awake === true ? null : uuidv4()),
+    [input.existing?.awake],
+  );
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const sandboxId = input.existing?.sandboxId ?? null;
   const { teamEnvironmentId } = input;
@@ -186,6 +191,7 @@ export function useOpenAutomationTerminal(
     // latest for this account and sandbox; a later one from any surface,
     // pending or settled, ends it even after the newer entry is collected.
     failure:
+      surfaceId !== null &&
       currentAttempt?.status === "error" &&
       currentAttempt.surfaceId === surfaceId
         ? automationRowRetryFailure(currentAttempt.error)
