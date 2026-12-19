@@ -1,4 +1,7 @@
-import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
+import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
 import {
   sendOnPress,
   writePressEnded,
@@ -986,8 +989,6 @@ export class DraftMirrorSession {
 
   private async prepareAndSend(entry: DraftDirtyWrite, signal: AbortSignal) {
     const draftId = entry.write.draftId;
-    const saving = pendingPhoneDraftWrite(draftId);
-    if (saving !== null && !(await saving)) return null;
     if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
       return null;
     const prepared = await this.sink.prepareWrite(
@@ -1007,6 +1008,24 @@ export class DraftMirrorSession {
     return this.rpc.upsert(prepared, signal);
   }
 
+  private async recollectAfterSave(
+    draftId: string,
+    signal: AbortSignal,
+    saving: Promise<boolean>,
+  ): Promise<DraftDirtyWrite | null> {
+    if (!(await saving)) {
+      afterPhoneDraftSave(draftId, () => {
+        if (this.isCurrentWrite(signal)) this.noteDirty(draftId);
+      });
+      return null;
+    }
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+      return null;
+    // Recovery may have replaced both the document and its generation.
+    const writes = await this.sink.collectDirtyWrites(this.hostId);
+    return writes.find((item) => item.write.draftId === draftId) ?? null;
+  }
+
   private async runUpsert(
     entry: DraftDirtyWrite,
     signal: AbortSignal,
@@ -1015,7 +1034,13 @@ export class DraftMirrorSession {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
     try {
-      const response = await this.prepareAndSend(entry, signal);
+      const saving = pendingPhoneDraftWrite(draftId);
+      const ready =
+        saving === null
+          ? entry
+          : await this.recollectAfterSave(draftId, signal, saving);
+      if (ready === null) return;
+      const response = await this.prepareAndSend(ready, signal);
       if (response === null || !this.isCurrentWrite(signal)) return;
       // A committed write still advances the host frontier after retirement.
       // Deletion derives its tombstone from this frontier, and another stream
@@ -1030,7 +1055,7 @@ export class DraftMirrorSession {
       this.sink.rememberSynced(
         response.draft.draftId,
         response.draft.revision,
-        entry.generation,
+        ready.generation,
         response.draft.ownerHostId,
       );
       // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
@@ -1074,16 +1099,36 @@ export class DraftMirrorSession {
 
   private async retryPendingDeletes(signal: AbortSignal): Promise<void> {
     for (const pending of this.sink.pendingDeletesForHost(this.hostId)) {
-      if (!draftMirrorWriteIsCurrent(signal)) return;
-      const saving = pendingPhoneDraftWrite(pending.draftId);
-      if (saving !== null && !(await saving)) continue;
       if (!this.isCurrentWrite(signal)) return;
-      const outcome = pending.retract
-        ? await this.retractOnHostOutcome(pending.draftId)
-        : await this.deleteOnHostOutcome(pending.draftId, null);
-      if (outcome !== "failed" && this.isCurrentWrite(signal)) {
-        this.sink.settleDelete(this.hostId, pending.draftId, outcome);
+      const saving = pendingPhoneDraftWrite(pending.draftId);
+      if (saving !== null && !(await saving)) {
+        afterPhoneDraftSave(pending.draftId, () => {
+          void this.retryDelete(pending, signal, true);
+        });
+        continue;
       }
+      if (!this.isCurrentWrite(signal)) return;
+      await this.retryDelete(pending, signal, saving !== null);
+    }
+  }
+
+  private async retryDelete(
+    captured: PendingHostDelete,
+    signal: AbortSignal,
+    recheck: boolean,
+  ): Promise<void> {
+    if (!this.isCurrentWrite(signal)) return;
+    const pending = recheck
+      ? this.sink
+          .pendingDeletesForHost(this.hostId)
+          .find((item) => item.draftId === captured.draftId)
+      : captured;
+    if (pending === undefined) return;
+    const outcome = pending.retract
+      ? await this.retractOnHostOutcome(pending.draftId)
+      : await this.deleteOnHostOutcome(pending.draftId, null);
+    if (outcome !== "failed" && this.isCurrentWrite(signal)) {
+      this.sink.settleDelete(this.hostId, pending.draftId, outcome);
     }
   }
 

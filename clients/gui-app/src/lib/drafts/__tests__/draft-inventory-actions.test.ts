@@ -1,5 +1,6 @@
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   NavigateOptions,
@@ -401,6 +402,63 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
 });
 
 describe("deleteNewChatDraftRow reaches the host with the modal unmounted (critique C2)", () => {
+  it.each(["mounted", "unmounted"])(
+    "delays a %s modal delete until local removal succeeds",
+    async (mode) => {
+      const log = emptyLog();
+      const session = mountSession(log);
+      bindNewChatDraftHost(EPIC_ID, HOST_ID);
+      useNewConversationModalStore
+        .getState()
+        .setContent(EPIC_ID, typed("keep until saved"));
+      const id =
+        useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+          ?.draftId;
+      if (!id) throw new Error("Missing modal draft");
+      await session.flush([id]);
+      if (mode === "unmounted") unbindNewChatDraftHost(EPIC_ID, HOST_ID);
+      const locks = installFakeWebLocks();
+      const report = vi.spyOn(
+        await import("@/lib/reportable-error-toast"),
+        "reportableErrorToast",
+      );
+      const release = locks.refuseRequests();
+      try {
+        deleteNewChatDraftRow(
+          { epicId: EPIC_ID, draftId: id, ownerHostId: HOST_ID },
+          fakeClient(log) as never,
+          currentWritePress(),
+        );
+        await navigator.locks
+          .request("traycer-account-retirement", () => undefined)
+          .catch(() => undefined);
+        expect(log.deletes).toEqual([]);
+        release();
+        const action = report.mock.calls.find(
+          ([message]) => message === "Your draft hasn't been saved.",
+        )?.[1]?.action;
+        if (
+          typeof action !== "object" ||
+          action === null ||
+          !("onClick" in action) ||
+          typeof action.onClick !== "function"
+        )
+          throw new Error("Missing save Retry");
+        Reflect.apply(action.onClick, action, [
+          new MouseEvent("click", { cancelable: true }),
+        ]);
+        await navigator.locks.request(
+          "traycer-account-retirement",
+          () => undefined,
+        );
+        await vi.waitFor(() => expect(log.deletes).toEqual([id]));
+      } finally {
+        release();
+        locks.restore();
+        report.mockRestore();
+      }
+    },
+  );
   it("sends drafts.delete and the row does not come back on a later session", async () => {
     const log = emptyLog();
     const session = mountSession(log);

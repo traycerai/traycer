@@ -39,7 +39,7 @@ const batchSchema = z.object({
 type Batch = z.infer<typeof batchSchema>;
 
 export const phoneDraftLifetimeKey = persistKey("phone-draft-lifetime");
-function phoneDraftLifetime(local: Storage): string {
+export function phoneDraftLifetime(local: Storage): string {
   const key = local.getItem(phoneDraftLifetimeKey);
   if (key?.startsWith("clearing:"))
     throw new Error("Draft storage clear is incomplete");
@@ -162,7 +162,17 @@ interface JournalOptions {
 export class PhoneDraftJournal {
   private readonly lifetime: string;
   private readonly prefix: string;
-  private readonly commits = new PhoneDraftCommits(() => this.current());
+  // A whole-store refresh must include every later edit already in this
+  // queue. Keep the request across a refused append until Retry drains it.
+  private refreshDue = false;
+  private readonly commits = new PhoneDraftCommits(
+    () => this.current(),
+    () => {
+      if (!this.refreshDue) return;
+      this.refreshDue = false;
+      if (this.current()) this.options.refresh();
+    },
+  );
   private readonly replacements = new Map<string, string>();
   private readonly deferred: Batch[] = [];
   private applying = false;
@@ -170,6 +180,7 @@ export class PhoneDraftJournal {
     return this.key("pending", "active");
   }
   cancel(): void {
+    this.refreshDue = false;
     this.commits.cancel();
     this.deferred.length = 0;
   }
@@ -219,7 +230,7 @@ export class PhoneDraftJournal {
     const pending = entry(this.raw(FENCES, key), FENCES, key);
     return (
       (pending !== null && pending.retract !== true) ||
-      this.parseBatch(this.activeKey)?.changes.some(
+      this.parseBatch(this.options.local.getItem(this.activeKey))?.changes.some(
         (change) =>
           change.field === FENCES &&
           change.key === key &&
@@ -244,8 +255,7 @@ export class PhoneDraftJournal {
     this.replacements.set(tail, fresh);
     return fresh;
   }
-  private parseBatch(id: string): Batch | null {
-    const raw = this.options.local.getItem(id);
+  private parseBatch(raw: string | null): Batch | null {
     if (raw === null) return null;
     const parsed = batchSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) throw new Error("Unreadable pending draft");
@@ -266,7 +276,7 @@ export class PhoneDraftJournal {
   // can be committed between applying a batch and retiring its replay key.
   private drain(): void {
     const { local } = this.options;
-    const batch = this.parseBatch(this.activeKey);
+    const batch = this.parseBatch(this.options.local.getItem(this.activeKey));
     if (batch === null) return;
     if (batch.lifetime === this.lifetime) {
       for (const change of batch.changes) this.write(change);
@@ -384,6 +394,10 @@ export class PhoneDraftJournal {
         );
       return null;
     }
+    // A caret captured before recovery carries the old document. It can
+    // move only within that document, never reinstall it over a newer edit.
+    if (!authored && !stale && current !== before)
+      return this.caret(row, saved, true);
     if (!stale) return row;
     if (authored) return freshDraft(row, fresh);
     return this.caret(row, saved, live === fresh);
@@ -406,8 +420,7 @@ export class PhoneDraftJournal {
     this.conflicts.clear();
     return needed || restored;
   }
-  recover(rows: Map<string, string>, granted: boolean): boolean {
-    if (!this.current()) throw new Error("Draft storage was cleared");
+  private collectConflicts(rows: Map<string, string>): void {
     for (const key of rows.keys()) {
       if (!key.startsWith(this.prefix)) continue;
       let tuple: unknown;
@@ -424,6 +437,10 @@ export class PhoneDraftJournal {
       )
         this.conflicts.add(tuple[1]);
     }
+  }
+  recover(rows: Map<string, string>, granted: boolean): boolean {
+    if (!this.current()) throw new Error("Draft storage was cleared");
+    this.collectConflicts(rows);
     if (granted) {
       if (!this.applying) this.commits.commitGranted();
       return (
@@ -432,10 +449,14 @@ export class PhoneDraftJournal {
       );
     }
 
-    if (rows.has(this.activeKey) || this.conflicts.size > 0)
-      this.commits.enqueue(() => {
-        if (this.recoverHeld()) this.options.refresh();
-      }, new Set());
+    const active = this.parseBatch(rows.get(this.activeKey) ?? null);
+    if (active !== null || this.conflicts.size > 0)
+      this.commits.enqueue(
+        () => {
+          if (this.recoverHeld() || active !== null) this.refreshDue = true;
+        },
+        active === null ? new Set() : affectedIds(active),
+      );
     return false;
   }
   stage(changes: Change[]): void {
@@ -531,7 +552,7 @@ export class PhoneDraftJournal {
           this.erase(FENCES, original);
         }
         done();
-        if (restored) this.options.refresh();
+        if (restored) this.refreshDue = true;
       },
       new Set([draftId]),
     );

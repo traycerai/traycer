@@ -80,6 +80,7 @@ function writesTo(
 
 interface HostLog {
   deletes: number;
+  readonly resumed: PromiseWithResolvers<string>;
   readonly upserts: DraftWrite[];
   /** When set, `drafts.delete` parks until it resolves. */
   deleteGate: Promise<void> | null;
@@ -122,6 +123,7 @@ function parkBlobReads(): ParkedBlobReads {
 function hostLog(): HostLog {
   return {
     deletes: 0,
+    resumed: Promise.withResolvers<string>(),
     upserts: [],
     revisions: new Map(),
     deleteGate: null,
@@ -156,6 +158,11 @@ function mountHost(log: HostLog, hostId: string) {
         if (method === "drafts.upsert") {
           const write = (params as { draft: DraftWrite }).draft;
           log.upserts.push(write);
+          if (
+            log.upserts.length > 1 &&
+            log.upserts[0].draftId === write.draftId
+          )
+            log.resumed.resolve(write.draftId);
           const revision = (log.revisions.get(write.draftId) ?? 0) + 1;
           log.revisions.set(write.draftId, revision);
           const document: DraftDocument = {
@@ -175,6 +182,10 @@ function mountHost(log: HostLog, hostId: string) {
         }
         if (method === "drafts.delete") {
           log.deletes++;
+          if (
+            log.upserts[0]?.draftId === (params as { draftId: string }).draftId
+          )
+            log.resumed.resolve(log.upserts[0].draftId);
           if (log.deleteGate !== null) {
             log.deleteRequested.resolve();
             return log.deleteGate.then(() => ({ deleted: true }));
@@ -316,6 +327,10 @@ describe("a host delete landing on a synced composer row", () => {
       const log = hostLog();
       const { session, draftId } = await syncedRow(log);
       const locks = installFakeWebLocks();
+      const report = vi.spyOn(
+        await import("@/lib/reportable-error-toast"),
+        "reportableErrorToast",
+      );
       const release = locks.refuseRequests();
       try {
         if (operation === "delete") {
@@ -337,6 +352,23 @@ describe("a host delete landing on a synced composer row", () => {
         const leave = new Event("beforeunload", { cancelable: true });
         window.dispatchEvent(leave);
         expect(leave.defaultPrevented).toBe(true);
+        release();
+        const action = report.mock.calls.find(
+          ([message]) => message === "Your draft hasn't been saved.",
+        )?.[1]?.action;
+        if (
+          typeof action !== "object" ||
+          action === null ||
+          !("onClick" in action) ||
+          typeof action.onClick !== "function"
+        )
+          throw new Error("Missing save Retry");
+        Reflect.apply(action.onClick, action, [
+          new MouseEvent("click", { cancelable: true }),
+        ]);
+        expect(await log.resumed.promise).toEqual(draftId);
+        expect(log.deletes).toBe(operation === "delete" ? 1 : 0);
+        expect(log.upserts).toHaveLength(operation === "upsert" ? 2 : 1);
       } finally {
         release();
         locks.restore();

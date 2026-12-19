@@ -1,5 +1,7 @@
 import {
   PhoneDraftJournal,
+  phoneDraftLifetimeKey,
+  phoneDraftLifetime,
   phoneDraftChange,
   phoneDraftRowKey,
 } from "./phone-draft-journal";
@@ -57,6 +59,27 @@ let activeOwner: string | null = readAuthOwner();
 let ownerTransitionEpoch = 0;
 let cachedLifetimeSnapshot: DraftOwnerLifetime | null = null;
 let transitioning = false;
+let phoneLifetime: string | null = null;
+
+function observePhoneClear(): void {
+  if (phoneLifetime !== null) return;
+  phoneLifetime = phoneDraftLifetime(window.localStorage);
+  window.addEventListener("storage", (event) => {
+    if (
+      event.key === phoneDraftLifetimeKey &&
+      !event.newValue?.startsWith("clearing:")
+    )
+      syncDraftOwnerFromAuth();
+  });
+}
+
+function consumePhoneClear(): boolean {
+  if (phoneLifetime === null) return false;
+  const next = phoneDraftLifetime(window.localStorage);
+  if (next === phoneLifetime) return false;
+  phoneLifetime = next;
+  return true;
+}
 let resetting = false;
 
 function notifyLifetimeListeners(): void {
@@ -79,7 +102,7 @@ export function syncDraftOwnerFromAuth(): string | null {
   try {
     for (
       let next = readAuthOwner();
-      next !== activeOwner;
+      consumePhoneClear() || next !== activeOwner;
       next = readAuthOwner()
     ) {
       changed = true;
@@ -392,13 +415,15 @@ export function ensurePhoneComposerClaim(
     if (raw !== null && record === null) return false;
     const existing = recordOwnerlessClaim(record);
     if (existing !== null && existing !== owner) return false;
+    // A previous composer claim establishes ownership only. The caller
+    // still needs the grant for the dependent record's read and mutation.
+    if (!mayMigratePhoneDrafts()) return false;
     if (
       existing === owner &&
       record !== null &&
       !recordHasUnstampedDrafts(record, COMPOSER_DRAFTS_KEY)
     )
       return true;
-    if (!mayMigratePhoneDrafts()) return false;
     const next = applyDraftEntryOperation(record, {
       kind: "drafts-claim-ownerless",
       record: COMPOSER_DRAFTS_KEY,
@@ -497,6 +522,7 @@ export function phoneDraftStorage(
   fields: readonly string[],
   beforeRead: (() => void) | null,
 ): PhoneDraftStorage {
+  observePhoneClear();
   let observed = new Map<string, string>();
   let projected = new Map<string, SavedEntry>();
   let lastRead = new Map<string, string>();
@@ -594,8 +620,14 @@ export function phoneDraftStorage(
   }
 
   function save(raw: string | null): void {
+    const epoch = ownerTransitionEpoch;
     const lifetime = readDraftOwnerLifetimeSnapshot();
-    if (lifetime === null || isDraftOwnerResetting()) return;
+    if (
+      lifetime === null ||
+      epoch !== ownerTransitionEpoch ||
+      isDraftOwnerResetting()
+    )
+      return;
     const incoming = parsePhoneRecord(raw);
     if (raw !== null && incoming === null) return;
     const { owner } = lifetime;

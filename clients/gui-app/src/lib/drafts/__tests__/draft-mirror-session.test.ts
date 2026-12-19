@@ -2322,6 +2322,67 @@ describe("DraftMirrorSession", () => {
     session.close();
   });
 
+  it("recollects after phone recovery before dispatch and acknowledges the recovered generation", async () => {
+    const { PhoneDraftCommits } =
+      await import("@/lib/persist/phone-draft-commits");
+    const { installFakeWebLocks } =
+      await import("@/lib/persist/test-support/fake-web-locks");
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const release = locks.holdGrants();
+    const id = "recover-before-send";
+    const first = landingWrite(id, 1);
+    const latest = landingWrite(id, 2);
+    const writes = [{ write: first, generation: 1 }];
+    const sent: DraftWrite[] = [];
+    const acknowledged: number[] = [];
+    const sink = createSink({
+      dirty: new Set(),
+      writes,
+      rememberSynced: (_id, _revision, generation) => {
+        acknowledged.push(generation);
+      },
+    });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 1, [])),
+        upsert: (write) => {
+          sent.push(write);
+          return Promise.resolve({
+            draft: landingDocument({ draftId: id, revision: 3 }),
+          });
+        },
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: createStreamHarness().client,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+    const queue = new PhoneDraftCommits(
+      () => true,
+      () => {
+        writes.splice(0, 1, { write: latest, generation: 2 });
+      },
+    );
+    const waiting = Promise.withResolvers<void>();
+    const wait = queue.wait.bind(queue);
+    vi.spyOn(queue, "wait").mockImplementation(() => {
+      waiting.resolve();
+      return wait();
+    });
+    queue.enqueue(() => undefined, new Set([id]));
+    const flush = session.flush([id]);
+    await waiting.promise;
+    expect(sent).toEqual([]);
+    release();
+    await flush;
+    expect(sent).toEqual([latest]);
+    expect(acknowledged).toEqual([2]);
+    session.close();
+  });
+
   it("ignores a successful upsert that answers after close", async () => {
     const draftId = "row-after-close";
     const started = Promise.withResolvers<void>();

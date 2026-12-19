@@ -502,20 +502,16 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       },
       clearDraft: (epicId, press) => {
         const removed = get().draftPatchesByEpicId[epicId];
-        // Notify BEFORE removing: the coordinator resolves this draft's host
-        // through `findNewChatByDraftId`, which reads this store. Removing
-        // first left a modal the user is not looking at with no route for its
-        // `drafts.delete` at all, and the host went on listing the row.
-        if (removed?.draftId !== undefined && removed.draftId !== null) {
-          retireNewChatDraftId(removed.draftId);
-          notifyDraftLocalDelete(removed.draftId, press);
-        }
+        const id = removed?.draftId ?? null;
+        if (id !== null) retireNewChatDraftId(id);
         set((state) => {
           const { [epicId]: _removed, ...draftPatchesByEpicId } =
             state.draftPatchesByEpicId;
           return { draftPatchesByEpicId };
         });
         sendDraftRemoval(epicId);
+        // Keep the route after removal so the host waits for local persistence.
+        if (id !== null) notifyDraftLocalDelete({ draftId: id, epicId }, press);
       },
       setReturnedSandbox: (epicId, given) =>
         set((state) => {

@@ -3078,7 +3078,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     }
   });
 
-  it.each(["vacant", "occupied"])(
+  it.each(["vacant", "occupied", "occupied with Retry"])(
     "keeps only the last stale D prefix when its address is %s",
     async (mode) => {
       const locks = installFakeWebLocks();
@@ -3122,7 +3122,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         .getState()
         .completeSubmittedDraftDelete(draftD);
       let draftF: string | null = null;
-      if (mode === "occupied") {
+      if (mode !== "vacant") {
         first.composerMod.useComposerDraftStore
           .getState()
           .setSnapshot(ADDRESS, typed("current F"), { from: 1, to: 1 });
@@ -3186,13 +3186,56 @@ describe("per-account task drafts (phone / localStorage path)", () => {
           "traycer-account-retirement",
           () => undefined,
         );
-        currentF.composerMod.useComposerDraftStore
-          .getState()
-          .completeSubmittedDraftDelete(draftF);
-        await navigator.locks.request(
-          "traycer-account-retirement",
-          () => undefined,
-        );
+        const other = { epicId: EPIC_ID, chatId: "chat-b" };
+        const editor = currentF.composerMod.useComposerDraftStore.getState();
+        editor.setSnapshot(other, typed("existing B"), null);
+        await saved();
+        const release = locks.holdGrants();
+        const denied =
+          mode === "occupied with Retry" ? await refuseSecondAppend() : null;
+        editor.completeSubmittedDraftDelete(draftF);
+        editor.setSnapshot(other, typed("one two"), { from: 6, to: 6 });
+        const finished = saved();
+        release();
+        await finished;
+        const checkB = (
+          mod: typeof currentF.composerMod,
+          text: string,
+          position: number,
+        ) => {
+          const b = mod.readComposerDraftSnapshot(other);
+          expect(b).toMatchObject({
+            content: typed(text),
+            selection: { from: position, to: position },
+          });
+          expect(b.generation).toBeGreaterThan(b.syncedGeneration);
+        };
+        checkB(currentF.composerMod, "one two", 6);
+        if (denied !== null) {
+          expect(
+            currentF.composerMod.readStoredComposerDraftContent(other),
+          ).toEqual(typed("existing B"));
+          denied(1)();
+          await saved();
+          checkB(currentF.composerMod, "one two", 6);
+        }
+        expect(
+          currentF.composerMod.readComposerDraftSnapshot(ADDRESS).content,
+        ).toEqual(staleFinal);
+        expect(
+          currentF.composerMod.readStoredComposerDraftContent(other),
+        ).toEqual(typed("one two"));
+        const reloaded = await loadPhoneModules();
+        signInVerified(reloaded.useAuthStore, ACCT_A, EMAIL_A);
+        await saved();
+        checkB(reloaded.composerMod, "one two", 6);
+        editor.setSnapshot(other, typed("one two!"), { from: 8, to: 8 });
+        await saved();
+        checkB(currentF.composerMod, "one two!", 8);
+        const finalB = await loadPhoneModules();
+        signInVerified(finalB.useAuthStore, ACCT_A, EMAIL_A);
+        await saved();
+        checkB(finalB.composerMod, "one two!", 8);
       }
       const recovered = await loadPhoneModules();
       signInVerified(recovered.useAuthStore, ACCT_A, EMAIL_A);
@@ -3509,6 +3552,230 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     expect(finalRow.generation).toBeGreaterThan(finalRow.syncedGeneration);
   });
 
+  const saved = () =>
+    navigator.locks.request("traycer-account-retirement", () => undefined);
+
+  it.each(["caret", "other chat", "dispatch"])(
+    "preserves an interrupted journal on cold replay with %s",
+    async (mode) => {
+      const locks = installFakeWebLocks();
+      afterCase(locks.restore);
+      const old = await loadPhoneModules();
+      signInVerified(old.useAuthStore, ACCT_A, EMAIL_A);
+      const editor = old.composerMod.useComposerDraftStore.getState();
+      const other = { ...ADDRESS, chatId: "second-chat" };
+      editor.setSnapshot(ADDRESS, typed("old text"), null);
+      editor.setSnapshot(other, typed("other old"), null);
+      await saved();
+      const id = old.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+      if (id === null) throw new Error("Missing interrupted draft");
+      const prefix = recordMapStorageKey(COMPOSER_KEY, ACCT_A);
+      const canonical = recordMapStorageKey(
+        prefix,
+        JSON.stringify(["drafts", stampedKey(ACCT_A, CHAT_KEY)]),
+      );
+      const pointer = recordMapStorageKey(
+        prefix,
+        JSON.stringify(["pending", "active"]),
+      );
+      const writeLocal = localStorage.setItem.bind(localStorage);
+      const writeSession = sessionStorage.setItem.bind(sessionStorage);
+      const stop = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, key, value) {
+          if (this === localStorage && key === canonical)
+            throw new DOMException("quota", "QuotaExceededError");
+          (this === localStorage ? writeLocal : writeSession)(key, value);
+        });
+      afterCase(() => {
+        stop.mockRestore();
+      });
+      editor.setSnapshot(ADDRESS, typed("journaled text"), { from: 6, to: 6 });
+      await saved();
+      stop.mockRestore();
+      expect(localStorage.getItem(pointer)).toContain("journaled text");
+      expect(localStorage.getItem(canonical)).toContain("old text");
+      const release = locks.holdGrants();
+      const fresh = await loadPhoneModules();
+      signInVerified(fresh.useAuthStore, ACCT_A, EMAIL_A);
+      const store = fresh.composerMod.useComposerDraftStore;
+      const { pendingPhoneDraftWrite } = await import("../phone-draft-commits");
+      const held = pendingPhoneDraftWrite(id);
+      if (mode === "caret")
+        store.getState().setSelection(ADDRESS, { from: 2, to: 2 }, "host-1");
+      if (mode === "other chat")
+        store
+          .getState()
+          .setSnapshot(other, typed("other edit"), { from: 7, to: 7 });
+      const settled = saved();
+      release();
+      await settled;
+      if (mode === "dispatch") expect(held).not.toBeNull();
+      const check = (mod: typeof fresh.composerMod) => {
+        expect(mod.readComposerDraftSnapshot(ADDRESS)).toMatchObject({
+          content: typed("journaled text"),
+          selection: { from: 6, to: 6 },
+          draftId: id,
+        });
+        expect(mod.composerDraftIsDirty(id)).toBe(true);
+        if (mode === "other chat") {
+          const edit = mod.readComposerDraftSnapshot(other);
+          expect(edit).toMatchObject({
+            content: typed("other edit"),
+            selection: { from: 7, to: 7 },
+          });
+          expect(edit.generation).toBeGreaterThan(edit.syncedGeneration);
+        }
+      };
+      check(fresh.composerMod);
+      expect(localStorage.getItem(pointer)).toBeNull();
+      const next = await loadPhoneModules();
+      signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+      await saved();
+      check(next.composerMod);
+    },
+  );
+
+  it("rebinds an open tab after another tab clears drafts and rejects its old queue", async () => {
+    const locks = installFakeWebLocks();
+    afterCase(locks.restore);
+    const tab = await loadPhoneModules();
+    const { phoneDraftLifetimeKey } = await import("../phone-draft-journal");
+    signInVerified(tab.useAuthStore, ACCT_A, EMAIL_A);
+    const store = tab.composerMod.useComposerDraftStore;
+    store.getState().setSnapshot(ADDRESS, typed("before clear"), null);
+    await saved();
+    const release = locks.holdGrants();
+    store.getState().setSnapshot(ADDRESS, typed("paused edit"), null);
+    localStorage.clear();
+    localStorage.setItem(phoneDraftLifetimeKey, "new-clear");
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        storageArea: localStorage,
+        key: phoneDraftLifetimeKey,
+        newValue: "new-clear",
+      }),
+    );
+    release();
+    await saved();
+    const after = { ...ADDRESS, chatId: "after-clear" };
+    store
+      .getState()
+      .setSnapshot(after, typed("after clear"), { from: 3, to: 3 });
+    await saved();
+    expect(store.getState().drafts[CHAT_KEY]).toBeUndefined();
+    const next = await loadPhoneModules();
+    signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+    await saved();
+    expect(next.composerMod.readStoredComposerDraftContent(ADDRESS)).toBeNull();
+    expect(next.composerMod.readComposerDraftSnapshot(after)).toMatchObject({
+      content: typed("after clear"),
+      selection: { from: 3, to: 3 },
+    });
+  });
+
+  it.each(["denied", "cleared"])(
+    "serializes partial legacy claims when the grant is %s",
+    async (mode) => {
+      const locks = installFakeWebLocks();
+      afterCase(locks.restore);
+      localStorage.setItem(
+        COMPOSER_KEY,
+        JSON.stringify({
+          version: 1,
+          state: { ownerlessClaim: ACCT_A, drafts: {} },
+        }),
+      );
+      const original = JSON.stringify({
+        version: 1,
+        state: {
+          draftPatchesByEpicId: {
+            [EPIC_ID]: rawNewChatPatch("unclaimed", "old modal"),
+          },
+        },
+      });
+      localStorage.setItem(NEW_CONVERSATION_KEY, original);
+      const interview = interviewDraftKey(EPIC_ID, CHAT_ID, BLOCK_ID);
+      const answer = JSON.stringify(
+        rawInterviewDraft("pending", "pending answer"),
+      );
+      localStorage.setItem(interview, answer);
+      const release =
+        mode === "denied" ? locks.refuseRequests() : locks.holdGrants();
+      const tab = await loadPhoneModules();
+      const { phoneDraftLifetimeKey } = await import("../phone-draft-journal");
+      signInVerified(tab.useAuthStore, ACCT_A, EMAIL_A);
+      expect(localStorage.getItem(NEW_CONVERSATION_KEY)).toBe(original);
+      expect(localStorage.getItem(interview)).toBe(answer);
+      if (mode === "cleared") {
+        localStorage.clear();
+        localStorage.setItem(phoneDraftLifetimeKey, "after-claim-clear");
+      } else await saved().catch(() => undefined);
+      release();
+      await saved();
+      if (mode === "cleared") {
+        expect(localStorage.getItem(NEW_CONVERSATION_KEY)).toBeNull();
+        expect(localStorage.getItem(interview)).toBeNull();
+      } else {
+        const next = await loadPhoneModules();
+        signInVerified(next.useAuthStore, ACCT_A, EMAIL_A);
+        await saved();
+        expect(
+          readZustandMap(NEW_CONVERSATION_KEY, "draftPatchesByEpicId")[
+            stampedKey(ACCT_A, EPIC_ID)
+          ],
+        ).toBeDefined();
+      }
+    },
+  );
+
+  it("dismisses the shared save warning when a healthy modal follows composer Retry", async () => {
+    const locks = installFakeWebLocks();
+    afterCase(locks.restore);
+    const tab = await loadPhoneModules();
+    signInVerified(tab.useAuthStore, ACCT_A, EMAIL_A);
+    await saved();
+    const { toast } = await import("sonner");
+    const dismiss = vi.spyOn(toast, "dismiss");
+    const report = vi.spyOn(
+      await import("@/lib/reportable-error-toast"),
+      "reportableErrorToast",
+    );
+    afterCase(() => {
+      report.mockRestore();
+      dismiss.mockRestore();
+    });
+    const allow = locks.refuseRequests();
+    tab.composerMod.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, typed("unsaved"), null);
+    await saved().catch(() => undefined);
+    allow();
+    const action = report.mock.calls.find(
+      ([message]) => message === "Your draft hasn't been saved.",
+    )?.[1]?.action;
+    if (
+      typeof action !== "object" ||
+      action === null ||
+      !("onClick" in action) ||
+      typeof action.onClick !== "function"
+    )
+      throw new Error("Missing Retry");
+    const release = locks.holdGrants();
+    Reflect.apply(action.onClick, action, [
+      new MouseEvent("click", { cancelable: true }),
+    ]);
+    tab.newChatMod.useNewConversationModalStore
+      .getState()
+      .setContent(EPIC_ID, typed("modal edit"));
+    const done = saved();
+    release();
+    await done;
+    expect(tab.composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+      typed("unsaved"),
+    );
+    expect(dismiss).toHaveBeenCalledWith("phone-draft-save-failed");
+  });
   it("refuses drafts-claim-ownerless via applyDevicePreferenceOperation with CLAIM_TAKEN when another owner holds the claim", () => {
     const parsedClaimed: unknown = structuredClone({
       version: 1,

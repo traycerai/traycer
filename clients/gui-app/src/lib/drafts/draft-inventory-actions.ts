@@ -1,4 +1,7 @@
-import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
+import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
 import {
   blobClientOnPress,
   sendOnPress,
@@ -753,30 +756,28 @@ function settleComposerDelete(
   const lifetime = captureDraftMirrorApplyLifetime();
   const sameOwner = (): boolean =>
     lifetime() && currentDraftBlobOwnerId() === accountOwner;
-  const saving = pendingPhoneDraftWrite(draftId);
-  if (saving !== null) {
-    void saving.then((saved) => {
-      if (saved && sameOwner()) settleComposerDelete(send, draftId);
-    });
-    return;
-  }
-  const answer = send();
-  void answer.then(
-    () => {
-      if (!sameOwner()) return;
-      useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
-    },
-    (error: unknown) => {
-      if (!sameOwner()) return;
-      if (isDraftsCapabilityMissing(error)) {
+  afterPhoneDraftSave(draftId, () => {
+    if (!sameOwner()) return;
+    const answer = send();
+    void answer.then(
+      () => {
+        if (!sameOwner()) return;
         useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
-        return;
-      }
-      appLogger.warn("[drafts] direct chat draft delete failed", {
-        error: describeLogError(error),
-      });
-    },
-  );
+      },
+      (error: unknown) => {
+        if (!sameOwner()) return;
+        if (isDraftsCapabilityMissing(error)) {
+          useComposerDraftStore
+            .getState()
+            .completeSubmittedDraftDelete(draftId);
+          return;
+        }
+        appLogger.warn("[drafts] direct chat draft delete failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+  });
 }
 
 /**
@@ -813,21 +814,25 @@ export function deleteNewChatDraftRow(
   const cleared =
     useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId];
   if (!routed && client !== null && row.ownerHostId !== null) {
-    void client
-      .requestAsVersion(
-        "drafts.delete",
-        { draftId: row.draftId },
-        {
-          ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-          ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-        },
-      )
-      .catch((error: unknown) => {
-        if (isDraftsCapabilityMissing(error)) return;
-        appLogger.warn("[drafts] direct new-chat draft delete failed", {
-          error: describeLogError(error),
+    const current = captureDraftMirrorApplyLifetime();
+    afterPhoneDraftSave(row.draftId, () => {
+      if (!current()) return;
+      void client
+        .requestAsVersion(
+          "drafts.delete",
+          { draftId: row.draftId },
+          {
+            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+          },
+        )
+        .catch((error: unknown) => {
+          if (isDraftsCapabilityMissing(error)) return;
+          appLogger.warn("[drafts] direct new-chat draft delete failed", {
+            error: describeLogError(error),
+          });
         });
-      });
+    });
   }
   const content = before?.content ?? null;
   if (before === null || content === null) return { deleted: true, undo: null };

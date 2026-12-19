@@ -1,4 +1,7 @@
-import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
+import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
 import type { WritePress } from "@/hooks/use-write-press";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
@@ -1175,7 +1178,7 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
   if (document.kind !== "landing") return true;
   resolveLandingDraftRetirementOwner(document.draftId, document.ownerHostId);
   if (pendingLandingDraftDeleteHostId(document.draftId) !== null) {
-    routeLocalDelete(document.draftId, null);
+    routeLandingDelete(document.draftId, null);
   }
   return true;
 }
@@ -1848,7 +1851,31 @@ function routeLocalEdit(draftId: string): void {
   sessionForDraft(draftId)?.noteDirty(draftId);
 }
 
-function routeLocalDelete(draftId: string, press: WritePress | null): void {
+function routeLocalDelete(
+  draftId: string,
+  press: WritePress | null,
+  newChatEpicId: string | null,
+): void {
+  if (newChatEpicId !== null)
+    return deleteBoundNewChat(newChatEpicId, draftId, press);
+  routeLandingDelete(draftId, press);
+}
+function deleteBoundNewChat(
+  newChatEpicId: string,
+  draftId: string,
+  press: WritePress | null,
+): void {
+  const hostId = newChatBoundHostId(newChatEpicId);
+  if (hostId === null) return;
+  const session = sessions.get(hostId)?.session;
+  if (session === undefined) return;
+  const current = captureDraftMirrorApplyLifetime();
+  afterPhoneDraftSave(draftId, () => {
+    if (current() && sessions.get(hostId)?.session === session)
+      void session.deleteOnHostOutcome(draftId, press);
+  });
+}
+function routeLandingDelete(draftId: string, press: WritePress | null): void {
   // A receipt that names a host is an explicit route (History deleting an
   // own row through the host that holds it, whichever host the landing
   // placement points at) and takes precedence over the placement rule.
@@ -1911,7 +1938,16 @@ async function retractDraftThroughHost(
 ): Promise<void> {
   const current = captureDraftMirrorApplyLifetime();
   const saving = pendingPhoneDraftWrite(draftId);
-  if (saving !== null && (!(await saving) || !current())) return;
+  if (saving !== null) {
+    if (!(await saving)) {
+      afterPhoneDraftSave(draftId, () => {
+        if (current() && pendingSubmittedDraftDelete(draftId)?.retract)
+          void retractDraftThroughHost(hostId, draftId);
+      });
+      return;
+    }
+    if (!current()) return;
+  }
   const session = sessions.get(hostId)?.session;
   if (session !== undefined) {
     const outcome = await session.retractOnHostOutcome(draftId);
@@ -2532,7 +2568,15 @@ export async function retrySubmittedDraftDelete(
   if (session === undefined) return;
   const current = captureDraftMirrorApplyLifetime();
   const saving = pendingPhoneDraftWrite(draftId);
-  if (saving !== null && (!(await saving) || !current())) return;
+  if (saving !== null) {
+    if (!(await saving)) {
+      afterPhoneDraftSave(draftId, () => {
+        if (current()) void retrySubmittedDraftDelete(draftId);
+      });
+      return;
+    }
+    if (!current() || pendingSubmittedDraftDelete(draftId) === null) return;
+  }
   const outcome = pending.retract
     ? await session.retractOnHostOutcome(draftId)
     : await session.deleteOnHostOutcome(draftId, null);

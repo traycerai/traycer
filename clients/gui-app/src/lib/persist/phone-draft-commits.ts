@@ -3,6 +3,7 @@ import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { requireAccountStorageLock } from "./account-storage-lock";
 
 const pending = new Set<PhoneDraftCommits>();
+const failures = new Set<PhoneDraftCommits>();
 const failureToast = "phone-draft-save-failed";
 function preventLoss(event: BeforeUnloadEvent): void {
   if (pending.size > 0) event.preventDefault();
@@ -47,13 +48,20 @@ export class PhoneDraftCommits {
   private running = false;
   private granted = false;
   private failed = false;
+  private readonly continuations = new Set<(saved: boolean) => void>();
   private readonly waiters = new Set<(saved: boolean) => void>();
-  constructor(private readonly current: () => boolean) {}
+  constructor(
+    private readonly current: () => boolean,
+    private readonly drained: () => void,
+  ) {}
   holds(id: string): boolean {
     return this.work.some((item) => item.ids.has(id));
   }
   get unsaved(): boolean {
     return this.work.length > 0;
+  }
+  afterRetry(): Promise<boolean> {
+    return new Promise((resolve) => this.continuations.add(resolve));
   }
   wait(): Promise<boolean> {
     if (this.failed) return Promise.resolve(false);
@@ -71,11 +79,14 @@ export class PhoneDraftCommits {
     for (const resolve of this.waiters) resolve(saved);
     this.waiters.clear();
     if (this.work.length !== 0) return;
+    for (const resolve of this.continuations) resolve(saved);
+    this.continuations.clear();
     pending.delete(this);
     if (!pending.size) {
       window.removeEventListener("beforeunload", preventLoss);
-      if (this.failed) toast.dismiss(failureToast);
     }
+    if (failures.delete(this) && failures.size === 0)
+      toast.dismiss(failureToast);
     this.failed = false;
   }
   cancel(): void {
@@ -86,6 +97,7 @@ export class PhoneDraftCommits {
     if (!this.work.length) return;
     const first = !this.failed;
     this.failed = true;
+    failures.add(this);
     this.finish(false);
     if (first) reportFailure();
   }
@@ -102,6 +114,7 @@ export class PhoneDraftCommits {
         next.commit();
         this.work.shift();
       }
+      this.drained();
       this.finish(true);
     } finally {
       this.granted = false;
@@ -138,4 +151,19 @@ export function pendingPhoneDraftWrite(
     : Promise.all(writes.map((writer) => writer.wait())).then((results) =>
         results.every(Boolean),
       );
+}
+
+/** Unlike a flush, a deferred mirror operation survives a refused grant.
+ * Cancellation discards it. Release the storage grant before any RPC. */
+export function afterPhoneDraftSave(draftId: string, resume: () => void): void {
+  const writers = [...pending].filter((writer) => writer.holds(draftId));
+  if (!writers.length) {
+    resume();
+    return;
+  }
+  void Promise.all(writers.map((writer) => writer.afterRetry())).then(
+    (results) => {
+      if (results.every(Boolean)) afterPhoneDraftSave(draftId, resume);
+    },
+  );
 }
