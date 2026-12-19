@@ -1,4 +1,5 @@
-import { use, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCanEditProposals } from "./trigger-proposal-context";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   queryOptions,
   useQuery,
@@ -12,7 +13,6 @@ import type {
 } from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import {
   useChatTileSession,
   type ChatTileSessionValue,
@@ -314,7 +314,7 @@ export function ConnectorProposalLive(props: {
     | undefined;
 }) {
   const session = useChatTileSession();
-  const readOnly = use(ChatStatusReadOnlyContext);
+  const readOnly = !useCanEditProposals() || session === null;
   const binding = useHostBinding();
   const sessionHostId = session === null ? null : session.hostId;
   const client = useMemo(
@@ -497,7 +497,7 @@ export function ConnectorProposalLive(props: {
   }
   return (
     <ConnectorProposalCard
-      readOnly={readOnly || session === null}
+      readOnly={readOnly}
       renderRequest={props.renderRequest}
       name={view.name}
       connected={view.kind === "connected"}

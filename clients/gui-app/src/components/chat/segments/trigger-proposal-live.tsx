@@ -3,7 +3,6 @@ import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
 import { Button } from "@/components/ui/button";
@@ -49,6 +48,7 @@ import {
 } from "./trigger-proposal-policy";
 import {
   TriggerProposalContext,
+  useCanEditProposals,
   type TriggerProposalSession,
 } from "./trigger-proposal-context";
 
@@ -65,13 +65,8 @@ function eventTitle(kind: string) {
 
 export function TriggerProposalLive(props: CardProps) {
   const session = use(TriggerProposalContext);
-  const readOnly = use(ChatStatusReadOnlyContext);
-  if (
-    props.proposal.dismissed ||
-    session === null ||
-    readOnly ||
-    !session.canEdit
-  ) {
+  const canEdit = useCanEditProposals();
+  if (props.proposal.dismissed || session === null || !canEdit) {
     return (
       <TriggerProposalCard
         renderRequest={props.renderRequest}

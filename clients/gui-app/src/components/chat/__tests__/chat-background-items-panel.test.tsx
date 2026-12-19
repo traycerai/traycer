@@ -57,7 +57,6 @@ vi.mock("@/lib/links/open-link", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 
 // A port-forward row's Stop control is wired through a real `useMutation`,
@@ -1393,15 +1392,8 @@ function panelElement(input: PanelInput) {
       </TabHostProvider>
     </QueryClientProvider>
   );
-  // Real consumers (`BotSessionStatus`) set the panel's own `readOnly` prop
-  // and the row-level `ChatStatusReadOnlyContext` together - the row
-  // components (`HeldManagedCommandRow`, `ManagedCommandRow`) read the
-  // CONTEXT, not the prop, for their own readOnly branch.
-  return input.readOnly === true ? (
-    <ChatStatusReadOnlyContext value>{panel}</ChatStatusReadOnlyContext>
-  ) : (
-    panel
-  );
+  // The panel's `readOnly` prop is the row actions' authority.
+  return panel;
 }
 
 function backgroundItem(input: BackgroundItem): BackgroundItem {

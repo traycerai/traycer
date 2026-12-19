@@ -1,4 +1,4 @@
-import { use, useEffect } from "react";
+import { useEffect } from "react";
 import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -9,7 +9,6 @@ import type {
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import {
@@ -274,11 +273,10 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
   kind: K,
 ): RequestSession<K> {
   const scope = useChatAttachmentScope();
-  const readOnly = use(ChatStatusReadOnlyContext);
   const handle = useExistingChatSessionHandle(
     scope?.epicId ?? "",
     scope?.chatId ?? "",
-    scope === null || readOnly ? null : scope.hostId,
+    scope?.hostId ?? null,
   );
   const store = handle === null ? noSessionSlice : handle.store;
   const live = useStore(

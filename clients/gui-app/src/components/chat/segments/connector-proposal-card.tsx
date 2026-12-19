@@ -24,7 +24,8 @@ interface ConnectorProposalCardProps {
 
 export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
   if (props.dismissed) return null;
-  const actions = props.connected ? null : <ConnectorActions {...props} />;
+  const actions =
+    props.connected || props.readOnly ? null : <ConnectorActions {...props} />;
   if (props.renderRequest !== undefined) {
     return props.renderRequest({
       kind: "Connector",
@@ -39,7 +40,7 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
           {props.name}
         </span>
       ),
-      footer: props.readOnly ? null : actions,
+      footer: actions,
     });
   }
   return (

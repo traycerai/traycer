@@ -18,10 +18,11 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
+import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import {
   registerUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -254,7 +255,7 @@ interface LiveRender {
   rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void;
   moveHost(hostId: string): void;
   dismissPrimary(): void;
-  makeReadOnly(): void;
+  makeViewer(): void;
   replacePrimaryBlock(blockId: string): void;
   unmount(): void;
   unmountPrimary(): void;
@@ -274,6 +275,9 @@ function renderLive(props: {
   /** Mounts the signed-in app's own Connect runtime, watcher included. */
   readonly mountRuntime?: boolean;
   readonly catalogueId?: string;
+  readonly canEdit?: boolean;
+  readonly viewer?: boolean;
+  readonly hasSession?: boolean;
 }): LiveRender {
   if (runtime === null) throw new Error("auth runtime was not started");
   const client = new QueryClient({
@@ -297,8 +301,12 @@ function renderLive(props: {
     primary: true,
     primaryBlockId: props.blockId ?? BLOCK_ID,
     primaryDismissed: false,
-    readOnly: false,
+    viewer: props.viewer ?? false,
   };
+  const chatSession =
+    props.hasSession === false
+      ? null
+      : { epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID };
   const proposal = (
     blockId: string,
     catalogueId: string | undefined,
@@ -316,31 +324,35 @@ function renderLive(props: {
   const tree = (): ReactNode => (
     <QueryClientProvider client={client}>
       <OwnEnvironmentAuthProvider binding={holder.binding}>
-        <ChatTileSessionContext
-          value={{ epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID }}
+        <TriggerProposalProvider
+          bot={null}
+          hostId={HOST_ID}
+          canEdit={props.canEdit ?? true}
         >
-          <ChatStatusReadOnlyContext value={shown.readOnly}>
-            <TranscriptHost hostId={hostHolder.hostId}>
-              {props.mountRuntime === true ? (
-                <UnifiedConnectorConnectMount />
-              ) : null}
-              {shown.primary
-                ? proposal(
-                    shown.primaryBlockId,
-                    props.catalogueId,
-                    shown.primaryDismissed,
-                  )
-                : null}
-              {props.peerBlockId === undefined
-                ? null
-                : proposal(
-                    props.peerBlockId,
-                    props.peerCatalogueId ?? props.catalogueId,
-                    false,
-                  )}
-            </TranscriptHost>
-          </ChatStatusReadOnlyContext>
-        </ChatTileSessionContext>
+          <ChatViewerContext value={shown.viewer}>
+            <ChatTileSessionContext value={chatSession}>
+              <TranscriptHost hostId={hostHolder.hostId}>
+                {props.mountRuntime === true ? (
+                  <UnifiedConnectorConnectMount />
+                ) : null}
+                {shown.primary
+                  ? proposal(
+                      shown.primaryBlockId,
+                      props.catalogueId,
+                      shown.primaryDismissed,
+                    )
+                  : null}
+                {props.peerBlockId === undefined
+                  ? null
+                  : proposal(
+                      props.peerBlockId,
+                      props.peerCatalogueId ?? props.catalogueId,
+                      false,
+                    )}
+              </TranscriptHost>
+            </ChatTileSessionContext>
+          </ChatViewerContext>
+        </TriggerProposalProvider>
       </OwnEnvironmentAuthProvider>
     </QueryClientProvider>
   );
@@ -359,8 +371,8 @@ function renderLive(props: {
       shown.primaryDismissed = true;
       rendered.rerender(tree());
     },
-    makeReadOnly(): void {
-      shown.readOnly = true;
+    makeViewer(): void {
+      shown.viewer = true;
       rendered.rerender(tree());
     },
     replacePrimaryBlock(blockId: string): void {
@@ -900,10 +912,75 @@ describe("ConnectorProposalLive", () => {
       expect(screen.getByText("Connected")).toBeTruthy();
     });
     expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(connect).not.toHaveBeenCalled();
     expectNoUrlOrReason();
+  });
+
+  it.each([
+    { name: "a viewer", canEdit: true, viewer: true },
+    { name: "a non-editor", canEdit: false, viewer: false },
+  ])("keeps a connected proposal informational for $name", async (access) => {
+    serveListed(CATALOGUE_ID, "connected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      canEdit: access.canEdit,
+      viewer: access.viewer,
+    });
+
+    await screen.findByText("Connected");
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+
+  it("leaves the connector undecided without a chat session", () => {
+    const resolve = vi.fn<ProposalEnvironmentResolver["resolve"]>();
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      hasSession: false,
+    });
+
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(servicesCalls).toEqual([]);
+  });
+
+  it.each([
+    { name: "a viewer", canEdit: true, viewer: true },
+    { name: "a non-editor", canEdit: false, viewer: false },
+  ])("keeps an unknown proposal informational for $name", async (access) => {
+    const gate = deferred<ProposalEnvironmentAnswer>();
+    const resolve = vi.fn(() => gate.promise);
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      canEdit: access.canEdit,
+      viewer: access.viewer,
+    });
+
+    await waitFor(() =>
+      expect(resolve).toHaveBeenCalledWith(ENVIRONMENT_QUERY),
+    );
+    await settleResolver(gate, { kind: "unavailable" });
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(servicesCalls).toEqual([]);
   });
 
   it("calls connect with the rendered connector row after click", async () => {
@@ -2405,7 +2482,7 @@ describe("ConnectorProposalLive", () => {
     expect(await held.release()).toBe(false);
   });
 
-  it("retires a held Connect when the chat becomes read-only", async () => {
+  it("retires a held Connect when the transcript becomes a viewer", async () => {
     const held = holdConnect(ENVIRONMENT_ID);
     serveListed(CATALOGUE_ID, "disconnected");
     const live = renderLive({
@@ -2416,7 +2493,7 @@ describe("ConnectorProposalLive", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
     await held.entered();
-    live.makeReadOnly();
+    live.makeViewer();
     expect(await held.release()).toBe(false);
   });
 
