@@ -15,7 +15,10 @@ export {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
-import { chatSubscribeSupportsCodexGoal } from "./codex-goal";
+import {
+  CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
+  chatSubscribeSupportsCodexGoal,
+} from "./codex-goal";
 export {
   CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
   chatSubscribeSupportsAccessPublication,
@@ -2431,6 +2434,11 @@ function projectCodexGoalFrame(
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
   if (chatSubscribeSupportsCodexGoal(negotiated)) return frame;
+  if (frame.kind === "codexGoalChanged") {
+    throw new Error(
+      `codexGoalChanged requires chat.subscribe@1.${CHAT_SUBSCRIBE_CODEX_GOAL_MINOR} or newer`,
+    );
+  }
   if (
     frame.kind === "snapshot" &&
     isRecord(frame.snapshot) &&

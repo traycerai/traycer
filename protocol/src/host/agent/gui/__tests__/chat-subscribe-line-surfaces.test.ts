@@ -192,6 +192,11 @@ const REQUEST_CLIENT_NEEDLES = ['"requestAnswer"', '"attending"'];
 const HELD_RECORDS_MINOR = 60;
 const HELD_RECORDS_SERVER_NEEDLES = ['"recordTags":'];
 const HELD_RECORDS_CLIENT_NEEDLES = ['"held":'];
+// `1.65`: a Codex chat's goal - the snapshot's `codexGoal`, the goal a resume
+// divider's trigger names, and the `codexGoalChanged` push. Host-authored, so
+// no client frame names them.
+const CODEX_GOAL_MINOR = 65;
+const CODEX_GOAL_NEEDLES = ['"codexGoal":', '"codexGoalChanged"'];
 // `1.26`: the task check-in surface - the queue item's discriminant. The item
 // is content-free (it carries no key of its own beside the shared queue-item
 // fields), so the discriminant is its one needle.
@@ -739,6 +744,22 @@ describe("chat.subscribe line surfaces", () => {
         expect(
           HELD_RECORDS_CLIENT_NEEDLES.filter((needle) => text.includes(needle)),
         ).toEqual(carriesHeldRecords ? HELD_RECORDS_CLIENT_NEEDLES : []);
+      });
+
+      const carriesCodexGoal = minor >= CODEX_GOAL_MINOR;
+
+      it(`server frames ${carriesCodexGoal ? "carry" : "hold back"} a Codex chat's goal`, () => {
+        const text = schemaText(contract.serverFrameSchema);
+        expect(
+          CODEX_GOAL_NEEDLES.filter((needle) => text.includes(needle)),
+        ).toEqual(carriesCodexGoal ? CODEX_GOAL_NEEDLES : []);
+      });
+
+      it("client frames hold back a Codex chat's goal on every line", () => {
+        const text = schemaText(contract.clientFrameSchema);
+        expect(
+          CODEX_GOAL_NEEDLES.filter((needle) => text.includes(needle)),
+        ).toEqual([]);
       });
 
       const carriesTaskCheckin = minor >= TASK_CHECKIN_MINOR;

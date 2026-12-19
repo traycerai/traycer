@@ -12081,10 +12081,19 @@ export function createChatSessionStoreWithNotificationDependencies(
       return false;
     }
 
-    function poolSnapshotProof(accepted: boolean): Partial<ChatSessionState> {
-      return accepted && poolSessionId !== null
-        ? { poolSnapshotSubscriptionId: `${poolSessionId}:${connectionEpoch}` }
-        : {};
+    function acceptedWindowedSnapshotState(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      accepted: boolean,
+    ): Partial<ChatSessionState> {
+      if (!accepted) return {};
+      return {
+        codexGoal: snapshot.codexGoal ?? null,
+        ...(poolSessionId !== null
+          ? {
+              poolSnapshotSubscriptionId: `${poolSessionId}:${connectionEpoch}`,
+            }
+          : {}),
+      };
     }
 
     /**
@@ -12444,8 +12453,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           personWrite: personWriteOf(frame.snapshot),
           ...accessPublicationFromSnapshot(frame.snapshot),
           ...nextSnapshotHistory(frame.snapshot),
-          codexGoal: frame.snapshot.codexGoal ?? null,
-          ...poolSnapshotProof(snapshotAccepted),
+          ...acceptedWindowedSnapshotState(frame.snapshot, snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
