@@ -6,11 +6,27 @@ import {
   connectorServiceDisconnectBodySchema,
   connectorServiceDisconnectResponseReaderSchema,
   environmentConnectorsResponseReaderSchema,
+  GITHUB_CONNECT_CAPABILITY,
+  githubAppStartResponseReaderSchema,
+  githubConnectorAccountSchema,
+  githubConnectorInstallStartBodySchema,
+  githubPersonLinkStartBodySchema,
+  githubPersonUnlinkBodySchema,
+  githubPersonUnlinkResponseReaderSchema,
+  githubPressCancelBodySchema,
+  githubPressIdSchema,
+  githubPressResponseReaderSchema,
+  githubConnectorDisconnectBodySchema,
+  githubConnectorDisconnectResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorsResponse,
+  type GithubConnectorAccount,
+  type GithubConnectorSummary,
+  type GithubAppStartResponse,
+  type GithubPressResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
@@ -18,8 +34,11 @@ import {
   errorBodyCode,
   isSuccess,
   parseSettings,
+  postSettingsWithCapabilities,
+  readSettings,
   sendSettings,
   settingsRefusal,
+  type EnvironmentAnswer,
   type EnvironmentCloud,
   type EnvironmentErrorKind,
 } from "./environment-cloud";
@@ -28,6 +47,7 @@ const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
 const DIRECT_AUTHORIZATION_ORIGINS = {
+  github: "https://github.com",
   slack: "https://slack.com",
   linear: "https://linear.app",
   gitlab: "https://gitlab.com",
@@ -83,10 +103,10 @@ export async function listConfigurationConnectors(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<EnvironmentConnectorsResponse> {
-  const answer = await sendSettings(
+  const answer = await readSettings(
     cloud,
-    "GET",
     `${environmentPath(environmentId)}/connector-services`,
+    [GITHUB_CONNECT_CAPABILITY],
     null,
   );
   if (
@@ -121,6 +141,10 @@ export async function startConfigurationConnectorInstall(
   provider: DirectStartProvider,
   actionSnapshot: ConnectorServiceActionSnapshot,
 ): Promise<{ readonly url: string }> {
+  // A GitHub press always needs its own id and the rendered selection version.
+  if (provider === "github") {
+    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  }
   const body = connectorInstallStartBodySchema.safeParse({ actionSnapshot });
   if (!body.success) {
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
@@ -131,21 +155,7 @@ export async function startConfigurationConnectorInstall(
     `${environmentPath(environmentId)}/connector-installs/${provider}/start`,
     body.data,
   );
-  if (!cloud.onOriginSignIn()) {
-    throw new EnvironmentCloudError(
-      "no_response",
-      "Could not connect this connector.",
-    );
-  }
-  if (!isSuccess(answer)) {
-    const code = errorBodyCode(answer.body);
-    if (answer.status === 409 && code === "revision_conflict")
-      throw new ConnectorRevisionConflictError(CONNECT_FAILED);
-    const refusal = settingsRefusal(answer);
-    if (code !== null)
-      throw new ConnectorStartRefusal(refusal.kind, code, CONNECT_FAILED);
-    throw refusal;
-  }
+  checkStartAnswer(cloud, answer);
   if (provider === "slack") {
     return parseSettings(
       answer,
@@ -162,9 +172,117 @@ export async function startConfigurationConnectorInstall(
   return parsed;
 }
 
+function checkStartAnswer(
+  cloud: EnvironmentCloud,
+  answer: EnvironmentAnswer,
+): void {
+  if (!cloud.onOriginSignIn()) {
+    throw new EnvironmentCloudError(
+      "no_response",
+      "Could not connect this connector.",
+    );
+  }
+  if (!isSuccess(answer)) {
+    const code = errorBodyCode(answer.body);
+    if (answer.status === 409 && code === "revision_conflict")
+      throw new ConnectorRevisionConflictError(CONNECT_FAILED);
+    const refusal = settingsRefusal(answer);
+    if (code === "connector_app_update_required" && answer.status !== 409)
+      throw refusal;
+    if (code !== null)
+      throw new ConnectorStartRefusal(refusal.kind, code, CONNECT_FAILED);
+    throw refusal;
+  }
+}
+
+export interface GithubPress {
+  readonly pressId: string;
+  readonly purpose: GithubPressResponse["purpose"];
+}
+
+export async function startConfigurationGithubConnect(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  press: GithubPress,
+  row: GithubConnectorSummary,
+): Promise<GithubAppStartResponse> {
+  const common = {
+    origin: "app",
+    selectionVersion: row.github.selectionVersion,
+    pressId: press.pressId,
+  };
+  const install = press.purpose === "install";
+  const body = install
+    ? githubConnectorInstallStartBodySchema.safeParse({
+        ...common,
+        actionSnapshot: row.actionSnapshot,
+      })
+    : githubPersonLinkStartBodySchema.safeParse(common);
+  if (!body.success) throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  const route = install ? "start" : "person-link/start";
+  const answer = await postSettingsWithCapabilities(
+    cloud,
+    `${environmentPath(environmentId)}/connector-installs/github/${route}`,
+    body.data,
+    [GITHUB_CONNECT_CAPABILITY],
+  );
+  checkStartAnswer(cloud, answer);
+  const result = parseSettings(answer, githubAppStartResponseReaderSchema);
+  if (
+    result.pressId !== press.pressId ||
+    new URL(result.url).origin !== DIRECT_AUTHORIZATION_ORIGINS.github
+  ) {
+    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  }
+  return result;
+}
+
+export async function configurationGithubPressResult(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  press: GithubPress,
+  operation: "status" | "cancel",
+): Promise<GithubPressResponse["result"]> {
+  const id = githubPressIdSchema.safeParse(press.pressId);
+  const cancel =
+    operation === "cancel"
+      ? githubPressCancelBodySchema.safeParse({ purpose: press.purpose })
+      : null;
+  if (!id.success || cancel?.success === false)
+    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-installs/github/presses/${id.data}/${operation}`,
+    cancel?.data ?? {},
+  );
+  checkStartAnswer(cloud, answer);
+  const result = parseSettings(answer, githubPressResponseReaderSchema);
+  if (result.pressId !== press.pressId || result.purpose !== press.purpose) {
+    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  }
+  return result.result;
+}
+
+export async function unlinkConfigurationGithubPerson(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  selectionVersion: string,
+): Promise<void> {
+  const body = githubPersonUnlinkBodySchema.safeParse({ selectionVersion });
+  if (!body.success)
+    throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
+  const answer = await sendDisconnect(
+    cloud,
+    `${environmentPath(environmentId)}/connector-installs/github/person-link/unlink`,
+    body.data,
+  );
+  parseSettings(answer, githubPersonUnlinkResponseReaderSchema);
+}
+
 /**
  * One authn transaction removes every part this row owns.
- * GitHub's action removes tools only.
+ * On the released GitHub row this removes tools only.
  */
 export async function disconnectConfigurationConnectorService(
   cloud: EnvironmentCloud,
@@ -178,12 +296,46 @@ export async function disconnectConfigurationConnectorService(
   if (!body.success) {
     throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
   }
-  const answer = await sendSettings(
+  const answer = await sendDisconnect(
     cloud,
-    "POST",
     `${environmentPath(environmentId)}/connector-services/${encodeURIComponent(catalogueId)}/disconnect`,
     body.data,
   );
+  parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
+}
+
+export async function disconnectConfigurationGithubAccount(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  account: Pick<
+    GithubConnectorAccount,
+    "linkId" | "ownershipGeneration" | "revision"
+  >,
+): Promise<void> {
+  const link = githubConnectorAccountSchema.shape.linkId.safeParse(
+    account.linkId,
+  );
+  const body = githubConnectorDisconnectBodySchema.safeParse({
+    ownershipGeneration: account.ownershipGeneration,
+    revision: account.revision,
+  });
+  if (!link.success || !body.success) {
+    throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
+  }
+  const answer = await sendDisconnect(
+    cloud,
+    `${environmentPath(environmentId)}/connector-installs/github/links/${link.data}/disconnect`,
+    body.data,
+  );
+  parseSettings(answer, githubConnectorDisconnectResponseReaderSchema);
+}
+
+async function sendDisconnect(
+  cloud: EnvironmentCloud,
+  path: string,
+  body: object,
+): Promise<EnvironmentAnswer> {
+  const answer = await sendSettings(cloud, "POST", path, body);
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(
       "no_response",
@@ -196,7 +348,7 @@ export async function disconnectConfigurationConnectorService(
   ) {
     throw new ConnectorRevisionConflictError(DISCONNECT_FAILED);
   }
-  parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
+  return answer;
 }
 
 /** Direct installs are scoped to the environment and do not change the MCP list. */

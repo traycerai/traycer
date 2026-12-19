@@ -305,6 +305,25 @@ export async function writeSettingsForHost(
 /** Equals `HOST_CAPABILITIES_HEADER` in the internal repository. */
 export const CAPABILITIES_HEADER = "x-traycer-host-capabilities";
 
+/** A write whose response depends on capabilities of the initiating client. */
+export async function postSettingsWithCapabilities(
+  cloud: EnvironmentCloud,
+  path: string,
+  body: unknown,
+  capabilities: readonly string[],
+): Promise<EnvironmentAnswer> {
+  const sent = await sendWithHeaders(
+    cloud,
+    "settings",
+    "POST",
+    path,
+    body,
+    { [CAPABILITIES_HEADER]: capabilities.join(",") },
+    null,
+  );
+  return sent.answer;
+}
+
 /**
  * One GET to `path`. Without `capabilities`, authn answers only the released
  * value shapes and no capabilities header is sent.

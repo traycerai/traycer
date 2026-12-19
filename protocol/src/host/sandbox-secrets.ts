@@ -140,11 +140,14 @@ export interface SandboxGitHubInstallation {
   readonly account: string;
   /** `all` or `selected`. */
   readonly repositorySelection: string;
+  /** Authorized owner/repository names. Absent on older hosts. */
+  readonly repositories?: readonly string[] | undefined;
 }
 
 /** What git on the sandbox can reach through the Traycer GitHub App. */
 export interface SandboxGitHubAccess {
-  /** Whether the user's GitHub identity is linked at all. */
+  /** Absent on older hosts that report only the viewer’s installations. */
+  readonly reach?: "available" | "no_grant" | "unknown" | undefined;
   readonly linked: boolean;
   readonly installations: readonly SandboxGitHubInstallation[];
 }
@@ -153,11 +156,13 @@ export const sandboxGitHubAccessSchema: z.ZodType<SandboxGitHubAccess> =
   lazySchema(() =>
     z.object({
       linked: z.boolean(),
+      reach: z.enum(["available", "no_grant", "unknown"]).optional(),
       installations: z
         .array(
           z.object({
             account: z.string(),
             repositorySelection: z.string(),
+            repositories: z.array(z.string().min(1)).optional(),
           }),
         )
         .default([]),

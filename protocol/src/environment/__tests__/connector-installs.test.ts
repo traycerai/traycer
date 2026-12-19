@@ -5,8 +5,18 @@ import {
   connectorInstallProvidersResponseSchema,
   connectorInstallProvidersResponseReaderSchema,
   connectorInstallSummarySchema,
+  environmentConnectorSummarySchema,
   environmentConnectorsResponseSchema,
   environmentConnectorsResponseReaderSchema,
+  githubAppStartResponseReaderSchema,
+  githubConnectorInstallStartBodySchema,
+  githubConnectorInstallStartResponseSchema,
+  githubPersonLinkStartBodySchema,
+  githubPersonUnlinkBodySchema,
+  githubPersonUnlinkResponseReaderSchema,
+  githubPressResponseReaderSchema,
+  githubPressResponseSchema,
+  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 
 const MCP_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -14,6 +24,9 @@ const OTHER_SERVER_ID = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
 const INSTALL_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const OTHER_INSTALL_KEY = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
 const OWNERSHIP_GENERATION = "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b";
+const GITHUB_LINK_ID = "3d9f1d7e-2bd3-4fe0-a2bb-baa594c0f4b3";
+const PRESS_ID = "b7ef6b57-a84b-4c89-9b97-05a08e01b01a";
+const SELECTION_VERSION = "a".repeat(64);
 
 const install = {
   id: "github:installation:opaque-7f4c",
@@ -49,6 +62,59 @@ const slackConnector = {
   events: { status: "connected", installs: [slackInstall] },
   actionSnapshot: { tools: toolsSnapshot, install: installSnapshot },
 } as const;
+
+const githubAccount = {
+  linkId: GITHUB_LINK_ID,
+  installKey: `github:${"b".repeat(64)}`,
+  accountLogin: "traycerai",
+  accountType: "Organization",
+  status: "connected",
+  statusReason: null,
+  repositorySelection: "selected",
+  repositoryCount: 3,
+  manageUrl:
+    "https://github.com/organizations/traycerai/settings/installations/1",
+  toolsServerId: null,
+  ownershipGeneration: OWNERSHIP_GENERATION,
+  revision: 4,
+} as const;
+
+const awaitingGithubAccount = {
+  ...githubAccount,
+  linkId: "6f9c3152-a81c-48fb-96b0-d99b5229e064",
+  installKey: null,
+  accountLogin: null,
+  accountType: null,
+  status: "awaiting_approval",
+  statusReason: "approval pending",
+  repositorySelection: null,
+  repositoryCount: null,
+  manageUrl: null,
+  toolsServerId: null,
+} as const;
+
+const disconnectedGithubAccount = {
+  ...githubAccount,
+  linkId: "57810fa0-28d5-44fa-9e30-5d2a562678d2",
+  status: "disconnected",
+} as const;
+
+function githubSummary(
+  accounts: readonly GithubConnectorAccount[],
+  status: "connected" | "awaiting_approval" | "disconnected",
+) {
+  return {
+    catalogueId: "github",
+    tools: null,
+    events: { kind: "github_accounts", status, installs: [] },
+    actionSnapshot: noSnapshot,
+    github: {
+      selectionVersion: SELECTION_VERSION,
+      personLinked: true,
+      accounts,
+    },
+  };
+}
 
 describe("credential-free connector install list", () => {
   it("accepts opaque install ids and each public status with nullable bot address", () => {
@@ -537,5 +603,244 @@ describe("credential-free combined environment connector response", () => {
         connectors: [connector],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("GitHub account connector summaries", () => {
+  it("aggregates every account status, giving connected precedence over approval", () => {
+    const cases = [
+      {
+        accounts: [
+          githubAccount,
+          awaitingGithubAccount,
+          disconnectedGithubAccount,
+        ],
+        status: "connected",
+      },
+      {
+        accounts: [awaitingGithubAccount, disconnectedGithubAccount],
+        status: "awaiting_approval",
+      },
+      { accounts: [disconnectedGithubAccount], status: "disconnected" },
+      { accounts: [], status: "disconnected" },
+    ] as const;
+
+    for (const { accounts, status } of cases) {
+      const connector = githubSummary(accounts, status);
+      expect(environmentConnectorSummarySchema.parse(connector)).toEqual(
+        connector,
+      );
+    }
+    for (const { accounts, status } of cases) {
+      const wrongStatus = status === "connected" ? "disconnected" : "connected";
+      expect(
+        environmentConnectorSummarySchema.safeParse(
+          githubSummary(accounts, wrongStatus),
+        ).success,
+      ).toBe(false);
+    }
+  });
+
+  it("strips additive account-list fields for readers while strict serializers reject them", () => {
+    const summary = githubSummary([githubAccount], "connected");
+    const additive = {
+      ...summary,
+      futureConnectorFact: true,
+      events: { ...summary.events, futureEventsFact: true },
+      github: {
+        ...summary.github,
+        futureGithubFact: true,
+        accounts: [{ ...githubAccount, futureAccountFact: true }],
+      },
+    };
+
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [additive],
+        futurePage: true,
+      }),
+    ).toEqual({ connectors: [summary] });
+    expect(
+      environmentConnectorsResponseSchema.safeParse({ connectors: [additive] })
+        .success,
+    ).toBe(false);
+  });
+
+  it("rejects malformed and crossed account-list shapes", () => {
+    const summary = githubSummary([githubAccount], "connected");
+    const malformed = [
+      {
+        ...summary,
+        github: {
+          ...summary.github,
+          accounts: [
+            {
+              ...githubAccount,
+              manageUrl: "https://github.com.attacker.test/path",
+            },
+          ],
+        },
+      },
+      {
+        ...summary,
+        github: {
+          ...summary.github,
+          accounts: [{ ...githubAccount, repositoryCount: -1 }],
+        },
+      },
+      { ...summary, tools: { status: "connected", serverId: MCP_SERVER_ID } },
+      {
+        ...summary,
+        events: {
+          kind: "github_accounts",
+          status: "connected",
+          installs: [install],
+        },
+      },
+      { ...summary, actionSnapshot: { tools: toolsSnapshot, install: null } },
+      { ...summary, catalogueId: "slack" },
+    ];
+    for (const connector of malformed) {
+      expect(
+        environmentConnectorSummarySchema.safeParse(connector).success,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("GitHub start, press, and unlink contracts", () => {
+  it("requires an app press correlation and accepts the dashboard's strict start shape", () => {
+    const snapshot = { tools: null, install: null };
+    const appInstall = {
+      origin: "app",
+      selectionVersion: SELECTION_VERSION,
+      pressId: PRESS_ID,
+      actionSnapshot: snapshot,
+    };
+    const appPersonLink = {
+      origin: "app",
+      selectionVersion: SELECTION_VERSION,
+      pressId: PRESS_ID,
+    };
+    const dashboardInstall = {
+      origin: "dashboard",
+      selectionVersion: SELECTION_VERSION,
+      actionSnapshot: snapshot,
+    };
+    const dashboardPersonLink = {
+      origin: "dashboard",
+      selectionVersion: SELECTION_VERSION,
+    };
+
+    expect(githubConnectorInstallStartBodySchema.parse(appInstall)).toEqual(
+      appInstall,
+    );
+    expect(githubPersonLinkStartBodySchema.parse(appPersonLink)).toEqual(
+      appPersonLink,
+    );
+    expect(
+      githubConnectorInstallStartBodySchema.parse(dashboardInstall),
+    ).toEqual(dashboardInstall);
+    expect(githubPersonLinkStartBodySchema.parse(dashboardPersonLink)).toEqual(
+      dashboardPersonLink,
+    );
+    expect(
+      githubPersonLinkStartBodySchema.safeParse({
+        ...dashboardPersonLink,
+        futureStartFact: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      githubConnectorInstallStartBodySchema.safeParse({
+        ...appInstall,
+        pressId: undefined,
+      }).success,
+    ).toBe(false);
+    expect(
+      githubConnectorInstallStartBodySchema.safeParse({
+        ...dashboardInstall,
+        pressId: PRESS_ID,
+      }).success,
+    ).toBe(false);
+    expect(
+      githubConnectorInstallStartBodySchema.safeParse({
+        ...dashboardInstall,
+        futureStartFact: true,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      githubConnectorInstallStartResponseSchema.parse({
+        url: "https://github.com/apps/traycer/installations/new",
+      }),
+    ).toEqual({ url: "https://github.com/apps/traycer/installations/new" });
+    expect(
+      githubAppStartResponseReaderSchema.parse({
+        url: "https://github.com/login/oauth/authorize?state=opaque",
+        pressId: PRESS_ID,
+        expiresAtMs: 1_800_000_000_000,
+        futureResponseFact: true,
+      }),
+    ).toEqual({
+      url: "https://github.com/login/oauth/authorize?state=opaque",
+      pressId: PRESS_ID,
+      expiresAtMs: 1_800_000_000_000,
+    });
+    expect(
+      githubConnectorInstallStartResponseSchema.safeParse({
+        url: "https://github.com.attacker.test/install",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps press outcomes tied to their purpose and projects additive read fields", () => {
+    const installPress = {
+      pressId: PRESS_ID,
+      purpose: "install",
+      result: { kind: "awaiting_approval" },
+    } as const;
+    const personPress = {
+      pressId: PRESS_ID,
+      purpose: "person-link",
+      result: { kind: "linked" },
+    } as const;
+    expect(githubPressResponseSchema.parse(installPress)).toEqual(installPress);
+    expect(githubPressResponseSchema.parse(personPress)).toEqual(personPress);
+    expect(
+      githubPressResponseReaderSchema.parse({
+        ...personPress,
+        futurePressFact: true,
+        result: { ...personPress.result, futureResultFact: true },
+      }),
+    ).toEqual(personPress);
+    expect(
+      githubPressResponseSchema.safeParse({
+        ...personPress,
+        result: { kind: "awaiting_approval" },
+      }).success,
+    ).toBe(false);
+    expect(
+      githubPressResponseSchema.safeParse({
+        ...installPress,
+        result: { kind: "linked" },
+      }).success,
+    ).toBe(false);
+    expect(
+      githubPersonUnlinkBodySchema.parse({
+        selectionVersion: SELECTION_VERSION,
+      }),
+    ).toEqual({ selectionVersion: SELECTION_VERSION });
+    expect(
+      githubPersonUnlinkBodySchema.safeParse({
+        selectionVersion: SELECTION_VERSION,
+        futureUnlinkFact: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      githubPersonUnlinkResponseReaderSchema.parse({
+        status: "unlinked",
+        futureResultFact: true,
+      }),
+    ).toEqual({ status: "unlinked" });
   });
 });

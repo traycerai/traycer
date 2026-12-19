@@ -27,7 +27,10 @@ import type {
   CredentialVersion,
   SpendScopeKey,
 } from "@traycer/protocol/host/provider-credential-home-schemas";
-import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
+import {
+  GITHUB_CONNECT_CAPABILITY,
+  type ConnectorServiceActionSnapshot,
+} from "@traycer/protocol/environment/connector-installs";
 import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
@@ -506,6 +509,7 @@ function mcpServerItemValue(
 export type ConfigurationConnectorServer =
   EnvironmentConfigurationMcpServersListResponse["servers"][number] & {
     authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
+    managedGithub?: AuthnMcpServer["managedGithub"];
     oauthConnected: boolean;
     oauthPresent: boolean;
   };
@@ -516,9 +520,12 @@ export async function listConfigurationMcpServers(
 ): Promise<{ servers: ConfigurationConnectorServer[] }> {
   const path = environmentPath(environmentId);
   const [listed, items, secrets] = await Promise.all([
-    sendSettings(cloud, "GET", `${path}/mcp-servers`, null).then((answer) =>
-      parseSettings(answer, authnMcpServersResponseSchema),
-    ),
+    readSettings(
+      cloud,
+      `${path}/mcp-servers`,
+      [GITHUB_CONNECT_CAPABILITY],
+      null,
+    ).then((answer) => parseSettings(answer, authnMcpServersResponseSchema)),
     readMcpServerItems(cloud, environmentId),
     sendSettings(cloud, "GET", `${path}/secrets`, null).then((answer) =>
       parseSettings(answer, authnSecretsListSchema),
@@ -542,6 +549,9 @@ export async function listConfigurationMcpServers(
         args: server.args,
         env: server.env,
         authType: server.authType ?? null,
+        ...(server.managedGithub === undefined
+          ? {}
+          : { managedGithub: server.managedGithub }),
         oauthPresent: server.credentials.oauth.present,
         oauthConnected:
           server.status === "CONNECTED" &&
@@ -910,10 +920,15 @@ export async function setConfigurationMcpServerEnabled(
   }
   if (held !== undefined) return { outcome: "saved", reason: null };
   const server = parseSettings(
-    await sendSettings(cloud, "GET", `${path}/mcp-servers`, null),
+    await readSettings(
+      cloud,
+      `${path}/mcp-servers`,
+      [GITHUB_CONNECT_CAPABILITY],
+      null,
+    ),
     authnMcpServersResponseSchema,
   ).servers.find((row) => row.id === request.serverId);
-  if (server === undefined) {
+  if (server === undefined || server.managedGithub !== undefined) {
     return { outcome: "refused", reason: "mcp_server_not_found" };
   }
   if (items.some((row) => row.key === server.name)) {

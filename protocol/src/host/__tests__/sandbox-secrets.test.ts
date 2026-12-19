@@ -46,10 +46,30 @@ const SUMMARY = {
   },
 };
 
+const CURRENT_GITHUB_ACCESS = {
+  reach: "available",
+  linked: true,
+  installations: [
+    {
+      account: "traycerai",
+      repositorySelection: "selected",
+      repositories: ["traycerai/alpha", "traycerai/beta"],
+    },
+  ],
+} as const;
+
 describe("sandboxGrantsSummarySchema", () => {
   it("parses the full shape the broker answers with", () => {
     const parsed = sandboxGrantsSummarySchema.parse(SUMMARY);
     expect(parsed).toEqual(SUMMARY);
+  });
+
+  it("adds authorized repository names and reach while preserving the released shape", () => {
+    const current = sandboxGrantsSummarySchema.parse({
+      ...SUMMARY,
+      github: CURRENT_GITHUB_ACCESS,
+    });
+    expect(current.github).toEqual(CURRENT_GITHUB_ACCESS);
   });
 
   it("parses an empty grant set", () => {
