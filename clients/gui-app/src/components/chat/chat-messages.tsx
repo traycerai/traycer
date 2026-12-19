@@ -5862,12 +5862,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const landedAtCurrentLocation = (): boolean => {
         if (!isLaidOutScrollNode(scrollNode)) return false;
         const index = currentIndex();
+        const state = list.getState();
+        // Hydration can leave the old offset in place until the list applies
+        // its size changes. Releasing a keyed jump before the reader can
+        // take its anchor would leave that movement unowned.
+        if ("rowKey" in location && state.readerAnchorCaptureBlocked)
+          return false;
         return (
           index !== undefined &&
           chatTimelineNavigationSettledAtLocation(
             {
-              positionAtIndex: (index) =>
-                list.getState().positionAtIndex(index),
+              positionAtIndex: (index) => state.positionAtIndex(index),
               scroll: scrollNode.scrollTop,
               topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
             },
