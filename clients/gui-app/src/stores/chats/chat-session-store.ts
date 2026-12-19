@@ -9937,6 +9937,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const olderHistoryReadRows = (
       previous: OrdinalRange | null,
       next: OrdinalRange | null,
+      rowCount: number,
     ): number => {
       if (
         next === null ||
@@ -9947,8 +9948,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       )
         return 0;
       // Collapsing bot rows can expose more history at a stationary
-      // lower edge. Keep that first buffer small until both edges move.
-      if (next.toOrdinal === previous.toOrdinal) return EAGER_TAIL_ROW_COUNT;
+      // lower edge. Keep that first buffer small until both edges move,
+      // and skip it while a turn is writing at the live tail.
+      if (next.toOrdinal === previous.toOrdinal) {
+        return writingTurnId() !== null && next.toOrdinal >= rowCount
+          ? 0
+          : EAGER_TAIL_ROW_COUNT;
+      }
       return Math.min(
         MAX_HISTORY_READ_ROWS,
         Math.max(
@@ -9969,7 +9975,12 @@ export function createChatSessionStoreWithNotificationDependencies(
           range.fromOrdinal === visibleTranscriptRange.fromOrdinal &&
           range.toOrdinal === visibleTranscriptRange.toOrdinal);
       if (unchanged) return;
-      olderReadRows = olderHistoryReadRows(visibleTranscriptRange, range);
+      const transcript = get().transcriptWindow;
+      olderReadRows = olderHistoryReadRows(
+        visibleTranscriptRange,
+        range,
+        transcript.rowCount,
+      );
       visibleTranscriptRange = range;
       // Off the windowed line the value is recorded (the line can be
       // negotiated by a later reconnect) but nothing here could mean anything
@@ -9985,7 +9996,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       // A `null` report reaches this too, and must: it warms nothing, but the
       // window RETAINS the range to protect the carry the reader is on, and a
       // retained one would go on exempting spans they have scrolled away from.
-      const transcript = get().transcriptWindow;
       const touched = touchTranscriptRange(transcript, range);
       if (touched !== transcript) set({ transcriptWindow: touched });
       clearViewportSettle();
