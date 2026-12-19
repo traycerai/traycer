@@ -21,6 +21,7 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
@@ -123,6 +124,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   client.clear();
   mocks.binding = null;
@@ -619,5 +621,175 @@ describe("one Retry per failed pod across surfaces", () => {
     });
     await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(false));
     expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
+  });
+
+  async function settleFakeTimerRetry(): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+  }
+
+  /** Advances past a timer boundary and flushes TanStack Query's 0ms notify batch. */
+  async function advanceFakeTimersAndNotify(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await vi.advanceTimersByTimeAsync(1);
+    });
+  }
+
+  function cachedRetryCount(): number {
+    return client.getMutationCache().findAll({
+      mutationKey: sandboxMutationKeys.automationRetry(
+        "test-user",
+        "env-acme",
+        FAILED_POD.id,
+      ),
+      exact: true,
+    }).length;
+  }
+
+  function slotAndSettingsTree(shown: {
+    readonly chat: boolean;
+    readonly settings: boolean;
+  }) {
+    return (
+      <QueryClientProvider client={client}>
+        {shown.chat ? (
+          <section aria-label="Chat">
+            <FailedChatLine summary={FAILED_POD} />
+          </section>
+        ) : null}
+        {shown.settings ? (
+          <section aria-label="Settings row">
+            <SandboxRowActions
+              summary={FAILED_POD}
+              pod={{ name: "Auto (Pod 2)", lifecycle: true }}
+              configuration={TEAM}
+              credits={TEAM}
+              unreachable={false}
+              frozenOffersAddCredits={false}
+              settingsFailed={false}
+            />
+          </section>
+        ) : null}
+      </QueryClientProvider>
+    );
+  }
+
+  it("keeps the Settings row's ended Try again hidden after the chat that started the pod unmounts and its attempt is collected", async () => {
+    vi.useFakeTimers();
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    binding.auth.openSandboxAutomation
+      .mockResolvedValueOnce({ kind: "network-error", detail: "offline" })
+      .mockResolvedValueOnce({
+        kind: "ok",
+        sandbox: { ...FAILED_POD, state: "awake" },
+        settled: true,
+      });
+    const view = render(slotAndSettingsTree({ chat: true, settings: true }));
+
+    fireEvent.click(retryIn("Settings row"));
+    await settleFakeTimerRetry();
+    expect(alertIn("Settings row")?.textContent).toBe(
+      "Couldn't start Automations. Try again.",
+    );
+
+    fireEvent.click(retryIn("Chat"));
+    await settleFakeTimerRetry();
+    expect(alertIn("Settings row")).toBeNull();
+    expect(cachedRetryCount()).toBe(2);
+
+    view.rerender(slotAndSettingsTree({ chat: false, settings: true }));
+    await advanceFakeTimersAndNotify(300_000);
+    expect(cachedRetryCount()).toBe(1);
+    expect(alertIn("Settings row")).toBeNull();
+  });
+
+  it("keeps Try again on the chat slot that failed last after its earlier attempt is collected", async () => {
+    vi.useFakeTimers();
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <section aria-label="First chat">
+          <FailedChatLine summary={FAILED_POD} />
+        </section>
+        <section aria-label="Second chat">
+          <FailedChatLine summary={FAILED_POD} />
+        </section>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(retryIn("First chat"));
+    await settleFakeTimerRetry();
+    fireEvent.click(retryIn("Second chat"));
+    await settleFakeTimerRetry();
+    fireEvent.click(retryIn("First chat"));
+    await settleFakeTimerRetry();
+    expect(cachedRetryCount()).toBe(3);
+    expect({
+      first: alertIn("First chat")?.textContent ?? null,
+      second: alertIn("Second chat")?.textContent ?? null,
+    }).toEqual({
+      first: "Couldn't start Automations. Try again.",
+      second: null,
+    });
+
+    await advanceFakeTimersAndNotify(300_000);
+    expect(cachedRetryCount()).toBe(2);
+    expect({
+      first: alertIn("First chat")?.textContent ?? null,
+      second: alertIn("Second chat")?.textContent ?? null,
+    }).toEqual({
+      first: "Couldn't start Automations. Try again.",
+      second: null,
+    });
+  });
+
+  it("keeps the chat's Try again visible across both collections after Settings fails, unmounts, and the chat fails again", async () => {
+    vi.useFakeTimers();
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    const view = render(slotAndSettingsTree({ chat: true, settings: true }));
+
+    fireEvent.click(retryIn("Chat"));
+    await settleFakeTimerRetry();
+    fireEvent.click(retryIn("Settings row"));
+    await settleFakeTimerRetry();
+    view.rerender(slotAndSettingsTree({ chat: true, settings: false }));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    fireEvent.click(retryIn("Chat"));
+    await settleFakeTimerRetry();
+    expect(cachedRetryCount()).toBe(3);
+    expect(alertIn("Chat")?.textContent).toBe(
+      "Couldn't start Automations. Try again.",
+    );
+
+    await advanceFakeTimersAndNotify(299_000);
+    expect(cachedRetryCount()).toBe(2);
+    expect(alertIn("Chat")?.textContent).toBe(
+      "Couldn't start Automations. Try again.",
+    );
+
+    await advanceFakeTimersAndNotify(1_000);
+    expect(cachedRetryCount()).toBe(1);
+    expect(alertIn("Chat")?.textContent).toBe(
+      "Couldn't start Automations. Try again.",
+    );
   });
 });

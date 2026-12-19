@@ -156,18 +156,10 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
     <SandboxLifecycleRowActions
       {...props}
       settingsFailure={settingsFailure}
-      automationTerminal={NO_AUTOMATION_TERMINAL}
+      automationTerminal={null}
     />
   );
 }
-
-/** An ordinary row neither opens nor retries through Automations. */
-const NO_AUTOMATION_TERMINAL: AutomationTerminalControls = {
-  run: () => undefined,
-  retry: () => undefined,
-  starting: false,
-  failure: null,
-};
 
 /** Only an Automations row holds the Automations reads and its retry claim. */
 function AutomationsLifecycleRowActions(
@@ -230,7 +222,7 @@ function useRegistryState(hostId: string): HostSandboxState | null {
 function SandboxLifecycleRowActions(
   props: SandboxRowActionsProps & {
     readonly settingsFailure: boolean;
-    readonly automationTerminal: AutomationTerminalControls;
+    readonly automationTerminal: AutomationTerminalControls | null;
   },
 ): ReactNode {
   const { summary, configuration } = props;
@@ -277,7 +269,7 @@ function SandboxLifecycleRowActions(
     repair.isPending ||
     repairGuestSetup.isPending ||
     applyingOperation === "pending" ||
-    openAutomationTerminal.starting;
+    openAutomationTerminal?.starting === true;
 
   // A team wake no longer asks first: its payer is said where it is picked.
   const wake = (pressed: SandboxLifecycleVerb): void => {
@@ -295,13 +287,13 @@ function SandboxLifecycleRowActions(
         "account",
         null,
       ),
-    retry: () => openAutomationTerminal.retry(),
+    retry: () => openAutomationTerminal?.retry(),
     "retry-applying": () => repair.mutate({}),
     "repair-setup": () => repairGuestSetup.mutate({}),
     "open-tab": () =>
       openOnLanding(summary, configuration, { terminal: false }),
     "open-terminal": () =>
-      summary.kind === "automation"
+      openAutomationTerminal !== null
         ? openAutomationTerminal.run()
         : openOnLanding(summary, configuration, { terminal: true }),
   };
@@ -317,11 +309,7 @@ function SandboxLifecycleRowActions(
 
   return (
     <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-      {openAutomationTerminal.failure ? (
-        <p role="alert" className="text-ui-xs text-destructive">
-          {openAutomationTerminal.failure}
-        </p>
-      ) : null}
+      <AutomationRetryFailure terminal={openAutomationTerminal} />
       <SettingsApplyFailure operation={applyingOperation} name={name} />
       {giveAnother === null ? null : (
         <Button
@@ -627,6 +615,18 @@ function useChooseAnotherHost(): () => void {
     close();
     activateTabIntent(navigate, openNewEpicIntent(), undefined);
   };
+}
+
+function AutomationRetryFailure(props: {
+  readonly terminal: AutomationTerminalControls | null;
+}): ReactNode {
+  const failure = props.terminal?.failure ?? null;
+  if (failure === null) return null;
+  return (
+    <p role="alert" className="text-ui-xs text-destructive">
+      {failure}
+    </p>
+  );
 }
 
 function SettingsApplyFailure(props: {

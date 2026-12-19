@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { useQueryClient, type Mutation } from "@tanstack/react-query";
+import {
+  hashKey,
+  useQueryClient,
+  type Mutation,
+  type MutationCache,
+} from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useSandboxAutomationOpen } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
@@ -27,26 +32,81 @@ import {
 } from "@/stores/home/landing-panel-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
+const latestOrderByCache = new WeakMap<MutationCache, Map<string, number>>();
+
+function recordMutationOrder(
+  orders: Map<string, number>,
+  mutation: Mutation | undefined,
+): void {
+  if (mutation === undefined) return;
+  const { mutationKey } = mutation.options;
+  if (mutationKey === undefined) return;
+  const key = hashKey(mutationKey);
+  const previous = orders.get(key);
+  if (previous === undefined || mutation.mutationId > previous) {
+    orders.set(key, mutation.mutationId);
+  }
+}
+
+function trackRetryOrders(cache: MutationCache): Map<string, number> {
+  const existing = latestOrderByCache.get(cache);
+  if (existing !== undefined) return existing;
+  const orders = new Map<string, number>();
+  latestOrderByCache.set(cache, orders);
+  for (const mutation of cache.getAll()) {
+    recordMutationOrder(orders, mutation);
+  }
+  cache.subscribe((event) => {
+    recordMutationOrder(orders, event.mutation);
+  });
+  return orders;
+}
+
+function retrySurfaceId(variables: unknown): string | null {
+  if (
+    typeof variables !== "object" ||
+    variables === null ||
+    !("surfaceId" in variables) ||
+    typeof variables.surfaceId !== "string"
+  ) {
+    return null;
+  }
+  return variables.surfaceId;
+}
+
 /** One retry of an Automations host, as the shared cache holds it. */
 interface AutomationRetryAttempt {
   readonly order: number;
-  /** The pressing surface's identity: whose attempt it is. */
-  readonly variables: unknown;
+  readonly latestOrder: number;
+  /** The pressing surface's id: whose attempt it is. */
+  readonly surfaceId: string | null;
   readonly status: Mutation["state"]["status"];
   readonly error: Error | null;
 }
 
-function selectRetryAttempt(mutation: Mutation): AutomationRetryAttempt {
+function selectRetryAttempt(
+  cache: MutationCache,
+  mutation: Mutation,
+): AutomationRetryAttempt {
+  const orders = trackRetryOrders(cache);
+  recordMutationOrder(orders, mutation);
+  const { mutationKey } = mutation.options;
+  const latestOrder =
+    mutationKey === undefined
+      ? mutation.mutationId
+      : (orders.get(hashKey(mutationKey)) ?? mutation.mutationId);
   const { error } = mutation.state;
   return {
     order: mutation.mutationId,
-    variables: mutation.state.variables,
+    latestOrder,
+    surfaceId: retrySurfaceId(mutation.state.variables),
     status: mutation.state.status,
     error: error instanceof Error ? error : null,
   };
 }
 
 interface AutomationRowRetryIdentity {
+  readonly surfaceId: string;
   readonly userId: string | null;
   readonly sandboxId: string | null;
   readonly teamEnvironmentId: string | null;
@@ -70,12 +130,13 @@ export function useOpenAutomationTerminal(
   const navigate = useNavigate();
   const open = useSandboxAutomationOpen("inline");
   const automation = useSandboxAutomation(input.teamEnvironmentId);
+  const [surfaceId] = useState(() => uuidv4());
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const sandboxId = input.existing?.sandboxId ?? null;
   const { teamEnvironmentId } = input;
   const identity = useMemo(
-    () => ({ userId, sandboxId, teamEnvironmentId }),
-    [userId, sandboxId, teamEnvironmentId],
+    () => ({ surfaceId, userId, sandboxId, teamEnvironmentId }),
+    [surfaceId, userId, sandboxId, teamEnvironmentId],
   );
   const currentIdentity = useRef<AutomationRowRetryIdentity | null>(identity);
   // One retry per account and sandbox, on every surface that shows it: the
@@ -87,14 +148,26 @@ export function useOpenAutomationTerminal(
     sandboxId,
   );
   const queryClient = useQueryClient();
-  const latest = useMutationStateOf(
+  const cache = queryClient.getMutationCache();
+  useEffect(() => {
+    trackRetryOrders(cache);
+  }, [cache]);
+  const selectAttempt = useCallback(
+    (mutation: Mutation) => selectRetryAttempt(cache, mutation),
+    [cache],
+  );
+  const attempts = useMutationStateOf(
     { mutationKey: retryKey, exact: true },
-    selectRetryAttempt,
-  ).reduce<AutomationRetryAttempt | null>(
+    selectAttempt,
+  );
+  const latest = attempts.reduce<AutomationRetryAttempt | null>(
     (newest, attempt) =>
       newest === null || attempt.order > newest.order ? attempt : newest,
     null,
   );
+  const currentAttempt =
+    latest !== null && latest.order === latest.latestOrder ? latest : null;
+  const starting = attempts.some((attempt) => attempt.status === "pending");
   useEffect(() => {
     currentIdentity.current = identity;
     return () => {
@@ -165,13 +238,15 @@ export function useOpenAutomationTerminal(
   return {
     run,
     retry,
-    starting: latest?.status === "pending",
+    starting,
     // A surface says "Try again" only while its own failed attempt is the
     // latest for this account and sandbox; a later one from any surface,
-    // pending or settled, ends it.
+    // pending or settled, ends it even after the newer entry is collected.
     failure:
-      latest?.status === "error" && latest.variables === identity
-        ? automationRowRetryFailure(latest.error)
+      !starting &&
+      currentAttempt?.status === "error" &&
+      currentAttempt.surfaceId === surfaceId
+        ? automationRowRetryFailure(currentAttempt.error)
         : null,
   };
 }
