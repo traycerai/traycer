@@ -38,6 +38,64 @@ it("keeps an account's list read when another account's read starts and answers 
   expect(client.getQueryData(own.queryKey)?.sandboxes[0]?.state).toBe("awake");
 });
 
+it.each(["another account", "sign-out"])(
+  "discards an A read after a round trip through %s without a newer A read",
+  async (change) => {
+    const client = new QueryClient();
+    onTestFinished(() => {
+      client.clear();
+      useSetupAfter.setState(new Map(), true);
+      useAuthStore.getState().setSignedOut();
+    });
+    const signIn = (userId: string) => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId, userName: userId, email: userId + "@example.test" },
+          { userId, username: userId },
+          [],
+        );
+    };
+    signIn("user-a");
+    const held = Promise.withResolvers<SandboxListFetchResult>();
+    const started = Promise.withResolvers<void>();
+    const row = sandboxSummaryFixture({
+      id: "round-trip",
+      hostId: "round-trip-box",
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+    });
+    const response = { sandboxes: [row] };
+    let calls = 0;
+    const auth = {
+      listSandboxes(): Promise<SandboxListFetchResult> {
+        calls++;
+        started.resolve();
+        return calls === 1
+          ? held.promise
+          : Promise.resolve({ kind: "ok", response: { sandboxes: [row] } });
+      },
+    };
+    const options = sandboxListQueryOptions(auth, "user-a", true);
+    const pending = client.fetchQuery(options);
+    await started.promise;
+    if (change === "another account") signIn("user-b");
+    else useAuthStore.getState().setSignedOut();
+    signIn("user-a");
+    held.resolve({ kind: "ok", response });
+    const result = await pending;
+    expect(calls).toBe(1);
+    expect(setupFor(row.hostId)).toBeUndefined();
+    expect(result).toBeNull();
+    expect(sandboxListReadSequence(response)).toBeNull();
+
+    const fresh = await client.fetchQuery({ ...options, staleTime: 0 });
+    expect(fresh?.sandboxes).toEqual([row]);
+    expect(setupFor(row.hostId)?.stamp).toBe(sandboxListReadBoundary());
+  },
+);
+
 it("lets a list read finish when its last observer unmounts, rather than answering the list before it", async () => {
   const client = new QueryClient();
   const held = Promise.withResolvers<SandboxListFetchResult>();

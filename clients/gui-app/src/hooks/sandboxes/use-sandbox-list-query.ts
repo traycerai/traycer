@@ -42,8 +42,11 @@ export function sandboxListReadSequence(
   return listReadStarts.get(data)?.sequence ?? null;
 }
 
-// Each account's latest read: another account's read never supersedes it.
-const latestReadByUser = new Map<string | null, number>();
+// React can batch both account changes into one render.
+useAuthStore.subscribe((current, previous) => {
+  if (current.contextMetadata?.userId !== previous.contextMetadata?.userId)
+    setup.resetSandboxSetupOwner();
+});
 
 function sandboxRowAnswerUpdate(
   client: QueryClient,
@@ -113,11 +116,9 @@ export function sandboxListQueryOptions(
     // The signal is read only after the answer, so an unmount lets the read finish.
     queryFn: async (context) => {
       const sentAt = Date.now();
-      const sequence = setup.nextListRead();
-      latestReadByUser.set(userId, sequence);
+      const { sequence, current } = setup.beginSandboxListRead(userId);
       const result = await auth.listSandboxes();
-      if (context.signal.aborted || sequence !== latestReadByUser.get(userId))
-        return null;
+      if (context.signal.aborted || !current()) return null;
       if (result.kind === "ok") {
         listReadStarts.set(result.response, { sentAt, sequence });
         const owner = useAuthStore.getState().contextMetadata?.userId ?? null;

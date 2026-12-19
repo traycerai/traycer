@@ -171,6 +171,21 @@ let sequence = 0;
 export const nextListRead = () => ++sequence;
 export const sandboxListReadBoundary = () => sequence;
 
+// Concurrent reads for different accounts do not supersede one another.
+// A change of the active account, including A → B → A, retires them all.
+const latestReadByUser = new Map<string | null, number>();
+
+export function beginSandboxListRead(userId: string | null) {
+  const sequence = nextListRead();
+  latestReadByUser.set(userId, sequence);
+  return { sequence, current: () => latestReadByUser.get(userId) === sequence };
+}
+
+export function resetSandboxSetupOwner(): void {
+  latestReadByUser.clear();
+  useSetupAfter.setState(new Map(), true);
+}
+
 // A null proof marks an outage. A negative boundary precedes any outage.
 type Guard = {
   since: number;

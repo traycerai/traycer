@@ -161,7 +161,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     const context = disposed ? null : options.requestContextProvider.current();
     if (owner !== context?.identity.userId) {
       owner = context?.identity.userId;
-      setup.useSetupAfter.setState(new Map(), true);
+      setup.resetSandboxSetupOwner();
     }
     const wanted =
       context === null
