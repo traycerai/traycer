@@ -602,7 +602,7 @@ export function TaskMoveChangeView(props: {
             onValueChange={props.onPickTarget}
           >
             <SelectTrigger className="w-full" aria-label="Computer">
-              <SelectValue placeholder="No team computer is on" />
+              <SelectValue placeholder={overview.noTargetLabel} />
             </SelectTrigger>
             <SelectContent>
               {overview.targetOptions.map((option) => (

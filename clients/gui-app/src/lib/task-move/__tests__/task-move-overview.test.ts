@@ -266,6 +266,33 @@ describe("buildMoveOverview folders the move does not bring", () => {
     expect(overview.comesAlong).toBe("2 agents");
   });
 
+  it("says what stays when the folder's computer cannot send code to the target: a folder with no remote, or a repository's unpushed work", () => {
+    const overview = buildMoveOverview(
+      withPreview({
+        foldersNotBrought: ["/code/latency-notes", "/code/checkout-api"].map(
+          (folderPath) => ({
+            sourceHostId: LAPTOP,
+            folderPath,
+            reason: "no-common-owner" as const,
+          }),
+        ),
+      }),
+      ANSWERED,
+    );
+    expect(overview.staysBehind).toEqual([
+      "latency-notes stays on MacBook Pro, which cannot send code to build-box-01. Its agents move without its code.",
+      "Unpushed work in checkout-api stays on MacBook Pro, which cannot send it to build-box-01.",
+    ]);
+    // The repository still comes; only its work stays, said once, and the
+    // plan still asks for the work so the preview keeps naming it.
+    expect(overview.plan?.folders.map((folder) => folder.bring)).toEqual([
+      true,
+      false,
+    ]);
+    expect(overview.plan?.bringUnpushedWork).toBe(true);
+    expect(overview.unpushed).toBeNull();
+  });
+
   it("joins folders that stay for the same reason in one sentence", () => {
     const overview = buildMoveOverview(
       withPreview({
@@ -582,8 +609,34 @@ describe("buildMoveOverview blockers", () => {
     expect(overview.blockers).toEqual([
       "None of Acme Platform's computers is on. Turn one on, then move.",
     ]);
+    expect(overview.noTargetLabel).toBe(
+      "None of Acme Platform's computers is on",
+    );
     expect(overview.losesAccess).toBe("Northwind");
     expect(overview.draftPlan).toBeNull();
+  });
+});
+
+describe("buildMoveOverview to Personal with no computer to run it", () => {
+  const toPerson = (notInPersonal: ReadonlyArray<string>): MoveInputs => ({
+    ...withPreview({}),
+    direction: "team-to-person",
+    teamName: "Personal",
+    targets: [],
+    notInPersonal,
+  });
+
+  it("speaks of the person's computers, and names one that is on but not in Personal with the step that moves it", () => {
+    const off = buildMoveOverview(toPerson([]), ANSWERED);
+    expect(off.blockers).toEqual([
+      "None of your computers in Personal is on. Turn one on, then move.",
+    ]);
+    expect(off.noTargetLabel).toBe("None of your computers in Personal is on");
+    expect(
+      buildMoveOverview(toPerson(["MacBook Pro"]), ANSWERED).blockers,
+    ).toEqual([
+      "MacBook Pro is on but not in Personal. On that computer, open Settings, go to Getting started and choose Move this computer to Personal. Then move.",
+    ]);
   });
 });
 

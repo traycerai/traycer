@@ -94,6 +94,7 @@ export const INPUTS: MoveInputs = {
     },
   ],
   teamHostIds: new Set(["host-box"]),
+  notInPersonal: [],
   preview: {
     refusals: [],
     losesAccess: [{ kind: "person", userId: "user-priya" }, { kind: "link" }],

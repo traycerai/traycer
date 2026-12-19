@@ -29,6 +29,38 @@ const harness = vi.hoisted(() => ({
   // While set, every list read waits for it.
   gate: null as Promise<void> | null,
   projectedTitles: null as Record<string, { readonly title: string }> | null,
+  directory: [] as ReadonlyArray<{
+    readonly hostId: string;
+    readonly label: string;
+    readonly kind: "local" | "remote";
+  }>,
+  // `null`: the computers' own answers are still coming.
+  ownSettings: null as ReadonlyArray<string> | null,
+  onHostIds: [] as ReadonlyArray<string>,
+  statusAsked: [] as ReadonlyArray<string>,
+}));
+
+vi.mock("@/hooks/host/use-host-lease", () => ({
+  useHostLeases: () =>
+    harness.onHostIds.map((hostId) => ({
+      hostId,
+      status: "ready",
+      dead: null,
+    })),
+}));
+
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: (hostIds: ReadonlyArray<string>) => {
+    harness.statusAsked = hostIds;
+    return {
+      byHostId: new Map(),
+      ownSettingsHostIds: (harness.ownSettings ?? []).filter((hostId) =>
+        hostIds.includes(hostId),
+      ),
+      failedHostIds: [],
+      retryFailed: () => undefined,
+    };
+  },
 }));
 
 vi.mock("@/lib/registries/epic-session-registry", () => ({
@@ -150,7 +182,7 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", async () => {
   };
 });
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: [] }),
+  useHostDirectoryList: () => ({ data: harness.directory }),
 }));
 vi.mock("@/hooks/task-move/use-task-move-computers", () => ({
   useTaskMoveSourceComputers: (
@@ -213,6 +245,10 @@ beforeEach(() => {
   harness.collaborators = { data: undefined, isError: false };
   harness.hostLists = new Map([["env-north", []]]);
   harness.asked = [];
+  harness.directory = [];
+  harness.ownSettings = null;
+  harness.onHostIds = [];
+  harness.statusAsked = [];
   harness.gate = null;
   harness.projectedTitles = null;
 });
@@ -328,5 +364,39 @@ describe("useTaskMoveReads names", () => {
       "Bisect deploys",
       "On Dana's laptop",
     ]);
+  });
+});
+
+describe("useTaskMoveReads to Personal with no computer in Personal on", () => {
+  it("waits for the person's computers that are on to answer, never for one that is off, then names one that is on but not in Personal", async () => {
+    harness.collaborators = TEAM_OWNED;
+    harness.hostLists = new Map([
+      ["env-north", []],
+      [
+        "env-acme",
+        [{ hostId: "host-box", hostLabel: "build-box-01", reachable: true }],
+      ],
+    ]);
+    harness.directory = [
+      { hostId: "host-mine", label: "MacBook Pro", kind: "local" },
+      { hostId: "host-old", label: "Old laptop", kind: "remote" },
+    ];
+    harness.onHostIds = ["host-mine"];
+    const client = newClient();
+    const view = renderHook(() => useTaskMoveReads(TARGET, true), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    await waitFor(() =>
+      expect(view.result.current.inputs.direction).toBe("team-to-person"),
+    );
+    expect(view.result.current.loading).toBe(true);
+    expect(harness.statusAsked).toEqual(["host-mine"]);
+
+    harness.ownSettings = ["host-mine"];
+    view.rerender();
+    await waitFor(() => expect(view.result.current.loading).toBe(false));
+    expect(view.result.current.inputs.notInPersonal).toEqual(["MacBook Pro"]);
   });
 });

@@ -109,6 +109,11 @@ export interface MoveInputs {
   readonly preview: TaskMovePreviewResponse | null;
   /** Names for the people and teams the preview says lose access. */
   readonly names: ReadonlyMap<string, string>;
+  /**
+   * A move to Personal: the person's computers that are on but not in
+   * Personal yet, by name. They cannot take the task until moved there.
+   */
+  readonly notInPersonal: ReadonlyArray<string>;
 }
 
 /** A question the person must answer before the move can start. */
@@ -187,6 +192,8 @@ export interface TargetOption {
 export interface MoveOverview {
   readonly target: TargetComputer | null;
   readonly targetOptions: ReadonlyArray<TargetOption>;
+  /** The computer picker's text when no computer can take the task. */
+  readonly noTargetLabel: string;
   readonly goesTo: string;
   readonly runsOn: string;
   /** Repos the person's computer must already have; `null` when none. */
@@ -683,16 +690,17 @@ function unmatchedRepoValue(
   repo: string,
   target: TargetComputer | null,
 ): string {
-  return target?.sandbox === false
-    ? `Its copy of ${repo}, if it has one`
-    : `Clone ${repo}`;
+  // Only a sandbox clones; with no computer picked, the words hold for both.
+  return target?.sandbox === true
+    ? `Clone ${repo}`
+    : `Its copy of ${repo}, if it has one`;
 }
 
 function clonedRepo(
   repo: string,
   target: TargetComputer | null,
 ): string | null {
-  return target?.sandbox === false ? null : repo;
+  return target?.sandbox === true ? repo : null;
 }
 
 function repoFolder(
@@ -1122,11 +1130,27 @@ function blockersOf(
   }
   blockers.push(...placeBlockers(inputs, moving, target));
   if (target === null) {
-    blockers.push(
-      `None of ${destination.computers} is on. Turn one on, then move.`,
-    );
+    blockers.push(noTargetBlocker(inputs, destination));
   }
   return blockers;
+}
+
+/**
+ * No computer can take the task. A computer of the person's that is on but
+ * not in Personal cannot take it either, and is named with the step that
+ * moves it there (Settings, Getting started).
+ */
+function noTargetBlocker(inputs: MoveInputs, destination: Destination): string {
+  const local = destination.person ? inputs.notInPersonal : [];
+  if (local.length === 0) {
+    return destination.person
+      ? "None of your computers in Personal is on. Turn one on, then move."
+      : `None of ${destination.computers} is on. Turn one on, then move.`;
+  }
+  const names = listWords(local);
+  return local.length === 1
+    ? `${names} is on but not in Personal. On that computer, open Settings, go to Getting started and choose Move this computer to Personal. Then move.`
+    : `${names} are on but not in Personal. On one of them, open Settings, go to Getting started and choose Move this computer to Personal. Then move.`;
 }
 
 function isAre(words: ReadonlyArray<string>): string {
@@ -1164,13 +1188,39 @@ function comesAlongSubOf(
   return lines.join(" ");
 }
 
+/**
+ * `staying`: `null` while the work is not asked for; else the folders whose
+ * work stays although it was (their computer cannot send it to the target),
+ * which the overview names under "Stays behind". `null` when all of it stays.
+ */
 function unpushedOf(
   withWork: ReadonlyArray<SourceFolder>,
   unchecked: ReadonlyArray<SourceFolder>,
-  bringIt: boolean,
+  staying: ReadonlySet<string> | null,
   targetName: string,
 ): MoveOverview["unpushed"] {
   if (withWork.length === 0 && unchecked.length === 0) return null;
+  const label = "Bring my unpushed work";
+  if (staying === null) {
+    return { label, sub: unpushedSentence(withWork, unchecked, false) };
+  }
+  const comes = withWork.filter((entry) => !staying.has(entry.key));
+  const uncheckedComes = unchecked.filter((entry) => !staying.has(entry.key));
+  // All of it stays: "Stays behind" says so, and the tick would only repeat
+  // it. The plan still asks for the work, so the preview keeps naming it.
+  if (comes.length === 0 && uncheckedComes.length === 0) return null;
+  return {
+    label,
+    sub: `${unpushedSentence(comes, uncheckedComes, true)} Only ${targetName} can open it. Deleted once applied.`,
+  };
+}
+
+/** "3 commits in api" and where it stays, or (`comes`) just what comes. */
+function unpushedSentence(
+  withWork: ReadonlyArray<SourceFolder>,
+  unchecked: ReadonlyArray<SourceFolder>,
+  comes: boolean,
+): string {
   const commits = withWork.reduce(
     (sum, entry) => sum + entry.folder.unpushedCommits,
     0,
@@ -1199,12 +1249,9 @@ function unpushedOf(
     ...new Set([...withWork, ...unchecked].map((entry) => entry.sourceLabel)),
   ];
   const home = sources.length === 1 ? sources[0] : "your computers";
-  return {
-    label: "Bring my unpushed work",
-    sub: bringIt
-      ? `${sentence}. Only ${targetName} can open it. Deleted once applied.`
-      : `${sentence} ${withWork.length === 0 ? "stays" : "stay"} on ${home}.`,
-  };
+  return comes
+    ? `${sentence}.`
+    : `${sentence} ${withWork.length === 0 ? "stays" : "stay"} on ${home}.`;
 }
 
 /** The folders the server will not bring; none from an older server. */
@@ -1214,17 +1261,46 @@ function notBroughtOf(
   return inputs.preview?.foldersNotBrought ?? [];
 }
 
+/**
+ * The folders the server will not bring, and the repositories whose computer
+ * cannot send code to the target: they still come by their clone, and only
+ * their unpushed work stays.
+ */
+function splitNotBrought(
+  inputs: MoveInputs,
+  sourceFolders: ReadonlyArray<SourceFolder>,
+): {
+  readonly notBrought: ReadonlySet<string>;
+  readonly workStays: ReadonlySet<string>;
+} {
+  const withRemote = new Set(
+    sourceFolders.filter(hasRemote).map((entry) => entry.key),
+  );
+  const workStays = new Set<string>();
+  const notBrought = new Set<string>();
+  for (const folder of notBroughtOf(inputs)) {
+    const key = folderKeyOf(folder.sourceHostId, folder.folderPath);
+    if (folder.reason === "no-common-owner" && withRemote.has(key)) {
+      workStays.add(key);
+    } else {
+      notBrought.add(key);
+    }
+  }
+  return { notBrought, workStays };
+}
+
 /** What stays behind: limits of the code brought, folders not brought, what a copy leaves. */
 function staysBehindOf(
   inputs: MoveInputs,
   sourceFolders: ReadonlyArray<SourceFolder>,
   folders: FolderPlan,
+  targetName: string,
 ): ReadonlyArray<string> {
   return [
     ...(folders.notCarried.length === 0
       ? []
       : [listWords([...new Set(folders.notCarried)])]),
-    ...notBroughtLines(inputs),
+    ...notBroughtLines(inputs, sourceFolders, targetName),
     ...copyLeavesBehind(
       sourceFolders.filter(
         (entry, index) =>
@@ -1238,13 +1314,32 @@ function staysBehindOf(
  * The folders the server will not bring, one line per reason and computer,
  * each naming the computer the folder stays on.
  */
-function notBroughtLines(inputs: MoveInputs): ReadonlyArray<string> {
+function notBroughtLines(
+  inputs: MoveInputs,
+  sourceFolders: ReadonlyArray<SourceFolder>,
+  targetName: string,
+): ReadonlyArray<string> {
   const groups = new Map<string, string[]>();
   for (const folder of notBroughtOf(inputs)) {
     const where =
       inputs.sources.find((source) => source.hostId === folder.sourceHostId)
         ?.label ?? "its computer";
-    const key = `${folder.reason}\n${where}`;
+    const entry = sourceFolders.find(
+      (candidate) =>
+        candidate.key === folderKeyOf(folder.sourceHostId, folder.folderPath),
+    );
+    // A repository's pushed code still comes; only unpushed work stays, and
+    // there is nothing to say when it has none.
+    let reason: string = folder.reason;
+    if (
+      reason === "no-common-owner" &&
+      entry !== undefined &&
+      hasRemote(entry)
+    ) {
+      if (unpushedWork(entry.folder) === 0) continue;
+      reason = "work-stays";
+    }
+    const key = `${reason}\n${where}`;
     groups.set(key, [
       ...(groups.get(key) ?? []),
       basenameOfPath(folder.folderPath),
@@ -1262,6 +1357,12 @@ function notBroughtLines(inputs: MoveInputs): ReadonlyArray<string> {
     }
     if (reason === "no-remote-to-person") {
       return `${list} ${stays} on ${where}. Only repositories on GitHub come to your computer, so ${its.toLowerCase()} agents move without ${code}.`;
+    }
+    if (reason === "no-common-owner") {
+      return `${list} ${stays} on ${where}, which cannot send code to ${targetName}. ${its} agents move without ${code}.`;
+    }
+    if (reason === "work-stays") {
+      return `Unpushed work in ${list} stays on ${where}, which cannot send it to ${targetName}.`;
     }
     return `${list} ${stays} behind. ${its} agents move without ${code}.`;
   });
@@ -1373,11 +1474,7 @@ export function buildMoveOverview(
   const destination = destinationOf(inputs);
   const split = splitChats(inputs, choices);
   const sourceFolders = collectFolders(inputs.sources, split.moving);
-  const notBrought = new Set(
-    notBroughtOf(inputs).map((folder) =>
-      folderKeyOf(folder.sourceHostId, folder.folderPath),
-    ),
-  );
+  const { notBrought, workStays } = splitNotBrought(inputs, sourceFolders);
   // Repos of the folders that may come: one whose every folder the server
   // will not bring is said under "Stays behind", and the preview's coverage
   // answer does not list it.
@@ -1451,6 +1548,11 @@ export function buildMoveOverview(
       label: candidate.label,
       note: targetNote(candidate, repos, destination.credits),
     })),
+    // A computer of the person's not in Personal yet is on but cannot be
+    // picked, so the picker says which computers it means.
+    noTargetLabel: destination.person
+      ? "None of your computers in Personal is on"
+      : `None of ${destination.computers} is on`,
     goesTo: destination.goesTo,
     runsOn: runsOnOf(target, destination.credits),
     reposNeeded: reposNeededOf(inputs.preview, target),
@@ -1467,7 +1569,7 @@ export function buildMoveOverview(
     unpushed: unpushedOf(
       folders.withWork.filter(hasRemote),
       unchecked.filter(hasRemote),
-      choices.bringUnpushedWork,
+      choices.bringUnpushedWork ? workStays : null,
       targetName,
     ),
     choices: choiceRows,
@@ -1478,7 +1580,7 @@ export function buildMoveOverview(
       ...uncheckedNotes(unchecked),
     ],
     losesAccess: losesAccessOf(inputs),
-    staysBehind: staysBehindOf(inputs, sourceFolders, folders),
+    staysBehind: staysBehindOf(inputs, sourceFolders, folders, targetName),
     blockers,
     folders: folders.rows,
     foldersLabel: `Folders on ${targetName}`,

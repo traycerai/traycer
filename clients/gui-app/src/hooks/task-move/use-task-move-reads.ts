@@ -20,6 +20,9 @@ import type {
   EnvironmentListResponseV11,
 } from "@traycer/protocol/host/environment/contracts";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { useHostLeases } from "@/hooks/host/use-host-lease";
+import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   useTaskMoveSourceComputers,
   useTaskMoveTargetComputers,
@@ -113,6 +116,10 @@ export function useTaskMoveReads(
     teamHosts ?? EMPTY_HOSTS,
     reposOf(sources),
   );
+  const local = useComputersNotInPersonal(
+    direction === "team-to-person" && targets.length === 0,
+    directory,
+  );
   const inputs: MoveInputs = {
     direction,
     teamName: target.teamName,
@@ -123,12 +130,56 @@ export function useTaskMoveReads(
     teamHostIds,
     preview: null,
     names,
+    notInPersonal: local.labels,
   };
-  const waiting = chatList.data === undefined || sourceLabels === null;
+  const waiting =
+    chatList.data === undefined || sourceLabels === null || !local.answered;
   return {
     inputs,
     failed: owner.failed,
     loading: (!owner.failed && waiting) || stillAsking(sources, targets),
+  };
+}
+
+/**
+ * A move to Personal that no Personal computer can take: the person's
+ * computers that are on but not in Personal yet (they run their own
+ * settings), by name. Only computers that are on are asked, since an off one
+ * cannot be the answer; one that fails to answer is not named. `answered`
+ * once each answered, so the overview never calls such a computer off while
+ * its answer is still coming.
+ */
+function useComputersNotInPersonal(
+  asked: boolean,
+  directory: ReadonlyArray<HostDirectoryEntry>,
+): { readonly labels: ReadonlyArray<string>; readonly answered: boolean } {
+  const leases = useHostLeases();
+  const on = new Set(
+    leases
+      .filter(
+        (lease) => lease.status === "ready" || lease.status === "degraded",
+      )
+      .map((lease) => lease.hostId),
+  );
+  const computers = asked
+    ? directory.filter((entry) => entry.kind !== "pool" && on.has(entry.hostId))
+    : [];
+  const bindings = useHostEnvironmentBindings(
+    computers.map((entry) => entry.hostId),
+    asked,
+  );
+  const local = new Set(bindings.ownSettingsHostIds);
+  const failed = new Set(bindings.failedHostIds);
+  return {
+    labels: computers
+      .filter((entry) => local.has(entry.hostId))
+      .map((entry) => entry.label),
+    answered: computers.every(
+      (entry) =>
+        local.has(entry.hostId) ||
+        failed.has(entry.hostId) ||
+        bindings.byHostId.has(entry.hostId),
+    ),
   };
 }
 

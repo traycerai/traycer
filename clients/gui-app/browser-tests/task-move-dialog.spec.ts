@@ -456,6 +456,43 @@ test("the member's computer must already have the repos, and a folder with no re
   await picture(page, testInfo, "person-repos");
 });
 
+test("a computer that cannot send code to the target keeps a folder with no remote, and a repository's unpushed work", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "no-common-owner");
+  const line = dialog.getByText(
+    "Unpushed work in checkout-api stays on Anurag’s MacBook Pro, which cannot send it to build-box-01.",
+  );
+  await line.scrollIntoViewIfNeeded();
+  await expect(line).toBeVisible();
+  await expect(dialog).toContainText(
+    "latency-notes stays on Anurag’s MacBook Pro, which cannot send code to build-box-01. Its agents move without its code.",
+  );
+  await picture(page, testInfo, "no-common-owner");
+});
+
+test("a move to Personal names a computer that is on but not in Personal, and the picker speaks of the person's computers", async ({
+  page,
+}, testInfo) => {
+  const dialog = await open(page, "person-local");
+  await expect(dialog).toContainText(
+    "Anurag’s MacBook Pro is on but not in Personal. On that computer, open Settings, go to Getting started and choose Move this computer to Personal. Then move.",
+  );
+  await expect(dialog).not.toContainText("Turn one on");
+  await picture(page, testInfo, "person-local");
+
+  const change = await open(page, "person-local-change");
+  await expect(change.getByTestId("task-move-change")).toContainText(
+    "None of your computers in Personal is on",
+  );
+  await expect(change).not.toContainText("team computer");
+  await expect(change).toContainText(
+    "Its copy of acme/checkout-api, if it has one",
+  );
+  await expect(change).not.toContainText("Clone");
+  await picture(page, testInfo, "person-local-change");
+});
+
 test("the two notices: a request waits for an answer, an end opens the task", async ({
   page,
 }, testInfo) => {

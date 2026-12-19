@@ -256,6 +256,7 @@ const INPUTS: MoveInputs = {
     ],
   },
   names: new Map([["user-priya", "priya@contoso.com"]]),
+  notInPersonal: [],
 };
 
 /** A team's task moving to the member who accepted: their own computers. */
@@ -366,6 +367,39 @@ const NOT_BROUGHT_INPUTS: MoveInputs = {
             },
           ],
         },
+};
+
+/**
+ * A folder whose computer cannot send code to the target: a repository's
+ * unpushed work stays, a folder with no remote stays whole.
+ */
+const NO_COMMON_OWNER_INPUTS: MoveInputs = {
+  ...INPUTS,
+  preview:
+    INPUTS.preview === null
+      ? null
+      : {
+          ...INPUTS.preview,
+          foldersNotBrought: [
+            {
+              sourceHostId: LAPTOP,
+              folderPath: "/Users/anurag/code/checkout-api",
+              reason: "no-common-owner",
+            },
+            {
+              sourceHostId: LAPTOP,
+              folderPath: "/Users/anurag/code/latency-notes",
+              reason: "no-common-owner",
+            },
+          ],
+        },
+};
+
+/** A move to Personal while the person's one computer that is on is not in Personal. */
+const PERSON_LOCAL_INPUTS: MoveInputs = {
+  ...PERSON_INPUTS,
+  targets: [],
+  notInPersonal: ["Anurag’s MacBook Pro"],
 };
 
 /** The member's overview when their computer's repositories are not read yet. */
@@ -993,12 +1027,16 @@ function OverviewFixture(): ReactElement {
   if (STATE === "sub-agents") inputs = SUB_AGENT_INPUTS;
   if (STATE === "not-brought") inputs = NOT_BROUGHT_INPUTS;
   if (STATE === "person-repos") inputs = PERSON_REPOS_INPUTS;
+  if (STATE === "no-common-owner") inputs = NO_COMMON_OWNER_INPUTS;
+  if (STATE === "person-local" || STATE === "person-local-change") {
+    inputs = PERSON_LOCAL_INPUTS;
+  }
   const overview = buildMoveOverview(inputs, choices);
   return (
     <TooltipProvider>
       <Dialog open>
         <TaskMoveDialogContent>
-          {STATE === "change" ? (
+          {STATE === "change" || STATE === "person-local-change" ? (
             <TaskMoveChangeView
               teamName={inputs.teamName}
               overview={overview}
