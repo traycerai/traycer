@@ -17,23 +17,42 @@ export function indexArtifactOwnSegment(artifact: {
 }
 
 /**
- * The folder a pinned Markdown artifact's relative links are read from, as
- * root-to-leaf names under the task's artifacts root: its own folder, or,
- * for a file-layout artifact, the folder its file sits in (`[]` at the
- * root). It is read off the artifact's tree path as `epic.index.resolvePaths`
- * spells one, from the one pin answer: each ancestor artifact's own segment
- * and each plain folder's name, outermost first, then the artifact's own
- * segment. `null` when that path is not one the index can name.
+ * A pinned artifact's tree path as `epic.index.resolvePaths` spells one,
+ * from the one pin answer: each ancestor artifact's own segment and each
+ * plain folder's name, outermost first, then the artifact's own segment.
+ * `null` when that path is not one the index can name.
  */
-export function indexArtifactLinkFolderChain(
+function indexArtifactTreeSegments(
   row: EpicIndexPinnedRow,
 ): readonly string[] | null {
   const segments = row.ancestors.map((step) =>
     step.step === "artifact" ? indexArtifactOwnSegment(step) : step.name,
   );
   segments.push(indexArtifactOwnSegment(row.artifact));
-  if (!artifactManifestPathSchema.safeParse(segments.join("/")).success)
-    return null;
+  return artifactManifestPathSchema.safeParse(segments.join("/")).success
+    ? segments
+    : null;
+}
+
+/**
+ * A pinned artifact's own tree path under the task's artifacts root, from
+ * the one pin answer: where a canvas's head is mounted.
+ */
+export function indexArtifactTreePath(row: EpicIndexPinnedRow): string | null {
+  return indexArtifactTreeSegments(row)?.join("/") ?? null;
+}
+
+/**
+ * The folder a pinned Markdown artifact's relative links are read from, as
+ * root-to-leaf names under the task's artifacts root: its own folder, or,
+ * for a file-layout artifact, the folder its file sits in (`[]` at the
+ * root). It is read off the artifact's tree path.
+ */
+export function indexArtifactLinkFolderChain(
+  row: EpicIndexPinnedRow,
+): readonly string[] | null {
+  const segments = indexArtifactTreeSegments(row);
+  if (segments === null) return null;
   return row.artifact.layout === "file" ? segments.slice(0, -1) : segments;
 }
 
