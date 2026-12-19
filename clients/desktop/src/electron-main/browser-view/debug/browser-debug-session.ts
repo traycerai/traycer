@@ -17,7 +17,15 @@ import { describeLogError, log } from "../../app/logger";
 import { dispatchCuratedCdp } from "@traycer/protocol/host/browser/cdp-dispatch";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { z } from "zod";
-import { BrowserFrameRoutes } from "./browser-frame-routes";
+import {
+  BrowserFrameRoutes,
+  type ResolvedTargetRoute,
+} from "./browser-frame-routes";
+import {
+  BrowserPointerFrames,
+  type PointerFrameInput,
+  type PointerFrameSession,
+} from "./browser-pointer-frames";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 import {
@@ -76,6 +84,7 @@ export class BrowserDebugSession {
   private readonly interceptFileChooser: () => boolean;
   private readonly fileChooser: FileChooserInterception;
   private readonly frameRoutes: BrowserFrameRoutes;
+  private readonly pointerFrames: BrowserPointerFrames;
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
   >();
@@ -153,6 +162,12 @@ export class BrowserDebugSession {
         this.raceWithDebugSessionEnd(work, message),
       attachmentEnd: () => this.attachmentEnd.signal,
       interceptFileChooser: () => this.interceptsFileChooser(),
+    });
+    this.pointerFrames = new BrowserPointerFrames({
+      send: (method, params, sessionId) =>
+        this.sendCommand(method, params, sessionId),
+      frameSession: (frameId, parentFrameId, withinSessionId) =>
+        this.outOfProcessFrameSession(frameId, parentFrameId, withinSessionId),
     });
   }
 
@@ -578,10 +593,19 @@ export class BrowserDebugSession {
               if (command.deltaY !== null)
                 params.deltaY = command.deltaY * guestScale;
             }
-            const sent = await this.webContents.debugger.sendCommand(
+            const sent = await this.sendAimed(
+              command,
               method,
               params,
-              route.sessionId ?? undefined,
+              route.sessionId,
+              () => {
+                this.frameRoutes.requireCurrentTargetRoute(route, false);
+                if (issuedAt !== this.inputResets) {
+                  throw new Error(INPUT_RESET_MESSAGE);
+                }
+                const late = refusal();
+                if (late !== null) throw new Error(late);
+              },
             );
             if (issued !== null && issued > this.deviceMetricsRecordAfter) {
               this.deviceMetricsOverride = params;
@@ -607,6 +631,132 @@ export class BrowserDebugSession {
       }
       return this.commandFailure(command, error);
     }
+  }
+
+  /**
+   * Sends `method`, with a pointer input aimed at the guest's root going to
+   * the frame under its point (`BrowserPointerFrames`). An input that lands on
+   * the root goes with its params as they came. `sendable` throws when the
+   * input may no longer go: it runs again after the frame lookup's reads.
+   *
+   * An input whose frame's session ended in flight is sent once more, aimed
+   * again at what is under its point now: Chromium dropped it with the
+   * session, or delivered it to a frame that is gone.
+   */
+  private async sendAimed(
+    command: BrowserCdpCommand,
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | null,
+    sendable: () => void,
+  ): Promise<unknown> {
+    const aimed = sessionId === null ? aimedPointerInput(command) : null;
+    if (aimed === null) {
+      return this.webContents.debugger.sendCommand(
+        method,
+        params,
+        sessionId ?? undefined,
+      );
+    }
+    for (let attempt = 0; ; attempt += 1) {
+      const plan = await this.pointerFrames.plan(aimed);
+      sendable();
+      plan.commit();
+      for (const move of plan.hoverMoves) {
+        // Hover only: a frame that went away in between has no hover to end.
+        await this.webContents.debugger
+          .sendCommand(
+            method,
+            { ...params, x: move.x, y: move.y },
+            move.sessionId,
+          )
+          .catch(() => undefined);
+      }
+      const target = plan.input;
+      if (target.sessionId === undefined) {
+        try {
+          return await this.webContents.debugger.sendCommand(
+            method,
+            params,
+            undefined,
+          );
+        } catch (error) {
+          if (aimed.type === "mousePressed") this.pointerFrames.clearPress();
+          throw error;
+        }
+      }
+      try {
+        return await this.webContents.debugger.sendCommand(
+          method,
+          { ...params, x: target.x, y: target.y },
+          target.sessionId,
+        );
+      } catch (error) {
+        if (attempt > 0 || plan.inputSession?.isLive() !== false) {
+          if (aimed.type === "mousePressed") this.pointerFrames.clearPress();
+          throw error;
+        }
+        this.pointerFrames.reset();
+      }
+    }
+  }
+
+  /**
+   * The session of an out-of-process frame a pointer input is aimed into, a
+   * child of `parentFrameId` that `withinSessionId`'s document holds. A frame
+   * attached before this attachment enabled the Page domain raised no event,
+   * and a root frame tree read leaves out frames in other processes, so a
+   * frame the routes do not hold yet is recorded from the element that owns
+   * it, the root's own tree read first when `parentFrameId` is not recorded.
+   */
+  private async outOfProcessFrameSession(
+    frameId: string,
+    parentFrameId: string,
+    withinSessionId: string | undefined,
+  ): Promise<PointerFrameSession | null> {
+    const target: BrowserCdpTarget = { kind: "frame", frameId, parentFrameId };
+    let route: ResolvedTargetRoute;
+    try {
+      route = await this.frameRoutes.resolveTarget(target);
+    } catch {
+      if (
+        withinSessionId === undefined &&
+        !this.frameRoutes.hasFrame(parentFrameId)
+      ) {
+        const tree = await this.dispatch(
+          { kind: "root" },
+          { kind: "cdpGetFrameTree" },
+        );
+        if (!tree.ok) return null;
+      }
+      if (
+        !this.frameRoutes.recordFrameOwner(
+          frameId,
+          parentFrameId,
+          withinSessionId,
+        )
+      ) {
+        return null;
+      }
+      try {
+        route = await this.frameRoutes.resolveTarget(target);
+      } catch {
+        return null;
+      }
+    }
+    const sessionId = route.sessionId;
+    if (sessionId === null || sessionId === withinSessionId) return null;
+    return {
+      sessionId,
+      isLive: () => {
+        try {
+          this.frameRoutes.requireCurrentTargetRoute(route, false);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    };
   }
 
   private commandFailure(
@@ -1162,6 +1312,7 @@ export class BrowserDebugSession {
     this.touchApplied = null;
     this.touchPending = null;
     this.frameRoutes.resetForNewAttachment();
+    this.pointerFrames.reset();
     // The attachment took every child session with it.
     this.claimedSessionIds.clear();
   }
@@ -1290,6 +1441,18 @@ function withoutFragment(url: string): string | null {
   const parsed = new URL(url);
   parsed.hash = "";
   return parsed.href;
+}
+
+/** A pointer input that names a point, as the frame lookup reads it. */
+function aimedPointerInput(
+  command: BrowserCdpCommand,
+): PointerFrameInput | null {
+  if (
+    command.kind !== "cdpDispatchPointerEvent" &&
+    command.kind !== "cdpDispatchMouseEvent"
+  )
+    return null;
+  return { type: command.type, x: command.x, y: command.y };
 }
 
 function cdpFailure(
